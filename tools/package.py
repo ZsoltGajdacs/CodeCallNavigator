@@ -308,11 +308,11 @@ def verify_java_adapter(distribution):
     try:
         with zipfile.ZipFile(jar) as archive:
             complete = required.issubset(archive.namelist())
-            current = complete and b"kind_v12" in archive.read(package + "SourceInventory.class")
+            current = complete and b"kind_v13" in archive.read(package + "SourceInventory.class")
     except (OSError, zipfile.BadZipFile) as error:
         raise RuntimeError("Java adapter is missing or invalid; rebuild matching analyzer resources") from error
     if not current:
-        raise RuntimeError("Java adapter lacks kind_v12 attributed method declarations; rebuild matching analyzer resources")
+        raise RuntimeError("Java adapter lacks kind_v13 attributed method declarations; rebuild matching analyzer resources")
 
 
 def verify_compiler_observer(jar):

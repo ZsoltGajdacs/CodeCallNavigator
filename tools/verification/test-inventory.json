@@ -6880,10 +6880,10 @@
       "purpose": "unpatched symbol identities are rejected"
     },
     {
-      "id": "codecallnavigator-engine/lib:codecallnavigator_engine::analyzers::java::compiled_acceptance::private_maven_successful_build_outputs_preserve_both_generated_copies",
+      "id": "codecallnavigator-engine/lib:codecallnavigator_engine::analyzers::java::compiled_acceptance::public_reactive_maven_compiled_outputs_preserve_generated_ownership",
       "runner": "rust",
       "file": "crates/codecallnavigator-engine/src/analyzers/java.rs",
-      "test_name": "analyzers::java::compiled_acceptance::private_maven_successful_build_outputs_preserve_both_generated_copies",
+      "test_name": "analyzers::java::compiled_acceptance::public_reactive_maven_compiled_outputs_preserve_generated_ownership",
       "ignored": true,
       "package": "codecallnavigator-engine",
       "target_kind": "lib",
@@ -6892,13 +6892,9 @@
       "category": "integration",
       "requirements": [
         "java",
-        "private"
+        "maven"
       ],
-      "purpose": "private Maven fixture successful build outputs preserve both generated copies; preserve real Java compilation and both generated declaration copies while excluding the unrelated frontend build through the fixture skipUi property",
-      "environment_append": {
-        "MAVEN_OPTS": "-DskipUi"
-      },
-      "serial_group": "private-maven-fixture"
+      "purpose": "Real Maven compilation and compiled analyzer entry point preserve source ownership and separate generated declarations across reactor modules"
     },
     {
       "id": "codecallnavigator-engine/lib:codecallnavigator_engine::analyzers::java::compose::tests::later_context_replaces_placeholder_and_remaps_relationships",
@@ -16487,10 +16483,10 @@
       "purpose": "maven duplicate classes preserve compile contexts and classpath precedence"
     },
     {
-      "id": "codecallnavigator/test:java_duplicates::private_maven_retains_duplicate_generated_declarations",
+      "id": "codecallnavigator/test:java_duplicates::public_reactive_maven_preserves_generated_declarations_and_behavior",
       "runner": "rust",
       "file": "tests/java_duplicates.rs",
-      "test_name": "private_maven_retains_duplicate_generated_declarations",
+      "test_name": "public_reactive_maven_preserves_generated_declarations_and_behavior",
       "ignored": true,
       "package": "codecallnavigator",
       "target_kind": "test",
@@ -16499,13 +16495,9 @@
       "category": "integration",
       "requirements": [
         "java",
-        "private"
+        "maven"
       ],
-      "purpose": "private Maven fixture retains duplicate generated declarations; preserve real Java compilation and both generated declaration copies while excluding the unrelated frontend build through the fixture skipUi property",
-      "environment_append": {
-        "MAVEN_OPTS": "-DskipUi"
-      },
-      "serial_group": "private-maven-fixture"
+      "purpose": "Public Maven analysis verifies module-owned generation, the authored Lombok signature, JAX-RS and Reactor links, and the database-free StepVerifier flow"
     },
     {
       "id": "codecallnavigator/test:java_flows::actual_java_completion_and_resource_traces_exist_in_the_source_chart",
@@ -19354,6 +19346,17 @@
       "requirements": []
     },
     {
+      "id": "tests/test_java_declarations_policy.py::JavaDeclarationPolicyTests.test_java_records_field_classes_and_generic_mapper_interfaces_are_declarations",
+      "runner": "python",
+      "file": "tests/test_java_declarations_policy.py",
+      "test_name": "test_java_declarations_policy.JavaDeclarationPolicyTests.test_java_records_field_classes_and_generic_mapper_interfaces_are_declarations",
+      "ignored": false,
+      "component": "tooling",
+      "category": "unit",
+      "purpose": "Prove that simple Java records, field classes and generic mapper declarations have no authored executable bodies",
+      "requirements": []
+    },
+    {
       "id": "tests/test_java_execution_facts.py::JavaExecutionFactsTests.test_ambiguous_body_recovery_does_not_prove_an_invocation",
       "runner": "python",
       "file": "tests/test_java_execution_facts.py",
@@ -20226,6 +20229,19 @@
       "purpose": "test full preflight reports independent missing inputs"
     },
     {
+      "id": "tests/test_suite_prerequisites.py::FullPreflightTests.test_verification_maven_uses_only_central_despite_user_settings",
+      "runner": "python",
+      "file": "tests/test_suite_prerequisites.py",
+      "test_name": "test_suite_prerequisites.FullPreflightTests.test_verification_maven_uses_only_central_despite_user_settings",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "purpose": "Real Maven effective settings prove the verification launcher replaces machine Maven settings and resolves against only Maven Central",
+      "requirements": [
+        "maven"
+      ]
+    },
+    {
       "id": "tests/test_suite_prerequisites.py::RequirementPolicyTests.test_jdk_unit_tests_require_java_without_analyzer_bootstrap",
       "runner": "python",
       "file": "tests/test_suite_prerequisites.py",
@@ -20281,10 +20297,10 @@
       "requirements": []
     },
     {
-      "id": "tests/test_suite_prerequisites.py::SelectedResourceTests.test_private_requirement_checks_real_checkout_without_unrelated_modules",
+      "id": "tests/test_suite_prerequisites.py::SelectedResourceTests.test_public_maven_requires_tools_without_external_fixture_paths",
       "runner": "python",
       "file": "tests/test_suite_prerequisites.py",
-      "test_name": "test_suite_prerequisites.SelectedResourceTests.test_private_requirement_checks_real_checkout_without_unrelated_modules",
+      "test_name": "test_suite_prerequisites.SelectedResourceTests.test_public_maven_requires_tools_without_external_fixture_paths",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
@@ -20292,10 +20308,10 @@
       "requirements": []
     },
     {
-      "id": "tests/test_suite_prerequisites.py::SelectedResourceTests.test_typescript_checks_selected_package_versions_without_private_checkout",
+      "id": "tests/test_suite_prerequisites.py::SelectedResourceTests.test_typescript_checks_selected_package_versions",
       "runner": "python",
       "file": "tests/test_suite_prerequisites.py",
-      "test_name": "test_suite_prerequisites.SelectedResourceTests.test_typescript_checks_selected_package_versions_without_private_checkout",
+      "test_name": "test_suite_prerequisites.SelectedResourceTests.test_typescript_checks_selected_package_versions",
       "ignored": false,
       "component": "tooling",
       "category": "integration",

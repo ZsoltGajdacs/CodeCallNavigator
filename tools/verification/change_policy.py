@@ -24,7 +24,7 @@ def differing_registrations(old, new):
 
 
 def inventory_delta(before, after):
-    old = {row['id']: row for row in inventory_rows(before)} if before is not None else {}
+    old = {row['id']: row for row in inventory_rows(before, historical=True)} if before is not None else {}
     new = {row['id']: row for row in inventory_rows(after)}
     return sorted({(row['category'], row['component']) for row in differing_registrations(old, new)})
 
@@ -69,7 +69,7 @@ def inventory_history(previous_inventory, inventory):
     previous, delta = [], set()
     for snapshot in history:
         if snapshot is not None:
-            previous.extend(inventory_rows(snapshot))
+            previous.extend(inventory_rows(snapshot, historical=True))
         delta.update(inventory_delta(snapshot, inventory))
     return previous, delta
 

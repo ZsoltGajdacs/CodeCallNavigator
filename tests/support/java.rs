@@ -1,8 +1,12 @@
+#[path = "fixture_copy.rs"]
+mod fixture_copy;
+
 use codecallnavigator_engine::{
     analyzers::{AnalyzerRuntime, analyze},
     discovery::BuildTarget,
     model::GraphData,
 };
+pub use fixture_copy::copy_tree;
 use std::{fs, path::Path, sync::atomic::AtomicBool};
 pub fn fixture(name: &str) -> tempfile::TempDir {
     let temp = tempfile::Builder::new()
@@ -16,23 +20,6 @@ pub fn fixture(name: &str) -> tempfile::TempDir {
         temp.path(),
     );
     temp
-}
-
-pub fn copy_tree(source: &Path, destination: &Path) {
-    fs::create_dir_all(destination).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if matches!(name.to_str(), Some("target" | "build" | ".gradle")) {
-            continue;
-        }
-        let to = destination.join(name);
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &to);
-        } else {
-            fs::copy(entry.path(), to).unwrap();
-        }
-    }
 }
 
 pub fn target(root: &Path, kind: &str) -> BuildTarget {
