@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(previous, inventory_key(&source, &runtime).unwrap());
         fs::write(&jar, "rebuilt adapter").unwrap();
         assert_ne!(previous, inventory_key(&source, &runtime).unwrap());
-        assert_eq!(super::super::source_inventory::VERSION, 12);
+        assert_eq!(super::super::source_inventory::VERSION, 13);
     }
 
     #[test]

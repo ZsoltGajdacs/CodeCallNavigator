@@ -35,13 +35,16 @@ class PatchMigrationCases:
 
     def prepare_repository(self):
         patch = (ROOT / self.spec["patch"]).read_text()
+        upstream = ["git", "-C", str(ROOT / "vendor" / self.dependency)]
         paths = [line.removeprefix("--- a/") for line in patch.splitlines() if line.startswith("--- a/")]
         for relative in paths:
-            contents = subprocess.check_output(["git", "-C", str(ROOT / "vendor" / self.dependency), "show", "HEAD:" + relative])
+            contents = subprocess.check_output([*upstream, "show", "HEAD:" + relative])
             destination = self.repository / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(contents)
-        self.git("init", "--quiet")
+        # Patch index lines include blob IDs in the upstream object format.
+        object_format = subprocess.check_output([*upstream, "rev-parse", "--show-object-format"], text=True).strip()
+        self.git("init", "--quiet", f"--object-format={object_format}")
         # Upstream blobs may contain mixed line endings; preserve their exact bytes.
         self.git("config", "core.autocrlf", "false")
         self.git("config", "core.abbrev", str(self.abbreviation))

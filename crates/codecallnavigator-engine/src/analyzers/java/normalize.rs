@@ -417,6 +417,10 @@ impl<'a> BytecodeCollector<'a> {
             &self.source_inventory,
         );
         self.graph.flow_inventory = flows.inventory;
+        if let Some(mut inventory) = self.graph.flow_inventory.take() {
+            super::reactor_references::attach(&mut self.graph, &mut inventory)?;
+            self.graph.flow_inventory = Some(inventory);
+        }
         self.graph.export_identities.extend(flows.export_identities);
         self.graph.diagnostics.extend(flows.unstable_identities);
         self.graph.diagnostics.extend(flows.correlation_diagnostics);

@@ -10,10 +10,10 @@ import re
 import subprocess
 
 if __package__:
-    from .java_declarations import java_interfaces_only
+    from .java_declarations import java_declarations_only
     from .mcp_stdio import McpClient, QualityError
 else:
-    from java_declarations import java_interfaces_only
+    from java_declarations import java_declarations_only
     from mcp_stdio import McpClient, QualityError
 
 SOURCE_SUFFIXES = frozenset({
@@ -114,7 +114,7 @@ def unscored_declarations(document, path):
     if document['review']:
         return False
     if path.suffix == '.java':
-        return java_interfaces_only(path.read_text())
+        return java_declarations_only(path.read_text())
     return rust_declarations_only(path)
 
 

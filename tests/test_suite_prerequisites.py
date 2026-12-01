@@ -1,9 +1,12 @@
 """Selection policy is pure; resource availability uses real temporary paths."""
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from verification import prerequisites
@@ -62,24 +65,17 @@ class RequirementPolicyTests(unittest.TestCase):
 
 
 class SelectedResourceTests(unittest.TestCase):
-    def test_private_requirement_checks_real_checkout_without_unrelated_modules(self):
+    def test_public_maven_requires_tools_without_external_fixture_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            environment = {'CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT': str(root)}
-            self.assertEqual(configured_problems(root, set(), None, {}), [])
-            errors = configured_problems(root, {'private'}, None, environment)
-            self.assertEqual(len(errors), 1)
-            self.assertIn('pom.xml', errors[0])
-            (root / 'pom.xml').write_text('<project/>')
-            errors = configured_problems(root, {'private'}, None, environment)
-            self.assertEqual(len(errors), 1)
-            self.assertIn('PRIVATE_MAVEN_EXPECTATIONS', errors[0])
-            expectations = root / 'expectations.json'
-            expectations.write_text('{}')
-            environment['CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS'] = str(expectations)
-            self.assertEqual(configured_problems(root, {'private'}, None, environment), [])
+            (root / 'fixtures/gradle').mkdir(parents=True)
+            (root / 'fixtures/gradle/gradlew').touch()
+            requirements = requirements_for([dict(requirements=['java', 'maven'])], [])
+            self.assertEqual(requirements, {'java', 'maven', 'gradle'})
+            self.assertIn('mvn', tools_for(requirements, {'rust'}))
+            self.assertEqual(configured_problems(root, requirements, None, {}), [])
 
-    def test_typescript_checks_selected_package_versions_without_private_checkout(self):
+    def test_typescript_checks_selected_package_versions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             environment = {'CODECALLNAVIGATOR_TS_NODE_MODULES': str(root)}
@@ -102,6 +98,36 @@ class SelectedResourceTests(unittest.TestCase):
 
 
 class FullPreflightTests(unittest.TestCase):
+    def test_verification_maven_uses_only_central_despite_user_settings(self):
+        repository = Path(__file__).resolve().parents[1]
+        launcher = repository / "tools/verification/maven-bin/mvn"
+        with tempfile.TemporaryDirectory(prefix="maven settings ") as directory:
+            root = Path(directory)
+            settings = root / "effective settings.xml"
+            user_settings = root / "settings.xml"
+            user_settings.write_text("<settings><offline>true</offline></settings>")
+            environment = os.environ | {
+                "MAVEN_ARGS": f'--settings "{user_settings}"',
+                "MAVEN_OPTS": "-Dmaven.repo.local=wrong-repository",
+                "MAVEN_USER_HOME": str(root),
+            }
+            result = subprocess.run(
+                [str(launcher), "--batch-mode", "--no-transfer-progress",
+                 "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-settings",
+                 f"-Doutput={settings}"],
+                cwd=root, env=environment, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            effective = ET.parse(settings).getroot()
+            self.assertNotEqual(effective.findtext("{*}offline"), "true")
+            self.assertEqual(Path(effective.findtext("{*}localRepository")).resolve(),
+                             repository / "target/verification-maven/repository")
+            self.assertEqual(
+                [(mirror.findtext("{*}mirrorOf"), mirror.findtext("{*}url"))
+                 for mirror in effective.findall("{*}mirrors/{*}mirror")],
+                [("*", "https://repo.maven.apache.org/maven2")],
+            )
+
     def test_full_dependency_preflight_accepts_complete_inputs_and_rejects_wrong_versions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -109,20 +135,11 @@ class FullPreflightTests(unittest.TestCase):
             for name, version in [("typescript", "6.0.2"), ("react", "19.1.0"), ("next", "16.1.0")]:
                 (modules / name).mkdir(parents=True)
                 (modules / name / "package.json").write_text(json.dumps({"version": version}))
-            private = root / "private"
-            private.mkdir()
-            (private / "pom.xml").write_text("<project />")
             (root / "fixtures/gradle").mkdir(parents=True)
             (root / "fixtures/gradle/gradlew").write_text("#!/bin/sh\n")
             compiler = modules / 'typescript/index.js'
             compiler.write_text("exports.version = '6.0.2';")
-            expectations = root / "expectations.json"
-            expectations.write_text("{}")
-            environment = {
-                "CODECALLNAVIGATOR_TS_NODE_MODULES": str(modules),
-                "CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT": str(private),
-                "CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS": str(expectations),
-            }
+            environment = {"CODECALLNAVIGATOR_TS_NODE_MODULES": str(modules)}
             self.assertEqual(prerequisites.dependencies(root, environment), [])
             compiler.write_text("exports.version = '5.9.3';")
             (modules / "typescript/package.json").write_text('{"version": "5.9.3"}')
@@ -134,7 +151,6 @@ class FullPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             errors = prerequisites.dependencies(Path(directory), {})
             self.assertTrue(any("NODE_MODULES" in error for error in errors))
-            self.assertTrue(any("PRIVATE_MAVEN_ROOT" in error for error in errors))
             self.assertTrue(any("gradlew" in error for error in errors))
             self.assertTrue(prerequisites.profile_problems(None))
 

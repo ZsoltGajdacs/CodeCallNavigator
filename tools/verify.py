@@ -15,6 +15,7 @@ from verification.runner import RESULT_LABELS, Runner, Step, exclusive
 from verification.inventory import validate_inventory
 from verification.reporting import write_summary
 from verification.category_cleanup import temporary_path
+from verification.maven import configure as configure_maven
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,8 +56,6 @@ def environment(root, output):
     values["CARGO_CACHE_AUTO_CLEAN_FREQUENCY"] = "never"
     for key in [
         "CODECALLNAVIGATOR_TEST_TYPESCRIPT_ROOT",
-        "CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT",
-        "CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS",
         "CODECALLNAVIGATOR_TEST_MAVEN",
     ]:
         if os.environ.get(key):
@@ -156,11 +155,12 @@ def main():
                           for s in plan(args, paths, output)], indent=2))
         return 0
     output = evidence_output(args)
-    runner = Runner(ROOT, output, plan(args, paths, output))
+    steps = plan(args, paths, output)
     scope = "documentation-only" if args.mode == "light" and docs_only(paths) else "runtime"
     print(f"{args.mode.capitalize()} verification ({scope}); evidence: {output}", flush=True)
     with exclusive(ROOT):
-        result = runner.run()
+        configure_maven(ROOT, steps)
+        result = Runner(ROOT, output, steps).run()
     (output / "changes.json").write_text(json.dumps(dict(mode=args.mode, base=args.base,
                                                        files=paths, scope=scope), indent=2) + "\n")
     write_summary(ROOT, output)

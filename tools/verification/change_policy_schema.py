@@ -46,7 +46,7 @@ def validate_policy(value):
     return value
 
 
-def inventory_rows(value):
+def inventory_rows(value, historical=False):
     require(isinstance(value, dict), 'Inventory must be an object')
     require(value.get('version') == 1, 'Unsupported test inventory version')
     result = []
@@ -54,7 +54,7 @@ def inventory_rows(value):
         rows = value.get(key)
         require(isinstance(rows, list), 'Inventory requires tests and gates arrays')
         for row in unique_rows(rows).values():
-            validate_metadata(row)
+            validate_metadata(row, historical)
             require(isinstance(row.get('file'), str), 'Inventory requires file paths')
         result.extend(rows)
     unique_rows(result)

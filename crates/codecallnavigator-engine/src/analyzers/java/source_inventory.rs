@@ -17,7 +17,8 @@ use std::{
 
 const FRAMEWORK_QUALIFIED_HTTP: u32 = 10;
 const TYPE_DECLARATIONS: u32 = 11;
-pub(super) const VERSION: u32 = 12;
+const METHOD_DECLARATIONS: u32 = 12;
+pub(super) const VERSION: u32 = 13;
 
 pub(super) type Inventories = HashMap<usize, Arc<SourceInventory>>;
 
@@ -92,7 +93,7 @@ impl SourceInventory {
                 "architecture-type" if inventory.generation >= TYPE_DECLARATIONS => {
                     declarations.add(&fields)?
                 }
-                "architecture-method" if inventory.generation >= VERSION => {
+                "architecture-method" if inventory.generation >= METHOD_DECLARATIONS => {
                     declarations.add_method(&fields)?
                 }
                 "architecture-package" if inventory.generation >= TYPE_DECLARATIONS => {
@@ -350,7 +351,8 @@ fn inventory_generation(field: &str) -> u32 {
         "kind_v9" => 9,
         "kind_v10" => FRAMEWORK_QUALIFIED_HTTP,
         "kind_v11" => TYPE_DECLARATIONS,
-        "kind_v12" => VERSION,
+        "kind_v12" => METHOD_DECLARATIONS,
+        "kind_v13" => VERSION,
         _ => 0,
     }
 }
@@ -394,6 +396,8 @@ mod capability_tests {
         assert!(SourceInventory::read(&path).unwrap().has_architecture);
         assert!(SourceInventory::read_current(&path).is_err());
         std::fs::write(&path, format!("kind_v12{suffix}")).unwrap();
+        assert!(SourceInventory::read_current(&path).is_err());
+        std::fs::write(&path, format!("kind_v13{suffix}")).unwrap();
         let current = SourceInventory::read_current(&path).unwrap();
         assert!(current.has_http && current.has_flow && current.has_architecture);
         assert!(
@@ -401,7 +405,7 @@ mod capability_tests {
                 && current.has_portable_lambdas
                 && current.has_lambda_correlations
         );
-        std::fs::write(&path, format!("kind_v13{suffix}")).unwrap();
+        std::fs::write(&path, format!("kind_v14{suffix}")).unwrap();
         assert!(SourceInventory::read(&path).is_err());
         assert!(SourceInventory::read_current(&path).is_err());
     }
