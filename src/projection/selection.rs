@@ -1,0 +1,89 @@
+//! Map presentation requests to public CLI semantic operations and prepare display metadata.
+use super::{FlowDirection, Request, Scope, Selection, Summary};
+use codecallnavigator::{graph::GraphIndex, query::SelectionKind};
+
+pub(crate) fn kind(graph: &GraphIndex, request: &Request) -> SelectionKind {
+    if super::focus_target(graph, request).is_some() {
+        return SelectionKind::Overview;
+    }
+    match request.scope {
+        Scope::Path(from, to) => SelectionKind::Path {
+            from: graph.data.nodes[from as usize].id.clone(),
+            to: graph.data.nodes[to as usize].id.clone(),
+        },
+        Scope::Focus(node) => SelectionKind::Neighborhood {
+            symbols: vec![graph.data.nodes[node as usize].id.clone()],
+            direction: request.direction.into(),
+            depth: request.depth,
+        },
+        Scope::Overview => SelectionKind::Overview,
+    }
+}
+
+pub(crate) fn prepared(
+    request: &Request,
+    selected: codecallnavigator::query::Selection,
+    summary: Summary,
+) -> Selection {
+    let message = message(request, &selected);
+    Selection {
+        nodes: selected.nodes,
+        edges: selected.edges,
+        roots: selected.roots,
+        direction: if matches!(request.scope, Scope::Path(..)) {
+            FlowDirection::Callees
+        } else {
+            request.direction
+        },
+        message,
+        omitted_nodes: selected.omitted_nodes,
+        omitted_edges: selected.omitted_edges,
+        summary,
+        classifications: Default::default(),
+    }
+}
+
+fn message(request: &Request, selected: &codecallnavigator::query::Selection) -> String {
+    match request.scope {
+        Scope::Path(..) if selected.nodes.is_empty() => {
+            "No directed path in the analyzed graph with these filters".into()
+        }
+        Scope::Path(..) => format!(
+            "Shortest directed path · {} steps",
+            selected.nodes.len().saturating_sub(1)
+        ),
+        Scope::Focus(..) => format!("Focused neighborhood · depth {}", request.depth),
+        Scope::Overview => "Whole workspace · expand groups to explore methods".into(),
+    }
+}
+
+pub(crate) fn fixture(graph: &GraphIndex, request: &Request) -> Selection {
+    let selected =
+        codecallnavigator::query::select_render(graph, &kind(graph, request), &request.filter)
+            .expect("valid fixture query");
+    let source = graph.filter_summary(&request.filter);
+    let summary = Summary {
+        cyclic: source
+            .cyclic
+            .iter()
+            .enumerate()
+            .filter(|(_, cyclic)| **cyclic)
+            .map(|(id, _)| id as u32)
+            .collect(),
+        hidden_nodes: source.hidden_nodes,
+        hidden_edges: source.hidden_edges,
+    };
+    let mut prepared = prepared(request, selected, summary);
+    prepared.classifications = prepared
+        .edges
+        .iter()
+        .map(|id| (*id, graph.classification(*id)))
+        .collect();
+    if super::needs_overview_fallback(graph, request, &prepared) {
+        let mut overview = request.clone();
+        overview.scope = Scope::Overview;
+        overview.focus_target = None;
+        return fixture(graph, &overview);
+    }
+    prepared
+}

@@ -1,0 +1,1445 @@
+diff --git a/changelog/unreleased/2026-11-25-codecallnavigator-integration.md b/changelog/unreleased/2026-11-25-codecallnavigator-integration.md
+new file mode 100644
+index 00000000..78746908
+--- /dev/null
++++ b/changelog/unreleased/2026-11-25-codecallnavigator-integration.md
+@@ -0,0 +1 @@
++- CodeCallNavigator retains non-consuming input activity observers, oriented segment quads and warning fixes for nested vendor crates.
+diff --git a/crates/rune/src/app.rs b/crates/rune/src/app.rs
+index 1c75700f..1edcc612 100644
+--- a/crates/rune/src/app.rs
++++ b/crates/rune/src/app.rs
+@@ -587,6 +587,21 @@ impl<S: 'static> App<S> {
+         self
+     }
+ 
++    /// Observes logical keys before focused fields or application handlers can take
++    /// them. Unlike `AppSpec::on_key`, this callback cannot consume the key.
++    pub fn on_key_activity(mut self, f: fn(&mut S, &crate::KeyEvent, &mut Tx)) -> Self {
++        self.runtime.on_key_activity = Some(f);
++        self
++    }
++
++    /// Observes pointer movement, button activity and scrolling before normal dispatch,
++    /// including over inert backgrounds and modal backdrops. It cannot consume the event.
++    /// Use `Tx::live_only` when only transient state invisible to the view changed.
++    pub fn on_pointer_activity(mut self, f: fn(&mut S, &mut Tx)) -> Self {
++        self.runtime.on_pointer_activity = Some(f);
++        self
++    }
++
+     /// Hears the modifier keys held down (Shift, Control, Alt or Option, the logo key) each time
+     /// they change, wherever focus is and whether or not anything takes the key, as a web page's
+     /// window-level `keydown`/`keyup` for `Alt` hear it; and none held once the window loses
+diff --git a/crates/rune/src/app/config.rs b/crates/rune/src/app/config.rs
+index 4e6ac5eb..4b359738 100644
+--- a/crates/rune/src/app/config.rs
++++ b/crates/rune/src/app/config.rs
+@@ -11,6 +11,8 @@ use crate::runtime::Runtime;
+ /// together instead of drifting across bootstrap sites.
+ pub(crate) struct RuntimeConfig<S: 'static> {
+     pub(crate) on_focus: Option<fn(&mut S, bool, &mut Tx)>,
++    pub(crate) on_key_activity: Option<fn(&mut S, &crate::KeyEvent, &mut Tx)>,
++    pub(crate) on_pointer_activity: Option<fn(&mut S, &mut Tx)>,
+     pub(crate) on_mods: Option<fn(&mut S, crate::Mods, &mut Tx)>,
+     pub(crate) on_visibility: Option<fn(&mut S, bool, &mut Tx)>,
+     pub(crate) on_ime: Option<fn(&mut S, &crate::Ime, &mut Tx) -> bool>,
+@@ -44,6 +46,8 @@ impl<S: 'static> Clone for RuntimeConfig<S> {
+     fn clone(&self) -> Self {
+         Self {
+             on_focus: self.on_focus,
++            on_key_activity: self.on_key_activity,
++            on_pointer_activity: self.on_pointer_activity,
+             on_mods: self.on_mods,
+             on_visibility: self.on_visibility,
+             on_ime: self.on_ime,
+@@ -65,6 +69,8 @@ impl<S: 'static> Default for RuntimeConfig<S> {
+     fn default() -> Self {
+         Self {
+             on_focus: None,
++            on_key_activity: None,
++            on_pointer_activity: None,
+             on_mods: None,
+             on_visibility: None,
+             on_ime: None,
+@@ -123,6 +129,8 @@ impl<S: 'static> Runtime<S> {
+     pub(crate) fn configure(&mut self, config: RuntimeConfig<S>) {
+         let RuntimeConfig {
+             on_focus,
++            on_key_activity,
++            on_pointer_activity,
+             on_mods,
+             on_visibility,
+             on_ime,
+@@ -139,6 +147,8 @@ impl<S: 'static> Runtime<S> {
+         } = config;
+         self.core_mut().set_reveal_fps(reveal_fps);
+         self.hooks.on_focus = on_focus;
++        self.on_key_activity = on_key_activity;
++        self.on_pointer_activity = on_pointer_activity;
+         self.hooks.on_mods = on_mods;
+         self.hooks.on_visibility = on_visibility;
+         self.hooks.on_ime = on_ime;
+diff --git a/crates/rune/src/hot.rs b/crates/rune/src/hot.rs
+index 47300467..9e5acdba 100644
+--- a/crates/rune/src/hot.rs
++++ b/crates/rune/src/hot.rs
+@@ -287,7 +287,7 @@ fn control_input_core(core: &mut RuntimeCore, app: &mut dyn AppDriver, command:
+     }
+     if let Some(scroll) = command.get("scroll") {
+         match serde_json::from_value::<[f32; 3]>(scroll.clone()) {
+-            Ok([x, y, dy]) if [x, y, dy].iter().all(|v| v.is_finite()) => core.wheel(x, y, dy),
++            Ok([x, y, dy]) if [x, y, dy].iter().all(|v| v.is_finite()) => core.wheel_with_activity(app, x, y, dy),
+             _ => eprintln!("rune-hot: skipping scroll: expected three finite numbers [x,y,dy]"),
+         }
+     }
+diff --git a/crates/rune/src/input/canvas_input.rs b/crates/rune/src/input/canvas_input.rs
+index 9bd7b88f..5fdbde74 100644
+--- a/crates/rune/src/input/canvas_input.rs
++++ b/crates/rune/src/input/canvas_input.rs
+@@ -43,6 +43,9 @@ pub struct WheelEvent {
+     /// Touch pan deltas reach [`El::on_wheel`] handlers only (locked to the `Began` owner) and
+     /// never fall through to scroll views.
+     pub touch: bool,
++    /// A newly offered wheel can reach a native scroll viewport, even at its limit.
++    /// Handlers can decline the offer to leave native scrolling in charge.
++    pub over_scroll_viewport: bool,
+ }
+ 
+ impl WheelEvent {
+diff --git a/crates/rune/src/input/host_events.rs b/crates/rune/src/input/host_events.rs
+index b866a996..39d85589 100644
+--- a/crates/rune/src/input/host_events.rs
++++ b/crates/rune/src/input/host_events.rs
+@@ -155,7 +155,7 @@ pub(crate) fn mouse_button_core(
+             }
+         }
+         ButtonAction::PrimaryUp => rt.pointer_up(app, input.x, input.y),
+-        ButtonAction::SecondaryDown => rt.secondary_down(input.x, input.y),
++        ButtonAction::SecondaryDown => rt.secondary_down(app, input.x, input.y),
+         ButtonAction::SecondaryUp => rt.secondary_up(app, input.x, input.y),
+         ButtonAction::OtherDown(b) => rt.button_down(app, input.x, input.y, b),
+         ButtonAction::OtherUp(b) => rt.button_up(app, input.x, input.y, b),
+diff --git a/crates/rune/src/overlay/any_host.rs b/crates/rune/src/overlay/any_host.rs
+index 6259904d..793ae209 100644
+--- a/crates/rune/src/overlay/any_host.rs
++++ b/crates/rune/src/overlay/any_host.rs
+@@ -327,7 +327,7 @@ impl AnyHost for OverlayHost {
+             }
+             WindowEvent::MouseWheel { delta, phase, .. } if input_enabled => {
+                 let scale = core.live_scale().unwrap_or(1.0);
+-                host_events::wheel(app.rt_mut(), delta, host_events::gesture_phase(phase), scale, core.mods);
++                app.wheel(delta, host_events::gesture_phase(phase), scale, core.mods);
+                 core.dirty = true;
+             }
+             WindowEvent::PinchGesture { delta, phase, .. } if input_enabled => {
+@@ -378,7 +378,7 @@ impl AnyHost for OverlayHost {
+                 }
+                 if core.control_click {
+                     if input_enabled && let Some((x, y)) = app.rt().pointer() {
+-                        if pressed { app.rt_mut().secondary_down(x, y); } else { app.secondary_up(x, y); }
++                        if pressed { app.secondary_down(x, y); } else { app.secondary_up(x, y); }
+                         core.dirty = true;
+                     }
+                     if !pressed { core.control_click = false; }
+@@ -405,7 +405,7 @@ impl AnyHost for OverlayHost {
+             }
+             WindowEvent::MouseInput { state, button: winit::event::MouseButton::Right, .. } if input_enabled => {
+                 if let Some((x, y)) = app.rt().pointer() {
+-                    if state.is_pressed() { app.rt_mut().secondary_down(x, y); } else { app.secondary_up(x, y); }
++                    if state.is_pressed() { app.secondary_down(x, y); } else { app.secondary_up(x, y); }
+                     core.dirty = true;
+                 }
+                 core.apply_input(app.rt());
+diff --git a/crates/rune/src/overlay/app.rs b/crates/rune/src/overlay/app.rs
+index fc3daa6e..bc02b550 100644
+--- a/crates/rune/src/overlay/app.rs
++++ b/crates/rune/src/overlay/app.rs
+@@ -116,6 +116,26 @@ impl dyn OverlayApp + '_ {
+         self.driver(|rt, app| rt.pointer_release_lost(app, x, y));
+     }
+ 
++    pub(super) fn secondary_down(&mut self, x: f32, y: f32) {
++        self.driver(|rt, app| rt.secondary_down(app, x, y));
++    }
++
++    pub(super) fn wheel(&mut self, delta: winit::event::MouseScrollDelta, phase: crate::GesturePhase, scale: f32, mods: winit::keyboard::ModifiersState) {
++        self.driver(|rt, app| {
++            rt.notify_pointer_activity(app);
++            crate::input::host_events::wheel(rt, delta, phase, scale, mods);
++        });
++    }
++
++    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
++    pub(super) fn wheel_input(&mut self, wheel: crate::input::host_events::WheelInput) -> bool {
++        self.driver(|rt, app| {
++            let observer_changed = rt.notify_pointer_activity(app);
++            let outcome = crate::input::host_events::wheel_core(rt, wheel);
++            observer_changed || outcome != crate::input::host_events::WheelOutcome::Ignored
++        })
++    }
++
+     pub(super) fn secondary_up(&mut self, x: f32, y: f32) {
+         self.driver(|rt, app| rt.secondary_up(app, x, y));
+     }
+diff --git a/crates/rune/src/overlay/draw.rs b/crates/rune/src/overlay/draw.rs
+index db9d035e..55a1e68f 100644
+--- a/crates/rune/src/overlay/draw.rs
++++ b/crates/rune/src/overlay/draw.rs
+@@ -557,12 +557,12 @@ impl OverlayCore {
+             Input::Button(down) => if let Some((x, y)) = app.rt().pointer() {
+                 if down { app.pointer_down(x, y); } else { app.pointer_up(x, y); }
+             },
+-            Input::Secondary(down) => if let Some((x, y)) = app.rt().pointer() { if down { app.rt_mut().secondary_down(x, y) } else { app.secondary_up(x, y) } },
++            Input::Secondary(down) => if let Some((x, y)) = app.rt().pointer() { if down { app.secondary_down(x, y) } else { app.secondary_up(x, y) } },
+             Input::ExtraButton(button, down) => if let Some((x, y)) = app.rt().pointer() {
+                 if down { app.button_down(x, y, button); } else { app.button_up(x, y, button); }
+             },
+             Input::Wheel(wheel) => {
+-                if crate::input::host_events::wheel_core(app.rt_mut(), wheel) == crate::input::host_events::WheelOutcome::Ignored {
++                if !app.wheel_input(wheel) {
+                     return;
+                 }
+             }
+diff --git a/crates/rune/src/platform/web/app.rs b/crates/rune/src/platform/web/app.rs
+index a8b9eda8..fdcef1ea 100644
+--- a/crates/rune/src/platform/web/app.rs
++++ b/crates/rune/src/platform/web/app.rs
+@@ -146,6 +146,17 @@ impl dyn WebApp + '_ {
+         self.driver(|rt, app| rt.observe_pointer(app, x, y))
+     }
+ 
++    pub(super) fn wheel(
++        &mut self, dx: f32, dy: f32, mods: crate::Mods, phase: crate::GesturePhase,
++        precise: bool, document: bool, fit_height: bool,
++    ) -> (bool, Option<bool>) {
++        self.driver(|rt, app| {
++            let observer_changed = rt.notify_pointer_activity(app);
++            let (redraw, used) = crate::input::host_events::web_wheel(rt, dx, dy, mods, phase, precise, document, fit_height);
++            (observer_changed || redraw, used)
++        })
++    }
++
+     pub(super) fn mouse_button(
+         &mut self,
+         input: crate::input::host_events::MouseButtonInput,
+diff --git a/crates/rune/src/platform/web/input.rs b/crates/rune/src/platform/web/input.rs
+index 53b157eb..de703991 100644
+--- a/crates/rune/src/platform/web/input.rs
++++ b/crates/rune/src/platform/web/input.rs
+@@ -597,8 +597,7 @@ impl Running {
+                 let dy_pages = event["dy"].as_f64().unwrap_or(0.0) as f32;
+                 let shift = !self.input.is_mac && mods.shift && !mods.ctrl;
+                 let (dx, dy) = crate::input::host_events::wheel_page_delta(self.app.rt(), dx_pages, dy_pages, shift);
+-                let (redraw, wheel_used) = crate::input::host_events::web_wheel(
+-                    self.app.rt_mut(),
++                let (redraw, wheel_used) = self.app.wheel(
+                     dx,
+                     dy,
+                     mods,
+@@ -717,8 +716,7 @@ impl Running {
+                 // Browsers give WheelEvent no gesture phase (always Moved), matching unphased
+                 // desktop mouse wheels so WheelLock uses its idle timeout.
+                 let phase = crate::input::host_events::gesture_phase(*phase);
+-                let (redraw, wheel_used) = crate::input::host_events::web_wheel(
+-                    self.app.rt_mut(),
++                let (redraw, wheel_used) = self.app.wheel(
+                     dx,
+                     dy,
+                     crate::window::map_mods(self.input.mods),
+diff --git a/crates/rune/src/render/metallib.rs b/crates/rune/src/render/metallib.rs
+index 27e6a4c2..00a3c3ff 100644
+--- a/crates/rune/src/render/metallib.rs
++++ b/crates/rune/src/render/metallib.rs
+@@ -513,3 +513,7 @@ fn native_uber_msl_hash([vs, fs]: &[String; 2]) -> blake3::Hash {
+ #[cfg(test)]
+ #[path = "metallib_tests.rs"]
+ mod tests;
++
++#[cfg(all(test, target_os = "macos"))]
++#[path = "segment_quads_tests.rs"]
++mod segment_quads_tests;
+diff --git a/crates/rune/src/render/segment_quads_tests.rs b/crates/rune/src/render/segment_quads_tests.rs
+new file mode 100644
+index 00000000..e59d419c
+--- /dev/null
++++ b/crates/rune/src/render/segment_quads_tests.rs
+@@ -0,0 +1,91 @@
++//! Verifies that oriented segment geometry preserves coverage on both macOS GPU paths.
++
++use super::*;
++
++#[test]
++fn oriented_segment_quads_preserve_caps_clips_and_layer_pixels() {
++    use super::super::Gpu;
++    let Some(wgpu) = Gpu::test_headless_wgpu() else { return };
++    let current = uber_wgsl();
++    let branch = "    if (kind > 4.5 && kind < 5.5) {\n        p = segment_quad(i, corner);\n    }\n";
++    assert_eq!(current.matches(branch).count(), 1);
++    let reference = current.replacen(branch, "", 1);
++    check_segment_backend(&wgpu, current, &reference);
++    #[cfg(feature = "metal-backend")]
++    if let Some(native) = Gpu::test_on(crate::gpu::metal::instance()) {
++        check_segment_backend(&native, current, &reference);
++    }
++}
++
++fn check_segment_backend(gpu: &super::super::Gpu, current: &str, reference: &str) {
++    assert!(try_uber_metallib(&gpu.device, uber_metallib(&gpu.device), UBER_WGSL_BLAKE3, |_| ()).is_none(),
++        "the pinned AABB metallib must not replace the patched WGSL");
++    for scale in [1.0, 2.0] {
++        compare_segment_quads(gpu, current, reference, scale);
++    }
++}
++
++fn segment_renderer(device: &wgpu::Device, source: &str) -> super::super::Renderer {
++    use super::super::{Blend, Renderer, OFFSCREEN_FORMAT};
++    let mut renderer = Renderer::new_classic(device, OFFSCREEN_FORMAT);
++    renderer.shader = super::super::dxbc::Shaders::one(wgsl_shader(device, source));
++    renderer.pipeline = Renderer::pipeline(device, &renderer.layout, &renderer.shader, OFFSCREEN_FORMAT, "vs", Blend::SourceOver);
++    renderer.extra.clear();
++    renderer
++}
++
++fn compare_segment_quads(gpu: &super::super::Gpu, current: &str, reference: &str, scale: f32) {
++    use super::super::{LayerSpec, Instance, Offscreen};
++    let mut oriented = segment_renderer(&gpu.device, current);
++    let mut aabb = segment_renderer(&gpu.device, reference);
++    let target = Offscreen::new(&gpu.device, (128.0 * scale) as u32, (96.0 * scale) as u32);
++    for instance in segment_samples(scale) {
++        let bounds = [8.0 * scale, 4.0 * scale, 112.0 * scale, 88.0 * scale];
++        let layer = Instance::begin_layer(bounds, instance.clip, LayerSpec { opacity: 0.65, ..Default::default() });
++        for instances in [vec![instance], vec![layer, instance, Instance::end_layer()]] {
++            let expected = segment_pixels(gpu, &mut aabb, &target, &instances);
++            let actual = segment_pixels(gpu, &mut oriented, &target, &instances);
++            let worst = actual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
++            assert!(worst <= 1, "segment pixels changed by {worst} at scale {scale}: {:?}", instance.radii);
++        }
++    }
++}
++
++fn segment_pixels(gpu: &super::super::Gpu, renderer: &mut super::super::Renderer, target: &super::super::Offscreen, instances: &[super::super::Instance]) -> Vec<u8> {
++    let mut text = crate::text::TextSystem::default();
++    let size = (target.width, target.height);
++    renderer.prepare(&gpu.device, &gpu.queue, &mut text.atlas, instances, size);
++    let mut encoder = gpu.device.create_command_encoder(&Default::default());
++    renderer.draw(&mut encoder, &target.view, [0.0; 4]);
++    target.copy(&mut encoder);
++    renderer.submit(&gpu.queue, encoder);
++    target.read(&gpu.device)
++}
++
++fn segment_samples(scale: f32) -> Vec<super::super::Instance> {
++    let ends = [
++        [10.0, 14.0, 114.0, 82.0], [114.0, 82.0, 10.0, 14.0],
++        [10.0, 82.0, 114.0, 14.0], [114.0, 14.0, 10.0, 82.0],
++        [64.0, 10.0, 64.0, 86.0], [8.0, 48.0, 120.0, 48.0],
++        [64.0, 48.0, 64.0, 48.0], [64.0, 48.0, 64.00001, 48.0],
++        [-100.0, -60.0, 220.0, 154.0], [8.0, 8.0, 120.0, 88.0],
++    ];
++    ends.into_iter().flat_map(|points| [false, true].into_iter().flat_map(move |round| {
++        [0.15, 1.2, 4.0].map(|width| segment_sample(points, round, width, scale))
++    })).collect()
++}
++
++fn segment_sample(points: [f32; 4], round: bool, width: f32, scale: f32) -> super::super::Instance {
++    use super::super::{Instance, KIND_SEGMENT, pack_fade};
++    use bytemuck::Zeroable;
++    let [ax, ay, bx, by] = points.map(|value| value * scale);
++    let half = width * scale * 0.5;
++    let pad = half.max(0.5) + 1.0;
++    let clip = [12.0 * scale, 8.0 * scale, 116.0 * scale, 88.0 * scale];
++    Instance {
++        rect: [ax.min(bx) - pad, ay.min(by) - pad, (ax - bx).abs() + pad * 2.0, (ay - by).abs() + pad * 2.0],
++        radii: [ax, ay, bx, by], fill: [0.32, 0.08, 0.16, 0.4],
++        params: [half, KIND_SEGMENT, u8::from(round) as f32, 1.0], clip,
++        fade: pack_fade([3.0 * scale; 4], clip, clip), ..Instance::zeroed()
++    }
++}
+diff --git a/crates/rune/src/runtime.rs b/crates/rune/src/runtime.rs
+index b2889b59..5b43d46a 100644
+--- a/crates/rune/src/runtime.rs
++++ b/crates/rune/src/runtime.rs
+@@ -300,6 +300,10 @@ macro_rules! runtime_core_fields {
+             pub poll: Option<fn(&mut S, f64, &mut Tx) -> bool>,
+             /// Called for keys unhandled by the focused control; return true to consume it.
+             pub on_key: Option<fn(&mut S, &KeyEvent, &mut Tx) -> bool>,
++            /// Non-consuming logical-key observer installed by `App::on_key_activity`.
++            pub on_key_activity: Option<fn(&mut S, &KeyEvent, &mut Tx)>,
++            /// Non-consuming pointer observer installed by `App::on_pointer_activity`.
++            pub on_pointer_activity: Option<fn(&mut S, &mut Tx)>,
+             pub(crate) hooks: RuntimeHooks<S>,
+         }
+ 
+@@ -319,6 +323,8 @@ macro_rules! runtime_core_fields {
+                     state,
+                     poll: None,
+                     on_key: None,
++                    on_key_activity: None,
++                    on_pointer_activity: None,
+                     hooks,
+                 }
+             }
+@@ -338,6 +344,8 @@ macro_rules! runtime_core_fields {
+                 assert!(std::mem::offset_of!(Runtime<S>, state) >= std::mem::size_of::<RuntimeCore>());
+                 assert!(std::mem::offset_of!(Runtime<S>, poll) >= std::mem::size_of::<RuntimeCore>());
+                 assert!(std::mem::offset_of!(Runtime<S>, on_key) >= std::mem::size_of::<RuntimeCore>());
++                assert!(std::mem::offset_of!(Runtime<S>, on_key_activity) >= std::mem::size_of::<RuntimeCore>());
++                assert!(std::mem::offset_of!(Runtime<S>, on_pointer_activity) >= std::mem::size_of::<RuntimeCore>());
+                 assert!(std::mem::offset_of!(Runtime<S>, hooks) >= std::mem::size_of::<RuntimeCore>());
+                 assert!(std::mem::align_of::<Runtime<S>>() >= std::mem::align_of::<RuntimeCore>());
+             }
+@@ -526,17 +534,19 @@ impl<S: 'static> Runtime<S> {
+         // `assert_prefix_layout::<S>()` proves at compile time that `size_of::<CoreEnd>() == 0`,
+         // `size_of::<RuntimeCore>() == offset_of!(RuntimeCore, _core_end)`,
+         // `align_of::<Runtime<S>>() >= align_of::<RuntimeCore>()`, and every tail field (`state`,
+-        // `poll`, `on_key`, `hooks`) sits at an offset `>= size_of::<RuntimeCore>()`. Every
++        // `poll`, `on_key`, `on_key_activity`, `on_pointer_activity`, `hooks`) sits at an offset `>= size_of::<RuntimeCore>()`. Every
+         // projection below derives from `ptr` and covers strictly disjoint byte ranges:
+         // `[0..size_of::<RuntimeCore>())` for `core` and distinct tail fields at offsets
+         // `>= size_of::<RuntimeCore>()` for `app`.
+         unsafe {
+             let poll = *std::ptr::addr_of!((*ptr).poll);
+             let on_key = *std::ptr::addr_of!((*ptr).on_key);
++            let on_key_activity = *std::ptr::addr_of!((*ptr).on_key_activity);
++            let on_pointer_activity = *std::ptr::addr_of!((*ptr).on_pointer_activity);
+             let state = &mut *std::ptr::addr_of_mut!((*ptr).state);
+             let hooks = &mut *std::ptr::addr_of_mut!((*ptr).hooks);
+             let core = &mut *ptr.cast::<RuntimeCore>();
+-            (core, AppRefMut { state, poll, on_key, hooks })
++            (core, AppRefMut { state, poll, on_key, on_key_activity, on_pointer_activity, hooks })
+         }
+     }
+ 
+@@ -588,6 +598,8 @@ mod prefix_layout_tests {
+         assert!(std::mem::offset_of!(Runtime<S>, state) >= std::mem::size_of::<RuntimeCore>());
+         assert!(std::mem::offset_of!(Runtime<S>, poll) >= std::mem::size_of::<RuntimeCore>());
+         assert!(std::mem::offset_of!(Runtime<S>, on_key) >= std::mem::size_of::<RuntimeCore>());
++        assert!(std::mem::offset_of!(Runtime<S>, on_key_activity) >= std::mem::size_of::<RuntimeCore>());
++        assert!(std::mem::offset_of!(Runtime<S>, on_pointer_activity) >= std::mem::size_of::<RuntimeCore>());
+         assert!(std::mem::offset_of!(Runtime<S>, hooks) >= std::mem::size_of::<RuntimeCore>());
+         assert!(std::mem::align_of::<Runtime<S>>() >= std::mem::align_of::<RuntimeCore>());
+ 
+diff --git a/crates/rune/src/runtime/driver.rs b/crates/rune/src/runtime/driver.rs
+index 3e6dea28..6432d70b 100644
+--- a/crates/rune/src/runtime/driver.rs
++++ b/crates/rune/src/runtime/driver.rs
+@@ -55,6 +55,10 @@ pub(crate) trait AppDriver: ViewDriver {
+     fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool;
+     fn has_on_key(&self) -> bool;
+     fn on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
++    fn has_on_key_activity(&self) -> bool;
++    fn on_key_activity(&mut self, ev: &KeyEvent, tx: &mut Tx);
++    fn has_on_pointer_activity(&self) -> bool;
++    fn on_pointer_activity(&mut self, tx: &mut Tx);
+     fn has_on_focus(&self) -> bool;
+     fn on_focus(&mut self, focused: bool, tx: &mut Tx);
+     fn has_on_mods(&self) -> bool;
+@@ -108,6 +112,8 @@ pub(crate) struct AppRefMut<'a, S: 'static> {
+     pub(crate) state: &'a mut S,
+     pub(crate) poll: Option<fn(&mut S, f64, &mut Tx) -> bool>,
+     pub(crate) on_key: Option<fn(&mut S, &KeyEvent, &mut Tx) -> bool>,
++    pub(crate) on_key_activity: Option<fn(&mut S, &KeyEvent, &mut Tx)>,
++    pub(crate) on_pointer_activity: Option<fn(&mut S, &mut Tx)>,
+     pub(crate) hooks: &'a mut RuntimeHooks<S>,
+ }
+ 
+@@ -179,6 +185,26 @@ impl<S: 'static> AppDriver for AppRefMut<'_, S> {
+         state.is_some_and(|state| app_call!(f, state, ev, tx))
+     }
+ 
++    fn has_on_key_activity(&self) -> bool {
++        self.on_key_activity.is_some()
++    }
++
++    fn on_key_activity(&mut self, ev: &KeyEvent, tx: &mut Tx) {
++        if let Some(f) = self.on_key_activity {
++            app_call!(f, self.state, ev, tx);
++        }
++    }
++
++    fn has_on_pointer_activity(&self) -> bool {
++        self.on_pointer_activity.is_some()
++    }
++
++    fn on_pointer_activity(&mut self, tx: &mut Tx) {
++        if let Some(f) = self.on_pointer_activity {
++            app_call!(f, self.state, tx);
++        }
++    }
++
+     fn has_on_focus(&self) -> bool {
+         self.hooks.on_focus.is_some()
+     }
+@@ -261,3 +287,22 @@ impl<S: 'static> AppDriver for AppRefMut<'_, S> {
+         }
+     }
+ }
++
++impl super::RuntimeCore {
++    pub(in crate::runtime) fn notify_key_activity(&mut self, app: &mut dyn AppDriver, ev: &KeyEvent) {
++        if app.has_on_key_activity() {
++            let (mut tx, stall) = self.begin_update(app);
++            app.on_key_activity(ev, &mut tx);
++            let changed = !tx.live_only;
++            self.finish_update(app, stall, tx, changed, false);
++        }
++    }
++
++    pub(crate) fn notify_pointer_activity(&mut self, app: &mut dyn AppDriver) -> bool {
++        if !app.has_on_pointer_activity() { return false; }
++        let (mut tx, stall) = self.begin_update(app);
++        app.on_pointer_activity(&mut tx);
++        let changed = !tx.live_only;
++        self.finish_update(app, stall, tx, changed, false).0
++    }
++}
+diff --git a/crates/rune/src/runtime/input/api.rs b/crates/rune/src/runtime/input/api.rs
+index 07b1ecd1..17b3a5a8 100644
+--- a/crates/rune/src/runtime/input/api.rs
++++ b/crates/rune/src/runtime/input/api.rs
+@@ -20,14 +20,14 @@ impl<S: 'static> Runtime<S> {
+ 
+     #[inline(always)]
+     pub fn pointer_move(&mut self, x: f32, y: f32) {
+-        let (core, app) = self.split_mut();
+-        core.pointer_move(&app, x, y);
++        let (core, mut app) = self.split_mut();
++        core.pointer_move(&mut app, x, y);
+     }
+ 
+     #[inline(always)]
+     pub(crate) fn observe_pointer(&mut self, x: f32, y: f32) -> bool {
+-        let (core, app) = self.split_mut();
+-        core.observe_pointer(&app, x, y)
++        let (core, mut app) = self.split_mut();
++        core.observe_pointer(&mut app, x, y)
+     }
+ 
+     #[inline(always)]
+@@ -73,15 +73,15 @@ impl<S: 'static> Runtime<S> {
+ 
+     #[inline(always)]
+     pub fn pointer_up(&mut self, x: f32, y: f32) {
+-        let (core, app) = self.split_mut();
+-        core.pointer_up(&app, x, y);
++        let (core, mut app) = self.split_mut();
++        core.pointer_up(&mut app, x, y);
+     }
+ 
+     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+     #[inline(always)]
+     pub(crate) fn pointer_release_lost(&mut self, x: f32, y: f32) {
+-        let (core, app) = self.split_mut();
+-        core.pointer_release_lost(&app, x, y);
++        let (core, mut app) = self.split_mut();
++        core.pointer_release_lost(&mut app, x, y);
+     }
+ 
+     #[inline(always)]
+@@ -135,11 +135,18 @@ impl<S: 'static> Runtime<S> {
+     #[inline(always)]
+     pub fn cursor(&self) -> crate::el::Cursor { self.core().cursor() }
+     #[inline(always)]
+-    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) { self.core_mut().wheel(x, y, dy); }
++    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
++        let (core, mut app) = self.split_mut();
++        core.wheel_with_activity(&mut app, x, y, dy);
++    }
+     #[inline(always)]
+     pub fn set_wheel_glide(&mut self, on: bool) { self.core_mut().scroll.set_wheel_glide(on); }
+     #[inline(always)]
+-    pub fn fling(&mut self, x: f32, y: f32, velocity: f32) { self.core_mut().fling(x, y, velocity); }
++    pub fn fling(&mut self, x: f32, y: f32, velocity: f32) {
++        let (core, mut app) = self.split_mut();
++        core.notify_pointer_activity(&mut app);
++        core.fling(x, y, velocity);
++    }
+     #[inline(always)]
+     pub fn has_pending_input(&self) -> bool { self.core().has_pending_input() }
+     #[cfg(test)]
+@@ -147,7 +154,10 @@ impl<S: 'static> Runtime<S> {
+     pub(crate) fn has_input_waiting(&self) -> bool { self.core().has_input_waiting() }
+ 
+     #[inline(always)]
+-    pub fn secondary_down(&mut self, x: f32, y: f32) { self.core_mut().secondary_down(x, y); }
++    pub fn secondary_down(&mut self, x: f32, y: f32) {
++        let (core, mut app) = self.split_mut();
++        core.secondary_down(&mut app, x, y);
++    }
+     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+     #[inline(always)]
+     pub(crate) fn secondary_claim(&self) -> &'static str { self.core().secondary_claim() }
+@@ -156,14 +166,18 @@ impl<S: 'static> Runtime<S> {
+     pub(crate) fn secondary_abandon(&mut self) { self.core_mut().secondary_abandon(); }
+     #[inline(always)]
+     pub fn secondary_up(&mut self, x: f32, y: f32) {
+-        let (core, app) = self.split_mut();
+-        core.secondary_up(&app, x, y);
++        let (core, mut app) = self.split_mut();
++        core.secondary_up(&mut app, x, y);
+     }
+ 
+     // ── Gestures, touch & scroll ───────────────────────────────────────────────────────────────
+ 
+     #[inline(always)]
+-    pub fn wheel_event(&mut self, ev: WheelEvent) { self.core_mut().wheel_event(ev); }
++    pub fn wheel_event(&mut self, ev: WheelEvent) {
++        let (core, mut app) = self.split_mut();
++        core.notify_pointer_activity(&mut app);
++        core.wheel_event(ev);
++    }
+     #[inline(always)]
+     pub fn magnify_event(&mut self, ev: MagnifyEvent) { self.core_mut().magnify_event(ev); }
+     #[inline(always)]
+@@ -179,8 +193,8 @@ impl<S: 'static> Runtime<S> {
+     }
+     #[inline(always)]
+     pub fn button_up(&mut self, x: f32, y: f32, button: PointerButton) {
+-        let (core, app) = self.split_mut();
+-        core.button_up(&app, x, y, button);
++        let (core, mut app) = self.split_mut();
++        core.button_up(&mut app, x, y, button);
+     }
+     #[inline(always)]
+     pub fn key_up(&mut self, ev: KeyEvent) -> bool {
+@@ -201,13 +215,21 @@ impl<S: 'static> Runtime<S> {
+     pub fn touching(&self) -> bool { self.core().touching() }
+ 
+     #[inline(always)]
+-    pub fn wheel_xy(&mut self, x: f32, y: f32, dx: f32, dy: f32) { self.core_mut().wheel_xy(x, y, dx, dy); }
++    pub fn wheel_xy(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
++        let (core, mut app) = self.split_mut();
++        core.notify_pointer_activity(&mut app);
++        core.wheel_xy(x, y, dx, dy);
++    }
+     #[inline(always)]
+     pub fn wheel_began(&mut self) { self.core_mut().wheel_began(); }
+     #[inline(always)]
+     pub fn wheel_ended(&mut self) { self.core_mut().wheel_ended(); }
+     #[inline(always)]
+-    pub fn fling_xy(&mut self, x: f32, y: f32, vx: f32, vy: f32) { self.core_mut().fling_xy(x, y, vx, vy); }
++    pub fn fling_xy(&mut self, x: f32, y: f32, vx: f32, vy: f32) {
++        let (core, mut app) = self.split_mut();
++        core.notify_pointer_activity(&mut app);
++        core.fling_xy(x, y, vx, vy);
++    }
+     #[cfg(target_os = "windows")]
+     #[inline(always)]
+     pub(crate) fn windows_wheel_points(&self, delta: winit::event::MouseScrollDelta, shift: bool) -> f32 {
+diff --git a/crates/rune/src/runtime/input/gesture.rs b/crates/rune/src/runtime/input/gesture.rs
+index 415818a5..4cbeae4e 100644
+--- a/crates/rune/src/runtime/input/gesture.rs
++++ b/crates/rune/src/runtime/input/gesture.rs
+@@ -165,6 +165,7 @@ impl RuntimeCore {
+                         } else {
+                             self.gesture_chain(ev.x, ev.y, |g| g.wheel.is_some())
+                         };
++                        let ev = self.wheel_offer(ev);
+                         for next in rest {
+                             if self.call_wheel(app, &next, ev, tx) == Some(true) {
+                                 self.scroll.set_wheel_owner(gesture, WheelOwner::Handler(next));
+@@ -177,6 +178,7 @@ impl RuntimeCore {
+             }
+             Some(WheelOwner::Unpicked) => {
+                 let chain = chain.unwrap_or_else(|| self.gesture_chain(ev.x, ev.y, |g| g.wheel.is_some()));
++                let ev = self.wheel_offer(ev);
+                 for path in chain {
+                     if self.call_wheel(app, &path, ev, tx) == Some(true) {
+                         self.scroll.set_wheel_owner(gesture, WheelOwner::Handler(path));
+@@ -194,6 +196,13 @@ impl RuntimeCore {
+         taken
+     }
+ 
++    fn wheel_offer(&self, ev: WheelEvent) -> WheelEvent {
++        let start = self.chain_start(ev.x, ev.y);
++        let over_scroll_viewport = self.scroll_in_chain(start, false, |_| true).is_some()
++            || self.scroll_in_chain(start, true, |_| true).is_some();
++        WheelEvent { over_scroll_viewport, ..ev }
++    }
++
+     /// Element `path`'s `on_wheel` on `ev`, in its own points; None when it's gone.
+     fn call_wheel(&mut self, app: &mut dyn AppDriver, path: &str, ev: WheelEvent, tx: &mut Tx) -> Option<bool> {
+         let (i, f) = self.gesture_handler(path, |g| g.wheel.clone())?;
+@@ -569,9 +578,10 @@ impl RuntimeCore {
+     pub(super) fn button_down_with_primary(&mut self, app: &mut dyn AppDriver, x: f32, y: f32, button: PointerButton, primary_paste: bool) {
+         match button {
+             PointerButton::Primary => return self.pointer_down(app, x, y),
+-            PointerButton::Secondary => return self.secondary_down(x, y),
++            PointerButton::Secondary => return self.secondary_down(app, x, y),
+             _ => {}
+         }
++        self.notify_pointer_activity(app);
+         let (x, y) = self.locked_point(x, y);
+         let starts_gesture = !self.pointer.any_button_down() && !self.pointer.captured();
+         self.pointer.note_button_down(button);
+@@ -637,18 +647,21 @@ impl RuntimeCore {
+     }
+ 
+     /// A mouse button came up at (x, y): the release of [`Self::button_down`].
+-    pub(crate) fn button_up(&mut self, app: &dyn ViewDriver, x: f32, y: f32, button: PointerButton) {
++    pub(crate) fn button_up(&mut self, app: &mut dyn AppDriver, x: f32, y: f32, button: PointerButton) {
+         let (x, y) = self.locked_point(x, y);
+         self.pointer.note_button_up(button);
+         self.pointer.release_tint(button);
+         if button == PointerButton::Middle { self.frame.queue.note_middle_button_up(x, y); }
+-        if !matches!(button, PointerButton::Primary | PointerButton::Secondary) && self.pointer.autoscroll_release(button) { self.pointer.pos = Some((x, y)); return; }
+         match button {
+-            PointerButton::Primary => self.pointer_up(app, x, y),
+-            PointerButton::Secondary => self.secondary_up(app, x, y),
+-            _ if self.pointer.press.held().is_some_and(|h| h.button == button) => self.release_capture(app, x, y),
++            PointerButton::Primary => return self.pointer_up(app, x, y),
++            PointerButton::Secondary => return self.secondary_up(app, x, y),
+             _ => {}
+         }
++        self.notify_pointer_activity(app);
++        if self.pointer.autoscroll_release(button) { self.pointer.pos = Some((x, y)); return; }
++        if self.pointer.press.held().is_some_and(|h| h.button == button) {
++            self.release_capture(app, x, y);
++        }
+     }
+ 
+     /// A key came up, for the [`El::on_key_up`] handlers: true when one is there to hear it,
+diff --git a/crates/rune/src/runtime/input/keys.rs b/crates/rune/src/runtime/input/keys.rs
+index 67c2b786..b10eb5cc 100644
+--- a/crates/rune/src/runtime/input/keys.rs
++++ b/crates/rune/src/runtime/input/keys.rs
+@@ -10,6 +10,7 @@ impl RuntimeCore {
+         one.focused = self.focused_key();
+         if matches!(ev.key, crate::Key::Modifier { .. }) { return !repeat && self.route_modifier(app, ev, one); }
+         if matches!(ev.key, crate::Key::Media(_)) && !self.kbd.media_keys { return false; }
++        self.notify_key_activity(app, ev);
+         // Any other key while Ctrl and Shift are down makes them a shortcut, not a direction.
+         self.kbd.disarm_direction_chord();
+         one.key_repeat = repeat;
+diff --git a/crates/rune/src/runtime/input/modifier_keys.rs b/crates/rune/src/runtime/input/modifier_keys.rs
+index 96888c1e..43c417b6 100644
+--- a/crates/rune/src/runtime/input/modifier_keys.rs
++++ b/crates/rune/src/runtime/input/modifier_keys.rs
+@@ -259,6 +259,7 @@ impl RuntimeCore {
+     /// order, and to nothing built in: no editing, selection, focus traversal or focus ring.
+     pub(in crate::runtime) fn route_modifier(&mut self, app: &mut dyn AppDriver, ev: &KeyEvent, one: &mut Tx) -> bool {
+         if !self.kbd.modifier_keys() { return false; }
++        self.notify_key_activity(app, ev);
+         one.key_repeat = false;
+         let app_first = self.kbd.focus.path().is_none();
+         if app_first && app.has_on_key() && Tx::took(app.on_key(ev, one), one) { return true; }
+diff --git a/crates/rune/src/runtime/input/pointer.rs b/crates/rune/src/runtime/input/pointer.rs
+index b4b373f0..9291b6ab 100644
+--- a/crates/rune/src/runtime/input/pointer.rs
++++ b/crates/rune/src/runtime/input/pointer.rs
+@@ -5,7 +5,10 @@ use super::*;
+ pub(in crate::runtime) const CLICK_SLOP: f32 = 4.0;
+ 
+ impl RuntimeCore {
+-    pub(crate) fn pointer_move(&mut self, app: &dyn ViewDriver, x: f32, y: f32) { self.move_pointer(app, x, y, true); }
++    pub(crate) fn pointer_move(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) {
++        self.notify_pointer_activity(app);
++        self.move_pointer(app, x, y, true);
++    }
+ 
+     /// `drag_move` false keeps a held drag from getting a `Phase::Move`: a release at the
+     /// point the drag last saw has nothing new to report, and its instant transaction would
+@@ -77,7 +80,7 @@ impl RuntimeCore {
+     /// changed something the next frame must run or paint (queued handlers or drags, hover,
+     /// hover-group or press tracks, hovered links, tooltips, text selection drags, OS drag-out,
+     /// or a newly armed autoscroll or edge-scroll step).
+-    pub(crate) fn observe_pointer(&mut self, app: &dyn ViewDriver, x: f32, y: f32) -> bool {
++    pub(crate) fn observe_pointer(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) -> bool {
+         if self.pointer_locked() { return false; }
+         if self.pointer.pos == Some((x, y)) && !self.pointer.left() { return false; }
+         let queued = self.frame.queue.len();
+@@ -86,8 +89,10 @@ impl RuntimeCore {
+         let prev_sel = self.selection_drag_snapshot();
+         let prev_edge = self.edit.selectable.edge.running();
+         let prev_autoscroll = self.pointer.autoscroll_armed();
+-        self.pointer_move(app, x, y);
+-        self.frame.queue.len() != queued
++        let observer_changed = self.notify_pointer_activity(app);
++        self.move_pointer(app, x, y, true);
++        observer_changed
++            || self.frame.queue.len() != queued
+             || self.pointer.press_inside() != capture_inside
+             || self.pointer.drag_out_request.is_some()
+             || self.host.titlebar.action.is_some()
+@@ -288,6 +293,7 @@ impl RuntimeCore {
+     }
+ 
+     pub(crate) fn pointer_down(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) {
++        self.notify_pointer_activity(app);
+         self.press_down(app, x, y, false);
+     }
+ 
+@@ -454,7 +460,8 @@ impl RuntimeCore {
+         self.pointer.press.hold(held);
+     }
+ 
+-    pub(crate) fn pointer_up(&mut self, app: &dyn ViewDriver, x: f32, y: f32) {
++    pub(crate) fn pointer_up(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) {
++        self.notify_pointer_activity(app);
+         let (x, y) = self.locked_point(x, y);
+         self.pointer.note_button_up(crate::PointerButton::Primary);
+         if self.pointer.autoscroll_release(crate::PointerButton::Primary) { self.pointer.pos = Some((x, y)); return; }
+@@ -471,7 +478,7 @@ impl RuntimeCore {
+     /// The platform lost the release of a held press, so nothing was dropped: a held drag ends
+     /// cancelled at (x, y), and any other press is released there.
+     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+-    pub(crate) fn pointer_release_lost(&mut self, app: &dyn ViewDriver, x: f32, y: f32) {
++    pub(crate) fn pointer_release_lost(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) {
+         self.pointer.note_button_up(crate::PointerButton::Primary);
+         let held = self.pointer.press.held().filter(|h| h.button == crate::PointerButton::Primary)
+             .map(|h| (h.left, h.moved || !press_run::within_slop(h.at, (x, y))));
+@@ -714,7 +721,7 @@ impl RuntimeCore {
+     /// An element that names the viewport it scrolls (`El::wheel_scrolls`, an overlay scroll bar's
+     /// track beside the viewport it follows) hands the wheel to that viewport first, then chains on
+     /// up from it as a wheel over the viewport itself does. One hand-off, so it can't loop.
+-    fn scroll_in_chain(&self, mut at: Option<usize>, horizontal: bool, has_room: impl Fn(&ScrollState) -> bool) -> Option<NodeId> {
++    pub(super) fn scroll_in_chain(&self, mut at: Option<usize>, horizontal: bool, has_room: impl Fn(&ScrollState) -> bool) -> Option<NodeId> {
+         let mut handed = false;
+         while let Some(i) = at {
+             if self.is_scroll_viewport(i, horizontal)
+@@ -782,6 +789,11 @@ impl RuntimeCore {
+         })
+     }
+ 
++    pub(crate) fn wheel_with_activity(&mut self, app: &mut dyn AppDriver, x: f32, y: f32, dy: f32) {
++        self.notify_pointer_activity(app);
++        self.wheel(x, y, dy);
++    }
++
+     /// Wheel or trackpad delta in points (positive `dy` moves content down, like a browser's
+     /// negative deltaY). Applied 1:1: the platform supplies its own momentum phases. A run of
+     /// deltas keeps to the viewport it began on (`WheelLock::vertical_run`), even at its end.
+diff --git a/crates/rune/src/runtime/input/secondary.rs b/crates/rune/src/runtime/input/secondary.rs
+index c430cc03..f9f5b228 100644
+--- a/crates/rune/src/runtime/input/secondary.rs
++++ b/crates/rune/src/runtime/input/secondary.rs
+@@ -159,7 +159,8 @@ impl RuntimeCore {
+     }
+ 
+     /// Capture a secondary gesture without activating primary actions or text selection.
+-    pub fn secondary_down(&mut self, x: f32, y: f32) {
++    pub(crate) fn secondary_down(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) {
++        self.notify_pointer_activity(app);
+         self.secondary_down_for(x, y, SecondaryPlatform::CURRENT);
+     }
+ 
+@@ -313,7 +314,8 @@ impl RuntimeCore {
+         self.pointer.abandon_secondary();
+     }
+ 
+-    pub(crate) fn secondary_up(&mut self, app: &dyn ViewDriver, x: f32, y: f32) {
++    pub(crate) fn secondary_up(&mut self, app: &mut dyn AppDriver, x: f32, y: f32) {
++        self.notify_pointer_activity(app);
+         let (x, y) = self.locked_point(x, y);
+         self.pointer.note_button_up(crate::PointerButton::Secondary);
+         let mut drag_left = false;
+diff --git a/crates/rune/src/runtime/input/touch.rs b/crates/rune/src/runtime/input/touch.rs
+index ac6c6361..d3e60090 100644
+--- a/crates/rune/src/runtime/input/touch.rs
++++ b/crates/rune/src/runtime/input/touch.rs
+@@ -373,7 +373,7 @@ impl RuntimeCore {
+         targets
+     }
+ 
+-    fn apply_touch_effects(&mut self, app: &dyn ViewDriver, effects: Effects<TouchEffect>) {
++    fn apply_touch_effects(&mut self, app: &mut dyn AppDriver, effects: Effects<TouchEffect>) {
+         for effect in effects {
+             match effect {
+                 TouchEffect::CancelHold => self.cancel_touch_hold(),
+@@ -400,7 +400,7 @@ impl RuntimeCore {
+                 }
+                 TouchEffect::CommitHold { origin: (x, y) } => {
+                     if !self.cancel_drag() { self.drop_press(); }
+-                    self.secondary_down(x, y);
++                    self.secondary_down(app, x, y);
+                     self.secondary_up(app, x, y);
+                 }
+                 TouchEffect::EmitTouchWheel { dx, dy, mid, hit, phase } => {
+@@ -482,7 +482,7 @@ impl RuntimeCore {
+         self.apply_touch_effects(app, effects);
+     }
+ 
+-    fn touch_move(&mut self, app: &dyn ViewDriver, id: u64, x: f32, y: f32, time: f64) {
++    fn touch_move(&mut self, app: &mut dyn AppDriver, id: u64, x: f32, y: f32, time: f64) {
+         let slop = self.pointer.touch.state.single_slop_query(id, (x, y)).map(|(origin, horizontal_bias, _)| {
+             SlopResolution {
+                 press_drags: self.press_drags(),
+@@ -493,13 +493,13 @@ impl RuntimeCore {
+         self.apply_touch_effects(app, effects);
+     }
+ 
+-    fn touch_up(&mut self, app: &dyn ViewDriver, id: u64, x: f32, y: f32, time: f64, cancelled: bool) {
++    fn touch_up(&mut self, app: &mut dyn AppDriver, id: u64, x: f32, y: f32, time: f64, cancelled: bool) {
+         self.pointer.touch.in_touch = true;
+         self.touch_up_inner(app, id, x, y, time, cancelled);
+         self.pointer.touch.in_touch = false;
+     }
+ 
+-    fn touch_up_inner(&mut self, app: &dyn ViewDriver, id: u64, x: f32, y: f32, time: f64, cancelled: bool) {
++    fn touch_up_inner(&mut self, app: &mut dyn AppDriver, id: u64, x: f32, y: f32, time: f64, cancelled: bool) {
+         let effects = step_touch(&mut self.pointer.touch.state, TouchInput::End { id, pos: (x, y), time, cancelled });
+         self.apply_touch_effects(app, effects);
+     }
+@@ -507,7 +507,7 @@ impl RuntimeCore {
+     /// A finger still within the slop when its long press is due: under `DirectTimer` it fires
+     /// now; under `ConfirmingTimer` it enters `Confirming` and asks the host to confirm once
+     /// waiting input has drained.
+-    pub(in crate::runtime) fn fire_touch_hold(&mut self, app: &dyn ViewDriver) {
++    pub(in crate::runtime) fn fire_touch_hold(&mut self, app: &mut dyn AppDriver) {
+         if !self.pointer.touch.state.hold_eligible() {
+             return;
+         }
+@@ -521,7 +521,7 @@ impl RuntimeCore {
+     /// Completes a pending `ConfirmingTimer` hold after the host drained queued input; stale or
+     /// cancelled attempts do nothing and return `false`.
+     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+-    pub(crate) fn confirm_touch_hold(&mut self, app: &dyn ViewDriver, attempt: Attempt) -> bool {
++    pub(crate) fn confirm_touch_hold(&mut self, app: &mut dyn AppDriver, attempt: Attempt) -> bool {
+         if !self.pointer.touch.state.hold_eligible() {
+             let effects = step_hold(&mut self.pointer.touch.hold_seq, &mut self.pointer.touch.hold, HoldEvent::Cancel);
+             let _ = self.apply_hold_effects(effects);
+@@ -539,7 +539,7 @@ impl RuntimeCore {
+     /// hold once while the finger is still pending within `TOUCH_SLOP`, cancels any pending
+     /// fallback timer/confirmation, and ignores duplicate or post-lift events.
+     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+-    pub(crate) fn host_touch_hold(&mut self, app: &dyn ViewDriver, id: u64) -> bool {
++    pub(crate) fn host_touch_hold(&mut self, app: &mut dyn AppDriver, id: u64) -> bool {
+         if !self.pointer.touch.state.single().is_some_and(|f| f.id == id && f.mode.hold_eligible()) || self.press_drags_at_once() {
+             return false;
+         }
+@@ -554,7 +554,7 @@ impl RuntimeCore {
+     /// Turns the held press into a secondary click where it went down: the press it began lets go
+     /// without a click (a drag it started hears a cancelled `Phase::Up`), and a secondary click
+     /// lands where it went down.
+-    fn commit_touch_hold(&mut self, app: &dyn ViewDriver) {
++    fn commit_touch_hold(&mut self, app: &mut dyn AppDriver) {
+         let effects = step_touch(&mut self.pointer.touch.state, TouchInput::HoldFired);
+         self.apply_touch_effects(app, effects);
+     }
+diff --git a/crates/rune/src/runtime/input/touch_pinch_tests.rs b/crates/rune/src/runtime/input/touch_pinch_tests.rs
+index 5251e532..b986230b 100644
+--- a/crates/rune/src/runtime/input/touch_pinch_tests.rs
++++ b/crates/rune/src/runtime/input/touch_pinch_tests.rs
+@@ -298,8 +298,8 @@ fn pinch_cancels_pending_press_hold_timer_active_drag_and_touch_pan_without_clic
+     rt2.touch(2, TouchPhase::Started, 180.0, 150.0, 0.61);
+     assert_eq!(rt2.core_mut().take_touch_hold_command(), Some(TouchHoldCommand::Cancel));
+     let stale_fired = {
+-        let (core, app) = rt2.split_mut();
+-        core.confirm_touch_hold(&app, attempt)
++        let (core, mut app) = rt2.split_mut();
++        core.confirm_touch_hold(&mut app, attempt)
+     };
+     assert!(!stale_fired, "stale ConfirmHold after pinch takes over must not fire");
+     rt2.touch(2, TouchPhase::Ended, 180.0, 150.0, 0.62);
+diff --git a/crates/rune/src/runtime/input/touch_tests.rs b/crates/rune/src/runtime/input/touch_tests.rs
+index e24876cc..b9e053a7 100644
+--- a/crates/rune/src/runtime/input/touch_tests.rs
++++ b/crates/rune/src/runtime/input/touch_tests.rs
+@@ -378,8 +378,8 @@ fn confirming_timer_drains_queued_release_or_move_after_700ms_stall_before_firin
+     assert_eq!((rt.state.taps, rt.state.secondary), (1, 0), "draining release must commit a tap");
+     // Even if a stale confirm arrived later, it does nothing.
+     let fired = {
+-        let (core, app) = rt.split_mut();
+-        core.confirm_touch_hold(&app, attempt)
++        let (core, mut app) = rt.split_mut();
++        core.confirm_touch_hold(&mut app, attempt)
+     };
+     assert!(!fired);
+     assert_eq!((rt.state.taps, rt.state.secondary), (1, 0));
+@@ -396,8 +396,8 @@ fn confirming_timer_drains_queued_release_or_move_after_700ms_stall_before_firin
+     rt.touch(2, TouchPhase::Moved, 100.0, 140.0, 1.03);
+     assert_eq!(rt.core_mut().take_touch_hold_command(), Some(TouchHoldCommand::Cancel));
+     let fired = {
+-        let (core, app) = rt.split_mut();
+-        core.confirm_touch_hold(&app, move_attempt)
++        let (core, mut app) = rt.split_mut();
++        core.confirm_touch_hold(&mut app, move_attempt)
+     };
+     assert!(!fired);
+     rt.touch(2, TouchPhase::Ended, 100.0, 140.0, 1.06);
+@@ -420,16 +420,16 @@ fn confirming_timer_fires_on_matching_attempt_and_ignores_stale_attempt() {
+     // Stale attempt does nothing.
+     let stale = crate::machine::Attempt(attempt.0.wrapping_add(1));
+     let fired_stale = {
+-        let (core, app) = rt.split_mut();
+-        core.confirm_touch_hold(&app, stale)
++        let (core, mut app) = rt.split_mut();
++        core.confirm_touch_hold(&mut app, stale)
+     };
+     assert!(!fired_stale);
+     assert_eq!(rt.state.secondary, 0);
+ 
+     // Matching attempt fires on_secondary_press once and enters Mode::Menu.
+     let fired = {
+-        let (core, app) = rt.split_mut();
+-        core.confirm_touch_hold(&app, attempt)
++        let (core, mut app) = rt.split_mut();
++        core.confirm_touch_hold(&mut app, attempt)
+     };
+     assert!(fired);
+     rt.frame(0.0);
+@@ -439,8 +439,8 @@ fn confirming_timer_fires_on_matching_attempt_and_ignores_stale_attempt() {
+ 
+     // Duplicate confirm does nothing, and lifting the finger does not click.
+     let fired_again = {
+-        let (core, app) = rt.split_mut();
+-        core.confirm_touch_hold(&app, attempt)
++        let (core, mut app) = rt.split_mut();
++        core.confirm_touch_hold(&mut app, attempt)
+     };
+     assert!(!fired_again);
+     rt.touch(1, TouchPhase::Ended, 100.0, 30.0, 0.8);
+@@ -623,8 +623,8 @@ fn host_touch_hold_fires_once_cancels_confirm_and_ignores_stale_or_duplicate_eve
+     rt.frame(0.65);
+     assert_eq!((rt.state.taps, rt.state.secondary), (0, 0));
+     let fired = {
+-        let (core, app) = rt.split_mut();
+-        core.host_touch_hold(&app, 1)
++        let (core, mut app) = rt.split_mut();
++        core.host_touch_hold(&mut app, 1)
+     };
+     assert!(fired);
+     rt.frame(0.0);
+@@ -637,8 +637,8 @@ fn host_touch_hold_fires_once_cancels_confirm_and_ignores_stale_or_duplicate_eve
+     rt.frame(1.35);
+     assert_eq!(rt.core_mut().take_touch_hold_command(), None);
+     let fired_again = {
+-        let (core, app) = rt.split_mut();
+-        core.host_touch_hold(&app, 1)
++        let (core, mut app) = rt.split_mut();
++        core.host_touch_hold(&mut app, 1)
+     };
+     assert!(!fired_again);
+     rt.touch(1, TouchPhase::Ended, 100.0, 30.0, 2.0);
+@@ -656,14 +656,14 @@ fn host_touch_hold_fires_once_cancels_confirm_and_ignores_stale_or_duplicate_eve
+     };
+     // If contextmenu arrives right during Confirming, it cancels confirm and fires once.
+     let fired_mid = {
+-        let (core, app) = rt.split_mut();
+-        core.host_touch_hold(&app, 2)
++        let (core, mut app) = rt.split_mut();
++        core.host_touch_hold(&mut app, 2)
+     };
+     assert!(fired_mid);
+     assert_eq!(rt.core_mut().take_touch_hold_command(), Some(TouchHoldCommand::Cancel));
+     let stale_confirm = {
+-        let (core, app) = rt.split_mut();
+-        core.confirm_touch_hold(&app, attempt)
++        let (core, mut app) = rt.split_mut();
++        core.confirm_touch_hold(&mut app, attempt)
+     };
+     assert!(!stale_confirm);
+     rt.frame(0.0);
+diff --git a/crates/rune/src/shaders/shader.wgsl b/crates/rune/src/shaders/shader.wgsl
+index 0e9857cb..0e226f25 100644
+--- a/crates/rune/src/shaders/shader.wgsl
++++ b/crates/rune/src/shaders/shader.wgsl
+@@ -52,6 +52,20 @@ fn vs(i: In) -> Out {
+     return base_vs(i);
+ }
+ 
++// Rasterize only the thin strip around a segment, rather than its axis-aligned bounds.
++// Keep the original rect for layer bounds and the original endpoints for fragment coverage.
++fn segment_quad(i: In, corner: vec2<f32>) -> vec2<f32> {
++    let delta = i.radii.zw - i.radii.xy;
++    let len = length(delta);
++    let tangent = select(vec2<f32>(1.0, 0.0), delta / max(len, 1e-4), len >= 1e-4);
++    let normal = vec2<f32>(-tangent.y, tangent.x);
++    // push_shape pads by max(half width, 0.5) + 1; base_vs adds another device pixel.
++    // This also covers round caps, subpixel strokes, and the antialias fringe.
++    let pad = max(i.params.x, 0.5) + 2.0;
++    return i.radii.xy + tangent * mix(-pad, len + pad, corner.x)
++        + normal * mix(-pad, pad, corner.y);
++}
++
+ fn base_vs(i: In) -> Out {
+     let corner = vec2<f32>(f32(i.vi & 1u), f32(i.vi >> 1u));
+     let kind = i.params.y;
+@@ -75,7 +89,10 @@ fn base_vs(i: In) -> Out {
+         lo = max(lo, i.rect.xy + i.uv.xy);
+         hi = max(min(hi, i.rect.xy + vec2<f32>(-i.uv.z, i.uv.w)), lo);
+     }
+-    let p = select(lo, hi, corner > vec2<f32>(0.5));
++    var p = select(lo, hi, corner > vec2<f32>(0.5));
++    if (kind > 4.5 && kind < 5.5) {
++        p = segment_quad(i, corner);
++    }
+     var screen = p;
+     // Icon loops rotate the quad, not its atlas allocation. Local p still samples the glyph.
+     if (kind > 1.5 && kind < 2.5 && i.params.x != 0.0) {
+diff --git a/crates/rune/src/tooling.rs b/crates/rune/src/tooling.rs
+index fec335cc..fbd70ccf 100644
+--- a/crates/rune/src/tooling.rs
++++ b/crates/rune/src/tooling.rs
+@@ -471,7 +471,7 @@ pub(crate) fn script_input(
+         Kind::PointerMotion(dx, dy) => core.pointer_motion(*dx, *dy),
+         Kind::Down => core.pointer_down(app, x, y),
+         Kind::Up => core.pointer_up(app, x, y),
+-        Kind::SecondaryDown => core.secondary_down(x, y),
++        Kind::SecondaryDown => core.secondary_down(app, x, y),
+         Kind::SecondaryUp => core.secondary_up(app, x, y),
+         Kind::Key(k, false) => core.key(k.clone()),
+         Kind::Key(k, true) => core.repeat_key(k.clone()),
+@@ -486,6 +486,7 @@ pub(crate) fn script_input(
+             let mut ev = ev.at(x, y);
+             ev.dx /= z;
+             ev.dy /= z;
++            core.notify_pointer_activity(app);
+             core.wheel_event(ev);
+         }
+         Kind::Magnify(ev) => core.magnify_event(ev.at(x, y)),
+diff --git a/crates/rune/src/window/host/app.rs b/crates/rune/src/window/host/app.rs
+index 12ef4196..901222f4 100644
+--- a/crates/rune/src/window/host/app.rs
++++ b/crates/rune/src/window/host/app.rs
+@@ -149,6 +149,17 @@ impl dyn WindowApp + '_ {
+         self.driver(|rt, app| rt.pointer_up(app, x, y));
+     }
+ 
++    pub(in crate::window) fn secondary_down(&mut self, x: f32, y: f32) {
++        self.driver(|rt, app| rt.secondary_down(app, x, y));
++    }
++
++    pub(in crate::window) fn wheel(&mut self, delta: winit::event::MouseScrollDelta, phase: crate::GesturePhase, scale: f32, mods: winit::keyboard::ModifiersState) {
++        self.driver(|rt, app| {
++            rt.notify_pointer_activity(app);
++            crate::input::host_events::wheel(rt, delta, phase, scale, mods);
++        });
++    }
++
+     pub(in crate::window) fn secondary_up(&mut self, x: f32, y: f32) {
+         self.driver(|rt, app| rt.secondary_up(app, x, y));
+     }
+diff --git a/crates/rune/src/window/host/events.rs b/crates/rune/src/window/host/events.rs
+index 02fff196..9f7717f7 100644
+--- a/crates/rune/src/window/host/events.rs
++++ b/crates/rune/src/window/host/events.rs
+@@ -592,7 +592,7 @@ impl Host {
+                 l.request_redraw();
+             }
+             WindowEvent::MouseWheel { delta, phase, .. } => {
+-                host_events::wheel(app.rt_mut(), delta, gesture_phase(phase), scale, self.mods);
++                app.wheel(delta, gesture_phase(phase), scale, self.mods);
+                 l.request_redraw();
+             }
+             WindowEvent::PinchGesture { delta, phase, .. } => {
+@@ -668,7 +668,7 @@ impl Host {
+                 }
+                 if let Some((x, y)) = button_at(app, &l.window) {
+                     match (state, self.control_click) {
+-                        (ElementState::Pressed, true) => app.rt_mut().secondary_down(x, y),
++                        (ElementState::Pressed, true) => app.secondary_down(x, y),
+                         (ElementState::Released, true) => app.secondary_up(x, y),
+                         (ElementState::Pressed, false) => {
+                             #[cfg(target_os = "macos")]
+@@ -693,7 +693,7 @@ impl Host {
+             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
+                 if let Some((x, y)) = button_at(app, &l.window) {
+                     match state {
+-                        ElementState::Pressed => app.rt_mut().secondary_down(x, y),
++                        ElementState::Pressed => app.secondary_down(x, y),
+                         ElementState::Released => app.secondary_up(x, y),
+                     }
+                     // At the pointer, while it's still where the click was (on press for Wayland's
+diff --git a/vendor/parley_engine.patch b/vendor/parley_engine.patch
+index 3989a98f..0b6dcf95 100644
+--- a/vendor/parley_engine.patch
++++ b/vendor/parley_engine.patch
+@@ -423,10 +423,10 @@ index cb8d3c5..530b919 100644
+      /// The font collection's blob ID.
+      font_blob_id: u64,
+ diff --git a/src/shape/shaped_text.rs b/src/shape/shaped_text.rs
+-index 63afadd..1ec9ddc 100644
++index 63afadd..9984a4c 100644
+ --- a/src/shape/shaped_text.rs
+ +++ b/src/shape/shaped_text.rs
+-@@ -78,6 +78,40 @@ impl FontMetrics {
++@@ -78,6 +78,41 @@ impl FontMetrics {
+          font: &FontInstance,
+          font_size: f32,
+          variations: &[parlance::FontVariation],
+@@ -457,7 +457,8 @@ index 63afadd..1ec9ddc 100644
+ +            });
+ +            return metrics;
+ +        }
+-+        Self::compute_from_font_instance(font, font_size, variations)
+++        #[cfg(not(feature = "std"))]
+++        { Self::compute_from_font_instance(font, font_size, variations) }
+ +    }
+ +
+ +    fn compute_from_font_instance(
+@@ -467,7 +468,7 @@ index 63afadd..1ec9ddc 100644
+      ) -> Option<Self> {
+          let font_ref =
+              skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
+-@@ -102,7 +136,7 @@ impl FontMetrics {
++@@ -102,7 +137,7 @@ impl FontMetrics {
+          ))
+      }
+  
+@@ -476,7 +477,7 @@ index 63afadd..1ec9ddc 100644
+          // Default values from HarfBuzz: https://github.com/harfbuzz/harfbuzz/blob/12ee77ee00514c442bcd28f9aa9d56b708c37382/src/hb-ot-metrics.cc#L355-L372
+          let fallback_decoration_size = font_size / 18.0;
+  
+-@@ -271,8 +305,10 @@ impl ShapedText {
++@@ -271,8 +306,10 @@ impl ShapedText {
+          char_info: &[CharInfo],
+          char_style_indices: &[u16],
+          font: &FontInstance,
+@@ -488,7 +489,7 @@ index 63afadd..1ec9ddc 100644
+      ) {
+          debug_assert_eq!(
+              range.char_range.len(),
+-@@ -280,8 +316,6 @@ impl ShapedText {
++@@ -280,8 +317,6 @@ impl ShapedText {
+              "The claimed character range and the text's covered byte range should agree"
+          );
+  
+@@ -497,7 +498,7 @@ index 63afadd..1ec9ddc 100644
+          let normalized_coords_range = {
+              let start = self.normalized_coords.len();
+              self.normalized_coords.extend(
+-@@ -302,23 +336,9 @@ impl ShapedText {
++@@ -302,23 +337,9 @@ impl ShapedText {
+                  index
+              });
+  
+diff --git a/vendor/parley_engine/src/shape/shaped_text.rs b/vendor/parley_engine/src/shape/shaped_text.rs
+index 1ec9ddcb..9984a4c1 100644
+--- a/vendor/parley_engine/src/shape/shaped_text.rs
++++ b/vendor/parley_engine/src/shape/shaped_text.rs
+@@ -105,7 +105,8 @@ impl FontMetrics {
+             });
+             return metrics;
+         }
+-        Self::compute_from_font_instance(font, font_size, variations)
++        #[cfg(not(feature = "std"))]
++        { Self::compute_from_font_instance(font, font_size, variations) }
+     }
+ 
+     fn compute_from_font_instance(
+diff --git a/vendor/tiny-skia-path.patch b/vendor/tiny-skia-path.patch
+index beae382b..aba97fda 100644
+--- a/vendor/tiny-skia-path.patch
++++ b/vendor/tiny-skia-path.patch
+@@ -22,7 +22,7 @@ index 518b63f9..49d33c03 100644
+  version = "0.3.6"
+  
+ diff --git a/src/dash.rs b/src/dash.rs
+-index e648ad9..863db27 100644
++index e648ad90..863db27c 100644
+ --- a/src/dash.rs
+ +++ b/src/dash.rs
+ @@ -296,7 +296,8 @@ impl Iterator for ContourMeasureIter<'_> {
+@@ -36,7 +36,7 @@ index e648ad9..863db27 100644
+                      distance = contour.compute_quad_segs(
+                          prev_p,
+ diff --git a/src/lib.rs b/src/lib.rs
+-index e80a70c..41700ba 100644
++index e80a70c0..41700ba1 100644
+ --- a/src/lib.rs
+ +++ b/src/lib.rs
+ @@ -248,8 +248,9 @@ fn set_point_length(
+@@ -52,7 +52,7 @@ index e80a70c..41700ba 100644
+      // check if we're not finite, or we're zero-length
+      if !x.is_finite() || !y.is_finite() || (x == 0.0 && y == 0.0) {
+ diff --git a/src/path.rs b/src/path.rs
+-index a72d06d..89695d9 100644
++index a72d06d5..52491dfb 100644
+ --- a/src/path.rs
+ +++ b/src/path.rs
+ @@ -21,6 +21,8 @@ pub enum PathVerb {
+@@ -94,7 +94,13 @@ index a72d06d..89695d9 100644
+      /// Returns a transformed in-place path.
+      ///
+      /// Some points may become NaN/inf therefore this method can fail.
+-@@ -145,6 +154,7 @@ impl Path {
++@@ -140,11 +149,12 @@ impl Path {
++     }
++ 
++     /// Returns an iterator over path's segments.
++-    pub fn segments(&self) -> PathSegmentsIter {
+++    pub fn segments(&self) -> PathSegmentsIter<'_> {
++         PathSegmentsIter {
+              path: self,
+              verb_index: 0,
+              points_index: 0,
+@@ -169,7 +175,7 @@ index a72d06d..89695d9 100644
+                      let seg = self.auto_close();
+                      self.last_point = self.last_move_to;
+ diff --git a/src/path_builder.rs b/src/path_builder.rs
+-index 275f528..619962f 100644
++index 275f5287..e600440f 100644
+ --- a/src/path_builder.rs
+ +++ b/src/path_builder.rs
+ @@ -30,6 +30,13 @@ pub struct PathBuilder {
+@@ -233,16 +239,19 @@ index 275f528..619962f 100644
+      /// Returns the current number of segments in the builder.
+      pub fn len(&self) -> usize {
+          self.verbs.len()
+-@@ -179,7 +205,7 @@ impl PathBuilder {
++@@ -177,9 +203,8 @@ impl PathBuilder {
++         self.quad_to(p1.x, p1.y, p.x, p.y);
++     }
+  
+-     // We do not support conic segments, but Skia still relies on them from time to time.
+-     // This method will simply convert the input data into quad segments.
++-    // We do not support conic segments, but Skia still relies on them from time to time.
++-    // This method will simply convert the input data into quad segments.
+ -    pub(crate) fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, weight: f32) {
+++    /// Adds a weighted conic, retaining it when configured or converting it to quadratic segments.
+ +    pub fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, weight: f32) {
+          // check for <= 0 or NaN with this test
+          if !(weight > 0.0) {
+              self.line_to(x, y);
+-@@ -188,15 +214,23 @@ impl PathBuilder {
++@@ -188,15 +213,23 @@ impl PathBuilder {
+              self.line_to(x, y);
+          } else if weight == 1.0 {
+              self.quad_to(x1, y1, x, y);
+@@ -266,7 +275,7 @@ index 275f528..619962f 100644
+              );
+              if let Some(quadder) = quadder {
+                  // Points are ordered as: 0 - 1 2 - 3 4 - 5 6 - ..
+-@@ -341,6 +375,7 @@ impl PathBuilder {
++@@ -341,6 +374,7 @@ impl PathBuilder {
+  
+          self.verbs.extend_from_slice(&other.verbs);
+          self.points.extend_from_slice(&other.points);
+@@ -274,7 +283,7 @@ index 275f528..619962f 100644
+      }
+  
+      pub(crate) fn push_path_builder(&mut self, other: &PathBuilder) {
+-@@ -354,6 +389,7 @@ impl PathBuilder {
++@@ -354,6 +388,7 @@ impl PathBuilder {
+  
+          self.verbs.extend_from_slice(&other.verbs);
+          self.points.extend_from_slice(&other.points);
+@@ -282,7 +291,7 @@ index 275f528..619962f 100644
+      }
+  
+      /// Appends, in a reverse order, the first contour of path ignoring path's last point.
+-@@ -390,6 +426,13 @@ impl PathBuilder {
++@@ -390,6 +425,13 @@ impl PathBuilder {
+                      points_offset -= 3;
+                      self.cubic_to(pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y);
+                  }
+@@ -296,7 +305,7 @@ index 275f528..619962f 100644
+                  PathVerb::Close => {}
+              }
+          }
+-@@ -401,6 +444,7 @@ impl PathBuilder {
++@@ -401,6 +443,7 @@ impl PathBuilder {
+      pub fn clear(&mut self) {
+          self.verbs.clear();
+          self.points.clear();
+@@ -304,7 +313,7 @@ index 275f528..619962f 100644
+          self.last_move_to_index = 0;
+          self.move_to_required = true;
+      }
+-@@ -424,6 +468,7 @@ impl PathBuilder {
++@@ -424,6 +467,7 @@ impl PathBuilder {
+              bounds,
+              verbs: self.verbs,
+              points: self.points,
+@@ -313,7 +322,7 @@ index 275f528..619962f 100644
+      }
+  }
+ diff --git a/src/path_geometry.rs b/src/path_geometry.rs
+-index 1bb631c..3132f5c 100644
++index 1bb631c6..d0e3f271 100644
+ --- a/src/path_geometry.rs
+ +++ b/src/path_geometry.rs
+ @@ -629,9 +629,8 @@ impl Conic {
+@@ -328,11 +337,12 @@ index 1bb631c..3132f5c 100644
+      }
+  
+      // Chop this conic into N quads, stored continuously in pts[], where
+-@@ -865,15 +864,15 @@ fn between(a: f32, b: f32, c: f32) -> bool {
++@@ -865,15 +864,16 @@ fn between(a: f32, b: f32, c: f32) -> bool {
+      (a - b) * (c - b) <= 0.0
+  }
+  
+ -pub(crate) struct AutoConicToQuads {
+++#[derive(Debug)]
+ +pub struct AutoConicToQuads {
+      pub points: [Point; 64],
+      pub len: u8, // the number of quads
+@@ -348,7 +358,7 @@ index 1bb631c..3132f5c 100644
+          let len = conic.chop_into_quads_pow2(pow2, &mut points);
+          Some(AutoConicToQuads { points, len })
+ diff --git a/src/stroker.rs b/src/stroker.rs
+-index 6a6aa55..9ee46d3 100644
++index 6a6aa554..ceccc051 100644
+ --- a/src/stroker.rs
+ +++ b/src/stroker.rs
+ @@ -127,6 +127,7 @@ impl Default for LineJoin {
+@@ -382,6 +392,15 @@ index 6a6aa55..9ee46d3 100644
+                  PathSegment::Close => {
+                      if line_cap != LineCap::Butt {
+                          // If the stroke consists of a moveTo followed by a close, treat it
++@@ -436,7 +446,7 @@ impl PathStroker {
++         self.finish(last_segment_is_line)
++     }
++ 
++-    fn builders(&mut self) -> SwappableBuilders {
+++    fn builders(&mut self) -> SwappableBuilders<'_> {
++         SwappableBuilders {
++             inner: &mut self.inner,
++             outer: &mut self.outer,
+ @@ -551,6 +561,127 @@ impl PathStroker {
+          self.post_join_to(p2, normal_bc, unit_bc);
+      }
+diff --git a/vendor/tiny-skia-path/src/path.rs b/vendor/tiny-skia-path/src/path.rs
+index 89695d95..52491dfb 100644
+--- a/vendor/tiny-skia-path/src/path.rs
++++ b/vendor/tiny-skia-path/src/path.rs
+@@ -149,7 +149,7 @@ impl Path {
+     }
+ 
+     /// Returns an iterator over path's segments.
+-    pub fn segments(&self) -> PathSegmentsIter {
++    pub fn segments(&self) -> PathSegmentsIter<'_> {
+         PathSegmentsIter {
+             path: self,
+             verb_index: 0,
+diff --git a/vendor/tiny-skia-path/src/path_builder.rs b/vendor/tiny-skia-path/src/path_builder.rs
+index 619962fb..e600440f 100644
+--- a/vendor/tiny-skia-path/src/path_builder.rs
++++ b/vendor/tiny-skia-path/src/path_builder.rs
+@@ -203,8 +203,7 @@ impl PathBuilder {
+         self.quad_to(p1.x, p1.y, p.x, p.y);
+     }
+ 
+-    // We do not support conic segments, but Skia still relies on them from time to time.
+-    // This method will simply convert the input data into quad segments.
++    /// Adds a weighted conic, retaining it when configured or converting it to quadratic segments.
+     pub fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, weight: f32) {
+         // check for <= 0 or NaN with this test
+         if !(weight > 0.0) {
+diff --git a/vendor/tiny-skia-path/src/path_geometry.rs b/vendor/tiny-skia-path/src/path_geometry.rs
+index 3132f5c0..d0e3f271 100644
+--- a/vendor/tiny-skia-path/src/path_geometry.rs
++++ b/vendor/tiny-skia-path/src/path_geometry.rs
+@@ -864,6 +864,7 @@ fn between(a: f32, b: f32, c: f32) -> bool {
+     (a - b) * (c - b) <= 0.0
+ }
+ 
++#[derive(Debug)]
+ pub struct AutoConicToQuads {
+     pub points: [Point; 64],
+     pub len: u8, // the number of quads
+diff --git a/vendor/tiny-skia-path/src/stroker.rs b/vendor/tiny-skia-path/src/stroker.rs
+index 9ee46d37..ceccc051 100644
+--- a/vendor/tiny-skia-path/src/stroker.rs
++++ b/vendor/tiny-skia-path/src/stroker.rs
+@@ -446,7 +446,7 @@ impl PathStroker {
+         self.finish(last_segment_is_line)
+     }
+ 
+-    fn builders(&mut self) -> SwappableBuilders {
++    fn builders(&mut self) -> SwappableBuilders<'_> {
+         SwappableBuilders {
+             inner: &mut self.inner,
+             outer: &mut self.outer,

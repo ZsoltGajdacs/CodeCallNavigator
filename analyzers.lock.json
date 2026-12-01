@@ -1,0 +1,76 @@
+{
+  "callatlas": {
+    "repository": "https://github.com/castorhrio/callatlas.git",
+    "revision": "916c2419c0cdb91b5b86b84df4842dadb17bb6b4",
+    "patch": "patches/callatlas-assembly-identity.patch",
+    "patch_sha256": "246f54bbab12e545005fd39084cda9bb87b2e5f8cde1036f20b9a95e0e812be8",
+    "pre_compiler_evidence_patch": "patches/callatlas-assembly-identity-pre-compiler-evidence.patch",
+    "pre_compiler_evidence_patch_sha256": "be16765082be383bbd97c5b3dc98b9390b1145ca0845eb36cc30b3b55dd48105",
+    "legacy_patch": "patches/callatlas-assembly-identity-legacy.patch",
+    "legacy_patch_sha256": "ec723795ee841b98c2efbf49a7f010cd3f22652889c0e5c34866461b0137c574",
+    "previous_patch": "patches/callatlas-assembly-identity-policy.patch",
+    "previous_patch_sha256": "a3981a0c07ef932a498f58113994c7858bd53242e0f0860355af9df56704e810",
+    "older_patch": "patches/callatlas-assembly-identity-entries.patch",
+    "older_patch_sha256": "aeb8b8b664e21331e7815466746ec482a63407e4ae05ce8275e2810f552ff405",
+    "pre_visibility_patch": "patches/callatlas-assembly-identity-pre-visibility.patch",
+    "pre_visibility_patch_sha256": "c9633858854be41ab7e6867df8727a74de6674363f20636216555ed7cfe7472c",
+    "pre_framework_patch": "patches/callatlas-assembly-identity-pre-framework.patch",
+    "pre_framework_patch_sha256": "7b64792f14f02fafb4472402b0ab26ac53d9be6e496ef73964ad49791db1d08a",
+    "pre_http_patch": "patches/callatlas-assembly-identity-pre-http.patch",
+    "pre_http_patch_sha256": "3dc7ede680f323e7e394ecdd5ef9551f90ca1cf5413bed589241b47a7834c216",
+    "pre_review_patch": "patches/callatlas-assembly-identity-pre-review.patch",
+    "pre_review_patch_sha256": "874c4dbd8543abb34e6c87b634e4cf3d67acc300b80a66d28e58fbaafe90152e",
+    "pre_sdk_patch": "patches/callatlas-assembly-identity-pre-sdk.patch",
+    "pre_sdk_patch_sha256": "7faebb71f4a998f62bac10bd44741169bfd412ad0f006fbd4698d8d8c58b562b",
+    "pre_flow_patch": "patches/callatlas-assembly-identity-pre-flow.patch",
+    "pre_flow_patch_sha256": "ef1c3e2904a71549aa3591e64dad40a85bce2a2c1ad1a756d493b5332fb15465",
+    "pre_source_encoding_patch": "patches/callatlas-assembly-identity-pre-source-encoding.patch",
+    "pre_source_encoding_patch_sha256": "173f6ea6a771f5d2dded30f68319c3b7aa8dd4384a61fa43ad2f0bd71b5f3a7f",
+    "pre_cleanup_patch": "patches/callatlas-assembly-identity-pre-cleanup.patch",
+    "pre_cleanup_patch_sha256": "c937ed67e92cc45783ad57289e8bfc15a4d55e3548bfe173ee7eacbe12f3990d",
+    "pre_execution_patch": "patches/callatlas-assembly-identity-pre-execution.patch",
+    "pre_execution_patch_sha256": "c36315a4e60f2a0a547483bb4c253add2ed3dad9b9581329384004400bbaf572",
+    "pre_type_evidence_patch": "patches/callatlas-assembly-identity-pre-type-evidence.patch",
+    "pre_type_evidence_patch_sha256": "dc006ce3a24aa693fd7212098bfc875396ee9d2533e7abcf54ddec628866c50a",
+    "pre_operation_evidence_patch": "patches/callatlas-assembly-identity-pre-operation-evidence.patch",
+    "pre_operation_evidence_patch_sha256": "649fd40f4ed336cf98cdd60c3bc6c99e34d9db0822c2c884a1370cc18f503e34",
+    "pre_effect_evidence_patch": "patches/callatlas-assembly-identity-pre-effect-evidence.patch",
+    "pre_effect_evidence_patch_sha256": "f83cc5acbca9116c41fcfe670b2e82878aaccc7948a870764a2b8f59684214c3"
+  },
+  "jdtls": {
+    "version": "1.63.0",
+    "url": "https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz",
+    "sha256": "b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4"
+  },
+  "rune": {
+    "repository": "https://github.com/anomalyco/rune.git",
+    "revision": "8fa6403ae9c34b502f22cf04946bd803bb18d7da",
+    "patch": "patches/rune-integration.patch",
+    "patch_sha256": "042d9803b877b6cdc850567a1039e4c5fb988d4b03d2565c589d1c580b3b2105",
+    "previous_revision": {
+      "revision": "631e8a67cb3c40225efa3f6c4f57b80e7b18f190",
+      "patch": "patches/rune-input-observers.patch",
+      "patch_sha256": "e9210aa2f33d06ab0e84b98bc2838973d77e279d01850efb139e3301c3b4ac06",
+      "previous_patch": "patches/rune-oriented-segments.patch",
+      "previous_patch_sha256": "9a9f2937e768b1ea3d6cf54ccce516790010cddaea229c084d703523d34349a4",
+      "older_patch": "patches/rune-platform-warnings.patch",
+      "older_patch_sha256": "0df6767a7045df76dc4b06a837254ea95178e368ebbdd68eb257bea854d5773d",
+      "pre_meter_patch": "patches/rune-input-observers-pre-meter.patch",
+      "pre_meter_patch_sha256": "f6b92c5cb06368e424bcdbee9b8a6dcf6e0cb11e2a65d07fd34d71356a5acc44"
+    }
+  },
+  "lombok": {
+    "version": "1.18.48",
+    "url": "https://repo.maven.apache.org/maven2/org/projectlombok/lombok/1.18.48/lombok-1.18.48.jar",
+    "sha256": "85477a4655ebb2c074a9099cfb749be454449fee564d4282610df1b85f7c508b"
+  },
+  "java-callgraph2": {
+    "repository": "https://github.com/Adrninistrator/java-callgraph2.git",
+    "revision": "77f566d0878958bab929b4cdeafcc2c762ff555e",
+    "version": "4.1.0",
+    "bcel_version": "6.14.0"
+  },
+  "graphviz": {
+    "version": "16.1.2"
+  }
+}

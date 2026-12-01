@@ -1,0 +1,124 @@
+# Architectural layers
+
+The headless analysis command reports source-file counts classified by configurable
+architecture rules. Use `analyze --layers spring`, `analyze --layers react`, or
+`analyze --layers repository`. Add `--layer-root ROOT` to set the configuration root.
+Use the read-only `architecture` [CLI query](cli-queries.md) for layer assignments from
+a saved graph.
+
+## Native configuration
+
+Commit `.codecallnavigator/layers.yml` at the selected repository root. The
+architecture query applies the current configuration to saved compiler facts.
+
+```yaml
+version: 1
+languages:
+  csharp:
+    layers:
+      - name: Controller
+        matchers:
+          - annotation: [Controller, ApiController]
+          - suffix: Controller
+      - name: Service
+        matchers:
+          - namespace: '*.Services.*'
+          - suffix: Service
+      - name: Persistence
+        matchers:
+          - base_type: IRepository
+      - name: Models
+        support: true
+        matchers:
+          - kind: record
+          - path: '**/Models/**'
+  typescript:
+    layers:
+      - name: View
+        matchers:
+          - path: '**/pages/**'
+      - name: Component
+        matchers:
+          - path: '**/components/**'
+```
+
+The supported language keys are `java`, `csharp` and `typescript`. Each section
+accepts `tests`, `other`, and ordered `layers`. A layer has `name`, `matchers`, and
+optional `tab`, `flow`, `support`, and `beside` layout settings. A layer name shared
+by languages must have the same layout settings. Tests and Other are reserved
+trailing layers. `beside` belongs to support lanes and names another lane in the
+same tab; chained beside references are rejected.
+
+Matchers accept these fields (string or string list unless noted):
+
+| Field | Meaning |
+| --- | --- |
+| `path` | Glob against the repository-relative source path; supports `**` and brace alternatives. |
+| `path_base` | `repository` (default), or `build` to match paths relative to the owning build/configuration. |
+| `namespace` | Glob against a namespace/package; a trailing dot is also tried for review-style package patterns. |
+| `suffix` | Suffix of a filename without its extension, or any declared type name. |
+| `annotation` | Type annotation, C# attribute or TypeScript decorator. |
+| `method_annotation` | Method annotation, attribute or decorator. |
+| `interface` | Boolean: the file declares an interface. |
+| `kind` | Compiler declaration kind, such as class, interface, record, struct, enum, annotation or type. |
+| `base_type` | Implemented interface or base type reported by the compiler. |
+| `annotated_interface` | Annotation/attribute on an implemented interface. |
+| `content` | One regular expression matched against the analyzed source text. |
+
+Fields within one matcher must all match. Alternatives in a list and separate
+matchers use OR. The first matching layer wins. Analyzer-owned test files and
+`tests` rules take precedence, followed by `other` rules, then configured layers.
+Anything unmatched goes to Other. Semantic facts combine declarations in a file;
+all methods of that file share a layer. Project/build-qualified ownership keeps
+identically named types in different modules separate.
+
+Qualified semantic names match exactly; simple names can match the final name
+segment. C# attribute names accept either spelling with or without `Attribute`.
+Missing facts never establish a match. TypeScript decorators apply only where the
+compiler supports them; interfaces have no runtime decorators. Java source
+annotations come from the existing javac source inventory, including SOURCE
+retention; annotations unavailable in dependency bytecode cannot be recovered.
+
+Content expressions use Rust regex syntax. Unsupported expressions, including
+lookaround and backreferences, produce a configuration error rather than changing
+the last valid view. Rules classify project source files represented by the method
+graph; standalone configuration/resource files do not become new graph nodes.
+
+## Import from Interactive Review
+
+If `.codecallnavigator/layers.yml` is missing and the selected repository contains
+`.interactive-review/layers.yml`, Repository configuration converts it in memory.
+The CLI-backed desktop queries do not create a native file. An existing native
+file always wins, including an invalid one; fix it explicitly instead of
+expecting a fallback.
+
+The importer translates Java/TS sections, matchers, layer order, tabs, flows and
+support lanes. `package`, `methodAnnotation`, `implements` and
+`implementsAnnotated` become `namespace`, `method_annotation`, `base_type` and
+`annotated_interface`. `extends` resolves bundled `spring`/`react` presets or YAML
+files relative to the importing file, with cycle detection. Child language
+sections replace inherited language sections, matching the review app's behavior.
+Repository selector lists are unnecessary because the native file already belongs
+to the selected repository. Coverage and unknown fields produce actionable errors;
+no native file is written on conversion failure. Imported path rules set `path_base: build`, preserving paths relative to the
+owning build/configuration when a package is nested inside a repository. Native
+rules default to repository-relative paths.
+
+## Cached source and refresh
+
+Layer rules use compiler-owned facts and analyzed source text from the saved graph,
+so changing rules does not mix live files with an older analysis. Refresh after
+source changes to update those facts. Older artifacts remain usable in ordinary
+graph views but need a refresh before architecture queries can classify them. Rule changes do
+not change symbol identities or analyzer call bindings.
+
+## Headless classification
+
+The desktop launcher's analysis CLI can print the same file-layer classification
+through the public CLI query interface. `--layer-root` defaults to the current directory; pass it explicitly
+when analyzing a repository elsewhere. `--layers` accepts `none`, `spring`, `react`
+or `repository`.
+
+```sh
+cargo run --bin codecallnavigator -- analyze --layers spring --layer-root /path/to/repo /path/to/repo/pom.xml
+```

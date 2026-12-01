@@ -1,0 +1,34 @@
+/vendor/
+**/target/
+/dist/
+**/bin/
+!/src/bin/
+!/src/bin/*.rs
+!/crates/codecallnavigator-engine/src/bin/
+!/crates/codecallnavigator-engine/src/bin/*.rs
+**/obj/
+**/.gradle/
+**/build/
+**/__pycache__/
+/evidence/
+/.serena/
+**/.codecallnavigator/graph.lock
+**/.codecallnavigator/.graph-publish-*
+**/.codecallnavigator/inference.sqlite3
+**/.codecallnavigator/inference.sqlite3-wal
+**/.codecallnavigator/inference.sqlite3-shm
+**/.codecallnavigator/inference.sqlite3-journal
+**/node_modules
+
+# Preserve ignored caches from installations before the rename.
+**/.codegraph/graph.lock
+**/.codegraph/.graph-publish-*
+**/.codegraph/inference.sqlite3*
+
+# Isolated, locked Python verification dependencies.
+/.venv-verification/
+/.idea/*
+
+# Local coordination and one-generation publication rollback (not canonical history).
+**/.codecallnavigator/publication.lock
+**/.codecallnavigator/previous.json
