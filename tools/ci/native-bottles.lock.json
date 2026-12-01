@@ -1,0 +1,12 @@
+{
+  "libtool": {
+    "version": "2.6.2",
+    "filename": "libtool--2.6.2.arm64_tahoe.bottle.tar.gz",
+    "sha256": "719ae9c4597d0198ee77da6bb09dfcb6f68ae0302330f1a1e61503648e59fdd2"
+  },
+  "graphviz": {
+    "version": "16.1.2",
+    "filename": "graphviz--16.1.2.arm64_golden_gate.bottle.tar.gz",
+    "sha256": "7321ae8d9beb275809a7f291ae992bba3b5c7c3f7981795870b2b6f5c215e8af"
+  }
+}

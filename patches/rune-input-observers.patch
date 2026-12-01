@@ -1,0 +1,1021 @@
+diff --git a/changelog/unreleased/2026-11-13-codecallnavigator-integration.md b/changelog/unreleased/2026-11-13-codecallnavigator-integration.md
+new file mode 100644
+index 00000000..40cdab3e
+--- /dev/null
++++ b/changelog/unreleased/2026-11-13-codecallnavigator-integration.md
+@@ -0,0 +1 @@
++- CodeCallNavigator’s application integration retains non-consuming input observers, oriented segment quads and platform/build warning fixes on the current runtime.
+diff --git a/crates/rune/src/a11y/macos.rs b/crates/rune/src/a11y/macos.rs
+index ea546761..2ecf9252 100644
+--- a/crates/rune/src/a11y/macos.rs
++++ b/crates/rune/src/a11y/macos.rs
+@@ -6,7 +6,11 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+ 
+ use super::{Actions, Activation};
+ 
+-pub(super) struct Adapter(accesskit_macos::SubclassingAdapter, DisplayOptions);
++pub(super) struct Adapter {
++    inner: accesskit_macos::SubclassingAdapter,
++    // Keeps the display-options notification observer registered for the adapter lifetime.
++    _display_options: DisplayOptions,
++}
+ 
+ impl Adapter {
+     pub(super) fn new(window: &winit::window::Window, activation: Activation, actions: Actions) -> Option<Self> {
+@@ -26,15 +30,15 @@ impl Adapter {
+         let options = DisplayOptions::watch(activation.0.clone());
+         // SAFETY: `view` is a valid NSView that outlives the adapter (the window owns it, and
+         // hosts drop the adapter before the window).
+-        Some(Adapter(unsafe { accesskit_macos::SubclassingAdapter::new(view, activation, actions) }, options))
++        Some(Adapter { inner: unsafe { accesskit_macos::SubclassingAdapter::new(view, activation, actions) }, _display_options: options })
+     }
+ 
+     pub(super) fn update(&mut self, update: accesskit::TreeUpdate) {
+-        if let Some(events) = self.0.update_if_active(|| update) { events.raise(); }
++        if let Some(events) = self.inner.update_if_active(|| update) { events.raise(); }
+     }
+ 
+     pub(super) fn focus(&mut self, focused: bool) {
+-        if let Some(events) = self.0.update_view_focus_state(focused) { events.raise(); }
++        if let Some(events) = self.inner.update_view_focus_state(focused) { events.raise(); }
+     }
+ }
+ 
+@@ -71,4 +75,4 @@ impl Drop for DisplayOptions {
+             unsafe { let _: () = objc2::msg_send![&**center, removeObserver: &**token]; }
+         }
+     }
+-}
++}
+diff --git a/crates/rune/src/a11y/mod.rs b/crates/rune/src/a11y/mod.rs
+index 5ea9c4cf..85005bd4 100644
+--- a/crates/rune/src/a11y/mod.rs
++++ b/crates/rune/src/a11y/mod.rs
+@@ -275,6 +275,7 @@ impl Adapter {
+ 
+     /// Tells assistive clients the window's content changed, so one that looked before this
+     /// adapter existed asks again.
++    #[cfg(target_os = "windows")]
+     pub(crate) fn notify_structure(&self) {
+         #[cfg(all(feature = "accessibility", target_os = "windows"))]
+         self.inner.notify(crate::runtime::a11y_tree::Changes { structure: true, moved: false });
+diff --git a/crates/rune/src/app.rs b/crates/rune/src/app.rs
+index fe03f602..df17b00c 100644
+--- a/crates/rune/src/app.rs
++++ b/crates/rune/src/app.rs
+@@ -68,6 +68,8 @@ pub struct App<S: 'static> {
+     pub(crate) on_quit: Option<fn(&mut S, &mut Tx)>,
+     pub(crate) turn_scope: Option<TurnScope<S>>,
+     pub(crate) on_focus: Option<fn(&mut S, bool, &mut Tx)>,
++    pub(crate) on_key_activity: Option<fn(&mut S, &crate::KeyEvent, &mut Tx)>,
++    pub(crate) on_pointer_activity: Option<fn(&mut S, &mut Tx)>,
+     pub(crate) on_mods: Option<fn(&mut S, crate::Mods, &mut Tx)>,
+     pub(crate) on_visibility: Option<fn(&mut S, bool, &mut Tx)>,
+     pub(crate) on_rest: Option<fn(&mut S, &mut Tx) -> bool>,
+@@ -134,6 +136,8 @@ impl<S: 'static> App<S> {
+             on_mods: None,
+             on_visibility: None,
+             on_rest: None,
++            on_pointer_activity: None,
++            on_key_activity: None,
+             on_ime: None,
+             on_reopen: None,
+             on_open_url: None,
+@@ -286,6 +290,21 @@ impl<S: 'static> App<S> {
+         self
+     }
+ 
++    /// Observes every logical key before focused fields or application handlers can take
++    /// it. Unlike `AppSpec::on_key`, this callback cannot consume the key.
++    pub fn on_key_activity(mut self, f: fn(&mut S, &crate::KeyEvent, &mut Tx)) -> Self {
++        self.on_key_activity = Some(f);
++        self
++    }
++
++    /// Observes pointer movement, button activity and scrolling before normal dispatch,
++    /// including over inert backgrounds and modal backdrops. It cannot consume the event.
++    /// Use `Tx::live_only` when only transient state invisible to the view changed.
++    pub fn on_pointer_activity(mut self, f: fn(&mut S, &mut Tx)) -> Self {
++        self.on_pointer_activity = Some(f);
++        self
++    }
++
+     /// Hears the modifier keys held down (Shift, Control, Alt or Option, the logo key) each time
+     /// they change, wherever focus is and whether or not anything takes the key, as a web page's
+     /// window-level `keydown`/`keyup` for `Alt` hear it; and none held once the window loses
+diff --git a/crates/rune/src/gpu/pick.rs b/crates/rune/src/gpu/pick.rs
+index af608e58..310f73ee 100644
+--- a/crates/rune/src/gpu/pick.rs
++++ b/crates/rune/src/gpu/pick.rs
+@@ -244,10 +244,12 @@ pub(crate) fn power_rank(device: wgpu::DeviceType) -> u8 {
+ /// The PCI vendor of the GPU driving the primary display, which `pick` chooses for a window:
+ /// known before any GPU is made, for the CPU renderer that draws until then. Read once, at
+ /// launch (`find_display_vendor_soon`): enumerating the display devices takes ~1,500 µs.
++#[cfg(target_os = "windows")]
+ pub(crate) fn display_vendor() -> Option<u32> {
+     *DISPLAY_VENDOR.get_or_init(|| display_devices().first().map(|ids| ids.0))
+ }
+ 
++#[cfg(target_os = "windows")]
+ static DISPLAY_VENDOR: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+ 
+ /// Starts reading [`display_vendor`] on a thread of its own once the event loop exists, so the
+diff --git a/crates/rune/src/platform/web.rs b/crates/rune/src/platform/web.rs
+index 4c797a0e..695f4e6e 100644
+--- a/crates/rune/src/platform/web.rs
++++ b/crates/rune/src/platform/web.rs
+@@ -662,6 +662,8 @@ impl<S: 'static> Browser<S> {
+         let mut app = self.app.take().expect("one canvas initialization");
+         for bytes in fonts { app.spec.fonts = crate::app::with_font(app.spec.fonts, bytes); }
+         let compositor = app.compositor.take();
++        let on_key_activity = app.on_key_activity;
++        let on_pointer_activity = app.on_pointer_activity;
+         let (on_focus, modifier_keys, srgb_blend) = (app.on_focus, app.modifier_keys, app.srgb_blend);
+         let on_mods = app.on_mods;
+         let (font_smoothing, fit_height) = (app.font_smoothing, app.fit_content_height);
+@@ -712,6 +714,8 @@ impl<S: 'static> Browser<S> {
+             }
+         }
+         rt.on_focus = on_focus;
++        rt.on_pointer_activity = on_pointer_activity;
++        rt.on_key_activity = on_key_activity;
+         rt.on_mods = on_mods;
+         rt.set_modifier_keys(modifier_keys);
+         rt.set_tab_visits_controls(tab_visits_controls);
+diff --git a/crates/rune/src/playground/testing.rs b/crates/rune/src/playground/testing.rs
+index 456e2273..539808e3 100644
+--- a/crates/rune/src/playground/testing.rs
++++ b/crates/rune/src/playground/testing.rs
+@@ -13,6 +13,8 @@ impl<S: 'static> App<S> {
+     pub fn headless_runtime(mut self, size: (f32, f32), env: Env) -> Runtime<S> {
+         let playground = self.playground.take();
+         let (chrome, titlebar, borderless) = (self.chrome, self.titlebar, self.window_options.borderless);
++        let on_key_activity = self.on_key_activity;
++        let on_pointer_activity = self.on_pointer_activity;
+         let (on_focus, on_ime, modifier_keys, tab_visits_controls, srgb_blend) = (self.on_focus, self.on_ime, self.modifier_keys, self.tab_visits_controls, self.srgb_blend);
+         let (spec, state, _) = self.into_parts(None);
+         let mut rt = crate::tooling::runtime_for(&spec, state, size, env, std::sync::Arc::new(|| {}));
+@@ -21,6 +23,8 @@ impl<S: 'static> App<S> {
+         }
+         rt.headless_chrome(chrome, titlebar, borderless);
+         rt.on_focus = on_focus;
++        rt.on_pointer_activity = on_pointer_activity;
++        rt.on_key_activity = on_key_activity;
+         rt.app_ime.hook = on_ime;
+         rt.set_modifier_keys(modifier_keys);
+         rt.set_tab_visits_controls(tab_visits_controls);
+diff --git a/crates/rune/src/quit.rs b/crates/rune/src/quit.rs
+index 2eff27fd..88706122 100644
+--- a/crates/rune/src/quit.rs
++++ b/crates/rune/src/quit.rs
+@@ -62,6 +62,7 @@ pub(crate) enum Event {
+     /// The loop closed the windows for the session's end (`Effect::CloseAndExit`).
+     WindowsClosed,
+     /// The system took the quit back (another app refused a logoff): the app runs on.
++    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+     Cancel,
+     /// The event loop ended.
+     Exited,
+diff --git a/crates/rune/src/render/backdrop_blur.rs b/crates/rune/src/render/backdrop_blur.rs
+index 78dcd4f2..592b6759 100644
+--- a/crates/rune/src/render/backdrop_blur.rs
++++ b/crates/rune/src/render/backdrop_blur.rs
+@@ -82,6 +82,7 @@ pub(super) struct BackdropBlur {
+     composite_layout: wgpu::PipelineLayout,
+     /// The composite's stages: precompiled (`composite_precompiled`) or from WGSL.
+     composite: super::dxbc::Shaders,
++    #[cfg(target_os = "windows")]
+     composite_precompiled: bool,
+     composites: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+     sampler: wgpu::Sampler,
+@@ -174,6 +175,7 @@ impl BackdropBlur {
+         let composite = super::dxbc::backdrop_composite(device, &composite_wgsl);
+         #[cfg(not(target_os = "windows"))]
+         let composite = None;
++        #[cfg(target_os = "windows")]
+         let composite_precompiled = composite.is_some();
+         let composite = composite.unwrap_or_else(|| composite_from_wgsl(device, &composite_wgsl));
+         let composite_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+@@ -204,7 +206,9 @@ impl BackdropBlur {
+             mapped_at_creation: false,
+         });
+         BackdropBlur {
+-            down, up, level_layout, result_layout, composite_layout, composite, composite_precompiled,
++            down, up, level_layout, result_layout, composite_layout, composite,
++            #[cfg(target_os = "windows")]
++            composite_precompiled,
+             composites: Vec::new(), sampler, dummy, uniforms, pyramid: None, first: Vec::new(), records: Vec::new(),
+         }
+     }
+diff --git a/crates/rune/src/render/metallib.rs b/crates/rune/src/render/metallib.rs
+index 91435e2e..dba10844 100644
+--- a/crates/rune/src/render/metallib.rs
++++ b/crates/rune/src/render/metallib.rs
+@@ -957,4 +957,91 @@ pub(super) const UBER_WGSL_BLAKE3: &str = \"{wgsl_hash}\";", uber_abi_hash());
+             }
+         }
+     }
++
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn oriented_segment_quads_preserve_caps_clips_and_layer_pixels() {
++        use super::super::Gpu;
++        let gpu = Gpu::headless();
++        let current = uber_wgsl();
++        let branch = "    if (kind > 4.5 && kind < 5.5) {\n        p = segment_quad(i, corner);\n    }\n";
++        assert_eq!(current.matches(branch).count(), 1);
++        let reference = current.replacen(branch, "", 1);
++        assert!(try_uber_metallib(&gpu.device, uber_metallib(&gpu.device), UBER_WGSL_BLAKE3, |_| ()).is_none(),
++            "the pinned AABB metallib must not replace the patched WGSL");
++        for scale in [1.0, 2.0] {
++            compare_segment_quads(&gpu, current, &reference, scale);
++        }
++    }
++
++    #[cfg(target_os = "macos")]
++    fn segment_renderer(device: &wgpu::Device, source: &str) -> super::super::Renderer {
++        use super::super::{Blend, Renderer, OFFSCREEN_FORMAT};
++        let mut renderer = Renderer::new_classic(device, OFFSCREEN_FORMAT);
++        renderer.shader = super::super::dxbc::Shaders::one(wgsl_shader(device, source));
++        renderer.pipeline = Renderer::pipeline(device, &renderer.layout, &renderer.shader, OFFSCREEN_FORMAT, "vs", Blend::SourceOver);
++        renderer.extra.clear();
++        renderer
++    }
++
++    #[cfg(target_os = "macos")]
++    fn compare_segment_quads(gpu: &super::super::Gpu, current: &str, reference: &str, scale: f32) {
++        use super::super::{LayerSpec, Instance, Offscreen};
++        let mut oriented = segment_renderer(&gpu.device, current);
++        let mut aabb = segment_renderer(&gpu.device, reference);
++        let target = Offscreen::new(&gpu.device, (128.0 * scale) as u32, (96.0 * scale) as u32);
++        for instance in segment_samples(scale) {
++            let bounds = [8.0 * scale, 4.0 * scale, 112.0 * scale, 88.0 * scale];
++            let layer = Instance::begin_layer(bounds, instance.clip, LayerSpec { opacity: 0.65, ..Default::default() });
++            for instances in [vec![instance], vec![layer, instance, Instance::end_layer()]] {
++                let expected = segment_pixels(gpu, &mut aabb, &target, &instances);
++                let actual = segment_pixels(gpu, &mut oriented, &target, &instances);
++                let worst = actual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
++                assert!(worst <= 1, "segment pixels changed by {worst} at scale {scale}: {:?}", instance.radii);
++            }
++        }
++    }
++
++    #[cfg(target_os = "macos")]
++    fn segment_pixels(gpu: &super::super::Gpu, renderer: &mut super::super::Renderer, target: &super::super::Offscreen, instances: &[super::super::Instance]) -> Vec<u8> {
++        let mut text = crate::text::TextSystem::default();
++        let size = (target.width, target.height);
++        renderer.prepare(&gpu.device, &gpu.queue, &mut text.atlas, instances, size);
++        let mut encoder = gpu.device.create_command_encoder(&Default::default());
++        renderer.draw(&mut encoder, &target.view, [0.0; 4]);
++        target.copy(&mut encoder);
++        renderer.submit(&gpu.queue, encoder);
++        target.read(&gpu.device)
++    }
++
++    #[cfg(target_os = "macos")]
++    fn segment_samples(scale: f32) -> Vec<super::super::Instance> {
++        let ends = [
++            [10.0, 14.0, 114.0, 82.0], [114.0, 82.0, 10.0, 14.0],
++            [10.0, 82.0, 114.0, 14.0], [114.0, 14.0, 10.0, 82.0],
++            [64.0, 10.0, 64.0, 86.0], [8.0, 48.0, 120.0, 48.0],
++            [64.0, 48.0, 64.0, 48.0], [64.0, 48.0, 64.00001, 48.0],
++            [-100.0, -60.0, 220.0, 154.0], [8.0, 8.0, 120.0, 88.0],
++        ];
++        ends.into_iter().flat_map(|points| [false, true].into_iter().flat_map(move |round| {
++            [0.15, 1.2, 4.0].map(|width| segment_sample(points, round, width, scale))
++        })).collect()
++    }
++
++    #[cfg(target_os = "macos")]
++    fn segment_sample(points: [f32; 4], round: bool, width: f32, scale: f32) -> super::super::Instance {
++        use super::super::{Instance, KIND_SEGMENT, pack_fade};
++        use bytemuck::Zeroable;
++        let [ax, ay, bx, by] = points.map(|value| value * scale);
++        let half = width * scale * 0.5;
++        let pad = half.max(0.5) + 1.0;
++        let clip = [12.0 * scale, 8.0 * scale, 116.0 * scale, 88.0 * scale];
++        Instance {
++            rect: [ax.min(bx) - pad, ay.min(by) - pad, (ax - bx).abs() + pad * 2.0, (ay - by).abs() + pad * 2.0],
++            radii: [ax, ay, bx, by], fill: [0.32, 0.08, 0.16, 0.4],
++            params: [half, KIND_SEGMENT, u8::from(round) as f32, 1.0], clip,
++            fade: pack_fade([3.0 * scale; 4], clip, clip), ..Instance::zeroed()
++        }
++    }
++
+ }
+diff --git a/crates/rune/src/render/pass.rs b/crates/rune/src/render/pass.rs
+index 2c53a350..eada2f86 100644
+--- a/crates/rune/src/render/pass.rs
++++ b/crates/rune/src/render/pass.rs
+@@ -44,6 +44,7 @@ impl<'a, 'p> ActivePass<'a, 'p> {
+     }
+ 
+     /// A caller's pass whose scissors all stay inside `bound` (`[x, y, width, height]`).
++    #[cfg(any(target_os = "windows", target_arch = "wasm32"))]
+     pub(super) fn borrowed_within(pass: &'a mut wgpu::RenderPass<'p>, bound: [u32; 4]) -> Self {
+         ActivePass::Borrowed { pass, scissor: None, bound: Some(bound) }
+     }
+diff --git a/crates/rune/src/runtime.rs b/crates/rune/src/runtime.rs
+index a834891f..ac057dae 100644
+--- a/crates/rune/src/runtime.rs
++++ b/crates/rune/src/runtime.rs
+@@ -491,6 +491,10 @@ pub struct Runtime<S: 'static> {
+     pub(crate) test_clock: Option<crate::Clock>,
+     /// Called for keys unhandled by the focused control; return true to consume it.
+     pub on_key: Option<fn(&mut S, &KeyEvent, &mut Tx) -> bool>,
++    /// Non-consuming logical-key observer installed by `App::on_key_activity`.
++    pub on_key_activity: Option<fn(&mut S, &KeyEvent, &mut Tx)>,
++    /// Pointer observer installed by `App::on_pointer_activity`.
++    pub on_pointer_activity: Option<fn(&mut S, &mut Tx)>,
+     pub(crate) nodes: Vec<Node>,
+     /// The last commit's node buffer, emptied, for the next flatten to fill: an app of a few
+     /// thousand elements otherwise maps and faults in megabytes every commit.
+@@ -938,6 +942,8 @@ impl<S: 'static> Runtime<S> {
+             #[cfg(test)]
+             test_clock: None,
+             on_key: None,
++            on_pointer_activity: None,
++            on_key_activity: None,
+             nodes: Vec::new(),
+             spare_nodes: Vec::new(),
+             apply_scratch: Default::default(),
+diff --git a/crates/rune/src/runtime/input/gesture.rs b/crates/rune/src/runtime/input/gesture.rs
+index 6d58142a..ba8cf6f2 100644
+--- a/crates/rune/src/runtime/input/gesture.rs
++++ b/crates/rune/src/runtime/input/gesture.rs
+@@ -23,6 +23,7 @@ impl<S: 'static> Runtime<S> {
+     /// phase. The innermost [`El::on_wheel`] handler there hears it first, up to the nearest
+     /// scroll view; what none takes scrolls as [`Self::wheel_xy`] does.
+     pub fn wheel_event(&mut self, ev: WheelEvent) {
++        self.pointer_activity();
+         if ev.phase == GesturePhase::Began { self.wheel_began(); }
+         let moved = ev.dx != 0.0 || ev.dy != 0.0;
+         if moved {
+@@ -188,6 +189,7 @@ impl<S: 'static> Runtime<S> {
+             PointerButton::Secondary => return self.secondary_down(x, y),
+             _ => {}
+         }
++        self.pointer_activity();
+         if self.autoscroll_press(button) { self.pointer = Some((x, y)); return; }
+         if self.press.is_held() { return; }
+         self.pointer = Some((x, y));
+@@ -243,13 +245,14 @@ impl<S: 'static> Runtime<S> {
+     /// A mouse button came up at (x, y): the release of [`Self::button_down`].
+     pub fn button_up(&mut self, x: f32, y: f32, button: PointerButton) {
+         self.tint.release(button);
+-        if !matches!(button, PointerButton::Primary | PointerButton::Secondary) && self.autoscroll_release(button) { self.pointer = Some((x, y)); return; }
+         match button {
+-            PointerButton::Primary => self.pointer_up(x, y),
+-            PointerButton::Secondary => self.secondary_up(x, y),
+-            _ if self.press.held().is_some_and(|h| h.button == button) => self.release_capture(x, y),
++            PointerButton::Primary => return self.pointer_up(x, y),
++            PointerButton::Secondary => return self.secondary_up(x, y),
+             _ => {}
+         }
++        self.pointer_activity();
++        if self.autoscroll_release(button) { self.pointer = Some((x, y)); return; }
++        if self.press.held().is_some_and(|h| h.button == button) { self.release_capture(x, y); }
+     }
+ 
+     /// A key came up, for the [`El::on_key_up`] handlers: true when one is there to hear it,
+diff --git a/crates/rune/src/runtime/input/keys.rs b/crates/rune/src/runtime/input/keys.rs
+index d65747c4..a35c7b4c 100644
+--- a/crates/rune/src/runtime/input/keys.rs
++++ b/crates/rune/src/runtime/input/keys.rs
+@@ -2,6 +2,12 @@
+ use super::*;
+ 
+ impl<S: 'static> Runtime<S> {
++    pub(super) fn key_activity(&mut self, ev: &KeyEvent) {
++        if let Some(f) = self.on_key_activity {
++            self.update_if(|s, tx| { f(s, ev, tx); !tx.live_only });
++        }
++    }
++
+     /// Offer a logical key that already passed `held_gate` to the app, the focused
+     /// input's handler, focus traversal and the focused editor, in that order.
+     pub(super) fn route_key(&mut self, ev: &KeyEvent, repeat: bool, one: &mut Tx) -> bool {
+@@ -9,6 +15,7 @@ impl<S: 'static> Runtime<S> {
+         one.by_keys = true;
+         one.focused = self.focused_key();
+         if matches!(ev.key, crate::Key::Modifier { .. }) { return !repeat && self.route_modifier(ev, one); }
++        self.key_activity(ev);
+         // Any other key while Ctrl and Shift are down makes them a shortcut, not a direction.
+         self.disarm_direction_chord();
+         one.key_repeat = repeat;
+diff --git a/crates/rune/src/runtime/input/modifier_keys.rs b/crates/rune/src/runtime/input/modifier_keys.rs
+index c0e304cc..92026547 100644
+--- a/crates/rune/src/runtime/input/modifier_keys.rs
++++ b/crates/rune/src/runtime/input/modifier_keys.rs
+@@ -198,6 +198,7 @@ impl<S: 'static> Runtime<S> {
+     /// order, and to nothing built in: no editing, selection, focus traversal or focus ring.
+     pub(super) fn route_modifier(&mut self, ev: &KeyEvent, one: &mut Tx) -> bool {
+         if !self.modifier_keys.enabled { return false; }
++        self.key_activity(ev);
+         one.key_repeat = false;
+         let app_first = self.focus.path().is_none();
+         if app_first && let Some(f) = self.on_key && Tx::took(self.app_key(f, ev, one), one) { return true; }
+diff --git a/crates/rune/src/runtime/input/pointer.rs b/crates/rune/src/runtime/input/pointer.rs
+index 6a2104d5..9f0cde3c 100644
+--- a/crates/rune/src/runtime/input/pointer.rs
++++ b/crates/rune/src/runtime/input/pointer.rs
+@@ -5,7 +5,16 @@ use super::*;
+ pub(super) const CLICK_SLOP: f32 = 4.0;
+ 
+ impl<S: 'static> Runtime<S> {
+-    pub fn pointer_move(&mut self, x: f32, y: f32) { self.move_pointer(x, y, true); }
++    pub fn pointer_move(&mut self, x: f32, y: f32) {
++        self.pointer_activity();
++        self.move_pointer(x, y, true);
++    }
++
++    pub(super) fn pointer_activity(&mut self) {
++        if let Some(f) = self.on_pointer_activity {
++            self.update_if(|s, tx| { f(s, tx); !tx.live_only });
++        }
++    }
+ 
+     /// `drag_move` false keeps a held drag from getting a `Phase::Move`: a release at the
+     /// point the drag last saw has nothing new to report, and its instant transaction would
+@@ -204,6 +213,7 @@ impl<S: 'static> Runtime<S> {
+     }
+ 
+     pub fn pointer_down(&mut self, x: f32, y: f32) {
++        self.pointer_activity();
+         // A press ends a middle-click autoscroll, and does nothing else.
+         if self.autoscroll_press(crate::PointerButton::Primary) { self.pointer = Some((x, y)); return; }
+         if self.press.held().is_some_and(|h| h.button != crate::PointerButton::Primary) {
+@@ -328,6 +338,7 @@ impl<S: 'static> Runtime<S> {
+     }
+ 
+     pub fn pointer_up(&mut self, x: f32, y: f32) {
++        self.pointer_activity();
+         if self.autoscroll_release(crate::PointerButton::Primary) { self.pointer = Some((x, y)); return; }
+         #[cfg(target_os = "linux")]
+         self.primary_released();
+@@ -505,6 +516,7 @@ impl<S: 'static> Runtime<S> {
+     /// Wheel or trackpad delta in points (positive `dy` moves content down, like a browser's
+     /// negative deltaY). Applied 1:1: the platform supplies its own momentum phases.
+     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
++        self.pointer_activity();
+         self.release_hover_hold();
+         self.drop_scroll_holds();
+         self.dismiss_help();
+@@ -523,6 +535,7 @@ impl<S: 'static> Runtime<S> {
+     /// Releases a scroll with `velocity` (points per second, positive moves content down);
+     /// the runtime decays it (for platforms without OS momentum and headless scripts).
+     pub fn fling(&mut self, x: f32, y: f32, velocity: f32) {
++        self.pointer_activity();
+         self.release_hover_hold();
+         self.drop_scroll_holds();
+         self.dismiss_help();
+diff --git a/crates/rune/src/runtime/input/press_repeat.rs b/crates/rune/src/runtime/input/press_repeat.rs
+index 218c22b0..2230f836 100644
+--- a/crates/rune/src/runtime/input/press_repeat.rs
++++ b/crates/rune/src/runtime/input/press_repeat.rs
+@@ -50,7 +50,7 @@ pub(super) enum Effect {
+     WakeAt(f64),
+ }
+ 
+-pub(super) fn step(seq: &mut Seq, state: &mut Repeat, event: Event) -> Effects<Effect> {
++fn step(seq: &mut Seq, state: &mut Repeat, event: Event) -> Effects<Effect> {
+     match event {
+         Event::Arm { path, due } => {
+             let attempt = seq.next();
+diff --git a/crates/rune/src/runtime/input/secondary.rs b/crates/rune/src/runtime/input/secondary.rs
+index 8e5514b6..2a5b2134 100644
+--- a/crates/rune/src/runtime/input/secondary.rs
++++ b/crates/rune/src/runtime/input/secondary.rs
+@@ -25,6 +25,7 @@ impl<S: 'static> Runtime<S> {
+ 
+     /// Capture a secondary gesture without activating primary actions or text selection.
+     pub fn secondary_down(&mut self, x: f32, y: f32) {
++        self.pointer_activity();
+         self.pointer = Some((x, y));
+         if self.autoscroll_press(crate::PointerButton::Secondary) { return; }
+         self.tint_down(x, y, crate::PointerButton::Secondary);
+@@ -90,6 +91,7 @@ impl<S: 'static> Runtime<S> {
+     }
+ 
+     pub fn secondary_up(&mut self, x: f32, y: f32) {
++        self.pointer_activity();
+         self.pointer = Some((x, y));
+         self.tint.release(crate::PointerButton::Secondary);
+         if self.autoscroll_release(crate::PointerButton::Secondary) { return; }
+diff --git a/crates/rune/src/runtime/motion/flights.rs b/crates/rune/src/runtime/motion/flights.rs
+index dedc85cf..899113ee 100644
+--- a/crates/rune/src/runtime/motion/flights.rs
++++ b/crates/rune/src/runtime/motion/flights.rs
+@@ -100,10 +100,10 @@ impl Launches {
+ 
+     /// What this commit mounts, in the order they were asked for. Each launch waits for its
+     /// answer (`take_off` or `miss`) before it is over.
+-    pub(super) fn commit(&mut self) -> Vec<LaunchEffect> { self.step(LaunchEvent::Commit).into_iter().collect() }
++    fn commit(&mut self) -> Vec<LaunchEffect> { self.step(LaunchEvent::Commit).into_iter().collect() }
+ 
+     /// The destination `attempt` waited for mounted, and `flight` starts at its node.
+-    pub(super) fn take_off(&mut self, attempt: Attempt, flight: Launched) {
++    fn take_off(&mut self, attempt: Attempt, flight: Launched) {
+         self.step(LaunchEvent::TakeOff { attempt, flight });
+     }
+ 
+diff --git a/crates/rune/src/runtime/motion/live_latch.rs b/crates/rune/src/runtime/motion/live_latch.rs
+index 5b839b18..f9eaa95d 100644
+--- a/crates/rune/src/runtime/motion/live_latch.rs
++++ b/crates/rune/src/runtime/motion/live_latch.rs
+@@ -127,6 +127,7 @@ impl LiveLane {
+     }
+ 
+     /// A source published on another thread.
++    #[cfg(test)]
+     pub(crate) fn publish(&self) { self.wake.notify(); }
+ 
+     pub(crate) fn subscribed(&mut self, sampled: bool) { self.apply(LiveEvent::Subscribe { sampled }); }
+diff --git a/crates/rune/src/runtime/selection/edge_scroll.rs b/crates/rune/src/runtime/selection/edge_scroll.rs
+index 6fbef4a5..be6ab229 100644
+--- a/crates/rune/src/runtime/selection/edge_scroll.rs
++++ b/crates/rune/src/runtime/selection/edge_scroll.rs
+@@ -197,6 +197,7 @@ impl EdgeScroll {
+     }
+ 
+     /// Stepping, or about to: not idle, nor resting at an end.
++    #[cfg(test)]
+     pub(in crate::runtime) fn running(&self) -> bool { matches!(self.state, State::Running { .. } | State::Laying { .. }) }
+ }
+ 
+diff --git a/crates/rune/src/shader.wgsl b/crates/rune/src/shader.wgsl
+index b11e3ae5..24e5bd60 100644
+--- a/crates/rune/src/shader.wgsl
++++ b/crates/rune/src/shader.wgsl
+@@ -52,6 +52,20 @@ fn vs(i: In) -> Out {
+     return base_vs(i);
+ }
+ 
++// Rasterize only the thin strip around a segment, rather than its axis-aligned bounds.
++// Keep the original rect for layer bounds and the original endpoints for fragment coverage.
++fn segment_quad(i: In, corner: vec2<f32>) -> vec2<f32> {
++    let delta = i.radii.zw - i.radii.xy;
++    let len = length(delta);
++    let tangent = select(vec2<f32>(1.0, 0.0), delta / max(len, 1e-4), len >= 1e-4);
++    let normal = vec2<f32>(-tangent.y, tangent.x);
++    // push_shape pads by max(half width, 0.5) + 1; base_vs adds another device pixel.
++    // This also covers round caps, subpixel strokes, and the antialias fringe.
++    let pad = max(i.params.x, 0.5) + 2.0;
++    return i.radii.xy + tangent * mix(-pad, len + pad, corner.x)
++        + normal * mix(-pad, pad, corner.y);
++}
++
+ fn base_vs(i: In) -> Out {
+     let corner = vec2<f32>(f32(i.vi & 1u), f32(i.vi >> 1u));
+     let kind = i.params.y;
+@@ -75,7 +89,10 @@ fn base_vs(i: In) -> Out {
+         lo = max(lo, i.rect.xy + i.uv.xy);
+         hi = max(min(hi, i.rect.xy + vec2<f32>(-i.uv.z, i.uv.w)), lo);
+     }
+-    let p = select(lo, hi, corner > vec2<f32>(0.5));
++    var p = select(lo, hi, corner > vec2<f32>(0.5));
++    if (kind > 4.5 && kind < 5.5) {
++        p = segment_quad(i, corner);
++    }
+     var screen = p;
+     // Icon loops rotate the quad, not its atlas allocation. Local p still samples the glyph.
+     if (kind > 1.5 && kind < 2.5 && i.params.x != 0.0) {
+diff --git a/crates/rune/src/text/collate.rs b/crates/rune/src/text/collate.rs
+index e69aef03..02aad35b 100644
+--- a/crates/rune/src/text/collate.rs
++++ b/crates/rune/src/text/collate.rs
+@@ -84,6 +84,7 @@ fn collate(a: &str, b: &str) -> Ordering {
+ }
+ 
+ /// Characters case-folded, and each run of ASCII digits by its value (leading zeros aside).
++#[cfg(not(target_os = "macos"))]
+ fn natural(a: &str, b: &str) -> Ordering {
+     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+     loop {
+diff --git a/crates/rune/src/tooling/headless.rs b/crates/rune/src/tooling/headless.rs
+index a778f201..03a22f14 100644
+--- a/crates/rune/src/tooling/headless.rs
++++ b/crates/rune/src/tooling/headless.rs
+@@ -71,6 +71,8 @@ pub(crate) fn headless_configured<S: 'static>(mut app: crate::app::App<S>, args:
+     crate::tooling::interaction::gate::headless();
+     let mut comp = app.compositor.take();
+     let (srgb_blend, font_smoothing) = (app.srgb_blend, app.font_smoothing);
++    let on_key_activity = app.on_key_activity;
++    let on_pointer_activity = app.on_pointer_activity;
+     let (on_focus, on_ime, on_mods) = (app.on_focus, app.on_ime, app.on_mods);
+     let (on_reopen, on_open_url) = (app.on_reopen, app.on_open_url);
+     // A `--realtime` run stands in for a window, so it starts the app's live work as one does.
+@@ -110,6 +112,8 @@ pub(crate) fn headless_configured<S: 'static>(mut app: crate::app::App<S>, args:
+     crate::playground::attach(&mut rt, playground, &spec, args.playground.clone(), args.variant.clone(), false);
+     let chrome = rt.headless_chrome(chrome, titlebar, app_options.borderless);
+     rt.on_focus = on_focus;
++    rt.on_pointer_activity = on_pointer_activity;
++    rt.on_key_activity = on_key_activity;
+     rt.on_mods = on_mods;
+     rt.app_ime.hook = on_ime;
+     rt.transparent = transparent;
+diff --git a/crates/rune/src/tooling/perf_warn/commits.rs b/crates/rune/src/tooling/perf_warn/commits.rs
+index b7838913..d87dcab9 100644
+--- a/crates/rune/src/tooling/perf_warn/commits.rs
++++ b/crates/rune/src/tooling/perf_warn/commits.rs
+@@ -74,7 +74,7 @@ impl CommitMeter {
+ 
+     /// Handler `name` on the element at `path`, set at `at`, asked for a commit.
+     #[inline(always)]
+-    #[cfg_attr(not(debug_assertions), allow(unused_variables))]
++    #[cfg(debug_assertions)]
+     pub(crate) fn handler(&mut self, name: &'static str, path: Option<&str>, at: Option<&'static std::panic::Location<'static>>) {
+         #[cfg(debug_assertions)]
+         {
+@@ -111,7 +111,7 @@ impl CommitMeter {
+     /// `committed`: the frame committed; `instant`: the viewport an instant scroll this frame
+     /// asked to move, if any.
+     #[inline(always)]
+-    #[cfg_attr(not(debug_assertions), allow(unused_variables))]
++    #[cfg(debug_assertions)]
+     pub(crate) fn frame_ends(&mut self, scrolling: bool, committed: bool, instant: Option<&str>) {
+         #[cfg(debug_assertions)]
+         {
+diff --git a/crates/rune/src/tooling/virtual_desktop/window.rs b/crates/rune/src/tooling/virtual_desktop/window.rs
+index a2a7f0ca..4f593820 100644
+--- a/crates/rune/src/tooling/virtual_desktop/window.rs
++++ b/crates/rune/src/tooling/virtual_desktop/window.rs
+@@ -113,6 +113,8 @@ impl<S: 'static> Window<S> {
+         if !selected { inherited.scene = None; inherited.playground = None; inherited.variant = None; }
+         let own = app.resolve_args(inherited);
+         let comp = app.compositor.take();
++        let on_key_activity = app.on_key_activity;
++        let on_pointer_activity = app.on_pointer_activity;
+         let (open, keep_running, on_close, on_focus, on_reopen) = (app.open, app.keep_running, app.on_close, app.on_focus, app.on_reopen);
+         let (on_mods, on_visibility) = (app.on_mods, app.on_visibility);
+         let on_ime = app.on_ime;
+@@ -129,6 +131,8 @@ impl<S: 'static> Window<S> {
+         let mut rt = crate::tooling::runtime_for(&spec, state, size, Env::new(dark, scale), Arc::new(|| {}));
+         crate::playground::attach(&mut rt, playground, &spec, own.playground.clone(), own.variant.clone(), false);
+         rt.on_focus = on_focus;
++        rt.on_pointer_activity = on_pointer_activity;
++        rt.on_key_activity = on_key_activity;
+         rt.on_mods = on_mods;
+         rt.on_visibility = on_visibility;
+         rt.app_ime.hook = on_ime;
+diff --git a/crates/rune/src/window.rs b/crates/rune/src/window.rs
+index 63243741..5c59693d 100644
+--- a/crates/rune/src/window.rs
++++ b/crates/rune/src/window.rs
+@@ -573,6 +573,8 @@ impl<S: 'static> Host<S> {
+         let present_log = args.trace.as_ref().map(|_| Arc::default());
+         let mut app = app;
+         let comp = app.compositor.take();
++        let on_key_activity = app.on_key_activity;
++        let on_pointer_activity = app.on_pointer_activity;
+         let (on_focus, on_ime, on_visibility) = (app.on_focus, app.on_ime, app.on_visibility);
+         let titlebar = app.titlebar.filter(|_| !options.borderless);
+         let chrome = app.chrome;
+@@ -605,6 +607,8 @@ impl<S: 'static> Host<S> {
+         }
+         rt.on_focus = on_focus;
+         rt.on_visibility = on_visibility;
++        rt.on_pointer_activity = on_pointer_activity;
++        rt.on_key_activity = on_key_activity;
+         rt.app_ime.hook = on_ime;
+         rt.set_modifier_keys(modifier_keys);
+         rt.set_srgb_blend(srgb_blend); rt.set_font_smoothing(font_smoothing);
+diff --git a/crates/rune/src/window/mac.rs b/crates/rune/src/window/mac.rs
+index 6f1ba091..5dc8fb3d 100644
+--- a/crates/rune/src/window/mac.rs
++++ b/crates/rune/src/window/mac.rs
+@@ -107,8 +107,7 @@ impl Drop for FullScreenWatch {
+ pub fn traffic_lights_right(window: &Window) -> bool {
+     let Some(win) = ns_window(window) else { return false };
+     let Some(close) = win.standardWindowButton(NSWindowButton::NSWindowCloseButton) else { return false };
+-    // SAFETY: AppKit's own button, on the main thread.
+-    let r = unsafe { close.convertRect_toView(close.bounds(), None) };
++    let r = close.convertRect_toView(close.bounds(), None);
+     r.origin.x > win.frame().size.width * 0.5
+ }
+ 
+diff --git a/crates/rune/src/window/minimize.rs b/crates/rune/src/window/minimize.rs
+index d76cf566..c94af64f 100644
+--- a/crates/rune/src/window/minimize.rs
++++ b/crates/rune/src/window/minimize.rs
+@@ -41,6 +41,7 @@ pub(crate) enum MinimizeEffect {
+ 
+ impl Minimize {
+     /// Whether an ask waits at all, held or not.
++    #[cfg(test)]
+     pub(crate) fn latched(self) -> bool { !matches!(self, Minimize::None) }
+ 
+     /// What waits for a shell now, dev's `minimize_request`. An ask a hidden poll holds is out
+@@ -69,12 +70,12 @@ pub(crate) fn step(state: &mut Minimize, event: MinimizeEvent) -> Effects<Minimi
+         // A second poll in the turn would take the field again, and hold what it finds.
+         (M::Held { field: true }, E::HeldForShow) => { *state = M::Held { field: false }; Effects::none() }
+         (M::Held { field: false }, E::HeldForShow) => { *state = M::None; Effects::none() }
+-        (M::Held { field }, E::Asked) => { *state = M::Held { field: true }; Effects::none() }
++        (M::Held { .. }, E::Asked) => { *state = M::Held { field: true }; Effects::none() }
+         (M::Asked, E::Taken) => { *state = M::None; Effects::one(MinimizeEffect::Minimize) }
+         (M::Held { field: true }, E::Taken) => { *state = M::Held { field: false }; Effects::one(MinimizeEffect::Minimize) }
+         (M::Held { field: false }, E::Taken) => Effects::none(),
+         (M::Held { .. }, E::Returned) => { *state = M::Asked; Effects::none() }
+-        (M::Asked | M::None, E::Returned) => Effects::none(),
++        (M::Asked, E::Returned) => Effects::none(),
+         (M::Asked, E::Lost) => { *state = M::None; Effects::none() }
+         (M::Held { .. }, E::Lost) => { *state = M::Held { field: false }; Effects::none() }
+     }
+diff --git a/crates/rune/src/window/redraw.rs b/crates/rune/src/window/redraw.rs
+index f2c2477c..3b8889db 100644
+--- a/crates/rune/src/window/redraw.rs
++++ b/crates/rune/src/window/redraw.rs
+@@ -36,8 +36,10 @@ pub(super) enum RedrawEvent {
+     /// Something asks for a frame: an input, a wake, a timer, the frame that just drew.
+     Ask(Instant),
+     /// A paint starts.
++    #[cfg_attr(target_os = "macos", allow(dead_code))]
+     Paint,
+     /// The paint ends.
++    #[cfg_attr(target_os = "macos", allow(dead_code))]
+     Painted,
+     /// The loop's turn ends. `paints`: the window is on screen, and Windows puts its paint off
+     /// behind the others'.
+diff --git a/vendor/parley_engine.patch b/vendor/parley_engine.patch
+index 3989a98f..0b6dcf95 100644
+--- a/vendor/parley_engine.patch
++++ b/vendor/parley_engine.patch
+@@ -423,10 +423,10 @@ index cb8d3c5..530b919 100644
+      /// The font collection's blob ID.
+      font_blob_id: u64,
+ diff --git a/src/shape/shaped_text.rs b/src/shape/shaped_text.rs
+-index 63afadd..1ec9ddc 100644
++index 63afadd..9984a4c 100644
+ --- a/src/shape/shaped_text.rs
+ +++ b/src/shape/shaped_text.rs
+-@@ -78,6 +78,40 @@ impl FontMetrics {
++@@ -78,6 +78,41 @@ impl FontMetrics {
+          font: &FontInstance,
+          font_size: f32,
+          variations: &[parlance::FontVariation],
+@@ -457,7 +457,8 @@ index 63afadd..1ec9ddc 100644
+ +            });
+ +            return metrics;
+ +        }
+-+        Self::compute_from_font_instance(font, font_size, variations)
+++        #[cfg(not(feature = "std"))]
+++        { Self::compute_from_font_instance(font, font_size, variations) }
+ +    }
+ +
+ +    fn compute_from_font_instance(
+@@ -467,7 +468,7 @@ index 63afadd..1ec9ddc 100644
+      ) -> Option<Self> {
+          let font_ref =
+              skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
+-@@ -102,7 +136,7 @@ impl FontMetrics {
++@@ -102,7 +137,7 @@ impl FontMetrics {
+          ))
+      }
+  
+@@ -476,7 +477,7 @@ index 63afadd..1ec9ddc 100644
+          // Default values from HarfBuzz: https://github.com/harfbuzz/harfbuzz/blob/12ee77ee00514c442bcd28f9aa9d56b708c37382/src/hb-ot-metrics.cc#L355-L372
+          let fallback_decoration_size = font_size / 18.0;
+  
+-@@ -271,8 +305,10 @@ impl ShapedText {
++@@ -271,8 +306,10 @@ impl ShapedText {
+          char_info: &[CharInfo],
+          char_style_indices: &[u16],
+          font: &FontInstance,
+@@ -488,7 +489,7 @@ index 63afadd..1ec9ddc 100644
+      ) {
+          debug_assert_eq!(
+              range.char_range.len(),
+-@@ -280,8 +316,6 @@ impl ShapedText {
++@@ -280,8 +317,6 @@ impl ShapedText {
+              "The claimed character range and the text's covered byte range should agree"
+          );
+  
+@@ -497,7 +498,7 @@ index 63afadd..1ec9ddc 100644
+          let normalized_coords_range = {
+              let start = self.normalized_coords.len();
+              self.normalized_coords.extend(
+-@@ -302,23 +336,9 @@ impl ShapedText {
++@@ -302,23 +337,9 @@ impl ShapedText {
+                  index
+              });
+  
+diff --git a/vendor/parley_engine/src/shape/shaped_text.rs b/vendor/parley_engine/src/shape/shaped_text.rs
+index 1ec9ddcb..9984a4c1 100644
+--- a/vendor/parley_engine/src/shape/shaped_text.rs
++++ b/vendor/parley_engine/src/shape/shaped_text.rs
+@@ -105,7 +105,8 @@ impl FontMetrics {
+             });
+             return metrics;
+         }
+-        Self::compute_from_font_instance(font, font_size, variations)
++        #[cfg(not(feature = "std"))]
++        { Self::compute_from_font_instance(font, font_size, variations) }
+     }
+ 
+     fn compute_from_font_instance(
+diff --git a/vendor/tiny-skia-path.patch b/vendor/tiny-skia-path.patch
+index 216df4ae..693eda18 100644
+--- a/vendor/tiny-skia-path.patch
++++ b/vendor/tiny-skia-path.patch
+@@ -29,7 +29,7 @@ index e80a70c..41700ba 100644
+      // check if we're not finite, or we're zero-length
+      if !x.is_finite() || !y.is_finite() || (x == 0.0 && y == 0.0) {
+ diff --git a/src/path.rs b/src/path.rs
+-index a72d06d..89695d9 100644
++index a72d06d..52491df 100644
+ --- a/src/path.rs
+ +++ b/src/path.rs
+ @@ -21,6 +21,8 @@ pub enum PathVerb {
+@@ -71,7 +71,13 @@ index a72d06d..89695d9 100644
+      /// Returns a transformed in-place path.
+      ///
+      /// Some points may become NaN/inf therefore this method can fail.
+-@@ -145,6 +154,7 @@ impl Path {
++@@ -140,11 +149,12 @@ impl Path {
++     }
++
++     /// Returns an iterator over path's segments.
++-    pub fn segments(&self) -> PathSegmentsIter {
+++    pub fn segments(&self) -> PathSegmentsIter<'_> {
++         PathSegmentsIter {
+              path: self,
+              verb_index: 0,
+              points_index: 0,
+@@ -146,7 +152,7 @@ index a72d06d..89695d9 100644
+                      let seg = self.auto_close();
+                      self.last_point = self.last_move_to;
+ diff --git a/src/path_builder.rs b/src/path_builder.rs
+-index 275f528..619962f 100644
++index 275f528..e600440 100644
+ --- a/src/path_builder.rs
+ +++ b/src/path_builder.rs
+ @@ -30,6 +30,13 @@ pub struct PathBuilder {
+@@ -210,16 +216,19 @@ index 275f528..619962f 100644
+      /// Returns the current number of segments in the builder.
+      pub fn len(&self) -> usize {
+          self.verbs.len()
+-@@ -179,7 +205,7 @@ impl PathBuilder {
++@@ -177,9 +203,8 @@ impl PathBuilder {
++         self.quad_to(p1.x, p1.y, p.x, p.y);
++     }
+  
+-     // We do not support conic segments, but Skia still relies on them from time to time.
+-     // This method will simply convert the input data into quad segments.
++-    // We do not support conic segments, but Skia still relies on them from time to time.
++-    // This method will simply convert the input data into quad segments.
+ -    pub(crate) fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, weight: f32) {
+++    /// Adds a weighted conic, retaining it when configured or converting it to quadratic segments.
+ +    pub fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, weight: f32) {
+          // check for <= 0 or NaN with this test
+          if !(weight > 0.0) {
+              self.line_to(x, y);
+-@@ -188,15 +214,23 @@ impl PathBuilder {
++@@ -188,15 +213,23 @@ impl PathBuilder {
+              self.line_to(x, y);
+          } else if weight == 1.0 {
+              self.quad_to(x1, y1, x, y);
+@@ -243,7 +252,7 @@ index 275f528..619962f 100644
+              );
+              if let Some(quadder) = quadder {
+                  // Points are ordered as: 0 - 1 2 - 3 4 - 5 6 - ..
+-@@ -341,6 +375,7 @@ impl PathBuilder {
++@@ -341,6 +374,7 @@ impl PathBuilder {
+  
+          self.verbs.extend_from_slice(&other.verbs);
+          self.points.extend_from_slice(&other.points);
+@@ -251,7 +260,7 @@ index 275f528..619962f 100644
+      }
+  
+      pub(crate) fn push_path_builder(&mut self, other: &PathBuilder) {
+-@@ -354,6 +389,7 @@ impl PathBuilder {
++@@ -354,6 +388,7 @@ impl PathBuilder {
+  
+          self.verbs.extend_from_slice(&other.verbs);
+          self.points.extend_from_slice(&other.points);
+@@ -259,7 +268,7 @@ index 275f528..619962f 100644
+      }
+  
+      /// Appends, in a reverse order, the first contour of path ignoring path's last point.
+-@@ -390,6 +426,13 @@ impl PathBuilder {
++@@ -390,6 +425,13 @@ impl PathBuilder {
+                      points_offset -= 3;
+                      self.cubic_to(pt1.x, pt1.y, pt2.x, pt2.y, pt3.x, pt3.y);
+                  }
+@@ -273,7 +282,7 @@ index 275f528..619962f 100644
+                  PathVerb::Close => {}
+              }
+          }
+-@@ -401,6 +444,7 @@ impl PathBuilder {
++@@ -401,6 +443,7 @@ impl PathBuilder {
+      pub fn clear(&mut self) {
+          self.verbs.clear();
+          self.points.clear();
+@@ -281,7 +290,7 @@ index 275f528..619962f 100644
+          self.last_move_to_index = 0;
+          self.move_to_required = true;
+      }
+-@@ -424,6 +468,7 @@ impl PathBuilder {
++@@ -424,6 +467,7 @@ impl PathBuilder {
+              bounds,
+              verbs: self.verbs,
+              points: self.points,
+@@ -290,7 +299,7 @@ index 275f528..619962f 100644
+      }
+  }
+ diff --git a/src/path_geometry.rs b/src/path_geometry.rs
+-index 1bb631c..3132f5c 100644
++index 1bb631c..d0e3f27 100644
+ --- a/src/path_geometry.rs
+ +++ b/src/path_geometry.rs
+ @@ -629,9 +629,8 @@ impl Conic {
+@@ -305,11 +314,12 @@ index 1bb631c..3132f5c 100644
+      }
+  
+      // Chop this conic into N quads, stored continuously in pts[], where
+-@@ -865,15 +864,15 @@ fn between(a: f32, b: f32, c: f32) -> bool {
++@@ -865,15 +864,16 @@ fn between(a: f32, b: f32, c: f32) -> bool {
+      (a - b) * (c - b) <= 0.0
+  }
+  
+ -pub(crate) struct AutoConicToQuads {
+++#[derive(Debug)]
+ +pub struct AutoConicToQuads {
+      pub points: [Point; 64],
+      pub len: u8, // the number of quads
+@@ -325,7 +335,7 @@ index 1bb631c..3132f5c 100644
+          let len = conic.chop_into_quads_pow2(pow2, &mut points);
+          Some(AutoConicToQuads { points, len })
+ diff --git a/src/stroker.rs b/src/stroker.rs
+-index 6a6aa55..9ee46d3 100644
++index 6a6aa55..ceccc05 100644
+ --- a/src/stroker.rs
+ +++ b/src/stroker.rs
+ @@ -127,6 +127,7 @@ impl Default for LineJoin {
+@@ -359,6 +369,15 @@ index 6a6aa55..9ee46d3 100644
+                  PathSegment::Close => {
+                      if line_cap != LineCap::Butt {
+                          // If the stroke consists of a moveTo followed by a close, treat it
++@@ -436,7 +446,7 @@ impl PathStroker {
++         self.finish(last_segment_is_line)
++     }
++
++-    fn builders(&mut self) -> SwappableBuilders {
+++    fn builders(&mut self) -> SwappableBuilders<'_> {
++         SwappableBuilders {
++             inner: &mut self.inner,
++             outer: &mut self.outer,
+ @@ -551,6 +561,127 @@ impl PathStroker {
+          self.post_join_to(p2, normal_bc, unit_bc);
+      }
+diff --git a/vendor/tiny-skia-path/src/path.rs b/vendor/tiny-skia-path/src/path.rs
+index 89695d95..52491dfb 100644
+--- a/vendor/tiny-skia-path/src/path.rs
++++ b/vendor/tiny-skia-path/src/path.rs
+@@ -149,7 +149,7 @@ impl Path {
+     }
+ 
+     /// Returns an iterator over path's segments.
+-    pub fn segments(&self) -> PathSegmentsIter {
++    pub fn segments(&self) -> PathSegmentsIter<'_> {
+         PathSegmentsIter {
+             path: self,
+             verb_index: 0,
+diff --git a/vendor/tiny-skia-path/src/path_builder.rs b/vendor/tiny-skia-path/src/path_builder.rs
+index 619962fb..e600440f 100644
+--- a/vendor/tiny-skia-path/src/path_builder.rs
++++ b/vendor/tiny-skia-path/src/path_builder.rs
+@@ -203,8 +203,7 @@ impl PathBuilder {
+         self.quad_to(p1.x, p1.y, p.x, p.y);
+     }
+ 
+-    // We do not support conic segments, but Skia still relies on them from time to time.
+-    // This method will simply convert the input data into quad segments.
++    /// Adds a weighted conic, retaining it when configured or converting it to quadratic segments.
+     pub fn conic_to(&mut self, x1: f32, y1: f32, x: f32, y: f32, weight: f32) {
+         // check for <= 0 or NaN with this test
+         if !(weight > 0.0) {
+diff --git a/vendor/tiny-skia-path/src/path_geometry.rs b/vendor/tiny-skia-path/src/path_geometry.rs
+index 3132f5c0..d0e3f271 100644
+--- a/vendor/tiny-skia-path/src/path_geometry.rs
++++ b/vendor/tiny-skia-path/src/path_geometry.rs
+@@ -864,6 +864,7 @@ fn between(a: f32, b: f32, c: f32) -> bool {
+     (a - b) * (c - b) <= 0.0
+ }
+ 
++#[derive(Debug)]
+ pub struct AutoConicToQuads {
+     pub points: [Point; 64],
+     pub len: u8, // the number of quads
+diff --git a/vendor/tiny-skia-path/src/stroker.rs b/vendor/tiny-skia-path/src/stroker.rs
+index 9ee46d37..ceccc051 100644
+--- a/vendor/tiny-skia-path/src/stroker.rs
++++ b/vendor/tiny-skia-path/src/stroker.rs
+@@ -446,7 +446,7 @@ impl PathStroker {
+         self.finish(last_segment_is_line)
+     }
+ 
+-    fn builders(&mut self) -> SwappableBuilders {
++    fn builders(&mut self) -> SwappableBuilders<'_> {
+         SwappableBuilders {
+             inner: &mut self.inner,
+             outer: &mut self.outer,
