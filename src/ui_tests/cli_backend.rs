@@ -425,6 +425,9 @@ fn check_complete_canvas(runtime: &mut Runtime<State>, mode: ViewMode) {
     exercise_overview_depth(runtime, mode);
     click(runtime, "fit");
     assert_overview_fits(&runtime.state);
+    if mode == ViewMode::Boundaries {
+        assert_boundary_fit(&runtime.state);
+    }
     capture_graph_view_at(runtime, &format!("{name}-narrow"), (1050.0, 680.0));
     resize_canvas(runtime, (1420.0, 900.0));
     if mode == ViewMode::Boundaries {
@@ -484,11 +487,13 @@ fn exercise_overview_drill_down(runtime: &mut Runtime<State>, key: &str) {
 fn assert_boundary_fit(state: &State) {
     let camera = &state.nav.camera;
     let viewport = state.graph_safe_viewport();
+    let panel_bottom = state.ui.style_panel_inset;
+    assert!(panel_bottom > 0.0, "Style panel inset was not measured");
     assert!(!state.graph_view.boundary_boxes.is_empty());
     for group in &state.graph_view.boundary_boxes {
         let start = camera.screen(group.position);
         for axis in 0..2 {
-            assert!(start[axis] >= 0.0);
+            assert!(start[axis] >= [0.0, panel_bottom][axis]);
             assert!(start[axis] + group.size[axis] * camera.zoom <= viewport[axis]);
         }
     }

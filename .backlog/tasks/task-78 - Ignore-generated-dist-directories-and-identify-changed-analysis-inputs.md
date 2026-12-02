@@ -1,11 +1,11 @@
 ---
 id: TASK-78
 title: Ignore generated dist directories and identify changed analysis inputs
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-17T11:36:00Z'
-updated_date: '2026-12-01T05:47:52Z'
+updated_date: '2026-12-02T08:31:54Z'
 labels: []
 dependencies: []
 ordinal: 84000
@@ -19,9 +19,9 @@ Fresh secondary Maven fixture checkout builds successfully but fails input stabi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Broad discovery and freshness ignore generated dist directories while explicit required inputs remain observed
-- [ ] #2 Input-change failures report the exact recorded path and change type
-- [ ] #3 Regression coverage proves first-build directory creation does not reject stable sources and authored changes remain rejected
+- [x] #1 Broad discovery and freshness ignore generated dist directories while explicit required inputs remain observed
+- [x] #2 Input-change failures report the exact recorded path and change type
+- [x] #3 Regression coverage proves first-build directory creation does not reject stable sources and authored changes remain rejected
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -37,3 +37,9 @@ Implemented shared dist exclusion with explicit required-root preservation; type
 
 Verification: changes-t8g_tu5g passed static/compiler/Clippy/unit checks then lacked dependency env; changes-nepwpxdl lacked Next. Installed pinned fixture dependencies under ignored target/verification/typescript-dependencies and launched changes-re5dhxk8 with private checkout and modules env. Static checks, compiler, Clippy, Rust/Node unit stages and integration prerequisites passed; integration progressed through real Maven fixture Maven compilation and Java context reading. Active target/verification directory then disappeared externally; runner exited 2 with Verification unavailable (results.json missing). This agent did not delete the directory. Full integration/acceptance completion and new filesystem regression execution cannot be claimed; task stays In Progress. Fix remains uncommitted; earlier TS work committed 1aa3350.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The current full selector passed the filesystem regressions for generated dist creation, explicit required roots and authored input changes, plus typed changed-input diagnostics and compiler integration. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
+<!-- SECTION:FINAL_SUMMARY:END -->

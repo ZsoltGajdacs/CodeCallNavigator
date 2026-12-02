@@ -1,11 +1,11 @@
 ---
 id: TASK-95
 title: Enable half-core parallelism for analyzer builds
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-19T06:00:00Z'
-updated_date: '2026-12-01T05:43:40Z'
+updated_date: '2026-12-01T19:43:57Z'
 labels: []
 dependencies: []
 type: enhancement
@@ -45,3 +45,9 @@ Review caught that a separate Gradle metadata invocation could evaluate differen
 
 Final selector run target/verification/changes-h9md8vx9 passed 46 of 49 stages, including Gradle duplicate class and reactor fixtures, Maven reactor and private Maven checkout, C# integration and headless acceptance, packaging, cleanup, and CodeScene. No stage failed. Three desktop windows were deferred because macOS console availability could not be established, so the selector exited 3 and the task remains In Progress. CodeScene scored the four Rust files 10.0. The Gradle script suffix is unsupported, and an equivalent Groovy copy returned no score. Independent source review and real Gradle runtime verification passed. Recorded stage times were 457.0s compilation, 22.1s setup, 945.5s test execution, and 55.9s cleanup. No speed measurements were taken.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Closed with the user's approval to waive the remaining live macOS window verification. Earlier verification results are retained. The deferred gates were not rerun, and any unchecked verification criteria remain unchecked.
+<!-- SECTION:FINAL_SUMMARY:END -->

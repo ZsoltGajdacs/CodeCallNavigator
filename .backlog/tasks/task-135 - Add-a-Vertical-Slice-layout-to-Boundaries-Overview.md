@@ -1,11 +1,11 @@
 ---
 id: TASK-135
 title: Add a Vertical Slice layout to Boundaries Overview
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-30T11:55:53Z'
-updated_date: '2026-11-30T12:45:57Z'
+updated_date: '2026-12-02T08:31:54Z'
 labels: []
 dependencies: []
 type: enhancement
@@ -28,7 +28,7 @@ Give recognized architecture styles a desktop placement seam. Use the Orders moc
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Complete deterministic verification and CodeScene review.
+- [x] #1 Complete deterministic verification and CodeScene review.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -48,3 +48,9 @@ The compiled Orders desktop journey passed with Auto and explicit selection, sha
 
 Final compiled Orders acceptance passed explicit and Auto selection, rank placement, shared bundles, filters, Fit, and trace restoration. Reviewed the light and dark Metal captures in target/verification/task-135-final-captures, including direct internal call arrows at Fit. All 19 changed Rust files scored 10.0 in independent CodeScene reviews. The final retry passed 48 stages, including Clippy, unit and CLI-backed integration, packaging, signature and both native C# themes. It stopped at native Flow Comparison because the dark probe reported that the pointer did not reach the Method row. Native Flow Expansion, UI performance, and the selector CodeScene stage did not run. The preceding final run had stopped at the light C# drag and that check passed on retry. The work remains In Progress with the deterministic final verification DoD unchecked. Retry timing in seconds: setup 17.555, compilation 344.482, test execution 235.748, cleanup 10.680, other 202.901. Evidence: target/verification/task-135-final-retry/summary.json.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The prior Vertical Slice-specific native captures and per-file CodeScene review are complemented by the current full selector pass, including the real TypeScript desktop Vertical Slice journey, live Flow Comparison, Flow Expansion, and UI performance. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
+<!-- SECTION:FINAL_SUMMARY:END -->

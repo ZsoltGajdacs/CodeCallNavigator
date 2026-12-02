@@ -1,11 +1,11 @@
 ---
 id: TASK-106
 title: Make the Compare outline Git-first
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-23T18:36:00Z'
-updated_date: '2026-12-01T05:43:36Z'
+updated_date: '2026-12-01T19:43:57Z'
 labels: []
 dependencies: []
 type: feature
@@ -43,3 +43,9 @@ Created from the approved Git-first plan. Reused Git path and blob handling, sou
 
 The packaged engine returned 29 changed paths and zero the selected Java service rows for the original Maven acceptance project HEAD versus Worktree comparison while loading both saved graphs. Development, Git capture and attribution, CLI/MCP parity, desktop reload and cleanup, native Compare in both themes, performance, and CodeScene passed. Final selector run changes-n2qcubvd passed 106 stages and deferred the general C# desktop gate because macOS was locked. That gate passed in changes-08a8jt3h, immediately before the CodeScene-only graph-loading helper extraction. Acceptance of the earlier result is pending.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Closed with the user's approval to waive the remaining live macOS window verification. Earlier verification results are retained. The deferred gates were not rerun, and any unchecked verification criteria remain unchecked.
+<!-- SECTION:FINAL_SUMMARY:END -->

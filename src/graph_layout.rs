@@ -1,7 +1,8 @@
 //! One completion path for asynchronous and deterministic graph layouts.
 use crate::{
     app::State,
-    projection::{FocusTarget, GraphView, boundary_overview::LayoutKind},
+    navigation::{GraphPresentation, ViewMode},
+    projection::{FocusTarget, GraphView},
 };
 
 impl State {
@@ -78,7 +79,7 @@ impl State {
     fn fitted_camera(&self) -> crate::camera::Camera {
         let mut camera = self.nav.camera.clone();
         let [width, height] = self.graph_safe_viewport();
-        let inset = if self.has_shell_layout() {
+        let inset = if self.has_boundary_overview() {
             self.ui.style_panel_inset
         } else {
             0.0
@@ -92,11 +93,9 @@ impl State {
         camera
     }
 
-    fn has_shell_layout(&self) -> bool {
-        self.graph_view
-            .boundary_overview
-            .as_ref()
-            .is_some_and(|overview| overview.layout == LayoutKind::FunctionalCoreImperativeShell)
+    fn has_boundary_overview(&self) -> bool {
+        self.nav.presentation() == GraphPresentation::Overview(ViewMode::Boundaries)
+            && self.graph_view.boundary_overview.is_some()
     }
 
     pub(crate) fn set_style_panel_bottom(&mut self, bottom: f32) {
@@ -107,7 +106,7 @@ impl State {
         if (inset - self.ui.style_panel_inset).abs() < 0.5 {
             return;
         }
-        let refit = self.has_shell_layout() && self.camera_is_fitted();
+        let refit = self.has_boundary_overview() && self.camera_is_fitted();
         self.ui.style_panel_inset = inset;
         if refit && self.can_reframe() {
             self.graph_motion.interrupt_camera();
@@ -327,7 +326,7 @@ mod tests {
 
 #[cfg(test)]
 mod overlay_tests {
-    use super::LayoutKind;
+    use super::ViewMode;
     use crate::{app::State, projection::boundary_overview::BoundaryOverview};
 
     #[test]
@@ -345,10 +344,8 @@ mod overlay_tests {
         assert!(corner[0] < 1000.0 && corner[1] < 550.0);
         assert_eq!(state.source_popup.canvas, [50.0, 100.0]);
 
-        state.graph_view.boundary_overview = Some(BoundaryOverview {
-            layout: LayoutKind::FunctionalCoreImperativeShell,
-            ..Default::default()
-        });
+        state.nav.view = ViewMode::Boundaries;
+        state.graph_view.boundary_overview = Some(BoundaryOverview::default());
         state.fit_visible_graph();
         state.set_style_panel_bottom(180.0);
         assert!(state.nav.camera.screen([0.0, 0.0])[1] >= 80.0);

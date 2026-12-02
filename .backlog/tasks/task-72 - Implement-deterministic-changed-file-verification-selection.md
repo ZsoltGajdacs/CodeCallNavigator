@@ -1,11 +1,11 @@
 ---
 id: TASK-72
 title: Implement deterministic changed-file verification selection
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-16T17:51:00Z'
-updated_date: '2026-11-16T18:14:00Z'
+updated_date: '2026-12-02T08:31:53Z'
 labels: []
 dependencies: []
 ordinal: 78000
@@ -23,7 +23,7 @@ Agents currently choose verification scope manually, and full/light classificati
 - [x] #2 Report-only mode has no build or evidence side effects; --run executes the selected plan through shared runner and cleanup
 - [x] #3 Git changes, consumer expansion, inventory edits, unknown paths and deterministic full triggers have behavioral coverage
 - [x] #4 Root and scoped agent instructions require verify-changes.sh for verification and test execution
-- [ ] #5 Automatically selected focused tooling verification and applicable Code Health checks pass; tooling-only edits do not build application tests
+- [x] #5 Automatically selected focused tooling verification and applicable Code Health checks pass; tooling-only edits do not build application tests
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -46,4 +46,6 @@ Final focused run target/verification/changes-dla9fr3r: all 29 stages passed; co
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Implemented deterministic changed-file verification selection, mandatory agent entrypoint, component unions and truthful policy-exclusion reports. Verification tooling now selects tooling checks without application builds; production dependency/bootstrap/packaging/vendor and unknown paths still select full automatically. All 27 new tests, all 29 final execution stages and CodeScene checks passed. Validation remains qualified by one existing compiler journey skipped for missing CLI/TypeScript inputs and an existing EOF race observed on the first run; the task remains In Progress rather than claiming complete selected-test coverage. Evidence: target/verification/changes-dla9fr3r/summary.json and change-plan.json.
+
+The current full selector passed the selector tooling tests and executed the previously skipped saved-edit compiler journey successfully. The earlier focused run and per-file Code Health review cover the selector changes and its tooling-only plan. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
 <!-- SECTION:FINAL_SUMMARY:END -->
