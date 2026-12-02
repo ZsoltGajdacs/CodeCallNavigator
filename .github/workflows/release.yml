@@ -76,6 +76,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p 'test_ci_*.py' -v
           python -m unittest discover -s tests -p test_package.py -v
+          python -m unittest discover -s tests -p test_install_suite.py -v
           python -m unittest discover -s tests -p test_release_sources.py -v
 
       - name: Build complete release and verify artifacts
@@ -92,6 +93,9 @@ jobs:
           path: |
             dist/CodeCallNavigator.zip
             dist/CodeCallNavigatorEngine.zip
+            dist/CodeCallNavigatorMcp.zip
+            dist/codecallnavigator-claude-code.zip
+            dist/codecallnavigator-codex.zip
             dist/CodeCallNavigator-source.tar.gz
             dist/SHA256SUMS
           if-no-files-found: error

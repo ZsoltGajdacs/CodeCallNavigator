@@ -1,12 +1,11 @@
 use crate::{
-    arguments::{self, BuildIdentity, CargoArgs, PrepareSnapshotArgs, RefreshArgs},
-    configuration::Configuration,
+    arguments::{self, BuildIdentity, CargoArgs, PrepareSnapshotArgs, RefreshArgs, scope::Scope},
     process, wire,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -14,7 +13,7 @@ const QUERY_DEADLINE: Duration = Duration::from_secs(120);
 const REFRESH_DEADLINE: Duration = Duration::from_secs(1800);
 #[derive(Clone)]
 pub struct Backend {
-    config: Configuration,
+    engine: PathBuf,
     processes: process::Processes,
     capabilities: wire::Capabilities,
 }
@@ -23,12 +22,17 @@ pub struct Reply {
     pub is_error: bool,
 }
 
+pub struct AnalysisControl<'a> {
+    pub cancellation: &'a CancellationToken,
+    pub progress: Option<mpsc::Sender<String>>,
+}
+
 impl Backend {
-    pub async fn connect(config: Configuration) -> Result<Self> {
+    pub async fn connect(engine: PathBuf) -> Result<Self> {
         let processes = process::Processes::default();
         let output = processes
             .run(
-                &config.engine,
+                &engine,
                 process::Invocation {
                     arguments: vec!["capabilities".into()],
                     input: None,
@@ -44,7 +48,7 @@ impl Backend {
             &serde_json::from_slice(&output.stdout).context("Invalid CLI capabilities JSON")?,
         )?;
         Ok(Self {
-            config,
+            engine,
             processes,
             capabilities,
         })
@@ -66,6 +70,7 @@ impl Backend {
     }
     pub async fn query(
         &self,
+        scope: &Scope,
         query: arguments::Query,
         cancel: &CancellationToken,
     ) -> Result<Reply> {
@@ -76,11 +81,11 @@ impl Backend {
         if let Some(reply) = self.unsupported_query(&operation, &query.query) {
             return Ok(reply);
         }
-        let request = json!({"version":2,"project":self.config.project,"roots":self.config.roots,"expected_generation":query.generation,"query":query.query});
+        let request = json!({"version":2,"project":scope.project,"roots":scope.roots,"expected_generation":query.generation,"query":query.query});
         let output = self
             .processes
             .run(
-                &self.config.engine,
+                &self.engine,
                 process::Invocation {
                     arguments: vec!["query".into()],
                     input: Some(serde_json::to_vec(&request)?),
@@ -147,16 +152,13 @@ impl Backend {
             })
             .map(unsupported)
     }
-    pub async fn discovery(&self, cancel: &CancellationToken) -> Result<Value> {
+    pub async fn discovery(&self, project: &str, cancel: &CancellationToken) -> Result<Value> {
         let output = self
             .processes
             .run(
-                &self.config.engine,
+                &self.engine,
                 process::Invocation {
-                    arguments: vec![
-                        "discover".into(),
-                        self.config.project.to_string_lossy().into_owned(),
-                    ],
+                    arguments: vec!["discover".into(), project.to_owned()],
                     input: None,
                     mode: process::StdinMode::Close,
                     deadline: QUERY_DEADLINE,
@@ -174,9 +176,9 @@ impl Backend {
     }
     pub async fn refresh(
         &self,
+        scope: &Scope,
         args: RefreshArgs,
-        cancel: &CancellationToken,
-        progress: Option<mpsc::Sender<String>>,
+        control: AnalysisControl<'_>,
     ) -> Result<Reply> {
         if self.capabilities.analysis_session == wire::AnalysisSessionSupport::Unsupported {
             return Ok(Reply {
@@ -187,23 +189,28 @@ impl Backend {
         if let Some(reply) = self.unsupported_cargo(args.cargo.as_ref()) {
             return Ok(reply);
         }
-        let discovered: wire::Discovery = serde_json::from_value(self.discovery(cancel).await?)?;
+        let discovered: wire::Discovery =
+            serde_json::from_value(self.discovery(&scope.project, control.cancellation).await?)?;
         let targets = choose_targets(&discovered, args.targets)?;
-        let request = json!({"command":"analyze","version":2,"project":self.config.project,"roots":self.config.roots,"targets":targets,"infer_linked_roots":false,"failure_version":1});
-        let invocation =
-            analysis_invocation(request, args.cargo, process::StdinMode::Analysis, progress)?;
+        let request = json!({"command":"analyze","version":2,"project":scope.project,"roots":scope.roots,"targets":targets,"infer_linked_roots":false,"failure_version":1});
+        let invocation = analysis_invocation(
+            request,
+            args.cargo,
+            process::StdinMode::Analysis,
+            control.progress,
+        )?;
         let output = self
             .processes
-            .run(&self.config.engine, invocation, cancel)
+            .run(&self.engine, invocation, control.cancellation)
             .await?;
         analysis_reply(output)
     }
 
     pub async fn prepare_snapshot(
         &self,
+        project: &str,
         args: PrepareSnapshotArgs,
-        cancel: &CancellationToken,
-        progress: Option<mpsc::Sender<String>>,
+        control: AnalysisControl<'_>,
     ) -> Result<Reply> {
         if !self.capabilities.local_snapshots {
             return Ok(unsupported(
@@ -213,16 +220,16 @@ impl Backend {
         if let Some(reply) = self.unsupported_cargo(args.cargo.as_ref()) {
             return Ok(reply);
         }
-        let request = json!({"command":"prepare_snapshot","version":2,"project":self.config.project,"revision":args.revision,"targets":args.targets});
+        let request = json!({"command":"prepare_snapshot","version":2,"project":project,"revision":args.revision,"targets":args.targets});
         let invocation = analysis_invocation(
             request,
             args.cargo,
             process::StdinMode::SnapshotPreparation,
-            progress,
+            control.progress,
         )?;
         let output = self
             .processes
-            .run(&self.config.engine, invocation, cancel)
+            .run(&self.engine, invocation, control.cancellation)
             .await?;
         let terminal = analysis_terminal(&output, "snapshot_prepared")?;
         if terminal["event"] == "failed" {

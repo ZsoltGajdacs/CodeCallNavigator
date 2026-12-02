@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "codecallnavigator": {
+      "type": "stdio",
+      "command": "@CCNAVIGATOR_MCP@",
+      "args": ["--engine", "@CCNAVIGATOR_CLI@"]
+    }
+  }
+}

@@ -6,12 +6,21 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
-ASSET_NAMES = ("CodeCallNavigator.zip", "CodeCallNavigatorEngine.zip", "CodeCallNavigator-source.tar.gz")
+SOURCE_ARCHIVE = "CodeCallNavigator-source.tar.gz"
+ASSET_NAMES = (
+    "CodeCallNavigator.zip",
+    "CodeCallNavigatorEngine.zip",
+    "CodeCallNavigatorMcp.zip",
+    "codecallnavigator-claude-code.zip",
+    "codecallnavigator-codex.zip",
+    SOURCE_ARCHIVE,
+)
 
 
 def git(root, *arguments):
@@ -37,12 +46,14 @@ def verify_main_commit(root, ref):
 
 
 def read_checksums(output):
-    lines = (output / "SHA256SUMS").read_text().splitlines()
-    if len(lines) != len(ASSET_NAMES):
-        raise RuntimeError("Release checksums must contain one entry per archive")
-    checksums = dict(line.split()[::-1] for line in lines)
+    checksums = {}
+    for line in (output / "SHA256SUMS").read_text().splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  (\S+)", line)
+        if match is None or match[2] in checksums:
+            raise RuntimeError("Release checksums must have one valid entry per archive")
+        checksums[match[2]] = match[1]
     if set(checksums) != set(ASSET_NAMES):
-        raise RuntimeError("Release checksums must cover exactly the three release archives")
+        raise RuntimeError("Release checksums must cover the complete release archive set")
     return checksums
 
 
@@ -69,10 +80,11 @@ def gh(*arguments, allow_missing=False):
 
 
 def release_notes(tag, repository, commit):
-    source = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}/{ASSET_NAMES[2]}"
+    source = f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}/{SOURCE_ARCHIVE}"
     return (f"<!-- CodeCallNavigator release {commit} -->\n\n"
             "Apple Silicon macOS build (macOS 27 or newer). Ad hoc signed, not notarized.\n\n"
-            "Download CodeCallNavigator.zip and extract the app. The engine ZIP is optional.\n\n"
+            "Run install.sh from the repository to install the app, shared runtime, and selected agent plugins.\n"
+            "For a manual app-only install, extract CodeCallNavigator.zip.\n\n"
             f"[Matching complete source archive]({source}) includes pinned upstream sources, "
             "patches, Cargo dependency sources and rebuild instructions. GitHub's automatic "
             "source archives do not include all corresponding dependency sources.\n\n"

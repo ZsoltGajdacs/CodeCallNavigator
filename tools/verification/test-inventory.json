@@ -9468,10 +9468,10 @@
       "purpose": "unknown refresh identity is not invented by adapter"
     },
     {
-      "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::configuration::tests::accepts_nonexistent_fixed_paths_without_reading_them",
+      "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::configuration::tests::accepts_engine_without_startup_project",
       "runner": "rust",
       "file": "crates/codecallnavigator-mcp/src/configuration.rs",
-      "test_name": "configuration::tests::accepts_nonexistent_fixed_paths_without_reading_them",
+      "test_name": "configuration::tests::accepts_engine_without_startup_project",
       "ignored": false,
       "package": "codecallnavigator-mcp",
       "target_kind": "bin",
@@ -9479,13 +9479,13 @@
       "component": "mcp",
       "category": "unit",
       "requirements": [],
-      "purpose": "accepts nonexistent fixed paths without reading them"
+      "purpose": "accepts a configured engine without startup project state"
     },
     {
-      "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::configuration::tests::rejects_ambiguous_or_reserved_configuration",
+      "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::configuration::tests::rejects_invalid_and_project_bound_startup_configuration",
       "runner": "rust",
       "file": "crates/codecallnavigator-mcp/src/configuration.rs",
-      "test_name": "configuration::tests::rejects_ambiguous_or_reserved_configuration",
+      "test_name": "configuration::tests::rejects_invalid_and_project_bound_startup_configuration",
       "ignored": false,
       "package": "codecallnavigator-mcp",
       "target_kind": "bin",
@@ -9493,7 +9493,7 @@
       "component": "mcp",
       "category": "unit",
       "requirements": [],
-      "purpose": "rejects ambiguous or reserved configuration"
+      "purpose": "rejects invalid engine options and removed project-bound options"
     },
     {
       "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::process::descendants::tests::cleanup_captures_a_descendant_that_started_its_own_process_group",
@@ -19221,6 +19221,50 @@
       "category": "integration",
       "requirements": [],
       "purpose": "test unowned distribution is preserved"
+    },
+    {
+      "id": "tests/test_install_suite.py::InstallerTests.test_catalog_interrupt_during_replacement_finishes_publication",
+      "runner": "python",
+      "file": "tests/test_install_suite.py",
+      "test_name": "test_install_suite.InstallerTests.test_catalog_interrupt_during_replacement_finishes_publication",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "SIGTERM during marketplace replacement leaves a published catalog and removes owned staging files"
+    },
+    {
+      "id": "tests/test_install_suite.py::InstallerTests.test_codex_archive_launcher_keeps_executable_mode_and_binds_spaced_paths",
+      "runner": "python",
+      "file": "tests/test_install_suite.py",
+      "test_name": "test_install_suite.InstallerTests.test_codex_archive_launcher_keeps_executable_mode_and_binds_spaced_paths",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "real Codex archive extraction preserves launcher execution and binds both absolute runtime paths"
+    },
+    {
+      "id": "tests/test_install_suite.py::InstallerTests.test_foreign_catalog_is_preserved",
+      "runner": "python",
+      "file": "tests/test_install_suite.py",
+      "test_name": "test_install_suite.InstallerTests.test_foreign_catalog_is_preserved",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "installer refuses to overwrite a catalog owned by another installation"
+    },
+    {
+      "id": "tests/test_install_suite.py::InstallerTests.test_verified_download_rejects_missing_or_corrupt_asset",
+      "runner": "python",
+      "file": "tests/test_install_suite.py",
+      "test_name": "test_install_suite.InstallerTests.test_verified_download_rejects_missing_or_corrupt_asset",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "missing or mismatched release downloads fail during preflight before installation starts"
     },
     {
       "id": "tests/test_java_context.py::JavaContextTests.test_failed_artifact_inventory_does_not_poison_the_job_cache",

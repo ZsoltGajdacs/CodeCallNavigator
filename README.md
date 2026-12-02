@@ -23,6 +23,13 @@ Analysis can restore dependencies and compile source sets, including tests.
 It does not run applications or test-execution tasks. Toolchains must already
 be installed. Linux and Intel Macs are not currently supported.
 
+## Install the app and agent plugins
+
+Run `./install.sh` from this checkout and choose Codex, Claude Code, or both.
+The installer downloads the latest stable release and installs the desktop app,
+shared engine and MCP, and the selected user-level plugins. See
+[installation and agent workflows](docs/agent-integrations.md).
+
 ## Build and run
 
 ```sh

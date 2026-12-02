@@ -370,6 +370,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--engine-only', action='store_true', help='Package engine without desktop or Graphviz')
     parser.add_argument('--release', action='store_true', help='Also preserve matching source; requires committed inputs and cached source archives')
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist', help='Package output directory')
     args = parser.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise SystemExit("This package targets local Apple Silicon macOS")
@@ -380,8 +381,8 @@ def main():
         # must rebuild every helper, rather than trusting a capability marker.
         run(sys.executable, ROOT / "tools/bootstrap.py", cwd=ROOT)
     verify_dependency_sources()
-    output = ROOT / "dist"
-    output.mkdir(exist_ok=True)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
     engine = build_engine(output)
     if args.engine_only:
         if args.release:
@@ -440,7 +441,20 @@ def finish_release(output, resources, artifacts, expected_source):
     verify_dependency_sources()
     source = prepare_source_release(ROOT, resources, output)
     engine = archive_engine(output)
-    write_release_checksums(output, [*artifacts, engine, source])
+    companions = package_agent_release(output) if artifacts else []
+    write_release_checksums(output, [*artifacts, engine, *companions, source])
+
+
+def package_agent_release(output):
+    engine = output / 'CodeCallNavigatorEngine/bin/ccnavigator'
+    run(sys.executable, ROOT / 'tools/package_mcp.py', '--engine', engine, '--output', output, cwd=ROOT)
+    with tempfile.TemporaryDirectory(prefix='agent-release-', dir=output) as temporary:
+        plugins = Path(temporary) / 'plugins'
+        run(sys.executable, ROOT / 'tools/package_agent_integrations.py', '--output', plugins, cwd=ROOT)
+        names = sorted(archive.name for archive in plugins.glob('*.zip'))
+        for name in names:
+            os.replace(plugins / name, output / name)
+    return [output / 'CodeCallNavigatorMcp.zip', *(output / name for name in names)]
 
 
 def archive_engine(output):
