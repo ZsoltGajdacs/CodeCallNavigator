@@ -3,3 +3,8 @@
 self-hosted-runner:
   labels:
     - xcode-27
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      # GitHub supports queue: max; actionlint 1.7.12 predates this key.
+      - 'unexpected key "queue" for "concurrency" section'

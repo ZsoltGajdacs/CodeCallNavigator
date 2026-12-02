@@ -72,6 +72,10 @@ fn dispatch(command: Command) -> Result<i32> {
             print_help();
             Ok(0)
         }
+        Command::Version => {
+            println!("{}", codecallnavigator_engine::VERSION);
+            Ok(0)
+        }
         Command::Discover(project) => run_discovery(&project),
         Command::GraphPath(project) => {
             println!("{}", artifact::working_manifest_path(&project)?.display());
@@ -172,7 +176,7 @@ fn print_help() {
         "codecallnavigator-engine"
     };
     println!(
-        "{program} capabilities\n{program} query < request.json\n{program} query-session < requests.ndjson\n{program} observe [--auto-refresh] < observation-request.ndjson\n{program} discover PROJECT\n{program} analyze --project PROJECT [--root NAME=PATH] TARGET...\n{program} watch --project PROJECT [--root NAME=PATH] TARGET...\n{program} clear-cache --project PROJECT\n{program} graph-path --project PROJECT\n{program} verify --project PROJECT [--root NAME=PATH]\n{program} compare --project PROJECT --base REF --head REF|WORKTREE [--base-snapshot ID] [--head-snapshot ID]\n{program} snapshot-status --project PROJECT --revision REF\n{program} prepare-snapshot --project PROJECT --revision REF [--target PATH]...\n{program} impact-preview --project PROJECT --base REF [--head REF|WORKTREE] [--base-snapshot ID]"
+        "{program} --version\n{program} capabilities\n{program} query < request.json\n{program} query-session < requests.ndjson\n{program} observe [--auto-refresh] < observation-request.ndjson\n{program} discover PROJECT\n{program} analyze --project PROJECT [--root NAME=PATH] TARGET...\n{program} watch --project PROJECT [--root NAME=PATH] TARGET...\n{program} clear-cache --project PROJECT\n{program} graph-path --project PROJECT\n{program} verify --project PROJECT [--root NAME=PATH]\n{program} compare --project PROJECT --base REF --head REF|WORKTREE [--base-snapshot ID] [--head-snapshot ID]\n{program} snapshot-status --project PROJECT --revision REF\n{program} prepare-snapshot --project PROJECT --revision REF [--target PATH]...\n{program} impact-preview --project PROJECT --base REF [--head REF|WORKTREE] [--base-snapshot ID]"
     );
     println!(
         "Cargo options for analyze, watch, and prepare-snapshot: \

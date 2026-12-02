@@ -3,7 +3,7 @@ id: doc-23
 title: Release maintenance and publication runbook
 type: guide
 created_date: '2026-11-16T07:06:00Z'
-updated_date: '2026-11-16T07:16:00Z'
+updated_date: '2026-12-02T16:36:20Z'
 ---
 # Release maintenance and publication runbook
 
@@ -11,55 +11,45 @@ Migrated 2026-11-16 from `docs/public-releases.md` at project revision `13b0de13
 
 ## Automatic GitHub releases
 
-The [macOS release workflow](<../../../.github/workflows/release.yml>) runs when a new tag
-is pushed. Git tags do not belong to branches, so the workflow checks that the
-tag's commit is in `main` history before installing tools or building anything.
-Tags on unmerged branches fail that check; moving or deleting a tag does not
-publish another release. Both lightweight and annotated tags are supported.
+Develop on the permanent `develop` branch. Open a `develop` → `main` pull
+request and use GitHub's merge-commit option to preserve the original commit
+messages and shared ancestry. Direct pushes to `main` are prohibited.
 
-For example, after updating `main` locally:
+The [macOS release workflow](<../../../.github/workflows/release.yml>) runs when
+the merge reaches `main`. It reads non-merge commit messages since the highest
+published stable `vMAJOR.MINOR.PATCH` tag on main's first-parent history. With
+no previous release, it starts from the Cargo version, currently `0.1.0`.
 
-```sh
-git switch main
-git pull --ff-only
-git tag -a v0.1.0 -m 'Release v0.1.0'
-git push origin v0.1.0
-```
+| Commit message | Version change |
+| --- | --- |
+| `fix: retain the selected target` | Patch |
+| `feat(cli): add version reporting` | Minor |
+| `feat!: change the CLI contract` or a `BREAKING CHANGE:` footer on a Conventional Commit | Major |
+| `docs:`, `chore:`, `ci:`, other maintenance prefixes, or unprefixed messages | None unless marked breaking |
 
-Use a new tag name for each release. The tag must include the workflow itself.
-The workflow uses GitHub's `xcode-27` Apple Silicon/macOS 27 runner (currently a
-public-preview image), Python 3.13, .NET 11, JDK 25, Rust 1.99.1 and Node 24+.
-Immutable, checksum-pinned official Homebrew bottles provide the reviewed
-Graphviz/libtool versions; their matching sources are also verified and bundled.
-Provisioning explicitly updates the runner's Homebrew CLI to at least 7.0.13,
-which supports installing these local bottles without disabling path restrictions.
-The native installer refuses to run on developer or self-hosted machines.
+The largest change wins and a maintenance-only merge skips packaging. Breaking
+changes bump major even before `1.0.0`. Do not push tags to schedule a release.
+The workflow packages the event commit and queues release runs so they do not
+write the same version concurrently. A later successful build includes changes
+from a failed build since the previous published release.
 
-Successful tag builds publish these assets together:
+The release job installs the pinned build prerequisites and runs the packager's
+built-in checks, then publishes only after confirming the archives and their
+checksums. Run repository verification before merging release workflow changes.
+A maintainer can optionally dispatch `gh workflow run release.yml --ref main`
+to package the Cargo baseline version and retain artifacts for seven days.
 
-- `CodeCallNavigator.zip`: the ad hoc signed macOS application.
-- `CodeCallNavigatorEngine.zip`: the standalone engine and analyzer resources.
-- `CodeCallNavigator-source.tar.gz`: the complete matching source described below.
-- `SHA256SUMS`: checksums of all three archives.
+A successful release publishes the app ZIP, engine ZIP, complete matching source
+archive, and `SHA256SUMS`. The app and engine report the version in the GitHub
+tag, and the source archive records it in `RELEASE_VERSION` for rebuilds.
 
-Build jobs have read-only repository permission. A separate publishing job gets
-write permission only after a successful build. It uploads all assets to a draft
-before making the release public, so failed uploads leave an unpublished draft.
-Reruns may resume a draft created for the same commit; unrelated drafts and
-already published release assets are not overwritten. Concurrency is serialized
-per tag. Nothing in this workflow adds notarization or Linux support.
-
-To verify the hosted build without creating a tag or publishing a release, open
-GitHub Actions, choose **macOS release**, and use **Run workflow** on `main`, or:
-
-```sh
-gh workflow run release.yml --ref main
-```
-
-Manual runs execute the same build and artifact checks, retaining the four files
-as the `macos-release` workflow artifact for seven days. The publish job is
-skipped. The first remote run and its result are recorded with the tracked task.
-
+The separate publishing job owns the write token. It checks all archives,
+uploads them to a commit-bound draft, creates the version tag at the packaged
+commit, and publishes the draft. If upload or finalization fails, rerun the
+failed workflow for that same commit to resume its draft. A different commit
+cannot reuse that draft or tag. If an earlier release blocks a later one, rerun
+the earlier release first, then rerun the entire later workflow to recalculate
+its version. Already published releases are left intact.
 
 ## Prepare a release
 

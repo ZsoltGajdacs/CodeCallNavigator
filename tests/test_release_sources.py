@@ -120,7 +120,7 @@ class ReleaseSourceTests(unittest.TestCase):
             return real_run(arguments, **kwargs)
 
         with patch.object(release_sources.subprocess, "run", side_effect=vendor_or_run):
-            archive = release_sources.prepare_source_release(self.root, [resources], self.root / "dist")
+            archive = release_sources.prepare_source_release(self.root, [resources], self.root / "dist", "1.2.3")
         extracted = self.root / "dist/extracted"
         with tarfile.open(archive) as source:
             source.extractall(extracted, filter="data")
@@ -128,6 +128,8 @@ class ReleaseSourceTests(unittest.TestCase):
         manifest = json.loads((preserved / "SOURCE_MANIFEST.json").read_text())
         for name, checksum in manifest["files"].items():
             self.assertEqual(release_sources.digest(preserved / name), checksum)
+        self.assertEqual((preserved / "RELEASE_VERSION").read_text(), "1.2.3\n")
+        self.assertIn("RELEASE_VERSION", manifest["files"])
         self.assertEqual((preserved / "cargo-config.toml").read_text(), 'directory = "../cargo-vendor"\n')
         self.assertEqual((preserved / "dependency-sources/aviator-1.tar.gz").read_bytes(), content)
         restored = self.root / "dist/restored"

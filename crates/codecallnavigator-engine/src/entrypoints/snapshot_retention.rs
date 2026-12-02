@@ -190,7 +190,7 @@ impl VerifiedSnapshot {
             project: self.candidate.repository.project.clone(),
             analyzer: format!(
                 "{}:{}",
-                env!("CARGO_PKG_VERSION"),
+                codecallnavigator_engine::VERSION,
                 blake3::hash(selection.as_bytes())
             ),
             selection,

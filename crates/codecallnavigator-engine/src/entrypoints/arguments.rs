@@ -10,6 +10,7 @@ pub enum Command {
         automatic: bool,
     },
     Help,
+    Version,
     Discover(PathBuf),
     ClearCache(PathBuf),
     GraphPath(PathBuf),
@@ -68,6 +69,10 @@ pub fn parse(values: impl Iterator<Item = String>) -> Result<Command> {
         "--help" | "-h" => {
             ensure!(values.next().is_none(), "Unexpected help argument");
             Ok(Command::Help)
+        }
+        "--version" | "-V" => {
+            ensure!(values.next().is_none(), "Unexpected version argument");
+            Ok(Command::Version)
         }
         "discover" => {
             let project = values.next().context("discover requires PROJECT")?;
