@@ -618,12 +618,10 @@ fn actual_cli_mixed_analysis_failure_can_retry_java_only() {
     ));
     settle(&mut ui, |state| {
         !state.project_open.loading()
-            && state
-                .targets
-                .iter()
-                .filter(|choice| choice.selected)
-                .count()
-                == 2
+            && matches!(
+                state.build_discovery.phase,
+                crate::build_discovery::Phase::Ready
+            )
     });
     confirm_mixed_targets(&mut ui, &project);
     let manual = assert_typescript_failure(&ui, &project);
@@ -681,14 +679,24 @@ fn actual_cli_mixed_analysis_failure_can_retry_java_only() {
 }
 
 fn confirm_mixed_targets(ui: &mut Runtime<State>, project: &Path) {
-    let targets = ui.state.selected_analysis().unwrap().targets;
+    let targets: Vec<_> = ui
+        .state
+        .targets
+        .iter()
+        .map(|choice| choice.target.clone())
+        .collect();
+    assert_eq!(targets.len(), 2);
+    let defaults = ui.state.selected_analysis().unwrap().targets;
+    assert_eq!(defaults.len(), 1);
+    assert_eq!(defaults[0].kind, "maven");
+    assert_eq!(defaults[0].path, project);
     let typescript = ui
         .state
         .targets
         .iter()
         .position(|choice| choice.target.language == "typescript")
         .unwrap();
-    ui.update(|state, _| state.toggle_build(typescript));
+    assert!(!ui.state.targets[typescript].selected);
     click(ui, "analyze");
     super::settle_revealed_control(ui);
     click(ui, &format!("build-{typescript}"));
