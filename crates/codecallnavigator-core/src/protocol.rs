@@ -106,7 +106,54 @@ pub enum Event {
         code: Option<AnalysisFailureCode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<TargetFailure>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<FailureDetails>,
     },
+}
+
+/// Negotiated failure contracts. The original envelope has no typed fields.
+pub const FAILURE_VERSION: u32 = 2;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "origin", rename_all = "snake_case")]
+pub enum FailureDetails {
+    ProjectTypescript { typescript: TypeScriptDiagnostics },
+    AnalysisEngine,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeScriptDiagnostics {
+    pub compiler_version: String,
+    pub counts: DiagnosticCounts,
+    pub examples: Vec<CompilerDiagnostic>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticCounts {
+    pub project: u64,
+    pub dependency: u64,
+    pub unlocated: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompilerDiagnostic {
+    pub group: DiagnosticGroup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+    pub code: u32,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticGroup {
+    Project,
+    Dependency,
+    Unlocated,
 }
 
 /// Commit attribution of the exact graph just published.

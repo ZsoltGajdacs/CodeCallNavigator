@@ -170,8 +170,10 @@ final class FlowExpressions {
         }
         @Override public Void visitMemberReference(MemberReferenceTree tree, Void unused) {
             String label = operation == null ? "Method reference · deferred invocation" : operationLabel(operation) + " method reference";
+            var site = call(tree, true);
+            if (operation != null && OPERATORS.contains(operation)) FlowCompilerFacts.deferredReference(source, tree, site);
             regions.add(region(tree, label, List.of(FlowJson.object("kind", "action", "span", source.span(tree),
-                    "text", source.text(tree), "calls", List.of(call(tree, true))))));
+                    "text", source.text(tree), "calls", List.of(site)))));
             return null;
         }
         @Override public Void visitClass(ClassTree tree, Void unused) { return null; }

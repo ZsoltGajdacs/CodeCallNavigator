@@ -52,7 +52,7 @@ print(json.dumps(dict(version=2,generation=generation,freshness=legacy,result=re
 fn optional_missing_or_future_capability_keeps_legacy_tools_usable() {
     for mode in ["legacy", "future"] {
         let root = tempfile::tempdir().unwrap();
-        let mut client = Client::launch(command(&cli(root.path(), mode), root.path()));
+        let mut client = Client::launch(command(&cli(root.path(), mode), root.path()), root.path());
         assert_eq!(
             client.graph("graph_status", json!({}))["result"]["nodes"],
             0
@@ -94,7 +94,7 @@ fn malformed_observation_successes_are_errors_and_server_stays_usable() {
         "mixed_summary",
     ] {
         let root = tempfile::tempdir().unwrap();
-        let mut client = Client::launch(command(&cli(root.path(), mode), root.path()));
+        let mut client = Client::launch(command(&cli(root.path(), mode), root.path()), root.path());
         let reply = client.call("graph_freshness", json!({}));
         assert_eq!(reply["isError"], true, "{mode}: {reply}");
         assert_eq!(

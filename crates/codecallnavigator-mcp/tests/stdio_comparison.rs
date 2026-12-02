@@ -44,7 +44,7 @@ fn real_stdio_comparison_preserves_cli_pages_metadata_and_errors() {
     );
     git(&root, &["commit", "-qm", "baseline"]);
     let engine = engine();
-    let mut client = Client::launch(command(&engine, &root));
+    let mut client = Client::launch(command(&engine, &root), &root);
     check_comparison_tools(&mut client);
     check_source_changes_without_graphs(&mut client, &engine, &root);
     check_oversized_source_preview(&mut client, &engine, &root);
@@ -448,7 +448,7 @@ fn real_stdio_snapshot_preparation_and_comparison_preserve_cli_results() {
     let engine = engine();
     let mut launch = command(&engine, &root);
     launch.env(LIBRARY, &cache);
-    let mut client = Client::launch(launch);
+    let mut client = Client::launch(launch, &root);
     let status = json!({"revision":"HEAD"});
     let miss = client.graph("graph_snapshot_status", status.clone());
     assert_eq!(miss["result"]["snapshots"], json!([]));
@@ -457,7 +457,7 @@ fn real_stdio_snapshot_preparation_and_comparison_preserve_cli_results() {
         "tools/call",
         json!({
             "name":"prepare_graph_snapshot",
-            "arguments":{"revision":"HEAD","targets":["tsconfig.json"]},
+            "arguments":{"project":root,"revision":"HEAD","targets":["tsconfig.json"]},
             "_meta":{"progressToken":"preparation"},
         }),
     );

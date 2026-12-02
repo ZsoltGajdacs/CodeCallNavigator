@@ -35,6 +35,7 @@ mod maven;
 mod metadata;
 mod normalize;
 mod policy;
+mod reactor_references;
 mod refresh_outputs;
 mod source_inventory;
 mod tables;
@@ -488,27 +489,34 @@ mod compiled_acceptance {
     use crate::analyzers::AnalyzerRuntime;
     use std::sync::atomic::AtomicBool;
 
-    #[test]
-    #[ignore = "requires private Maven checkout, Maven dependencies and JDK 25"]
-    fn private_maven_successful_build_outputs_preserve_both_generated_copies() {
-        #[derive(serde::Deserialize)]
-        struct Expectations {
-            modules: [String; 2],
-            generated_namespaces: [String; 2],
-        }
+    mod fixture_copy {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/support/fixture_copy.rs"
+        ));
+    }
+    mod reactive_maven {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/support/reactive_maven.rs"
+        ));
+    }
 
-        let expectations_path = std::env::var_os("CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS")
-            .expect("Set CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS");
-        let expectations: Expectations =
-            serde_json::from_slice(&fs::read(expectations_path).unwrap()).unwrap();
+    #[test]
+    #[ignore = "requires the Java analyzer, Maven dependencies and JDK 25"]
+    fn public_reactive_maven_compiled_outputs_preserve_generated_ownership() {
+        let checkout = tempfile::tempdir().unwrap();
+        let path = checkout.path().canonicalize().unwrap();
+        fixture_copy::copy_tree(
+            &crate::repository_root().join("fixtures/reactive-inventory"),
+            &path,
+        );
         let build = BuildTarget {
             cargo: None,
-            path: PathBuf::from(std::env::var_os("CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT").unwrap())
-                .canonicalize()
-                .unwrap(),
+            path,
             language: "java".into(),
             kind: "maven".into(),
-            label: "private Maven compiled acceptance".into(),
+            label: "reactive inventory compiled acceptance".into(),
         };
         let root = tempfile::Builder::new()
             .prefix("codecallnavigator compiled acceptance ")
@@ -524,36 +532,17 @@ mod compiled_acceptance {
             cancel: &cancel,
             progress: &progress,
         };
-        let metadata = match std::env::var_os("CODECALLNAVIGATOR_COMPILED_METADATA") {
-            Some(manifest) => serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap(),
-            None => build::compile(&build, &context).unwrap().metadata,
-        };
+        let metadata = build::compile(&build, &context).unwrap().metadata;
         let graph = analyze_compiled(&build, &context, &metadata).unwrap();
-        assert!(graph.nodes.iter().all(|node| !node.file.is_empty() && Path::new(&node.file).starts_with(&build.path)), "Every declaration must belong to an actual selected-project source file");
-        for module in &expectations.modules {
-            let classes = graph
-                .nodes
-                .iter()
-                .filter(|node| {
-                    node.project.ends_with(module)
-                        && node.is_generated
-                        && expectations.generated_namespaces.contains(&node.namespace)
-                })
-                .map(|node| &node.container)
-                .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(
-                classes.len(),
-                10,
-                "Missing generated declarations for {module}"
+        graph.validate().unwrap();
+        for node in &graph.nodes {
+            let file = Path::new(&node.file);
+            assert!(
+                file.starts_with(&build.path) && file.is_file(),
+                "Missing selected-project source for {}: {file:?}",
+                node.signature
             );
         }
-        if let Some(path) = std::env::var_os("CODECALLNAVIGATOR_GRAPH_EVIDENCE") {
-            fs::write(path, serde_json::to_vec(&graph).unwrap()).unwrap();
-        }
-        eprintln!(
-            "Private Maven fixture: {} declarations, {} relationships",
-            graph.nodes.len(),
-            graph.edges.len()
-        );
+        reactive_maven::assert_generated_declarations(&graph, &build.path);
     }
 }

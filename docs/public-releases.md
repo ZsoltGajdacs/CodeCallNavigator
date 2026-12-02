@@ -17,8 +17,10 @@ release; its source identity records the local commit and changes.
 
 ## Official release assets
 
-Official releases publish the app ZIP, standalone engine ZIP, matching
-`CodeCallNavigator-source.tar.gz`, and `SHA256SUMS` together. The macOS app is ad hoc
+Official releases publish the app, standalone engine, MCP adapter, and both
+agent plugin ZIPs alongside `CodeCallNavigator-source.tar.gz` and `SHA256SUMS`.
+The [suite installer](agent-integrations.md) selects the appropriate assets.
+The macOS app is ad hoc
 signed; notarization and Linux packages are not provided. Download matching source
 and binaries from the same release and verify their checksums.
 
@@ -49,7 +51,7 @@ SHA256s. The archive contains:
 - `upstreams/*.bundle`: the pinned Rune, CallAtlas and java-callgraph2 Git
   histories. These preserve the identities used by bootstrap verification.
 - `cargo-vendor/` and `cargo-config.toml`: Cargo registry sources for the app,
-  engine, and Rust analysis worker, with a config pointing to their sibling
+  engine, MCP adapter, and Rust analysis worker, with a config pointing to their sibling
   directory.
 - `dependency-sources/`: Graphviz and libtool source archives for desktop
   releases, the full Aviator source archive, and native build formula/receipt

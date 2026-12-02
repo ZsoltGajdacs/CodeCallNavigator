@@ -25,15 +25,13 @@ pub fn serve_once() -> Result<i32> {
         version: protocol::VERSION,
     })?;
     let request = request();
-    let typed = request.as_ref().is_ok_and(|(request, _)| {
-        matches!(
-            request,
-            Request::Analyze {
-                failure_version: Some(1),
-                ..
-            } | Request::PrepareSnapshot { .. }
-        )
-    });
+    let failure_version = match request.as_ref().map(|(request, _)| request) {
+        Ok(Request::Analyze {
+            failure_version, ..
+        }) => failure_version.unwrap_or_default(),
+        Ok(Request::PrepareSnapshot { .. }) => 1,
+        _ => 0,
+    };
     match request.and_then(|(request, input)| perform(request, input)) {
         Ok(event) => {
             emit(&event)?;
@@ -45,7 +43,7 @@ pub fn serve_once() -> Result<i32> {
                     &error,
                     CANCELLED.load(Ordering::Acquire),
                 )
-                .event(typed),
+                .event(failure_version),
             )?;
             Err(error)
         }
@@ -66,7 +64,7 @@ fn request() -> Result<(Request, BufReader<io::Stdin>)> {
     } = &request
     {
         ensure!(
-            *version == 1,
+            (1..=protocol::FAILURE_VERSION).contains(version),
             "Unsupported analysis failure contract version"
         );
     }

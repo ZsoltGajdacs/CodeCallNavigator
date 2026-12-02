@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${CODECALLNAVIGATOR_VERIFY_PYTHON:-python3}" "$(dirname "$0")/../maven.py" "$@"

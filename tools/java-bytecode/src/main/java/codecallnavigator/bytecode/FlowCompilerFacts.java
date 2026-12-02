@@ -1,6 +1,9 @@
 package codecallnavigator.bytecode;
 
 import com.sun.source.tree.MethodInvocationTree;
+import com.sun.source.tree.MemberReferenceTree;
+import com.sun.source.tree.IdentifierTree;
+import com.sun.source.tree.MemberSelectTree;
 import com.sun.source.tree.Tree;
 import java.util.Map;
 import javax.lang.model.element.ElementKind;
@@ -23,6 +26,28 @@ final class FlowCompilerFacts {
         if (!source.span(tree).equals(call.get("span"))) return;
         call.put("invocation", FlowJson.object("timing", "synchronous", "dispatch", direct(method) ? "direct" : "virtual",
                 "isolated_ordered", true));
+    }
+
+    static void deferredReference(FlowSource source, MemberReferenceTree tree, Map<String, Object> call) {
+        var method = referenceTarget(source, tree);
+        if (method == null) return;
+        call.put("invocation", FlowJson.object("timing", "deferred", "dispatch", referenceDispatch(method, tree)));
+    }
+
+    private static ExecutableElement referenceTarget(FlowSource source, MemberReferenceTree tree) {
+        if (!source.attribution.complete(source.unit) || !meaningful(source, tree)) return null;
+        var path = source.path(tree);
+        return path != null && source.trees.getElement(path) instanceof ExecutableElement method ? method : null;
+    }
+
+    private static String referenceDispatch(ExecutableElement method, MemberReferenceTree tree) {
+        return direct(method) || method.getKind() == ElementKind.CONSTRUCTOR
+                || superReceiver(tree.getQualifierExpression()) ? "direct" : "virtual";
+    }
+
+    private static boolean superReceiver(Tree receiver) {
+        return receiver instanceof IdentifierTree identifier && identifier.getName().contentEquals("super")
+                || receiver instanceof MemberSelectTree member && member.getIdentifier().contentEquals("super");
     }
 
     private static boolean authoredMethod(FlowSource source, ExecutableElement method) {

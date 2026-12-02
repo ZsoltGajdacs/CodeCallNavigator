@@ -21,8 +21,6 @@ def requirements_for(rows, gates):
         # The independently installed CLI package contains all analyzer
         # resource sets, even when its consumer is an MCP-only journey.
         requirements.update(('java', 'dotnet', 'typescript'))
-    if 'private' in requirements:
-        requirements.update(('java', 'maven'))
     if 'java' in requirements:
         requirements.add('gradle')
     if 'typescript' in requirements:
@@ -78,9 +76,8 @@ def gradle_problems(root):
 
 
 def configured_problems(root, requirements, profile_source, environment):
-    """Check only selected resource boundaries; never demand unrelated private data."""
+    """Check only selected resource boundaries."""
     checks = {'typescript': lambda: shared.typescript_problems(environment),
-              'private': lambda: shared.private_maven_problems(environment),
               'gradle': lambda: gradle_problems(root),
               'profile': lambda: shared.profile_problems(profile_source)}
     return [error for requirement in sorted(requirements.intersection(checks))

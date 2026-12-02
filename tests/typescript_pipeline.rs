@@ -232,6 +232,11 @@ fn type_errors_and_cancellation_preserve_the_previous_generation() {
     let fixture = fixture();
     write(
         fixture.path(),
+        "tsconfig.json",
+        r#"{"compilerOptions":{"strict":true,"target":"ES2022","module":"NodeNext","types":[]},"include":["src/**/*.ts"]}"#,
+    );
+    write(
+        fixture.path(),
         "src/main.ts",
         "export function main(): number { return 1; }\n",
     );
@@ -256,11 +261,18 @@ fn type_errors_and_cancellation_preserve_the_previous_generation() {
     write(
         fixture.path(),
         "src/main.ts",
-        "export function main(): number { return 'wrong'; }\n",
+        "import 'broken-dependency';\nexport function main(): number { return 'wrong'; }\n",
+    );
+    write(
+        fixture.path(),
+        "node_modules/broken-dependency/index.d.ts",
+        "export declare const bad: MissingDependencyType;\n",
     );
     let failure = cli();
     assert!(!failure.status.success());
-    assert!(String::from_utf8_lossy(&failure.stderr).contains("2322"));
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(error.contains("TS2322"), "{error}");
+    assert!(error.contains("TS2304"), "{error}");
     assert_cli_graph_preserved(fixture.path(), &store, &published);
     let result = analyze(
         vec![build],

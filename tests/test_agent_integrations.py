@@ -24,7 +24,6 @@ class AgentPackageTests(unittest.TestCase):
             shutil.copytree(ROOT / 'integrations' / host, self.root / 'integrations' / host)
         shutil.copyfile(ROOT / 'LICENSE', self.root / 'LICENSE')
         self.source = self.root / 'integrations/claude-code'
-        self.skill = self.source / 'skills/graph-context/SKILL.md'
 
     def build(self, name):
         destination = self.root / name
@@ -46,24 +45,36 @@ class AgentPackageTests(unittest.TestCase):
         extracted = self.root / f'extracted-{host}'
         with zipfile.ZipFile(archive) as contents:
             contents.extractall(extracted)
+            if host == 'codex':
+                launcher = contents.getinfo(f'{name}/launch-mcp')
+                self.assertEqual((launcher.external_attr >> 16) & 0o777, 0o755)
+                self.assertEqual((outputs[0] / name / 'launch-mcp').stat().st_mode & 0o777, 0o755)
         plugin = extracted / name
-        self.assertEqual((plugin / 'skills/graph-context/SKILL.md').read_bytes(),
-                         (self.root / 'integrations' / host / package.SKILL).read_bytes())
-        skill = (plugin / 'skills/graph-context/SKILL.md').read_text()
-        self.assertIn('using configured CodeCallNavigator MCP tools', skill)
-        self.assertIn('no silent terminal-CLI graph fallback', skill)
-        self.assertNotIn('ccnavigator query', skill)
+        for skill in ('graph-context', 'graph-change-impact'):
+            path = Path('skills') / skill / 'SKILL.md'
+            body = (self.root / 'integrations/shared' / f'{skill}.md').read_text()
+            generated = (plugin / path).read_text()
+            self.assertTrue(generated.endswith(body))
+            self.assertIn('project', generated)
+            self.assertNotIn('ccnavigator query', generated)
         self.assertEqual((plugin / 'LICENSE').read_bytes(), (self.root / 'LICENSE').read_bytes())
-        catalog_path = package.METADATA[host][1]
+        _, catalog_path, mcp_path = package.METADATA[host]
         catalog = json.loads((plugin / catalog_path).read_text())
         source = catalog['plugins'][0]['source']
         self.assertEqual(source, './' if host == 'claude-code' else {'source': 'local', 'path': './'})
+        server = json.loads((plugin / mcp_path).read_text())['mcpServers']['codecallnavigator']
+        if host == 'codex':
+            self.assertEqual(server, {'type': 'stdio', 'command': './launch-mcp',
+                                      'args': ['@CCNAVIGATOR_MCP@', '@CCNAVIGATOR_CLI@']})
+        else:
+            self.assertEqual(server, {'type': 'stdio', 'command': '@CCNAVIGATOR_MCP@',
+                                      'args': ['--engine', '@CCNAVIGATOR_CLI@']})
         self.assertFalse(any(path.is_symlink() for path in plugin.rglob('*')))
 
     def test_drift_fails_read_only_check_and_build_then_explicit_sync_repairs(self):
         for host in package.HOSTS:
             with self.subTest(host=host):
-                path = self.root / 'integrations' / host / package.SKILL
+                path = self.root / 'integrations' / host / package.skill_path('graph-change-impact')
                 path.write_text(path.read_text() + '\nUnreviewed instruction.\n')
                 before = path.read_bytes()
                 with self.assertRaisesRegex(RuntimeError, 'drift'):
@@ -133,7 +144,16 @@ class AgentPackageTests(unittest.TestCase):
             self.build('refused')
         self.assertFalse((self.root / 'refused').exists())
         manifest.write_bytes(original)
-        canonical = self.root / 'integrations/shared/graph-context.md'
+        mcp = self.source / '.mcp.json'
+        original_mcp = mcp.read_bytes()
+        value = json.loads(original_mcp)
+        value['mcpServers']['codecallnavigator']['args'] += ['--project', '/fixed/project']
+        mcp.write_text(json.dumps(value))
+        with self.assertRaisesRegex(RuntimeError, 'MCP launch'):
+            self.build('refused')
+        self.assertFalse((self.root / 'refused').exists())
+        mcp.write_bytes(original_mcp)
+        canonical = self.root / 'integrations/shared/graph-change-impact.md'
         saved = canonical.with_suffix('.saved')
         canonical.rename(saved)
         canonical.symlink_to(saved)

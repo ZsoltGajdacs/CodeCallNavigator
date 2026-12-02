@@ -1,87 +1,61 @@
-# Agent companion integrations
+# CodeCallNavigator for Codex and Claude Code
 
-## Shared workflow
+## Install or update
 
-The shared graph-context skill is packaged independently for Claude Code and
-Codex. It calls the separately installed, project-bound `codecallnavigator-mcp`
-server through each host's native MCP tools. Configure the server with
-`--engine ccnavigator`: both programs are command names on PATH, with no binary
-paths required. The project root remains an explicit server configuration value.
-
-The [canonical workflow](../integrations/shared/graph-context.md) defines typed
-tool calls and behavior; [acceptance journeys](../integrations/shared/journeys.md)
-separate native-MCP compiler assertions from real host conversations. The
-[CLI-backed MCP contract](mcp.md) owns transport and the unchanged CLI query
-version 1. The standalone CLI remains directly usable, but is not a silent graph
-fallback for the plugins.
-
-Use explicit invocation or narrow description-based implicit
-selection after opt-in installation. Plugins contain workflow instructions only:
-no hooks, bundled server binaries or MCP implementation, graph reader,
-algorithms, persistent graph cache or background analysis. Ordinary queries
-remain read-only. Only an explicit user refresh request/approval permits
-`refresh_graph`. Automatic refresh is a separate explicit opt-in; see [freshness](graph-freshness.md).
-
-## Current workflow and installation
-
-Install matching engine and MCP adapter distributions with `ccnavigator` and
-`codecallnavigator-mcp` on PATH and analyzer resources intact. Plugin installation
-and project-bound MCP registration are separate user steps; the package must
-not guess the project from its install directory or auto-register a server.
-
-For Claude Code, run this **from the intended project**:
+From the repository checkout, run:
 
 ```sh
-claude mcp add --scope local codecallnavigator -- codecallnavigator-mcp --engine ccnavigator --project "$PWD"
+./install.sh
+./install.sh --agent both
 ```
 
-For Codex, use the intended trusted project's `.codex/config.toml`:
+Choose Codex, Claude Code, or both. The selected host must already be installed.
+The installer downloads one stable release, verifies its checksums and installs
+the CodeCallNavigator app, standalone engine, MCP server and selected plugins for
+your macOS user. Use Python 3.12 or newer (set `PYTHON` to choose an interpreter).
+The packaged desktop app requires Apple Silicon and macOS 27 or later. See
+[release and redistribution](public-releases.md) for signing information.
 
-```toml
-[mcp_servers.codecallnavigator]
-command = "codecallnavigator-mcp"
-args = ["--engine", "ccnavigator", "--project", "/absolute/path/project"]
-tool_timeout_sec = 1800
-```
+Rerun the same command to update. Open a new local agent session after installing
+or updating. The plugin supplies its own MCP registration and accepts the current
+project on each tool call, so you can switch repositories without installing or
+registering the plugin again. Normal host approvals apply.
 
-A fixed-project user-scope Codex registration can alternatively use
-`codex mcp add codecallnavigator -- codecallnavigator-mcp --engine ccnavigator
---project "$PWD"` from that project. Keep distinct server names for different
-projects. Linked roots are explicit adapter `--root NAME=PATH` arguments; never
-infer them. Executable values remain PATH names; the explicit project/linked
-root paths are data addresses, not executable-path configuration.
+The default app destination is `~/Applications/CodeCallNavigator.app`. The
+runtime and local marketplace catalogs live in
+`~/.local/share/codecallnavigator-suite/`. Run `./install.sh --help` for custom
+destinations. An older release without the full suite will be rejected before
+the installer changes any destinations.
 
-Establish the selected server-to-project mapping from trusted host configuration
-or an explicit user binding before querying. `graph_status` does not expose the
-configured project identity. Workspace path, tool names and generation digest
-cannot prove the mapping; ask if unclear. Keep normal host trust/tool approvals
-and do not blanket-approve refresh at installation.
+## Use the skills
 
-Both host packages use the same workflow. See their installation guides:
-[Claude Code](../integrations/claude-code/README.md) and
-[Codex CLI](../integrations/codex/README.md). Layout:
+In the open project, ask the agent to use CodeCallNavigator to explain a
+function's callers, show its flow, or assess the impact of a change. For explicit
+invocation, select **Graph context** or **Graph change impact** in Codex,
+or use `/codecallnavigator:graph-context` or
+`/codecallnavigator:graph-change-impact` in Claude Code.
 
-```text
-integrations/shared/graph-context.md
-integrations/shared/journeys.md
-integrations/claude-code/.claude-plugin/plugin.json
-integrations/claude-code/skills/graph-context/SKILL.md
-integrations/codex/plugin.json
-integrations/codex/skills/graph-context/SKILL.md
-```
+To create or refresh a graph, ask the agent to analyze the project. It can
+discover supported build targets, mark the engine's defaults and ask you which
+targets to use. You can also ask to use the defaults directly. Queries use saved
+graphs and report freshness, generation and limits.
 
-Every investigation starts with native `graph_status`; later analyzed tools bind
-its generation. Preserve ambiguity, relationship certainty/provenance,
-freshness and truncation. Defaults remain 20 search hits, depth 1 selections at
-100 nodes/300 edges and 8 KiB rendered context. Repeated unchanged verified-match
-context gets a status-only check and reference to the prior summary. Stale and
-unverifiable graphs are never presented as verified current evidence.
+See the [shared graph context skill](../integrations/shared/graph-context.md),
+the [shared change-impact skill](../integrations/shared/graph-change-impact.md)
+and the [MCP tool contract](mcp.md).
 
-`discover_builds` is read-only; `refresh_graph` requires an explicit user
-refresh request or approval. No shell analysis or direct terminal graph fallback.
-Missing/disabled MCP or CLI
-errors are explained before source-only fallback, which excludes
-`.codecallnavigator/`. Removing a plugin does not remove its separately
-configured server: remove the selected project table or personal registration
-at its actual scope, then verify skill/tools disappear in a new session.
-Preserve independent binaries, source and saved graph artifacts.
+## Develop the engine and MCP
+
+Run `./scripts/install-dev.sh` from the checkout to build release-profile runtime
+binaries and install them to the developer prefix printed by the script.
+Continue to use the existing desktop launch scripts when working on the app.
+
+## Remove
+
+Use each host's plugin management commands to uninstall CodeCallNavigator and
+remove its installer-managed local marketplace. This also removes the plugin's
+MCP registration. For a default installation, remove
+`~/.local/share/codecallnavigator-suite/` after removing both host registrations.
+If you also want to remove the app, remove `~/Applications/CodeCallNavigator.app`
+and its adjacent `.CodeCallNavigator.suite-install` receipt. Keep project-local
+graph directories if you want to retain the analysis.

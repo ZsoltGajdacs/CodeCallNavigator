@@ -309,11 +309,11 @@ def verify_java_adapter(distribution):
     try:
         with zipfile.ZipFile(jar) as archive:
             complete = required.issubset(archive.namelist())
-            current = complete and b"kind_v12" in archive.read(package + "SourceInventory.class")
+            current = complete and b"kind_v13" in archive.read(package + "SourceInventory.class")
     except (OSError, zipfile.BadZipFile) as error:
         raise RuntimeError("Java adapter is missing or invalid; rebuild matching analyzer resources") from error
     if not current:
-        raise RuntimeError("Java adapter lacks kind_v12 attributed method declarations; rebuild matching analyzer resources")
+        raise RuntimeError("Java adapter lacks kind_v13 attributed method declarations; rebuild matching analyzer resources")
 
 
 def verify_compiler_observer(jar):
@@ -381,13 +381,14 @@ def main():
     parser.add_argument('--release', action='store_true', help='Also preserve matching source; requires committed inputs and cached source archives')
     parser.add_argument("--version", type=package_version, default=baseline_version(),
                         help="Version to embed in the app and engine")
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist', help='Package output directory')
     args = parser.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise SystemExit("This package targets local Apple Silicon macOS")
     release_source = prepare_release_build() if args.release else None
     verify_dependency_sources()
-    output = ROOT / "dist"
-    output.mkdir(exist_ok=True)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
     build_engine(output, args.version)
     app = None if args.engine_only else build_app(output, args.version)
     if release_source is not None:
@@ -460,7 +461,20 @@ def finish_release(output, app, expected_source, version):
         archives.append(output / "CodeCallNavigator.zip")
     source = prepare_source_release(ROOT, resources, output, version)
     engine = archive_engine(output)
-    write_release_checksums(output, [*archives, engine, source])
+    companions = package_agent_release(output) if app is not None else []
+    write_release_checksums(output, [*archives, engine, *companions, source])
+
+
+def package_agent_release(output):
+    engine = output / 'CodeCallNavigatorEngine/bin/ccnavigator'
+    run(sys.executable, ROOT / 'tools/package_mcp.py', '--engine', engine, '--output', output, cwd=ROOT)
+    with tempfile.TemporaryDirectory(prefix='agent-release-', dir=output) as temporary:
+        plugins = Path(temporary) / 'plugins'
+        run(sys.executable, ROOT / 'tools/package_agent_integrations.py', '--output', plugins, cwd=ROOT)
+        names = sorted(archive.name for archive in plugins.glob('*.zip'))
+        for name in names:
+            os.replace(plugins / name, output / name)
+    return [output / 'CodeCallNavigatorMcp.zip', *(output / name for name in names)]
 
 
 def archive_engine(output):

@@ -4,7 +4,7 @@ title: Generate validated explanations anchored to analyzed flow steps
 status: To Do
 assignee: []
 created_date: '2026-11-14T11:50:00Z'
-updated_date: '2026-11-16T07:11:00Z'
+updated_date: '2026-12-02T09:47:45Z'
 labels: []
 dependencies:
   - TASK-22.9
@@ -44,3 +44,9 @@ Implement the provider/execution boundary selected in the explanation decision. 
 - [ ] #1 Record focused regression evidence and ./verify-full.sh results outside the macOS sandbox with isolated profiling inputs; report missing gates and baseline failures precisely.
 - [ ] #2 Review AI-modified source with CodeScene; run safeguard before commit and change-set analysis before PR, reporting unavailable checks.
 <!-- DOD:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Removed from TASK-22 at the owner's request. Optional AI explanation work may be reconsidered as a new task.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -169,7 +169,7 @@ def inspect_rust_views(client, generation):
 
 
 def unavailable(args, root, environment):
-    command = [args.mcp, '--engine', str(root / 'missing-ccnavigator'), '--project', str(root)]
+    command = [args.mcp, '--engine', str(root / 'missing-ccnavigator')]
     result = subprocess.run(command, env=environment, capture_output=True, timeout=20)
     require(result.returncode != 0, 'Missing CLI must fail MCP startup')
     try:
@@ -189,8 +189,8 @@ def run(args):
         for name in ('CARGO_TARGET_DIR', 'CARGO_BUILD_BUILD_DIR',
                      'CODECALLNAVIGATOR_RESOURCES', 'CODECALLNAVIGATOR_RUST_WORKER'):
             environment.pop(name, None)
-        command = [args.mcp, '--engine', args.engine, '--project', str(root)]
-        with Client(command, environment) as client:
+        command = [args.mcp, '--engine', args.engine]
+        with Client(command, environment, project=root) as client:
             project = Project(root, args.engine, environment)
             freshness = protocol(client, project)
             rust_protocol(client, project)
