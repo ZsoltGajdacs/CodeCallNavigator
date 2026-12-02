@@ -16,7 +16,9 @@ from .inventory_discovery import discover_tests
 
 COMPONENTS = ('ui', 'core', 'engine', 'mcp', 'tooling')
 SUITES = ('unit', 'integration', 'acceptance', 'performance')
-TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'private', 'native', 'profile'))
+TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'native', 'profile'))
+# Historical inventories are read when selecting changes against an older base.
+RETIRED_REQUIREMENTS = frozenset(('private',))
 REQUIREMENTS = TOOLCHAINS | frozenset(('git', 'sqlite', 'graphviz', 'process-table', 'release',
                                      'maven', 'gradle', 'packaged', 'query-project', 'cli', 'jdk',
                                      'rust-analyzer'))
@@ -68,23 +70,24 @@ def unique_rows(rows):
     return dict(zip(identities, rows))
 
 
-def validate_requirements(row):
+def validate_requirements(row, historical=False):
     requirements = row.get('requirements')
     require(isinstance(requirements, list), f'Missing execution requirements: {row["id"]}')
-    require(all(value in REQUIREMENTS for value in requirements), f'Unknown execution requirement: {row["id"]}')
+    allowed = REQUIREMENTS | RETIRED_REQUIREMENTS if historical else REQUIREMENTS
+    require(all(value in allowed for value in requirements), f'Unknown execution requirement: {row["id"]}')
     require(len(requirements) == len(set(requirements)), f'Duplicate execution requirement: {row["id"]}')
     if row['category'] == 'unit':
         # A JDK compiles and runs plain Java unit tests without analyzer resources.
         require(set(requirements) <= {'jdk'}, f'Unit test requires an external boundary: {row["id"]}')
 
 
-def validate_metadata(row):
+def validate_metadata(row, historical=False):
     require(row.get('component') in COMPONENTS, f'Unknown component/category: {row["id"]}')
     require(row.get('category') in SUITES, f'Unknown component/category: {row["id"]}')
     purpose = row.get('purpose')
     require(isinstance(purpose, str), f'Missing coverage purpose: {row["id"]}')
     require(bool(purpose.strip()), f'Missing coverage purpose: {row["id"]}')
-    validate_requirements(row)
+    validate_requirements(row, historical)
     settings = environment_append(row)
     require(not settings or row.get('runner') == 'rust',
             f'Fixture environment settings currently require the Rust runner: {row["id"]}')

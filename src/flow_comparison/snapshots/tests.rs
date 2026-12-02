@@ -17,6 +17,8 @@ fn preparation_failure_is_visible_copyable_and_cleared_on_project_change() {
     let logs = "/temporary/failed-analysis/0-1";
     snapshots.accept(preparation_error(
         engine_client::AnalysisFailure {
+            details: None,
+            local_origin: None,
             code: Some(AnalysisFailureCode::Failed),
             message: diagnostic.into(),
             target: Some(TargetFailure {

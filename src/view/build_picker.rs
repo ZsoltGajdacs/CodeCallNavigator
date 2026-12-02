@@ -1,5 +1,7 @@
 //! Shared build picker for immediate settings edits and manual analysis confirmation.
-use crate::{app::State, build_discovery::Phase, presentation::Overlay, theme};
+use crate::{
+    app::State, build_discovery::Phase, jobs::AnalysisPurpose, presentation::Overlay, theme,
+};
 use codecallnavigator::discovery::BuildIdentity;
 use rune::{Align, El, Side, col, row, text};
 use rune_kit::{
@@ -40,17 +42,17 @@ fn selected_summary(state: &State) -> String {
 }
 
 pub(super) fn layer(state: &State, k: &Kit, layers: &mut Vec<El>) {
-    let (title, draft, anchor) = match &state.ui.overlay {
-        Some(Overlay::Builds) => ("Builds", None, "project-picker-trigger"),
-        Some(Overlay::ConfirmAnalysis(draft, purpose)) => {
-            let anchor = match purpose {
-                crate::jobs::AnalysisPurpose::MainGraph => "project-picker-trigger",
-                crate::jobs::AnalysisPurpose::CompareWorktree(_) => {
-                    "comparison-snapshot-after-prepare"
-                }
-            };
-            ("Build Targets", Some(draft), anchor)
+    let (title, draft, anchor, sort_by_depth) = match &state.ui.overlay {
+        Some(Overlay::Builds) => ("Builds", None, "project-picker-trigger", false),
+        Some(Overlay::ConfirmAnalysis(draft, AnalysisPurpose::MainGraph)) => {
+            ("Build Targets", Some(draft), "project-picker-trigger", true)
         }
+        Some(Overlay::ConfirmAnalysis(draft, AnalysisPurpose::CompareWorktree(_))) => (
+            "Build Targets",
+            Some(draft),
+            "comparison-snapshot-after-prepare",
+            false,
+        ),
         _ => return,
     };
     let size = state.source_popup.interaction.window;
@@ -89,7 +91,7 @@ pub(super) fn layer(state: &State, k: &Kit, layers: &mut Vec<El>) {
                 .scroll(rune::ScrollSpec {
                     stick_bottom: false,
                 })
-                .child(contents(state, k, draft))
+                .child(contents(state, k, draft, sort_by_depth))
                 .scroll_bar(k),
         )
         .focus_return(anchor)
@@ -123,7 +125,12 @@ fn confirmation_actions(state: &State, k: &Kit) -> El {
         )
 }
 
-fn contents(state: &State, k: &Kit, draft: Option<&BTreeSet<BuildIdentity>>) -> El {
+fn contents(
+    state: &State,
+    k: &Kit,
+    draft: Option<&BTreeSet<BuildIdentity>>,
+    sort_by_depth: bool,
+) -> El {
     let message = match &state.build_discovery.phase {
         Phase::Loading => Some("Looking for build files…"),
         Phase::Failed(error) => Some(error.as_str()),
@@ -140,10 +147,16 @@ fn contents(state: &State, k: &Kit, draft: Option<&BTreeSet<BuildIdentity>>) -> 
             .font(k.ty.text_small)
             .color(k.c.text_muted);
     }
+    let indices = if sort_by_depth {
+        state.build_discovery.confirmation_order(&state.targets)
+    } else {
+        (0..state.targets.len()).collect()
+    };
     let mut list = col()
         .w_full()
         .gap(theme::SPACE)
-        .children(state.targets.iter().enumerate().map(|(index, choice)| {
+        .children(indices.into_iter().map(|index| {
+            let choice = &state.targets[index];
             let checked = draft.map_or(choice.selected, |draft| {
                 draft.contains(&choice.target.identity())
             });

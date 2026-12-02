@@ -103,6 +103,9 @@ jobs:
           path: |
             dist/CodeCallNavigator.zip
             dist/CodeCallNavigatorEngine.zip
+            dist/CodeCallNavigatorMcp.zip
+            dist/codecallnavigator-claude-code.zip
+            dist/codecallnavigator-codex.zip
             dist/CodeCallNavigator-source.tar.gz
             dist/SHA256SUMS
           if-no-files-found: error

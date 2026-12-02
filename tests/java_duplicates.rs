@@ -1,14 +1,18 @@
 //! Real build-tool coverage for duplicate definitions and caller compile contexts.
+#[path = "support/reactive_maven.rs"]
+mod reactive_maven;
 #[path = "support/java.rs"]
 mod support;
 use codecallnavigator::{
     fingerprint,
-    model::{GraphData, Node},
+    flow::{self, ExecutionTiming, FlowChart, InvocationDispatch, SourceSpan},
+    model::{GraphData, Node, RelationshipKind, TargetResolution},
     store::SqliteStore,
 };
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::atomic::AtomicBool,
 };
 use support::{fixture, install_wrapper, run, target};
@@ -295,74 +299,282 @@ fn gradle_duplicate_classes_preserve_compile_contexts_and_classpath_precedence()
 }
 
 #[test]
-#[ignore = "requires a configured private Maven fixture, Maven dependencies and JDK 25"]
-fn private_maven_retains_duplicate_generated_declarations() {
-    #[derive(serde::Deserialize)]
-    struct Expectations {
-        modules: [String; 2],
-        generated_namespaces: [String; 2],
-        authored_container: String,
-        authored_signature_fragment: String,
-        authored_return_type: String,
+#[ignore = "requires the Java analyzer, Maven dependencies and JDK 25"]
+fn public_reactive_maven_preserves_generated_declarations_and_behavior() {
+    let checkout = fixture("reactive-inventory");
+    let root = checkout.path().canonicalize().unwrap();
+    if let Some(command) = std::env::var_os("CODECALLNAVIGATOR_TEST_MAVEN") {
+        install_wrapper(&root, &PathBuf::from(command));
     }
-
-    let expectations_path = std::env::var_os("CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS")
-        .expect("Set CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS");
-    let expectations: Expectations =
-        serde_json::from_slice(&fs::read(expectations_path).unwrap()).unwrap();
-    let root = PathBuf::from(
-        std::env::var_os("CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT")
-            .expect("Set CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT"),
-    );
     let graph = run(vec![target(&root, "maven")]).unwrap();
     graph.validate().unwrap();
-    let authored = graph
+    reactive_maven::assert_generated_declarations(&graph, &root);
+    assert_authored_stock_builder(&graph);
+    assert_stock_schema_calls(&graph);
+    assert_stock_resource(&graph);
+    assert_stock_flows(&graph);
+    run_stock_workflow_smoke(&root);
+}
+
+fn inventory_method<'a>(graph: &'a GraphData, method: &str) -> &'a Node {
+    graph
         .nodes
         .iter()
         .find(|node| {
-            node.container == expectations.authored_container
-                && node
-                    .signature
-                    .contains(&expectations.authored_signature_fragment)
+            node.signature.starts_with("fixture.inventory.")
+                && node.signature.contains(method)
                 && !node.is_test
         })
-        .expect("Authored method referencing the Lombok-generated builder must survive");
-    assert!(
-        authored
-            .signature
-            .ends_with(&format!(" -> {}", expectations.authored_return_type))
-    );
-    for module in &expectations.modules {
-        assert_generated_declarations(&graph, module, &expectations.generated_namespaces);
-    }
-    if let Some(path) = std::env::var_os("CODECALLNAVIGATOR_GRAPH_EVIDENCE") {
-        fs::write(path, serde_json::to_vec(&graph).unwrap()).unwrap();
-    }
-    eprintln!(
-        "Private Maven fixture: {} declarations, {} relationships",
-        graph.nodes.len(),
-        graph.edges.len()
+        .unwrap_or_else(|| panic!("Missing inventory method {method}"))
+}
+
+fn assert_authored_stock_builder(graph: &GraphData) {
+    let signature = "fixture.inventory.service.PrepareStockFlow:builderFor(java.lang.String,int)";
+    let declarations = graph
+        .nodes
+        .iter()
+        .filter(|node| node.signature.starts_with(signature) && !node.is_test)
+        .collect::<Vec<_>>();
+    let [builder] = declarations.as_slice() else {
+        panic!("Expected exactly one authored builder declaration: {declarations:?}");
+    };
+    assert!(!builder.is_generated && builder.project.ends_with(":stock-service"));
+    assert_eq!(
+        builder.signature,
+        format!("{signature} -> fixture.inventory.contract.StockItem$StockItemBuilder")
     );
 }
 
-fn assert_generated_declarations(graph: &GraphData, module: &str, namespaces: &[String]) {
-    let nodes = graph
-        .nodes
-        .iter()
-        .filter(|node| node.project.ends_with(module) && namespaces.contains(&node.namespace))
-        .collect::<Vec<_>>();
-    let classes = nodes
-        .iter()
-        .map(|node| &node.container)
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(
-        classes.len(),
-        10,
-        "Missing generated declarations for {module}"
-    );
-    assert!(
-        nodes
+fn assert_stock_schema_calls(graph: &GraphData) {
+    let signature = "fixture.inventory.generated.StockKey:sku(java.lang.String) -> fixture.inventory.generated.StockKey";
+    for (module, caller) in [
+        (":stock-service", "StockResource:get("),
+        (":stock-report", "StockReport:summarize("),
+    ] {
+        let caller = inventory_method(graph, caller);
+        let targets = graph
+            .edges
             .iter()
-            .all(|node| node.is_generated && !node.file.is_empty())
+            .filter_map(|edge| {
+                let target = &graph.nodes[edge.to as usize];
+                (graph.nodes[edge.from as usize].id == caller.id && target.signature == signature)
+                    .then_some(target)
+            })
+            .collect::<Vec<_>>();
+        let [target] = targets.as_slice() else {
+            panic!(
+                "Expected one generated stock key setter for {}",
+                caller.signature
+            );
+        };
+        assert!(
+            target.project.ends_with(module) && target.is_generated,
+            "Incorrect schema owner for {}: {target:?}",
+            caller.signature
+        );
+    }
+}
+
+fn assert_stock_resource(graph: &GraphData) {
+    let routes = &graph.boundaries.as_ref().unwrap().routes;
+    for (method, handler) in [("PUT", "StockResource:put("), ("GET", "StockResource:get(")] {
+        let declaration = inventory_method(graph, handler);
+        let route = routes
+            .iter()
+            .find(|route| {
+                route.framework == "jax_rs"
+                    && route.path.as_deref() == Some("/stock/{sku}")
+                    && route.methods == [method]
+            })
+            .unwrap_or_else(|| panic!("Missing {method} /stock/{{sku}}"));
+        assert_eq!(route.symbol.as_deref(), Some(declaration.id.as_str()));
+        assert!(route.application.ends_with(":stock-service"));
+        assert!(route.site.span.is_some());
+    }
+    assert_stock_put_call(graph);
+}
+
+fn assert_stock_put_call(graph: &GraphData) {
+    let resource = inventory_method(graph, "StockResource:put(");
+    let write = inventory_method(graph, "StockWriteFlow:run(java.lang.String,int)");
+    assert!(
+        graph.edges.iter().any(|edge| {
+            graph.nodes[edge.from as usize].id == resource.id
+                && graph.nodes[edge.to as usize].id == write.id
+                && edge.classification().kind == RelationshipKind::Call
+        }),
+        "Expected stock PUT to call the stock write flow"
+    );
+    let chart = inventory_chart(graph, resource);
+    let site = chart
+        .steps
+        .iter()
+        .flat_map(|step| &step.calls)
+        .find(|site| site.label == "writeFlow.run(sku, request.quantity())")
+        .expect("Missing authored stock write flow call");
+    assert_eq!(site.invocation.dispatch, InvocationDispatch::Direct);
+    let [target] = site.targets.as_slice() else {
+        panic!("Expected one stock write binding: {site:?}");
+    };
+    assert_eq!(target.symbol, write.id);
+    assert_eq!(target.certainty, "direct");
+}
+
+fn inventory_chart(graph: &GraphData, node: &Node) -> FlowChart {
+    let function = graph
+        .flow_inventory
+        .as_ref()
+        .unwrap()
+        .functions
+        .iter()
+        .find(|function| function.symbol == node.id)
+        .unwrap_or_else(|| panic!("Missing inventory flow {}", node.signature));
+    flow::build(function).unwrap()
+}
+
+fn assert_stock_flows(graph: &GraphData) {
+    let prepare = inventory_method(graph, "PrepareStockFlow:run(java.lang.String,int)");
+    let write = inventory_method(graph, "StockWriteFlow:run(java.lang.String,int)");
+    let normalize = inventory_method(graph, "NormalizeStockStep:execute(");
+    let contract = inventory_method(graph, ".StockStep:execute(");
+    let preparation = inventory_chart(graph, prepare);
+    let persistence = inventory_chart(graph, write);
+    for (caller, chart, label, callee, dispatch, resolution) in [
+        (
+            prepare,
+            &preparation,
+            "normalizeStep::execute",
+            normalize,
+            InvocationDispatch::Direct,
+            TargetResolution::Direct,
+        ),
+        (
+            prepare,
+            &preparation,
+            "mapStep::execute",
+            contract,
+            InvocationDispatch::Virtual,
+            TargetResolution::VirtualDispatch,
+        ),
+        (
+            write,
+            &persistence,
+            "persistStep::execute",
+            contract,
+            InvocationDispatch::Virtual,
+            TargetResolution::VirtualDispatch,
+        ),
+    ] {
+        let span = assert_reactor_reference(chart, label, callee, dispatch);
+        assert_graph_reactor_reference(graph, (caller, callee), span, resolution);
+    }
+}
+
+fn assert_reactor_reference(
+    chart: &FlowChart,
+    label: &str,
+    callee: &Node,
+    dispatch: InvocationDispatch,
+) -> SourceSpan {
+    let step = chart
+        .steps
+        .iter()
+        .find(|step| step.calls.iter().any(|call| call.label == label))
+        .unwrap_or_else(|| panic!("Missing Reactive method reference {label}"));
+    let site = step.calls.iter().find(|call| call.label == label).unwrap();
+    assert!(
+        chart.regions.iter().any(|region| {
+            region.deferred
+                && region.label.starts_with("Reactor ")
+                && region.steps.contains(&step.id)
+        }),
+        "Expected deferred Reactor region for {label}"
+    );
+    assert_eq!(site.invocation.timing, ExecutionTiming::Deferred, "{label}");
+    assert_eq!(site.invocation.dispatch, dispatch, "{label}");
+    assert!(!site.invocation.isolated_ordered, "{label}");
+    let [target] = site.targets.as_slice() else {
+        panic!("Expected one compiler binding for {label}: {site:?}");
+    };
+    assert_eq!(target.symbol, callee.id, "{label}");
+    assert_eq!(target.provenance, "java.javac.source-call", "{label}");
+    assert_eq!(target.certainty, "reference", "{label}");
+    site.span
+}
+
+fn assert_graph_reactor_reference(
+    graph: &GraphData,
+    (caller, callee): (&Node, &Node),
+    span: SourceSpan,
+    resolution: TargetResolution,
+) {
+    let mut references = graph.edges.iter().filter(|edge| {
+        graph.nodes[edge.from as usize].id == caller.id
+            && graph.nodes[edge.to as usize].id == callee.id
+            && edge.provenance == "java.javac.reactor-method-reference"
+    });
+    let edge = references.next().unwrap_or_else(|| {
+        panic!(
+            "Missing graph reference {} -> {}",
+            caller.signature, callee.signature
+        )
+    });
+    assert!(
+        references.next().is_none(),
+        "Duplicate edges for a single method reference"
+    );
+    assert_eq!(
+        edge.classification().kind,
+        RelationshipKind::FunctionReference
+    );
+    assert_eq!(edge.classification().resolution, resolution);
+    assert_eq!(edge.count, 1);
+    assert_eq!(edge.provenance, "java.javac.reactor-method-reference");
+    let [evidence] = edge.evidence.as_slice() else {
+        panic!("Expected one deferred source site: {edge:?}");
+    };
+    assert_eq!(evidence.semantics, "deferred");
+    assert_eq!(evidence.invocation.file, caller.file);
+    assert_eq!(evidence.invocation.span, Some(span));
+}
+
+fn run_stock_workflow_smoke(root: &Path) {
+    let runtime = codecallnavigator_engine::analyzers::AnalyzerRuntime::discover().unwrap();
+    let wrapper = root.join("mvnw");
+    let executable = if wrapper.is_file() {
+        wrapper
+    } else {
+        PathBuf::from("mvn")
+    };
+    let output = Command::new(executable)
+        .current_dir(root)
+        .env("JAVA_HOME", runtime.java_home.expect("JDK 25 for Maven"))
+        .args([
+            "--batch-mode",
+            "--no-transfer-progress",
+            "-pl",
+            "stock-service",
+            "-am",
+            "-DskipTests=false",
+            "-Dmaven.test.skip=false",
+            "-Dtest=PrepareStockFlowTest#emitsNormalizedStockRow",
+            "-Dsurefire.failIfNoSpecifiedTests=false",
+            "test",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "Maven StepVerifier smoke failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = fs::read_to_string(root.join(
+        "stock-service/target/surefire-reports/fixture.inventory.service.PrepareStockFlowTest.txt",
+    ))
+    .expect("Surefire must run the StepVerifier smoke test");
+    assert!(
+        result.contains("Tests run: 1, Failures: 0, Errors: 0, Skipped: 0"),
+        "Unexpected StepVerifier smoke result: {result}"
     );
 }

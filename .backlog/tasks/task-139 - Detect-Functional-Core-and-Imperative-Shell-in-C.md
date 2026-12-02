@@ -1,11 +1,11 @@
 ---
 id: TASK-139
 title: Detect Functional Core and Imperative Shell in C#
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-30T21:18:21Z'
-updated_date: '2026-12-01T05:55:32Z'
+updated_date: '2026-12-02T08:31:54Z'
 labels: []
 dependencies:
   - TASK-138
@@ -23,7 +23,7 @@ Add compiler-backed, conservative C# detection for the Boundaries style, includi
 <!-- AC:BEGIN -->
 - [x] #1 Real C# compiler evidence distinguishes corroborated effect orchestration from unknown and conflicting paths.
 - [x] #2 Auto obeys coverage and credible-rival rules and old artifacts remain readable.
-- [ ] #3 CLI and native desktop verification exercise the inferred style.
+- [x] #3 CLI and native desktop verification exercise the inferred style.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,3 +43,9 @@ Full run changes-my7u4omc passed the C# CLI fixture for compiler effect propagat
 
 The user stopped automated verification and will verify manually. Earlier runs passed the feature-specific compiler, CLI, MCP, and desktop Runtime checks. The full retry passed the live C# and Flow Comparison gates, then timed out in light-theme Flow Expansion before performance and the final CodeScene stage. Offscreen captures prompted a Fit adjustment to reserve the measured style-panel inset for the new template. CodeScene reviewed the adjustment, and its isolated development run was interrupted before tests at the user’s request. Verification evidence is under target/verification/changes-ju_jnomz.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The current full selector passed the real Roslyn CLI and production Rune desktop runtime journeys that exercise Auto selection of the inferred template, role rendering and Fit clearance. The separate live C# flow gate also passed. The inferred-style assertions themselves ran in the headless desktop runtime. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,16 @@
 //! Analysis diagnostics and explicit recovery for the current build selection.
+mod compiler;
 use crate::{
     app::State,
-    engine_client::{Analysis, AnalysisFailure},
+    engine_client::{Analysis, AnalysisFailure, LocalFailureOrigin},
+    freshness_workspace::Status,
 };
 use codecallnavigator::{
     discovery::{BuildIdentity, BuildTarget, CargoOptions},
-    protocol::{AnalysisFailureCode, AnalysisPhase, GraphRetention, TargetFailure},
+    protocol::{
+        AnalysisFailureCode, AnalysisPhase, FailureDetails, GraphRetention, TargetFailure,
+        TypeScriptDiagnostics,
+    },
     refresh::Phase,
 };
 use std::path::{Path, PathBuf};
@@ -51,35 +56,36 @@ pub(crate) struct Results {
     pub retention: Option<GraphRetention>,
 }
 
-pub(crate) struct Feedback<'a> {
-    project: Option<&'a Path>,
-    pub diagnostic: &'a str,
-    pub target: Option<&'a TargetFailure>,
-    pub preserved_graph: bool,
+#[derive(Default)]
+struct Failure<'a> {
+    diagnostic: &'a str,
+    target: Option<&'a TargetFailure>,
+    details: Option<&'a FailureDetails>,
+    local_origin: Option<LocalFailureOrigin>,
 }
 
-impl Feedback<'_> {
+pub(crate) struct Feedback<'a> {
+    project: Option<&'a Path>,
+    report: Failure<'a>,
+    preserved_graph: bool,
+}
+
+impl<'a> Feedback<'a> {
+    pub fn diagnostic(&self) -> &'a str {
+        self.report.diagnostic
+    }
+
+    pub fn target(&self) -> Option<&'a TargetFailure> {
+        self.report.target
+    }
+
     pub fn summary(&self) -> String {
-        let mut message = self.target.map_or_else(
-            || "Analysis did not complete.".into(),
-            |failure| {
-                let phase = phase_label(failure.phase);
-                let path = &failure.target.path;
-                let relative = self
-                    .project
-                    .and_then(|root| path.strip_prefix(root).ok())
-                    .filter(|relative| !relative.as_os_str().is_empty());
-                let language = if failure.target.kind == "typescript" && phase == "Analysis" {
-                    "TypeScript analysis"
-                } else {
-                    phase
-                };
-                format!(
-                    "{language} failed for {}.",
-                    relative.unwrap_or(path).display()
-                )
-            },
-        );
+        let mut message = self.heading();
+        if let Some(target) = self.report.target {
+            let path = relative_path(&target.target.path, self.project).display();
+            message.push_str(&format!(" for {path}"));
+        }
+        message.push('.');
         message.push_str(if self.preserved_graph {
             " Showing the last successful graph."
         } else {
@@ -88,13 +94,65 @@ impl Feedback<'_> {
         message
     }
 
+    fn heading(&self) -> String {
+        let label = match (self.report.details, self.report.local_origin) {
+            (Some(FailureDetails::ProjectTypescript { .. }), _) => {
+                "Project TypeScript check failed"
+            }
+            (Some(FailureDetails::AnalysisEngine), _) => "Analysis engine failed",
+            (_, Some(origin)) => origin.label(),
+            _ => {
+                return self.report.target.map_or_else(
+                    || "Analysis did not complete".into(),
+                    |failure| {
+                        let label = if failure.target.kind == "typescript"
+                            && failure.phase == AnalysisPhase::Extraction
+                        {
+                            "TypeScript analysis"
+                        } else {
+                            phase_label(failure.phase)
+                        };
+                        format!("{label} failed")
+                    },
+                );
+            }
+        };
+        label.into()
+    }
+
     pub fn excerpt(&self) -> String {
-        self.diagnostic
+        if let Some(diagnostics) = self.compiler_diagnostics() {
+            return compiler::summary(diagnostics);
+        }
+        self.report
+            .diagnostic
             .lines()
             .find(|line| !line.trim().is_empty())
             .map(|line| bounded(line.trim(), 240))
             .unwrap_or_default()
     }
+
+    pub fn compiler_details(&self) -> Option<(String, Vec<String>)> {
+        let diagnostics = self.compiler_diagnostics()?;
+        Some((
+            compiler::summary(diagnostics),
+            compiler::examples(diagnostics, self.project),
+        ))
+    }
+
+    fn compiler_diagnostics(&self) -> Option<&TypeScriptDiagnostics> {
+        match self.report.details {
+            Some(FailureDetails::ProjectTypescript { typescript }) => Some(typescript),
+            _ => None,
+        }
+    }
+}
+
+fn relative_path<'a>(path: &'a Path, project: Option<&Path>) -> &'a Path {
+    project
+        .and_then(|root| path.strip_prefix(root).ok())
+        .filter(|relative| !relative.as_os_str().is_empty())
+        .unwrap_or(path)
 }
 
 pub(crate) fn phase_label(phase: AnalysisPhase) -> &'static str {
@@ -136,30 +194,52 @@ impl State {
             .failure
             .as_ref()
             .filter(|failure| failure.selection.matches(self));
-        let (diagnostic, target) = if let Some(manual) = manual {
-            let target = manual
-                .error
-                .target
-                .as_ref()
-                .filter(|_| manual.error.code == Some(AnalysisFailureCode::Failed));
-            (manual.error.message.as_str(), target)
-        } else {
-            let Phase::Failed { error, target, .. } =
-                &self.freshness.automatic.activity.as_ref()?.phase
-            else {
-                return None;
-            };
-            if !self.automatic_refresh_enabled() {
-                return None;
+        let report = if let Some(manual) = manual {
+            let operational = manual.error.code == Some(AnalysisFailureCode::Failed);
+            Failure {
+                diagnostic: &manual.error.message,
+                target: manual.error.target.as_ref().filter(|_| operational),
+                details: manual.error.details.as_ref().filter(|_| operational),
+                local_origin: manual.error.local_origin,
             }
-            let target = target.as_ref().filter(|_| error.code == "failed");
-            (error.message.as_str(), target)
+        } else {
+            self.automatic_failure_feedback()?
         };
         Some(Feedback {
             project: self.project_open.folder.as_deref().map(Path::new),
-            diagnostic,
-            target,
+            report,
             preserved_graph: self.graph.is_some(),
+        })
+    }
+
+    fn automatic_failure_feedback(&self) -> Option<Failure<'_>> {
+        if !self.automatic_refresh_enabled() {
+            return None;
+        }
+        if let Status::Failed(failure) = &self.freshness.status
+            && failure.origin.is_some()
+        {
+            return Some(Failure {
+                diagnostic: &failure.message,
+                local_origin: failure.origin,
+                ..Failure::default()
+            });
+        }
+        let Phase::Failed {
+            error,
+            target,
+            details,
+            ..
+        } = &self.freshness.automatic.activity.as_ref()?.phase
+        else {
+            return None;
+        };
+        let operational = error.code == AnalysisFailureCode::Failed.as_str();
+        Some(Failure {
+            diagnostic: &error.message,
+            target: target.as_ref().filter(|_| operational),
+            details: details.as_ref().filter(|_| operational),
+            ..Failure::default()
         })
     }
 
@@ -171,7 +251,7 @@ impl State {
             return None;
         }
         self.runtime.as_ref()?;
-        let target = &self.feedback()?.target?.target;
+        let target = &self.feedback()?.target()?.target;
         let selection = self.selected_analysis()?;
         let matching_manual = self
             .analysis_feedback

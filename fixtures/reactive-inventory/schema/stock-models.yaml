@@ -1,0 +1,24 @@
+openapi: 3.0.3
+info:
+  title: Stock persistence models
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    StockKey:
+      type: object
+      additionalProperties: false
+      required: [sku]
+      properties:
+        sku:
+          type: string
+    StockRow:
+      type: object
+      additionalProperties: false
+      required: [sku, quantity]
+      properties:
+        sku:
+          type: string
+        quantity:
+          type: integer
+          format: int32

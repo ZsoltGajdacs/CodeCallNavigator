@@ -9,14 +9,21 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HOSTS = ('claude-code', 'codex')
-SKILL = 'skills/graph-context/SKILL.md'
-DESCRIPTION = ('Explore CodeCallNavigator symbols, callers, callees, function flow and possible '
-               'change impact using configured CodeCallNavigator MCP tools. Use for structural graph '
-               'questions, not ordinary text search or unrelated tasks.')
-METADATA = {
-    'claude-code': ('.claude-plugin/plugin.json', '.claude-plugin/marketplace.json'),
-    'codex': ('plugin.json', '.agents/plugins/marketplace.json'),
+SKILLS = {
+    'graph-context': (
+        'Use CodeCallNavigator MCP tools to explore symbols, callers, callees, function flow, '
+        'entry points and boundaries, or analyze a project on request.'
+    ),
+    'graph-change-impact': (
+        'Use CodeCallNavigator MCP tools to compare graph snapshots and investigate '
+        'the possible structural impact of source changes.'
+    ),
 }
+METADATA = {
+    'claude-code': ('.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', '.mcp.json'),
+    'codex': ('plugin.json', '.agents/plugins/marketplace.json', 'mcp.json'),
+}
+CODEX_LAUNCHER = 'launch-mcp'
 
 
 def require(condition, message):
@@ -24,26 +31,43 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def canonical(root):
-    path = root / 'integrations/shared/graph-context.md'
+def skill_path(skill):
+    return f'skills/{skill}/SKILL.md'
+
+
+def canonical(root, skill):
+    path = root / 'integrations/shared' / f'{skill}.md'
     require(not any(part.is_symlink() for part in [path, path.parent, path.parent.parent]),
             'Canonical source cannot be a symlink')
     body = path.read_bytes()
-    require(body.startswith(b'# Graph context\n') and body.endswith(b'\n'),
+    require(body.startswith(b'# ') and body.endswith(b'\n'),
             'Canonical skill body must have a title and final newline')
     return body
 
 
-def wrapper(root):
-    header = f'---\nname: graph-context\ndescription: {DESCRIPTION}\n---\n\n'
-    return header.encode() + canonical(root)
+def wrapper(root, skill):
+    header = f'---\nname: {skill}\ndescription: {SKILLS[skill]}\n---\n\n'
+    return header.encode() + canonical(root, skill)
 
 
 def allowed_files(host):
-    return {SKILL, 'README.md', *METADATA[host]}
+    files = {'README.md', *METADATA[host], *(skill_path(skill) for skill in SKILLS)}
+    if host == 'codex':
+        files.add(CODEX_LAUNCHER)
+    return files
 
 
-def source_files(root, host, missing_skill=False):
+def read_reviewed_entry(source, path, allowed, directories):
+    require(not path.is_symlink(), f'Source symlink is forbidden: {path}')
+    relative = path.relative_to(source).as_posix()
+    if path.is_dir():
+        require(relative in directories, f'Unexpected source directory: {relative}')
+        return None
+    require(relative in allowed and path.is_file(), f'Unexpected source file: {relative}')
+    return relative, path.read_bytes()
+
+
+def source_files(root, host, missing_skills=False):
     source = root / 'integrations' / host
     require(source.is_dir(), f'Missing host source: {host}')
     require(not source.is_symlink() and not source.parent.is_symlink(),
@@ -52,14 +76,11 @@ def source_files(root, host, missing_skill=False):
     directories = {str(parent) for name in allowed for parent in Path(name).parents}
     files = {}
     for path in sorted(source.rglob('*')):
-        require(not path.is_symlink(), f'Source symlink is forbidden: {path}')
-        relative = path.relative_to(source).as_posix()
-        if path.is_dir():
-            require(relative in directories, f'Unexpected source directory: {relative}')
-        else:
-            require(relative in allowed and path.is_file(), f'Unexpected source file: {relative}')
-            files[relative] = path.read_bytes()
-    expected = allowed - ({SKILL} if missing_skill else set())
+        entry = read_reviewed_entry(source, path, allowed, directories)
+        if entry is not None:
+            relative, data = entry
+            files[relative] = data
+    expected = allowed - ({skill_path(skill) for skill in SKILLS} if missing_skills else set())
     require(expected <= files.keys(), f'Missing reviewed files: {sorted(expected - files.keys())}')
     return files
 
@@ -75,7 +96,7 @@ def validate_manifest(host, value):
                 'Codex manifest must require only the local executor extension')
         require(value['extensions']['com.openai']['requires_local_executor'] is True,
                 'Codex local executor setting must be boolean true')
-    require(set(value) == fields, 'Unexpected manifest fields; hooks and bundled MCP wiring are not packaged')
+    require(set(value) == fields, 'Unexpected plugin manifest fields')
     require(value.get('name') == 'codecallnavigator', 'Unexpected plugin identity')
     version = value.get('version')
     require(isinstance(version, str) and re.fullmatch(r'\d+\.\d+\.\d+', version),
@@ -96,25 +117,43 @@ def validate_catalog(host, value):
     require(value == expected, 'Unexpected catalog: one self-root plugin is required')
 
 
-def reviewed_files(root, host, missing_skill=False):
-    files = source_files(root, host, missing_skill)
-    manifest, catalog = METADATA[host]
+def validate_mcp(host, value):
+    server = {
+        'type': 'stdio',
+        'command': '@CCNAVIGATOR_MCP@',
+        'args': ['--engine', '@CCNAVIGATOR_CLI@'],
+    }
+    expected = {'mcpServers': {'codecallnavigator': server}}
+    if host == 'codex':
+        expected['$schema'] = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
+        server.update(command=f'./{CODEX_LAUNCHER}', args=['@CCNAVIGATOR_MCP@', '@CCNAVIGATOR_CLI@'])
+    require(value == expected, f'Unexpected {host} MCP launch template')
+
+
+def reviewed_files(root, host, missing_skills=False):
+    files = source_files(root, host, missing_skills)
+    manifest, catalog, mcp = METADATA[host]
     validate_manifest(host, json.loads(files[manifest]))
     validate_catalog(host, json.loads(files[catalog]))
+    validate_mcp(host, json.loads(files[mcp]))
     return files
 
 
 def validate(root, host):
     files = reviewed_files(root, host)
-    require(files[SKILL] == wrapper(root), f'Canonical skill drift in {host}; use --sync explicitly')
+    for skill in SKILLS:
+        require(files[skill_path(skill)] == wrapper(root, skill),
+                f'Canonical skill drift in {host}/{skill}. Use --sync to regenerate it.')
     return files
 
 
 def synchronize(root, host):
-    reviewed_files(root, host, missing_skill=True)
-    path = root / 'integrations' / host / SKILL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(wrapper(root))
+    reviewed_files(root, host, missing_skills=True)
+    skill_files = {skill_path(skill): wrapper(root, skill) for skill in SKILLS}
+    for relative, content in skill_files.items():
+        path = root / 'integrations' / host / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
 
 
 def write_archive(files, destination, name):
@@ -125,10 +164,11 @@ def write_archive(files, destination, name):
             path = plugin / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-            path.chmod(0o644)
+            mode = 0o755 if relative == CODEX_LAUNCHER else 0o644
+            path.chmod(mode)
             entry = zipfile.ZipInfo(f'{name}/{relative}', date_time=(1980, 1, 1, 0, 0, 0))
             entry.create_system = 3
-            entry.external_attr = 0o100644 << 16
+            entry.external_attr = (0o100000 | mode) << 16
             entry.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(entry, data)
 

@@ -122,7 +122,7 @@ class PublicationTests(unittest.TestCase):
         lines[-1] = lines[0]
         manifest.write_text("\n".join(lines) + "\n")
         with patch.object(release, "gh") as gh:
-            with self.assertRaisesRegex(RuntimeError, "exactly the three"):
+            with self.assertRaisesRegex(RuntimeError, "one valid entry"):
                 release.publish(self.output, self.target, tag_exists=False)
         gh.assert_not_called()
 

@@ -1,11 +1,11 @@
 ---
 id: TASK-119
 title: Make Entry Points and Boundaries scrollable
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-26T09:12:00Z'
-updated_date: '2026-11-26T12:53:00Z'
+updated_date: '2026-12-01T19:43:58Z'
 labels: []
 dependencies: []
 type: enhancement
@@ -45,3 +45,9 @@ Final selector run changes-gzpl53ij passed 79 of 82 stages, including CodeScene,
 
 The user confirmed the implemented graph views work and requested a commit. The three deferred live-window gates remain open.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Closed with the user's approval to waive the remaining live macOS window verification. Earlier verification results are retained. The deferred gates were not rerun, and any unchecked verification criteria remain unchecked.
+<!-- SECTION:FINAL_SUMMARY:END -->

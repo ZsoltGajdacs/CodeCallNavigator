@@ -3,7 +3,7 @@ id: doc-21
 title: Verification prerequisites and operations
 type: guide
 created_date: '2026-11-16T07:06:00Z'
-updated_date: '2026-12-01T05:44:46Z'
+updated_date: '2026-12-01T15:47:19Z'
 ---
 # Verification prerequisites and operations
 
@@ -77,8 +77,6 @@ your shell (replace these example paths with your actual installations):
 
 ```sh
 export CODECALLNAVIGATOR_TS_NODE_MODULES=/absolute/path/to/node_modules
-export CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT=/absolute/path/to/maven-checkout
-export CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS=/absolute/path/to/expectations.json
 export CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE="/absolute/path/to/saved-application-data"
 ./verify-changes.sh --run
 ```
@@ -87,14 +85,13 @@ The modules directory must contain stable TypeScript 5.9.x or 6.0.x, React 19 an
 dependencies. Preflight loads the TypeScript compiler with Node and checks that its version matches the
 package manifest. The runner supplies the matching
 `CODECALLNAVIGATOR_TEST_TYPESCRIPT_ROOT` and engine binary paths; conflicting
-TypeScript settings fail preflight. The private Maven acceptance tests require
-a checkout with Maven dependency access and a local JSON expectations file.
-The file supplies `modules` (two Maven module directory suffixes),
-`generated_namespaces` (two Java namespaces), `authored_container` (a
-fully qualified Java class), `authored_signature_fragment` (a substring of
-the authored method signature), and `authored_return_type` (the fully qualified
-generated builder type). `CODECALLNAVIGATOR_TEST_MAVEN` can choose Maven for fixtures that support
-that override; `mvn` must also be available on PATH for the other fixtures.
+TypeScript settings fail preflight. Repository verification runs Maven with the
+checked-in Central-only settings, an isolated toolchains configuration, and a
+dependency cache under `target/verification-maven/`. The launcher supplies its own
+user and global settings, so contributor mirrors and profiles do not affect
+fixture builds. Maven 3.9+ or 4 must be available on PATH. The verification cache
+is reused across runs. For direct fixture builds, invoke the checked-in
+`tools/verification/maven-bin/mvn` launcher.
 
 The profiling source is an application data directory with `catalog.sqlite3`,
 saved navigation and an active published graph with relationships. You can also

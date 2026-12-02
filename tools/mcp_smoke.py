@@ -42,11 +42,11 @@ def send(process, method, identity=None, params=None):
 def smoke(binary, engine, project):
     Path(project).mkdir()
     output = queue.Queue()
-    with subprocess.Popen([str(binary), '--engine', str(engine), '--project', str(project)],
+    with subprocess.Popen([str(binary), '--engine', str(engine)],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
         threading.Thread(target=output_lines, args=(process.stdout, output), daemon=True).start()
         try:
-            exchange(process, output)
+            exchange(process, output, project)
             process.stdin.close()
             if process.wait(timeout=20):
                 raise RuntimeError('Installed MCP exited unsuccessfully')
@@ -56,7 +56,7 @@ def smoke(binary, engine, project):
                 process.wait()
 
 
-def exchange(process, output):
+def exchange(process, output, project):
     send(process, 'initialize', 1, dict(protocolVersion='2025-11-25', capabilities={},
                                       clientInfo=dict(name='package-acceptance', version='1')))
     response(output, 1)
@@ -65,7 +65,7 @@ def exchange(process, output):
     tools = {tool['name'] for tool in response(output, 2)['tools']}
     if not {'graph_status', 'refresh_graph', 'function_flow'} <= tools:
         raise RuntimeError('Installed MCP omitted required tools')
-    send(process, 'tools/call', 3, dict(name='graph_status', arguments={}))
+    send(process, 'tools/call', 3, dict(name='graph_status', arguments={'project': str(project)}))
     result = response(output, 3)
     envelope = result.get('structuredContent', {})
     if not result.get('isError') or envelope.get('error', {}).get('code') != 'graph_missing':

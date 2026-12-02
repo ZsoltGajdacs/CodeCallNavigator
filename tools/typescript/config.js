@@ -1,5 +1,6 @@
 'use strict';
-const {failDiagnostics,toolchain,trackingSystem,createPrograms}=require('./compiler.js');
+const {toolchain,trackingSystem,createPrograms}=require('./compiler.js');
+const {failDiagnostics}=require('./diagnostics.js');
 const {canonical,isProjectSource} = require('./paths.js');
 const {metadata} = require('./inputs.js');
 const {Observations}=require('./observations.js');
@@ -58,4 +59,4 @@ function prepare(config, previous) {
   context.metadata = metadata(context,inputs);
   return context;
 }
-module.exports={prepare,canonical,failDiagnostics};
+module.exports={prepare,canonical};

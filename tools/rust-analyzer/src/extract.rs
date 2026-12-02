@@ -17,7 +17,7 @@ use ra_ap_hir::{
 };
 use ra_ap_ide_db::{RootDatabase, base_db::SourceDatabase};
 use ra_ap_project_model::TargetKind;
-use ra_ap_syntax::{AstNode, ast};
+use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 use ra_ap_vfs::{FileId, Vfs, VfsPath};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -33,6 +33,11 @@ struct Symbol {
     file: FileId,
     span: SourceSpan,
     application_start: bool,
+}
+
+struct SymbolContainer {
+    display_container: String,
+    impl_key: String,
 }
 
 pub(super) fn graph(
@@ -301,11 +306,21 @@ impl Extraction<'_, '_> {
         let target = declarations::target_scope(owner);
         let namespace = module_path(db, module);
         let qualifier = format!("{target}::{namespace}");
-        let (container, impl_key) = self.symbol_container(function, &target, &qualifier)?;
+        let SymbolContainer {
+            display_container,
+            impl_key,
+        } = self.symbol_container(function, &target, &qualifier)?;
         let label = function.name(db).display(db, krate.edition(db)).to_string();
         let build = self.build;
-        let id = serde_json::json!([build, owner.package, qualifier, container, impl_key, label])
-            .to_string();
+        let id = serde_json::json!([
+            build,
+            owner.package,
+            qualifier,
+            display_container,
+            impl_key,
+            label
+        ])
+        .to_string();
         let visibility = function
             .visibility(db)
             .is_public()
@@ -327,7 +342,7 @@ impl Extraction<'_, '_> {
             visibility,
             container_visibility: None,
             namespace,
-            container,
+            container: display_container,
             file,
             line,
             is_test: function.is_test(db)
@@ -351,55 +366,71 @@ impl Extraction<'_, '_> {
         function: Function,
         target: &str,
         qualifier: &str,
-    ) -> Option<(String, String)> {
+    ) -> Option<SymbolContainer> {
         let db = self.sem.db;
         let assoc = function.as_assoc_item(db).map(|item| item.container(db));
         Some(match assoc {
             Some(AssocItemContainer::Impl(implementation)) => {
                 self.impl_container(implementation, target)
             }
-            Some(AssocItemContainer::Trait(trait_)) => (
-                format!(
+            Some(AssocItemContainer::Trait(trait_)) => SymbolContainer {
+                display_container: format!(
                     "{target}::{}",
                     qualified_type(db, ModuleDef::Trait(trait_))?
                 ),
-                String::new(),
-            ),
-            None => (qualifier.to_owned(), String::new()),
+                impl_key: String::new(),
+            },
+            None => SymbolContainer {
+                display_container: qualifier.to_owned(),
+                impl_key: String::new(),
+            },
         })
     }
 
-    fn impl_container(&self, implementation: Impl, target: &str) -> (String, String) {
+    fn impl_container(&self, implementation: Impl, target: &str) -> SymbolContainer {
         let db = self.sem.db;
-        let source_type = self
-            .sem
-            .source(implementation)
-            .and_then(|item| item.value.self_ty());
+        let source = self.sem.source(implementation).map(|item| item.value);
+        let source_type = source.as_ref().and_then(ast::Impl::self_ty);
         let display_type = type_name(db, &implementation.self_ty(db)).unwrap_or_else(|| {
             source_type
                 .as_ref()
                 .map_or_else(|| "<impl>".into(), |ty| ty.syntax().text().to_string())
         });
-        let trait_type = implementation
+        let trait_name = implementation
             .trait_(db)
             .and_then(|item| qualified_type(db, ModuleDef::Trait(item)))
             .unwrap_or_default();
-        let instantiated_type = source_type
-            .map(|ty| {
-                ty.syntax()
-                    .descendants_with_tokens()
-                    .filter_map(|element| element.into_token())
-                    .filter(|token| !token.kind().is_trivia())
-                    .map(|token| token.text().to_owned())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default();
-        (
-            format!("{target}::{display_type}"),
-            format!("{trait_type} for {instantiated_type}"),
-        )
+        let trait_type = source.as_ref().and_then(ast::Impl::trait_);
+        SymbolContainer {
+            display_container: format!("{target}::{display_type}"),
+            impl_key: impl_key(&trait_name, trait_type.as_ref(), source_type.as_ref()),
+        }
     }
+}
+
+fn impl_key(
+    trait_name: &str,
+    trait_type: Option<&ast::Type>,
+    self_type: Option<&ast::Type>,
+) -> String {
+    let arguments = trait_type
+        .and_then(ast::Type::generic_arg_list)
+        .map(|arguments| normalized_tokens(arguments.syntax()))
+        .unwrap_or_default();
+    let receiver = self_type
+        .map(|ty| normalized_tokens(ty.syntax()))
+        .unwrap_or_default();
+    format!("{trait_name}{arguments} for {receiver}")
+}
+
+fn normalized_tokens(syntax: &SyntaxNode) -> String {
+    syntax
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| token.text().to_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn module_path(db: &RootDatabase, module: Module) -> String {
@@ -455,4 +486,57 @@ fn line_of(db: &RootDatabase, file: FileId, offset: usize) -> u32 {
     ra_ap_ide_db::line_index(db, file)
         .try_line_col(offset.into())
         .map_or(1, |site| site.line + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ra_ap_syntax::{Edition, SourceFile};
+
+    fn key(trait_name: &str, source: &str) -> String {
+        let source = SourceFile::parse(source, Edition::CURRENT).ok().unwrap();
+        let implementation = source
+            .syntax()
+            .children()
+            .find_map(ast::Impl::cast)
+            .unwrap();
+        impl_key(
+            trait_name,
+            implementation.trait_().as_ref(),
+            implementation.self_ty().as_ref(),
+        )
+    }
+
+    #[test]
+    fn impl_keys_encode_trait_arguments_and_ignore_trivia() {
+        let name = "example::Convert";
+        let original = key(name, "impl Convert<Vec<Input>, 1> for Wrapper<Output> {}");
+        assert_eq!(
+            original,
+            key(
+                name,
+                "impl Convert < Vec< /* comment */ Input >, 1 > for Wrapper < Output > {}"
+            )
+        );
+        assert_ne!(
+            original,
+            key(name, "impl Convert<Vec<Other>, 1> for Wrapper<Output> {}")
+        );
+        assert_ne!(
+            original,
+            key(name, "impl Convert<Vec<Input>, 2> for Wrapper<Output> {}")
+        );
+    }
+
+    #[test]
+    fn impl_keys_keep_the_legacy_shape_without_trait_arguments() {
+        assert_eq!(
+            key("example::Convert", "impl Convert for Wrapper<Output> {}"),
+            "example::Convert for Wrapper < Output >"
+        );
+        assert_eq!(
+            key("", "impl Wrapper<Output> {}"),
+            " for Wrapper < Output >"
+        );
+    }
 }

@@ -2,8 +2,8 @@
 use super::{click, wait_for};
 use crate::{
     app::{State, TargetChoice},
-    build_discovery::{Output, Phase},
-    discovery::{BuildDiscovery, BuildTarget},
+    build_discovery::{Discovered, Output, Phase},
+    discovery::BuildTarget,
     presentation::{Drawer, Overlay},
     scenes, view,
 };
@@ -93,7 +93,10 @@ fn clicking_find_builds_opens_loading_and_completion_does_not_reopen_dismissed_m
     assert_eq!(runtime.state.ui.overlay, None);
     runtime.state.jobs.discovery.request((), |_| Output {
         root: "/repo".into(),
-        result: Ok(BuildDiscovery::from_targets(vec![])),
+        result: Ok(Discovered {
+            canonical_root: "/repo".into(),
+            targets: vec![],
+        }),
     });
     runtime.poll = Some(crate::jobs::poll);
     wait_for(&mut runtime, |state| {
@@ -140,7 +143,16 @@ fn manual_analysis_reviews_builds_without_committing_dismissed_edits() {
         codecallnavigator::store::SqliteStore::open(directory.path()).unwrap(),
     ));
     runtime.state.project_open.folder = Some("/repo".into());
-    ready(&mut runtime, 2);
+    ready(&mut runtime, 4);
+    runtime.update(|state, _| {
+        state.build_discovery.canonical_root = Some("/repo".into());
+        state.targets[0].target.label = "Zulu".into();
+        state.targets[0].selected = false;
+        state.targets[1].target.label = "alpha".into();
+        state.targets[2].target.path = "/repo/App.csproj".into();
+        state.targets[3].target.path = "/repo/module-3/deeper/App.csproj".into();
+        state.targets[3].target.label = "Aardvark".into();
+    });
     press(&mut runtime, Key::Escape);
     let graph = runtime.state.graph.take();
     let committed = runtime.state.session().selected_targets;
@@ -156,12 +168,9 @@ fn manual_analysis_reviews_builds_without_committing_dismissed_edits() {
         settle(&mut runtime);
         let [x, y, width, height] = rect(&runtime, "confirm-analysis");
         assert!(x >= 0.0 && y >= 0.0 && x + width <= 1050.0 && y + height <= 680.0);
+        assert_manual_build_order(&runtime);
         assert!(!runtime.state.jobs.analysis.is_pending());
-        click(&mut runtime, "build-0");
-        click(&mut runtime, "confirm-analysis");
-        assert!(runtime.find("confirm-analysis").is_some());
-        assert!(!runtime.state.jobs.analysis.is_pending());
-        click(&mut runtime, "build-1");
+        replace_root_draft_selection(&mut runtime);
         assert_eq!(runtime.state.session().selected_targets, committed);
         if label == "Generate graph" {
             press(&mut runtime, Key::Escape);
@@ -176,6 +185,27 @@ fn manual_analysis_reviews_builds_without_committing_dismissed_edits() {
         assert_eq!(runtime.state.session().selected_targets, committed);
         assert!(!runtime.state.jobs.analysis.is_pending());
     }
+}
+
+fn replace_root_draft_selection(runtime: &mut Runtime<State>) {
+    click(runtime, "build-2");
+    click(runtime, "confirm-analysis");
+    assert!(runtime.find("confirm-analysis").is_some());
+    assert!(!runtime.state.jobs.analysis.is_pending());
+    click(runtime, "build-1");
+    let Some(Overlay::ConfirmAnalysis(draft, _)) = &runtime.state.ui.overlay else {
+        panic!("Expected analysis confirmation");
+    };
+    assert_eq!(draft.len(), 1);
+    assert!(draft.contains(&runtime.state.targets[1].target.identity()));
+}
+
+fn assert_manual_build_order(runtime: &Runtime<State>) {
+    let rows = ["build-2", "build-1", "build-0", "build-3"];
+    assert!(
+        rows.windows(2)
+            .all(|pair| rect(runtime, pair[0])[1] < rect(runtime, pair[1])[1])
+    );
 }
 
 #[test]

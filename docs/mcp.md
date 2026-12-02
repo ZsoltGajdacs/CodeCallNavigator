@@ -17,26 +17,32 @@ The binary is placed at `dist/CodeCallNavigatorMcp/bin/codecallnavigator-mcp`,
 alongside a guide and license notices. The ZIP and source `.crate` are in `dist/`.
 The package contains no engine or analyzer resources.
 
-Start an MCP client with this command and argument array:
+For the combined app, runtime and plugin installer, see
+[Agent companion integrations](agent-integrations.md). A direct stdio registration
+for an independently installed server uses the following command and arguments.
 
 ```json
 {
   "command": "codecallnavigator-mcp",
-  "args": ["--engine", "ccnavigator", "--project", "/absolute/path/project", "--root", "linked=/absolute/path/linked"]
+  "args": ["--engine", "ccnavigator"]
 }
 ```
 
-The runtime example resolves both executables from PATH. Keep `ccnavigator`
-installed with its analyzer resources; only project/root addresses need explicit
-paths. The absolute engine path in the build verification command is a test input,
-not required runtime configuration.
+All tool calls take an absolute `project` path. Each call carries its own project,
+so a single user-level server works across projects. Some calls also accept a
+`roots` object that maps linked-root names to absolute paths. Use it only with
+explicitly selected roots. The name `repo` is reserved for the project. The CLI
+owns project resolution, source confinement, and artifact access.
 
-`--engine` and `--project` are required and unique. Repeat `--root NAME=PATH` for
-linked roots; names must be unique and `repo` is reserved for the project. These
-addresses remain fixed for the server lifetime. Configuration parsing performs
-no project filesystem reads; canonicalization, discovery, source confinement and
-artifact/database access belong to the CLI. Relative addresses follow the CLI's
-normal working-directory/project rules; absolute paths avoid client ambiguity.
+```json
+{
+  "name": "graph_status",
+  "arguments": {
+    "project": "/absolute/path/project",
+    "roots": {"linked": "/absolute/path/linked"}
+  }
+}
+```
 
 Startup requires CLI query contract version 2, generation binding, and every
 advertised operation used by the tools. Incompatible capabilities or a failed
@@ -54,6 +60,8 @@ after upgrading the configured CLI.
 
 ## Tools and arguments
 
+Every tool takes the required `project` argument in addition to the arguments
+listed below. Graph query tools and `refresh_graph` accept optional `roots`.
 All argument objects reject unknown fields. Related analyzed queries can carry
 `expected_generation`, a 64-character hexadecimal CLI digest. A generation
 mismatch is an explicit CLI error; request status again before combining results.
@@ -89,7 +97,7 @@ or without a progress token.
 | `symbol_source` | `symbol`, `origin?` (`analyzed` or `live`, default analyzed), `expected_generation?` |
 | `function_flow` | `symbol`, `expected_generation?` |
 | `explore_directory` | `path`, `offset?` (0), `limit?` (1000; 1–1000), `expected_generation?` |
-| `discover_builds` | empty object |
+| `discover_builds` | project only |
 | `refresh_graph` | `targets?` (array of `{path, kind}` identities returned by `discover_builds`), `cargo?` |
 
 Cargo discovery returns Rust sources with kind `cargo`. Both analysis tools accept
@@ -150,7 +158,7 @@ The adapter validates required wire fields, finite timing, digest/envelope bindi
 bounded reasons and the explicit legacy-summary conversion, then forwards the
 complete envelope unchanged. It starts one ordinary CLI query, owns no observer
 or watcher, and never refreshes implicitly. An unavailable optional capability
-affects only this tool; configured project/root addresses remain unchanged.
+affects only this tool; keep the same explicit project and linked roots across related calls.
 
 `compare_graphs` forwards the CLI's [Git comparison contract](cli-queries.md#git-graph-comparison).
 It reads a saved commit snapshot against the saved working graph by default, or
@@ -217,7 +225,7 @@ Refresh first runs CLI discovery. Omitted targets select exactly the CLI's
 `default_selection` identities; explicit identities must match discovered DTOs.
 The adapter never computes build-selection policy. It validates the `serve-once`
 version-1 hello before sending `analyze`, sets `infer_linked_roots=false`, supplies
-only configured linked roots, and keeps stdin open during analysis. Progress and
+only explicitly supplied linked roots, and keeps stdin open during analysis. Progress and
 exactly one terminal event must be well formed. Success additionally requires a
 successful process exit. Completion is wrapped in a version-1 envelope with the
 publication digest as `generation` and the full completion event as `result`;

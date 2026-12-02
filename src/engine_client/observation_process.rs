@@ -1,6 +1,6 @@
 //! Owned CLI observation/coordinator transport; refresh policy remains in the engine.
 mod activity;
-use super::{Descriptor, query_process};
+use super::{Descriptor, LocalFailureOrigin, QueryFailure, query_process};
 use crate::runtime::Runtime;
 use anyhow::{Context, Result, bail, ensure};
 use codecallnavigator::{
@@ -66,54 +66,17 @@ pub(super) fn run(
     cancel: &AtomicBool,
     options: ObservationOptions<'_>,
 ) -> Result<()> {
-    let mut session = Session::start(runtime, options.automatic)?;
-    let result = (|| {
-        let bytes = match options.selection {
-            Some(request) => encode_request(request)?,
-            None => request_bytes(descriptor)?,
-        };
-        query_process::write_request(
-            session.input.as_mut().expect("owned monitor stdin"),
-            &bytes,
-            cancel,
-            Instant::now(),
-        )?;
-        let mut conversation = Conversation {
-            selected: options.selection.is_some(),
-            ..Default::default()
-        };
-        let mut last_event = Instant::now();
-        while !cancel.load(Ordering::Acquire) {
-            session.update_owned()?;
-            if let Some(controls) = options.controls {
-                for control in controls.try_iter() {
-                    let mut bytes = serde_json::to_vec(&control)?;
-                    bytes.push(b'\n');
-                    query_process::write_request(
-                        session.input.as_mut().context("Monitor stdin is closed")?,
-                        &bytes,
-                        cancel,
-                        Instant::now(),
-                    )?;
-                }
+    let connection = LocalFailureOrigin::EngineConnection;
+    let mut session =
+        Session::start(runtime, options.automatic).map_err(|error| connection.attribute(error))?;
+    let result = observe_stream(&mut session, descriptor, cancel, options).map_err(
+        |error: anyhow::Error| {
+            if error.is::<QueryFailure>() {
+                return error;
             }
-            match session.frames.recv_timeout(Duration::from_millis(20)) {
-                Ok(frame) => {
-                    let observation = conversation.receive(frame?)?;
-                    last_event = Instant::now();
-                    (options.receive)(observation);
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    bail!("CLI freshness monitor disconnected: {}", session.log_tail())
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => ensure!(
-                    last_event.elapsed() < LIVENESS,
-                    "CLI freshness monitor stopped responding"
-                ),
-            }
-        }
-        Ok(())
-    })();
+            connection.attribute(error)
+        },
+    );
     let cleanup = session
         .finish()
         .map_err(|error| anyhow::Error::new(CleanupFailure(error)));
@@ -124,6 +87,60 @@ pub(super) fn run(
             Err(cleanup.context(format!("Monitor also failed: {error:#}")))
         }
     }
+}
+
+fn observe_stream(
+    session: &mut Session,
+    descriptor: Descriptor,
+    cancel: &AtomicBool,
+    options: ObservationOptions<'_>,
+) -> Result<()> {
+    let bytes = match options.selection {
+        Some(request) => encode_request(request),
+        None => request_bytes(descriptor),
+    }
+    .map_err(|error| LocalFailureOrigin::Desktop.attribute(error))?;
+    query_process::write_request(
+        session.input.as_mut().expect("owned monitor stdin"),
+        &bytes,
+        cancel,
+        Instant::now(),
+    )?;
+    let mut conversation = Conversation {
+        selected: options.selection.is_some(),
+        ..Default::default()
+    };
+    let mut last_event = Instant::now();
+    while !cancel.load(Ordering::Acquire) {
+        session.update_owned()?;
+        if let Some(controls) = options.controls {
+            for control in controls.try_iter() {
+                let mut bytes = serde_json::to_vec(&control)?;
+                bytes.push(b'\n');
+                query_process::write_request(
+                    session.input.as_mut().context("Monitor stdin is closed")?,
+                    &bytes,
+                    cancel,
+                    Instant::now(),
+                )?;
+            }
+        }
+        match session.frames.recv_timeout(Duration::from_millis(20)) {
+            Ok(frame) => {
+                let observation = conversation.receive(frame?)?;
+                last_event = Instant::now();
+                (options.receive)(observation);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                bail!("CLI freshness monitor disconnected: {}", session.log_tail())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => ensure!(
+                last_event.elapsed() < LIVENESS,
+                "CLI freshness monitor stopped responding"
+            ),
+        }
+    }
+    Ok(())
 }
 
 fn request_bytes(descriptor: Descriptor) -> Result<Vec<u8>> {
@@ -210,7 +227,7 @@ impl Conversation {
                 );
                 observation
             }
-            EventPayload::Failed { error } => bail!("{}: {}", error.code, error.message),
+            EventPayload::Failed { error } => return Err(QueryFailure(error).into()),
         };
         validate(&observation)?;
         self.sequence = frame.sequence;

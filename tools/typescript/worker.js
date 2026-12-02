@@ -4,9 +4,11 @@ const path=require('node:path');
 const {isDeepStrictEqual}=require('node:util');
 const {prepare}=require('./config.js');
 const {diagnostics,toolchain,RestartRequired}=require('./compiler.js');
+const {CompilerDiagnostics}=require('./diagnostics.js');
 const {Observations}=require('./observations.js');
 const {extract}=require('./extract.js');
 const VERSION=1, MAX_REQUEST=65536;
+class ExtractionFailure extends Error {}
 function writeOutput(output,result) {
   const temporary=`${output}.tmp`;
   fs.writeFileSync(temporary,JSON.stringify(result));
@@ -31,9 +33,13 @@ function verifyCompilerInputs(context) {
 function analyzed(context) {
   verifyCompilerInputs(context);
   diagnostics(context);
-  const result=extract(context);
+    const result=extractGraph(context);
   verifyCompilerInputs(context);
   return result;
+}
+function extractGraph(context) {
+  try { return extract(context); }
+  catch (error) { throw new ExtractionFailure(error.message,{cause:error}); }
 }
 function probePath(key) {
   try {
@@ -57,6 +63,15 @@ function changedProbe(error) {
   return {code:'inputs_changed'};
 }
 function failure(error) {
+  if (error instanceof CompilerDiagnostics) {
+    console.error(error.message);
+    return {status:'error',error:{
+      code:'compiler_diagnostics',message:error.message,typescript:error.typescript,
+    }};
+  }
+  if (error instanceof ExtractionFailure) {
+    return {status:'error',error:{code:'adapter_failed',message:error.message}};
+  }
   const restart=error instanceof RestartRequired;
   return {status:restart?'restart':'error',error:{
     code:restart?'restart_required':'analysis_failed',path:error.path,...changedProbe(error),message:error.message,

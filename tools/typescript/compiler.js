@@ -5,11 +5,7 @@ const {createRequire}=require('node:module');
 const {createHash}=require('node:crypto');
 const {canonical}=require('./paths.js');
 const {supportsVersion,supportedVersions,loadCompatibility}=require('./compatibility.js');
-function failDiagnostics(ts, diagnostics) {
-  const errors = diagnostics.filter(d => d.category === ts.DiagnosticCategory.Error);
-  if (!errors.length) return;
-  throw new Error(ts.formatDiagnostics(errors, {getCanonicalFileName:f=>f,getCurrentDirectory:()=>process.cwd(),getNewLine:()=> '\n'}));
-}
+const {failDiagnostics}=require('./diagnostics.js');
 class RestartRequired extends Error {
   constructor(message,file) { super(message); this.path=file; }
 }
@@ -156,12 +152,17 @@ function programDiagnostics(ts,builder) {
 }
 function diagnostics(context) {
   let affected=0, result=[];
-  for (const {builder} of context.programs) {
+  const dependencyFiles=new WeakSet();
+  for (const {builder,program} of context.programs) {
     affected+=affectedDiagnostics(builder);
-    result=result.concat(programDiagnostics(context.ts,builder));
+    const diagnostics=programDiagnostics(context.ts,builder);
+    for (const {file} of diagnostics) {
+      if (file && program.isSourceFileFromExternalLibrary(file)) dependencyFiles.add(file);
+    }
+    result=result.concat(diagnostics);
   }
   context.affected=affected;
-  failDiagnostics(context.ts,context.ts.sortAndDeduplicateDiagnostics(result));
+  failDiagnostics(context.ts,context.ts.sortAndDeduplicateDiagnostics(result),dependencyFiles);
   return affected;
 }
-module.exports={failDiagnostics,toolchain,trackingSystem,createPrograms,diagnostics,RestartRequired};
+module.exports={toolchain,trackingSystem,createPrograms,diagnostics,RestartRequired};

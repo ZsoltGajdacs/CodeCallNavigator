@@ -618,16 +618,15 @@ fn actual_cli_mixed_analysis_failure_can_retry_java_only() {
     ));
     settle(&mut ui, |state| {
         !state.project_open.loading()
-            && state
-                .targets
-                .iter()
-                .filter(|choice| choice.selected)
-                .count()
-                == 2
+            && matches!(
+                state.build_discovery.phase,
+                crate::build_discovery::Phase::Ready
+            )
     });
     confirm_mixed_targets(&mut ui, &project);
     let manual = assert_typescript_failure(&ui, &project);
     assert_visible_failure(&mut ui);
+    let copied = copy_typescript_diagnostics(&mut ui);
     ui.update(|state, _| assert_retry_scope(state));
 
     // The recovery button is the interaction under test. Start the real
@@ -641,6 +640,7 @@ fn actual_cli_mixed_analysis_failure_can_retry_java_only() {
         state.analysis_feedback.failure.is_none() && state.feedback().is_some()
     });
     assert_eq!(assert_typescript_failure(&ui, &project), manual);
+    assert_eq!(copy_typescript_diagnostics(&mut ui), copied);
     click(&mut ui, "retry-remaining-builds");
     assert!(!ui.state.automatic_refresh_enabled());
     assert!(
@@ -658,7 +658,7 @@ fn actual_cli_mixed_analysis_failure_can_retry_java_only() {
     assert!(
         ui.state.graph.is_some(),
         "Java-only retry failed: {:?}",
-        ui.state.feedback().map(|failure| failure.diagnostic)
+        ui.state.feedback().map(|failure| failure.diagnostic())
     );
     assert!(ui.state.feedback().is_none());
 
@@ -681,14 +681,24 @@ fn actual_cli_mixed_analysis_failure_can_retry_java_only() {
 }
 
 fn confirm_mixed_targets(ui: &mut Runtime<State>, project: &Path) {
-    let targets = ui.state.selected_analysis().unwrap().targets;
+    let targets: Vec<_> = ui
+        .state
+        .targets
+        .iter()
+        .map(|choice| choice.target.clone())
+        .collect();
+    assert_eq!(targets.len(), 2);
+    let defaults = ui.state.selected_analysis().unwrap().targets;
+    assert_eq!(defaults.len(), 1);
+    assert_eq!(defaults[0].kind, "maven");
+    assert_eq!(defaults[0].path, project);
     let typescript = ui
         .state
         .targets
         .iter()
         .position(|choice| choice.target.language == "typescript")
         .unwrap();
-    ui.update(|state, _| state.toggle_build(typescript));
+    assert!(!ui.state.targets[typescript].selected);
     click(ui, "analyze");
     super::settle_revealed_control(ui);
     click(ui, &format!("build-{typescript}"));
@@ -735,36 +745,53 @@ fn mixed_failure_project(root: &Path) -> PathBuf {
         include_str!("../../fixtures/maven/standalone/src/main/java/fixture/Standalone.java"),
     )
     .unwrap();
+    broken_typescript_fixture(&ui);
+    project
+}
+
+fn broken_typescript_fixture(ui: &Path) {
+    let config = r#"{"compilerOptions":{"strict":true,"types":[],"module":"NodeNext"},"files":["broken.ts"]}"#;
+    fs::write(ui.join("tsconfig.json"), config).unwrap();
+    let mut broken = String::from("import 'broken-dependency';\n");
+    for index in 0..100 {
+        use std::fmt::Write as _;
+        writeln!(broken, "export const broken{index}: number = 'text';").unwrap();
+    }
+    fs::write(ui.join("broken.ts"), broken).unwrap();
+    let packages = ui.join("node_modules");
+    let dependency = packages.join("broken-dependency");
+    fs::create_dir_all(&dependency).unwrap();
     fs::write(
-        ui.join("tsconfig.json"),
-        r#"{"compilerOptions":{"strict":true,"types":[]},"files":["broken.ts"]}"#,
+        dependency.join("index.d.ts"),
+        "export declare const bad: MissingDependencyType;\n",
     )
     .unwrap();
-    let broken: String = (0..100)
-        .map(|index| format!("export const broken{index}: number = 'text';\n"))
-        .collect();
-    fs::write(ui.join("broken.ts"), broken).unwrap();
     let modules =
         std::env::var_os("CODECALLNAVIGATOR_TS_NODE_MODULES").expect("Installed TypeScript");
-    std::os::unix::fs::symlink(modules, ui.join("node_modules")).unwrap();
-    project
+    std::os::unix::fs::symlink(
+        PathBuf::from(modules).join("typescript"),
+        packages.join("typescript"),
+    )
+    .unwrap();
 }
 
 fn assert_typescript_failure(ui: &Runtime<State>, project: &Path) -> String {
     let feedback = ui.state.feedback().expect("visible analysis failure");
-    let target = feedback.target.expect("identified failing target");
+    let target = feedback.target().expect("identified failing target");
     assert_eq!(target.target.path, project.join("ui/tsconfig.json"));
     assert!(
-        feedback.diagnostic.contains("TS2322"),
+        feedback.diagnostic().contains("TS2322"),
         "{}",
-        feedback.diagnostic
+        feedback.diagnostic()
     );
-    assert!(feedback.diagnostic.ends_with("[truncated]"));
-    assert!(feedback.summary().contains("No graph was created."));
+    assert!(feedback.diagnostic().ends_with("[truncated]"));
+    let summary = feedback.summary();
+    assert!(summary.contains("Project TypeScript check failed for ui/tsconfig.json."));
+    assert!(summary.contains("No graph was created."));
     assert!(ui.find("retry-remaining-builds").is_some());
     assert!(ui.state.graph.is_none());
     assert!(codecallnavigator::artifact::working_manifest_path(project).is_err());
-    feedback.summary()
+    summary
 }
 
 fn assert_visible_failure(ui: &mut Runtime<State>) {
@@ -779,13 +806,31 @@ fn assert_visible_failure(ui: &mut Runtime<State>) {
             assert_recovery_control_visible(&elements, key, viewport);
         }
     }
-    click(ui, "failed-analysis-details");
-    assert!(ui.find("analysis-failure-diagnostic").is_some());
-    ui.update(|state, _| state.close_overlay());
     ui.set_viewport((1420.0, 900.0), 1.0);
-    for _ in 0..60 {
-        ui.frame(1.0 / 60.0);
-    }
+    super::settle_revealed_control(ui);
+}
+
+fn copy_typescript_diagnostics(ui: &mut Runtime<State>) -> String {
+    let clipboard = rune::clipboard::memory();
+    ui.use_clipboard(&clipboard);
+    click(ui, "failed-analysis-details");
+    super::settle_revealed_control(ui);
+    assert!(ui.find("analysis-failure-summary").is_some());
+    click(ui, "compiler-diagnostic-copy");
+    let copied = clipboard
+        .text()
+        .expect("copy includes TypeScript diagnostics")
+        .as_str()
+        .to_owned();
+    assert!(copied.contains("100 project · 1 dependency"), "{copied}");
+    assert!(copied.contains("ui/broken.ts:2:14 · TS2322"), "{copied}");
+    assert!(
+        copied.contains("ui/node_modules/broken-dependency/index.d.ts:1:27 · TS2304"),
+        "{copied}"
+    );
+    ui.update(|state, _| state.close_overlay());
+    super::settle_revealed_control(ui);
+    copied
 }
 
 fn assert_recovery_control_visible(

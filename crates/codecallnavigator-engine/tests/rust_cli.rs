@@ -26,14 +26,7 @@ fn cargo_analysis_publishes_queryable_views_and_verified_feature_variants() {
         .position(|node| node["label"] == "main" && node["language"] == "rust")
         .unwrap();
     let main = nodes[main_index]["id"].as_str().unwrap();
-    let mut graph_calls = snapshot["result"]["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|edge| edge["from"] == main_index && edge["kind"] == "call")
-        .map(|edge| &nodes[edge["to"].as_u64().unwrap() as usize]["label"]);
-    assert_eq!(graph_calls.next(), Some(&json!("default_call")));
-    assert_eq!(graph_calls.next(), None);
+    assert_default_graph_call(&snapshot["result"], nodes, main_index);
     assert_default_views(&cli, generation, main);
 
     let default_variant = cli.snapshots()["snapshots"][0]["id"]
@@ -49,6 +42,7 @@ fn cargo_analysis_publishes_queryable_views_and_verified_feature_variants() {
     let alternate_variant = alternate["id"].as_str().unwrap();
     assert_ne!(default_variant, alternate_variant);
     assert_eq!(cli.snapshots()["snapshots"].as_array().unwrap().len(), 2);
+    assert_conversion_flows(&cli, nodes, &default_variant, alternate_variant);
 
     let comparison = cli.query(
         None,
@@ -80,6 +74,49 @@ fn cargo_analysis_publishes_queryable_views_and_verified_feature_variants() {
         cli.query(Some(generation), json!({"kind":"status"}))["generation"],
         generation
     );
+}
+
+fn assert_default_graph_call(graph: &Value, nodes: &[Value], main_index: usize) {
+    let mut calls = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["from"] == main_index && edge["kind"] == "call")
+        .map(|edge| &nodes[edge["to"].as_u64().unwrap() as usize]["label"]);
+    assert_eq!(calls.next(), Some(&json!("default_call")));
+    assert_eq!(calls.next(), None);
+}
+
+fn assert_conversion_flows(cli: &TestCli<'_>, nodes: &[Value], base: &str, head: &str) {
+    let conversions: Vec<_> = nodes
+        .iter()
+        .filter(|node| node["label"] == "from")
+        .collect();
+    assert_eq!(conversions.len(), 2);
+    assert_ne!(conversions[0]["id"], conversions[1]["id"]);
+    for (input, helper) in [("First", "convert_first"), ("Second", "convert_second")] {
+        let method = conversions
+            .iter()
+            .find(|node| node["signature"].as_str().unwrap().contains(input))
+            .unwrap_or_else(|| panic!("Missing From<{input}>"));
+        let symbol = &method["id"];
+        let comparison = cli.query(
+            None,
+            json!({
+                "kind":"flow_comparison","base":"HEAD","head":"HEAD",
+                "base_snapshot":base,"head_snapshot":head,
+                "selection":{"kind":"detail","symbol":symbol}
+            }),
+        );
+        let details = &comparison["result"];
+        assert_eq!(details["correspondence"]["kind"], "exact", "{comparison}");
+        for side in ["before", "after"] {
+            assert_eq!(details[side]["status"], "ready", "{comparison}");
+            let chart = &details[side]["chart"];
+            assert_eq!(&chart["symbol"], symbol);
+            assert_call_target(chart, helper);
+        }
+    }
 }
 
 fn assert_default_views(cli: &TestCli<'_>, generation: &str, main: &str) {
@@ -147,6 +184,25 @@ fn main() {
 fn default_call() {}
 #[cfg(feature = "alternate")]
 fn alternate_call() {}
+
+struct First;
+struct Second;
+struct Converted;
+
+impl From<First> for Converted {
+    fn from(_: First) -> Self {
+        convert_first()
+    }
+}
+
+impl From<Second> for Converted {
+    fn from(_: Second) -> Self {
+        convert_second()
+    }
+}
+
+fn convert_first() -> Converted { Converted }
+fn convert_second() -> Converted { Converted }
 "#,
     )
     .unwrap();

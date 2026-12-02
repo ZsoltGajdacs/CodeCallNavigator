@@ -80,13 +80,13 @@ fn cancelling_real_analysis_reaps_build_and_preserves_the_last_graph() {
     let temporary = tempfile::tempdir().unwrap();
     let root = support::project(&temporary);
     typescript(&root);
-    let mut client = Client::launch(command(&engine(), &root));
+    let mut client = Client::launch(command(&engine(), &root), &root);
     assert_ne!(client.call("refresh_graph", json!({}))["isError"], true);
     let generation = client.graph("graph_status", json!({}))["generation"].clone();
     SlowBuild::start(&root);
     let request = client.start(
         "tools/call",
-        json!({"name":"refresh_graph","arguments":{"targets":[{"path":root,"kind":"gradle"}]}}),
+        json!({"name":"refresh_graph","arguments":{"project":root,"targets":[{"path":root,"kind":"gradle"}]}}),
     );
     let build = SlowBuild::observe(&root);
     client.notify(
@@ -106,13 +106,13 @@ fn disconnecting_mcp_drains_real_analysis_before_the_runtime_exits() {
     let root = support::project(&temporary);
     typescript(&root);
     let engine = engine();
-    let mut client = Client::launch(command(&engine, &root));
+    let mut client = Client::launch(command(&engine, &root), &root);
     assert_ne!(client.call("refresh_graph", json!({}))["isError"], true);
     let generation = client.graph("graph_status", json!({}))["generation"].clone();
     SlowBuild::start(&root);
     client.start(
         "tools/call",
-        json!({"name":"refresh_graph","arguments":{"targets":[{"path":root,"kind":"gradle"}]}}),
+        json!({"name":"refresh_graph","arguments":{"project":root,"targets":[{"path":root,"kind":"gradle"}]}}),
     );
     let build = SlowBuild::observe(&root);
     client.disconnect();

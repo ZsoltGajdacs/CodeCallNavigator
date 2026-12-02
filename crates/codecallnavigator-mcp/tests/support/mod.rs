@@ -21,8 +21,6 @@ pub fn command(engine: &Path, project: &Path) -> Command {
     command
         .arg("--engine")
         .arg(engine)
-        .arg("--project")
-        .arg(project)
         .env(LIBRARY, library(project));
     command
 }
@@ -41,6 +39,7 @@ pub fn library(project: &Path) -> PathBuf {
 
 pub struct Client {
     child: Child,
+    project: PathBuf,
     input: Option<ChildStdin>,
     messages: Receiver<Result<Value, String>>,
     pending: Vec<Value>,
@@ -49,7 +48,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn launch(mut command: Command) -> Self {
+    pub fn launch(mut command: Command, project: &Path) -> Self {
         let errors = tempfile::NamedTempFile::new().unwrap();
         let mut child = command
             .stdin(Stdio::piped())
@@ -72,6 +71,7 @@ impl Client {
         });
         let mut client = Self {
             child,
+            project: project.to_owned(),
             input,
             messages,
             pending: Vec::new(),
@@ -132,7 +132,8 @@ impl Client {
         }
     }
 
-    pub fn call(&mut self, name: &str, arguments: Value) -> Value {
+    pub fn call(&mut self, name: &str, mut arguments: Value) -> Value {
+        arguments["project"] = json!(self.project);
         let response = self.request("tools/call", json!({"name":name,"arguments":arguments}));
         assert!(response.get("error").is_none(), "{response}");
         response["result"].clone()
@@ -164,6 +165,11 @@ impl Client {
         self.pending
             .iter()
             .filter(|message| message["method"].is_string())
+    }
+
+    pub fn take_notifications(&mut self, method: &str) -> impl Iterator<Item = Value> {
+        self.pending
+            .extract_if(.., move |message| message["method"] == method)
     }
 
     pub fn disconnect(&mut self) {
