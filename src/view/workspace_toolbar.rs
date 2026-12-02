@@ -1,7 +1,7 @@
 //! Workspace identity and action-band composition; operations stay in State.
 use super::{graph_controls, pane_controls, project_picker, search_modal, workspace_navigation};
 use crate::app::State;
-use rune::{El, TextStyle, el, icon, row, text};
+use rune::{El, TextStyle, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, glyphs};
 
 pub(super) fn identity(state: &State, k: &Kit, titlebar_inset: f32) -> El {
@@ -25,8 +25,6 @@ pub(super) fn identity(state: &State, k: &Kit, titlebar_inset: f32) -> El {
                 .font(TextStyle::new(15.0, 650.0))
                 .color(k.c.text_base),
         )
-        .child(el().w(1.0).h(20.0).fill(k.c.border_strong).a11y_hidden())
-        .child(text("Open Canvas").font(k.ty.ui).color(k.c.text_muted))
         .child(super::activity::titlebar(state, k))
 }
 
