@@ -175,6 +175,11 @@ impl Client {
         Ok(super::capabilities::check(&self.runtime, cancel, Instant::now())?.automatic_refresh)
     }
 
+    pub(super) fn analysis_failure_version(&self, cancel: &AtomicBool) -> u32 {
+        self.capabilities(cancel, Instant::now())
+            .map_or(1, |capabilities| capabilities.analysis_failure_version)
+    }
+
     fn capabilities(
         &self,
         cancel: &AtomicBool,

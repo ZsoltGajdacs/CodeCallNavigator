@@ -112,7 +112,7 @@ pub(super) fn prepare(
 
 fn prepare_inputs(metadata: &Metadata) -> Result<Vec<FileFingerprint>> {
     let membership = &metadata.membership;
-    validate_capabilities(&membership.versions)?;
+    validate_capabilities(&membership.versions).map_err(crate::failure::engine_fault)?;
     ensure!(
         !membership.configs.is_empty(),
         "TypeScript emitted no configurations"
@@ -313,7 +313,8 @@ impl PreparedTypeScript {
     }
 
     fn accept_metadata(&mut self, build: &BuildTarget, metadata: Metadata) -> Result<()> {
-        validate_capabilities(&metadata.membership.versions)?;
+        validate_capabilities(&metadata.membership.versions)
+            .map_err(crate::failure::engine_fault)?;
         if metadata.membership != self.metadata.membership {
             return Err(fingerprint::InputsChanged::new(
                 "TypeScript preparation changed before extraction",
@@ -334,6 +335,7 @@ fn native_error(reply: Reply, build: &BuildTarget) -> anyhow::Error {
         code,
         message,
         path,
+        typescript,
     } = reply.error.expect("validated failure response");
     if matches!(code.as_str(), "inputs_changed" | "restart_required") {
         let path = path.as_deref().unwrap_or(&build.path);
@@ -343,6 +345,18 @@ fn native_error(reply: Reply, build: &BuildTarget) -> anyhow::Error {
             "compiler input changed",
         ))
         .context(message);
+    }
+    if let Some(typescript) = typescript {
+        return crate::failure::KnownFailure {
+            details: codecallnavigator_core::protocol::FailureDetails::ProjectTypescript {
+                typescript,
+            },
+            message,
+        }
+        .into();
+    }
+    if code == "adapter_failed" {
+        return crate::failure::engine_fault(anyhow::anyhow!("{message}"));
     }
     anyhow::anyhow!("{message}")
 }

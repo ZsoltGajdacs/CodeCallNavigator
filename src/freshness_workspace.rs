@@ -21,7 +21,21 @@ pub enum Status {
     Checking,
     Observed(InputStatus),
     Unsupported,
-    Failed(String),
+    Failed(MonitorFailure),
+}
+
+pub struct MonitorFailure {
+    pub(crate) message: String,
+    pub(crate) origin: Option<crate::engine_client::LocalFailureOrigin>,
+}
+
+impl From<&str> for MonitorFailure {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            origin: None,
+        }
+    }
 }
 
 #[derive(Default)]

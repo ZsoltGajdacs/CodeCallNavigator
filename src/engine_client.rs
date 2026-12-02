@@ -15,7 +15,7 @@ mod query_process;
 #[cfg(test)]
 use analysis::analyze;
 pub use analysis::{Analysis, analyze_snapshot};
-pub(crate) use analysis_failure::AnalysisFailure;
+pub(crate) use analysis_failure::{AnalysisFailure, LocalFailureOrigin};
 pub(crate) use capabilities::ArchitectureSupport;
 pub(crate) use queries::QueryFailure;
 pub use queries::{Descriptor, QueryContext, Snapshot};
@@ -116,6 +116,8 @@ fn require_running(cancel: &AtomicBool) -> Result<()> {
             code: Some(AnalysisFailureCode::Cancelled),
             message: "Analysis cancelled".into(),
             target: None,
+            details: None,
+            local_origin: None,
         }
     );
     Ok(())
@@ -152,6 +154,7 @@ impl Conversation {
                 message,
                 code,
                 target,
+                details,
             } => {
                 if code.is_none() && self.typed_failure {
                     bail!(
@@ -162,6 +165,8 @@ impl Conversation {
                     code,
                     message,
                     target,
+                    details,
+                    local_origin: None,
                 }
                 .into())
             }

@@ -4,9 +4,32 @@ use anyhow::Error;
 use codecallnavigator_core::{
     artifact::{GenerationChanged, LockBusy},
     fingerprint::InputsChanged,
-    protocol::{AnalysisFailureCode, Event, TargetFailure},
+    protocol::{AnalysisFailureCode, Event, FAILURE_VERSION, FailureDetails, TargetFailure},
     refresh::Phase,
 };
+
+/// Build-independent classification attached where the originating fault is known.
+#[derive(Debug)]
+pub(crate) struct KnownFailure {
+    pub details: FailureDetails,
+    pub message: String,
+}
+
+impl std::fmt::Display for KnownFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for KnownFailure {}
+
+pub(crate) fn engine_fault(error: Error) -> Error {
+    KnownFailure {
+        details: FailureDetails::AnalysisEngine,
+        message: format!("{error:#}"),
+    }
+    .into()
+}
 
 #[derive(Debug)]
 struct Attribution {
@@ -62,6 +85,7 @@ pub struct Description {
     code: AnalysisFailureCode,
     message: String,
     target: Option<TargetFailure>,
+    details: Option<FailureDetails>,
 }
 
 pub fn describe(error: &Error, cancelled: bool) -> Description {
@@ -80,15 +104,25 @@ pub fn describe(error: &Error, cancelled: bool) -> Description {
         code,
         message: bounded_message(&message),
         target,
+        details: (code == AnalysisFailureCode::Failed)
+            .then(|| {
+                error
+                    .downcast_ref::<KnownFailure>()
+                    .map(|failure| failure.details.clone())
+            })
+            .flatten(),
     }
 }
 
 impl Description {
-    pub fn event(self, typed: bool) -> Event {
+    pub fn event(self, version: u32) -> Event {
         Event::Failed {
             message: self.message,
-            code: typed.then_some(self.code),
-            target: typed.then_some(self.target).flatten(),
+            code: (version >= 1).then_some(self.code),
+            target: (version >= 1).then_some(self.target).flatten(),
+            details: (version >= FAILURE_VERSION)
+                .then_some(self.details)
+                .flatten(),
         }
     }
 
@@ -103,6 +137,7 @@ impl Description {
             input_revision,
             analysis_milliseconds,
             target: self.target,
+            details: self.details,
             error: codecallnavigator_core::query::Error::new(self.code.as_str(), self.message),
         }
     }
@@ -145,16 +180,19 @@ mod tests {
     #[test]
     fn one_shot_and_activity_failures_share_operational_context() {
         let error = attribute(
-            anyhow::anyhow!("native diagnostic {}", "界".repeat(5000)),
+            engine_fault(anyhow::anyhow!("native diagnostic {}", "界".repeat(5000))),
             target(AnalysisPhase::Compilation),
             false,
         );
-        let event = describe(&error, false).event(true);
+        let legacy = serde_json::to_value(describe(&error, false).event(1)).unwrap();
+        assert!(legacy.get("details").is_none());
+        let event = describe(&error, false).event(FAILURE_VERSION);
         let phase = describe(&error, false).phase(2, Some("revision".into()), 42.0);
         let Event::Failed {
             message,
             code,
             target,
+            details,
         } = event
         else {
             panic!("failure event expected")
@@ -162,6 +200,7 @@ mod tests {
         let Phase::Failed {
             error,
             target: activity_target,
+            details: activity_details,
             ..
         } = phase
         else {
@@ -174,6 +213,8 @@ mod tests {
         assert!(message.ends_with("[truncated]"));
         assert!(message.chars().count() < 4120);
         assert_eq!(target, activity_target);
+        assert_eq!(details, Some(FailureDetails::AnalysisEngine));
+        assert_eq!(details, activity_details);
         let target = target.unwrap();
         assert_eq!(target.target, build().identity());
         assert_eq!(target.phase, AnalysisPhase::Compilation);
@@ -215,14 +256,14 @@ mod tests {
         ];
         for (error, cancelled, expected) in cases {
             let error = attribute(error, target(AnalysisPhase::Preparation), cancelled);
-            let Event::Failed { code, target, .. } = describe(&error, cancelled).event(true) else {
+            let Event::Failed { code, target, .. } = describe(&error, cancelled).event(1) else {
                 panic!("failure expected")
             };
             assert_eq!(code, Some(expected));
             assert!(target.is_none());
         }
         let error = anyhow::anyhow!("global failure");
-        let encoded = serde_json::to_value(describe(&error, false).event(false)).unwrap();
+        let encoded = serde_json::to_value(describe(&error, false).event(0)).unwrap();
         assert!(encoded.get("target").is_none());
         assert!(encoded.get("code").is_none());
     }

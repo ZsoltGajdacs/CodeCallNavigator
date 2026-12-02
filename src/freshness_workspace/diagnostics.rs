@@ -60,7 +60,13 @@ impl Workspace {
             Status::Unsupported => {
                 Some("Continuous freshness unavailable · update the CLI or refresh manually".into())
             }
-            Status::Failed(error) => Some(format!("Freshness check failed · {error}")),
+            Status::Failed(error) => Some(format!(
+                "{} · {}",
+                error
+                    .origin
+                    .map_or("Freshness check failed", |origin| origin.label()),
+                error.message
+            )),
             Status::Observed(InputStatus::Match) => {
                 Some("Recorded inputs match · observed scope only".into())
             }

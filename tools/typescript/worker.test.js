@@ -17,9 +17,11 @@ async function waitFor(predicate,process) {
 }
 async function fixture(t,source='export function leaf(){return 1;}',copyAdapter=false) {
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'codecallnavigator-worker-'));
-  const root=path.join(temporary,'project'); fs.mkdirSync(root);
+  const root=path.join(fs.realpathSync(temporary),'project'); fs.mkdirSync(root);
   fs.mkdirSync(path.join(root,'src'));
-  fs.symlinkSync(engineModules,path.join(root,'node_modules'),'dir');
+  const modules=path.join(root,'node_modules');
+  fs.mkdirSync(modules);
+  fs.symlinkSync(path.join(engineModules,'typescript'),path.join(modules,'typescript'),'dir');
   fs.writeFileSync(path.join(root,'tsconfig.json'),JSON.stringify({compilerOptions:{strict:true,skipLibCheck:true,target:'ES2023',module:'esnext',moduleResolution:'bundler',types:[]},include:['src/**/*.ts']}));
   const file=path.join(root,'src/main.ts'); fs.writeFileSync(file,source);
   const response=path.join(temporary,'response.json');
@@ -69,6 +71,39 @@ test('worker retains compiler output and exits after extraction',async t=>{
   assert.equal(fs.existsSync(path.join(worker.root,'src/main.js')),false);
   worker.child.stdin.end();
   assert.equal((await worker.exited).code,0,worker.errors());
+});
+test('worker reports project and dependency compiler diagnostics',async t=>{
+  const worker=await fixture(t);
+  const dependency=path.join(worker.root,'node_modules','broken');
+  fs.mkdirSync(dependency);
+  fs.writeFileSync(path.join(dependency,'index.d.ts'),'export type Broken = MissingType;\n');
+  fs.writeFileSync(path.join(worker.root,'tsconfig.json'),JSON.stringify({
+    compilerOptions:{strict:true,module:'esnext',moduleResolution:'bundler',types:[]},
+    files:['src/main.ts'],
+  }));
+  fs.writeFileSync(worker.file,[
+    'import type { Broken } from "broken";',
+    'export type Imported = Broken;',
+    ...Array.from({length:4},(_,i)=>`export const wrong${i}: number = "text";`),
+  ].join('\n'));
+
+  const result=await request(worker,'update');
+  assert.equal(result.status,'error');
+  assert.equal(result.graph,undefined);
+  assert.equal(result.error.code,'compiler_diagnostics');
+  const {compiler_version,counts,examples}=result.error.typescript;
+  assert.equal(compiler_version,worker.metadata.versions.typescript);
+  assert.deepEqual(counts,{project:4,dependency:1,unlocated:0});
+  const entry=examples.find(example=>example.group==='dependency');
+  assert.equal(entry.path,path.join(dependency,'index.d.ts'));
+  assert.equal(entry.line,1);
+  assert.equal(entry.column,22);
+  assert.equal(entry.code,2304);
+  assert.match(entry.message,/MissingType/);
+  const project=examples.filter(example=>example.group==='project');
+  assert.deepEqual(project.map(example=>example.line),[3,4,5]);
+  assert.ok(project.every(example=>example.path===worker.file && example.code===2322));
+  assert.equal((result.error.message.match(/TS2322/g) || []).length,4);
 });
 test('worker rejects retained source changes with restored size and timestamp',async t=>{
   const worker=await fixture(t), before=fs.statSync(worker.file);
