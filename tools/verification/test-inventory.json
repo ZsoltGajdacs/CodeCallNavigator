@@ -30,6 +30,34 @@
       "purpose": "Verifies role grouping, overlapping and partial declarations, and resolved versus possible crossings."
     },
     {
+      "id": "codecallnavigator-rust-analyzer/bin:codecallnavigator-rust-analyzer::extract::tests::impl_keys_encode_trait_arguments_and_ignore_trivia",
+      "runner": "rust",
+      "file": "tools/rust-analyzer/src/extract.rs",
+      "test_name": "extract::tests::impl_keys_encode_trait_arguments_and_ignore_trivia",
+      "ignored": false,
+      "package": "codecallnavigator-rust-analyzer",
+      "target_kind": "bin",
+      "target": "codecallnavigator-rust-analyzer",
+      "component": "engine",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Distinguishes explicit trait arguments while keeping implementation keys stable through trivia edits."
+    },
+    {
+      "id": "codecallnavigator-rust-analyzer/bin:codecallnavigator-rust-analyzer::extract::tests::impl_keys_keep_the_legacy_shape_without_trait_arguments",
+      "runner": "rust",
+      "file": "tools/rust-analyzer/src/extract.rs",
+      "test_name": "extract::tests::impl_keys_keep_the_legacy_shape_without_trait_arguments",
+      "ignored": false,
+      "package": "codecallnavigator-rust-analyzer",
+      "target_kind": "bin",
+      "target": "codecallnavigator-rust-analyzer",
+      "component": "engine",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Preserves identities for inherent implementations and trait implementations without explicit arguments."
+    },
+    {
       "id": "codecallnavigator-rust-analyzer/bin:codecallnavigator-rust-analyzer::extract::test_overlay::tests::supplements_only_test_declarations_and_rekeys_their_edges",
       "runner": "rust",
       "file": "tools/rust-analyzer/src/extract/test_overlay.rs",
@@ -9211,7 +9239,7 @@
       "component": "engine",
       "category": "integration",
       "requirements": ["cli", "git", "rust-analyzer"],
-      "purpose": "prove real Cargo and worker output passes the public CLI publication, query, Git snapshot, and comparison boundaries with compiler-resolved feature differences"
+      "purpose": "prove real Cargo publication and Git comparison preserve compiler-resolved feature differences and distinct flows for generic trait implementations"
     },
     {
       "id": "codecallnavigator-engine/test:typescript_facts::compiler_required_hidden_typescript_sources_remain_observed",
