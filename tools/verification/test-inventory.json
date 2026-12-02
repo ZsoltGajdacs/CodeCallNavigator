@@ -9994,10 +9994,10 @@
       "purpose": "changing root discards old targets even when discovery fails"
     },
     {
-      "id": "codecallnavigator/bin:codecallnavigator::build_discovery::tests::defaults_to_engine_selected_cargo_workspace",
+      "id": "codecallnavigator/bin:codecallnavigator::build_discovery::tests::confirmation_order_breaks_label_ties_by_path_then_kind",
       "runner": "rust",
       "file": "src/build_discovery.rs",
-      "test_name": "build_discovery::tests::defaults_to_engine_selected_cargo_workspace",
+      "test_name": "build_discovery::tests::confirmation_order_breaks_label_ties_by_path_then_kind",
       "ignored": false,
       "package": "codecallnavigator",
       "target_kind": "bin",
@@ -10005,7 +10005,21 @@
       "component": "ui",
       "category": "unit",
       "requirements": [],
-      "purpose": "verify Cargo selections default to the workspace reported by the engine"
+      "purpose": "case-insensitive label ties are ordered by path and then kind"
+    },
+    {
+      "id": "codecallnavigator/bin:codecallnavigator::build_discovery::tests::root_cargo_defaults_and_saved_nested_cargo_is_restored",
+      "runner": "rust",
+      "file": "src/build_discovery.rs",
+      "test_name": "build_discovery::tests::root_cargo_defaults_and_saved_nested_cargo_is_restored",
+      "ignored": false,
+      "package": "codecallnavigator",
+      "target_kind": "bin",
+      "target": "codecallnavigator",
+      "component": "ui",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "select the root Cargo manifest by default and restore a saved nested manifest by exact identity"
     },
     {
       "id": "codecallnavigator/bin:codecallnavigator::build_discovery::tests::empty_rescan_does_not_restore_obsolete_saved_selections",
@@ -13632,7 +13646,7 @@
       "requirements": [
         "graphviz"
       ],
-      "purpose": "manual generation and refresh confirm current targets, guard empty selections, and roll back dismissed edits"
+      "purpose": "manual generation and refresh order rows by depth and label, preserve checkbox identity, guard empty selections, and roll back dismissed edits"
     },
     {
       "id": "codecallnavigator/bin:codecallnavigator::ui_tests::build_picker::keyboard_navigation_reveals_offscreen_builds_and_blocks_background_shortcuts",
@@ -13905,7 +13919,7 @@
         "node",
         "typescript"
       ],
-      "purpose": "manual confirmation saves the reviewed real build targets, mixed failure reaches desktop in both modes, and explicit recovery publishes and searches Java graph"
+      "purpose": "manual confirmation defaults to the real root build and saves the explicitly added nested build, mixed failure reaches desktop in both modes, and recovery publishes and searches the Java graph"
     },
     {
       "id": "codecallnavigator/bin:codecallnavigator::ui_tests::cli_freshness::actual_cli_automatic_refresh_requires_opt_in_and_preserves_loaded_context",
