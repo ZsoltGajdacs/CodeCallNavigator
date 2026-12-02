@@ -1,5 +1,5 @@
 {
   "name": "codecallnavigator",
-  "version": "0.1.0",
-  "description": "Focused CodeCallNavigator graph context through configured native MCP tools."
+  "version": "0.2.0",
+  "description": "CodeCallNavigator graph context and change impact through native MCP tools."
 }

@@ -98,10 +98,10 @@ fn pending_comparison(disconnect: bool) {
         format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
     );
     configured.env("CCN_COMPARISON_MARKER", &marker);
-    let mut client = Client::launch(configured);
+    let mut client = Client::launch(configured, &root);
     let request = client.start(
         "tools/call",
-        json!({"name":"compare_graphs","arguments":{"base":"HEAD","head":"HEAD"}}),
+        json!({"name":"compare_graphs","arguments":{"project":root,"base":"HEAD","head":"HEAD"}}),
     );
     let pending = PendingGit::observe(&marker);
     if disconnect {

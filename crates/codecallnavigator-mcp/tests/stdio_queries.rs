@@ -27,6 +27,76 @@ fn tools(client: &mut Client) {
         assert!(names.contains(&expected), "Missing {expected}: {names:?}");
     }
     assert!(!names.contains(&"render_selection"));
+    for tool in listed {
+        let schema = &tool["inputSchema"];
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("project")),
+            "{} must require project",
+            tool["name"]
+        );
+        assert_eq!(
+            schema["properties"].get("roots").is_some(),
+            !matches!(
+                tool["name"].as_str(),
+                Some("discover_builds" | "prepare_graph_snapshot")
+            ),
+            "{} exposes the wrong linked-root contract",
+            tool["name"]
+        );
+    }
+}
+
+fn project_scoping(client: &mut Client, first: &Path) {
+    let another = tempfile::tempdir().unwrap();
+    let second = another.path().canonicalize().unwrap();
+    fs::write(second.join("second.txt"), "second project").unwrap();
+
+    for arguments in [
+        json!({"path":"."}),
+        json!({"project":"relative","path":"."}),
+        json!({"project":first,"path":".","roots":{"repo":second}}),
+        json!({"project":first,"path":".","roots":{"linked":"relative"}}),
+    ] {
+        let reply = client.request(
+            "tools/call",
+            json!({
+                "name":"explore_directory", "arguments":arguments,
+            }),
+        );
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["code"],
+            "invalid_arguments"
+        );
+    }
+
+    let requests = [first, second.as_path()].map(|project| {
+        client.start(
+            "tools/call",
+            json!({
+                "name":"explore_directory", "arguments":{"project":project,"path":project},
+            }),
+        )
+    });
+    for (request, visible, unrelated) in [
+        (requests[1], "second.txt", "entry.ts"),
+        (requests[0], "entry.ts", "second.txt"),
+    ] {
+        let reply = client.wait(request);
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        let result = &reply["result"]["structuredContent"]["result"];
+        let entries = result["entries"].as_array().unwrap();
+        assert!(
+            entries.iter().any(|entry| entry["label"] == visible),
+            "{reply}"
+        );
+        assert!(
+            entries.iter().all(|entry| entry["label"] != unrelated),
+            "{reply}"
+        );
+    }
 }
 
 fn selected_start(client: &mut Client) -> (String, Value) {
@@ -161,19 +231,16 @@ fn failed_refresh_preserves_graph(client: &mut Client, root: &Path) {
     assert_eq!(status["freshness"]["input_status"], "stale");
 }
 
-fn refresh_reports_progress(client: &mut Client) {
+fn refresh_reports_progress(client: &mut Client, project: &Path) {
     let refresh = client.request(
         "tools/call",
-        json!({"name":"refresh_graph","arguments":{},"_meta":{"progressToken":"refresh"}}),
+        json!({"name":"refresh_graph","arguments":{"project":project},"_meta":{"progressToken":"refresh"}}),
     );
     assert!(refresh.get("error").is_none(), "{refresh}");
     assert_ne!(refresh["result"]["isError"], true, "{refresh}");
     let mut previous_progress = 0.0;
     let mut reported_preparation = false;
-    for notification in client
-        .notifications()
-        .filter(|notification| notification["method"] == "notifications/progress")
-    {
+    for notification in client.take_notifications("notifications/progress") {
         let params = &notification["params"];
         assert_eq!(params["progressToken"], "refresh");
         let progress = params["progress"].as_f64().unwrap();
@@ -199,12 +266,9 @@ fn real_stdio_refresh_queries_and_errors_preserve_the_cli_contract() {
     fs::write(external.path().join("visible.txt"), "external root").unwrap();
     typescript(&root);
     let engine = engine();
-    let mut configured = command(&engine, &root);
-    configured
-        .arg("--root")
-        .arg(format!("external={}", external.path().display()));
-    let mut client = Client::launch(configured);
+    let mut client = Client::launch(command(&engine, &root), &root);
     tools(&mut client);
+    project_scoping(&mut client, &root);
     let missing = client.call("graph_status", json!({}));
     assert_eq!(missing["isError"], true);
     assert_eq!(
@@ -212,12 +276,15 @@ fn real_stdio_refresh_queries_and_errors_preserve_the_cli_contract() {
         "graph_missing"
     );
     assert!(!root.join(".codecallnavigator").exists());
-    let directory = client.graph("explore_directory", json!({"path":external.path()}));
+    let directory = client.graph(
+        "explore_directory",
+        json!({"path":external.path(),"roots":{"external":external.path()}}),
+    );
     assert_eq!(directory["result"]["entries"][0]["label"], "visible.txt");
     let discovered = client.call("discover_builds", json!({}));
     assert_ne!(discovered["isError"], true, "{discovered}");
     write_functional_core_roles(&root);
-    refresh_reports_progress(&mut client);
+    refresh_reports_progress(&mut client, &root);
     assert_eq!(
         fs::read_dir(root.join(".codecallnavigator"))
             .unwrap()
@@ -225,9 +292,6 @@ fn real_stdio_refresh_queries_and_errors_preserve_the_cli_contract() {
         1
     );
     let (symbol, _) = selected_start(&mut client);
-    // Comparison uses matching configured roots through a separate no-root client.
-    drop(client);
-    let mut client = Client::launch(command(&engine, &root));
     compare_queries(&mut client, &engine, &root, &symbol);
     verify_functional_core_roles(&mut client);
     let original = client.graph("symbol_source", json!({"symbol":symbol}));

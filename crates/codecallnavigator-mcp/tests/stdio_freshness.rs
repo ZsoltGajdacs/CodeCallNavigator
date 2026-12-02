@@ -19,7 +19,7 @@ fn real_freshness_preserves_cli_observations_and_generation_errors() {
     let root = support::project(&directory);
     typescript(&root);
     let engine = engine();
-    let mut client = Client::launch(command(&engine, &root));
+    let mut client = Client::launch(command(&engine, &root), &root);
     assert_ne!(client.call("refresh_graph", json!({}))["isError"], true);
     let generation = client.graph("graph_status", json!({}))["generation"].clone();
     let initial = client.graph("graph_freshness", json!({"expected_generation":generation}));

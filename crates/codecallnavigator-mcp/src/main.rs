@@ -14,7 +14,7 @@ async fn main() -> Result<()> {
     match arguments.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Usage: codecallnavigator-mcp --engine CLI --project ROOT [--root NAME=PATH]...\nStdio MCP server; graph queries use only the configured installed CLI."
+                "Usage: codecallnavigator-mcp --engine CLI\nStdio MCP server; supply an absolute project path in each tool call."
             );
             return Ok(());
         }
@@ -24,8 +24,8 @@ async fn main() -> Result<()> {
         }
         _ => {}
     }
-    let config = configuration::Configuration::parse(arguments.into_iter())?;
-    let backend = backend::Backend::connect(config).await?;
+    let engine = configuration::engine_path(arguments.into_iter())?;
+    let backend = backend::Backend::connect(engine).await?;
     let server = tools::Server {
         backend: backend.clone(),
     };

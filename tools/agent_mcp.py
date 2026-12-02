@@ -14,8 +14,9 @@ from verification.runner import stop_group
 class Client:
     """Own one real SDK stdio server and record its native tool envelopes."""
 
-    def __init__(self, command, environment):
+    def __init__(self, command, environment, *, project):
         self.sequence = 0
+        self.project = str(project)
         self.buffer = b''
         self.records = []
         self.errors = tempfile.TemporaryFile()
@@ -89,6 +90,7 @@ class Client:
 
     def call(self, scenario, name, arguments, error=None):
         started = time.monotonic()
+        arguments = {'project': self.project} | arguments
         result = self.request('tools/call', {'name': name, 'arguments': arguments})
         self.records.append({'scenario': scenario, 'tool': name, 'arguments': arguments,
                              'milliseconds': round((time.monotonic() - started) * 1000, 2),
