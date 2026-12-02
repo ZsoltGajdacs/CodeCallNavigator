@@ -87,6 +87,8 @@ pub enum Phase {
         analysis_milliseconds: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<crate::protocol::TargetFailure>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        details: Option<crate::protocol::FailureDetails>,
     },
     Cancelled {
         run: Option<u64>,

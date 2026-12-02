@@ -13947,7 +13947,7 @@
         "node",
         "typescript"
       ],
-      "purpose": "manual confirmation defaults to the real root build and saves the explicitly added nested build, mixed failure reaches desktop in both modes, and recovery publishes and searches the Java graph"
+      "purpose": "manual confirmation saves the selected nested build, real project and dependency compiler diagnostics reach both desktop paths with matching copied locations, and recovery publishes a searchable Java graph"
     },
     {
       "id": "codecallnavigator/bin:codecallnavigator::ui_tests::cli_freshness::actual_cli_automatic_refresh_requires_opt_in_and_preserves_loaded_context",
@@ -17994,7 +17994,7 @@
         "node",
         "typescript"
       ],
-      "purpose": "type errors and cancellation preserve the previous generation"
+      "purpose": "project and dependency type errors reach standalone CLI users and preserve the previous published generation, as does cancellation"
     },
     {
       "id": "codecallnavigator/test:typescript_source_paths::compiler_source_aliases_match_canonical_spelling_with_named_roots",
@@ -24015,6 +24015,20 @@
         "typescript"
       ],
       "purpose": "worker rejects source membership added after preparation"
+    },
+    {
+      "id": "tools/typescript/worker.test.js::worker reports project and dependency compiler diagnostics",
+      "runner": "node",
+      "file": "tools/typescript/worker.test.js",
+      "test_name": "worker reports project and dependency compiler diagnostics",
+      "ignored": false,
+      "component": "engine",
+      "category": "integration",
+      "requirements": [
+        "node",
+        "typescript"
+      ],
+      "purpose": "Real compiler worker reports project and dependency diagnostics with distinct counts and precise locations; pure cases cannot prove TypeScript diagnostic ownership through the worker boundary"
     },
     {
       "id": "tools/typescript/worker.test.js::worker retains compiler output and exits after extraction",
