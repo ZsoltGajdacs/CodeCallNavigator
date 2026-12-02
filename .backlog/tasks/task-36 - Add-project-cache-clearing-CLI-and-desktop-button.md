@@ -1,11 +1,11 @@
 ---
 id: TASK-36
 title: Add project cache clearing CLI and desktop button
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-11T07:00:00Z'
-updated_date: '2026-11-16T07:11:00Z'
+updated_date: '2026-12-02T08:31:53Z'
 labels: []
 dependencies: []
 documentation:
@@ -50,4 +50,6 @@ User requested a local commit. Rechecked the complete diff and pre-commit CodeSc
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 Implemented CLI/protocol-owned project inference cache clearing and adjacent async desktop Clear cache control. Verified preservation, busy guards, safety, retry, zero post-clear cache hits and identical graph output. Packaging, compiler checks, strict Clippy and Code Health pass. Full ignored suite remains unverified due unchanged release-only benchmark and sandbox process-cleanup failures; task stays In Progress.
+
+The current full selector passed the CLI/protocol and desktop clear-cache regressions, wider acceptance, release performance, and process cleanup. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
 <!-- SECTION:FINAL_SUMMARY:END -->

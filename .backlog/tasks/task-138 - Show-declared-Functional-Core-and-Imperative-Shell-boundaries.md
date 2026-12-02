@@ -1,11 +1,11 @@
 ---
 id: TASK-138
 title: Show declared Functional Core and Imperative Shell boundaries
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-30T21:18:11Z'
-updated_date: '2026-12-01T05:55:32Z'
+updated_date: '2026-12-02T08:31:54Z'
 labels: []
 dependencies: []
 type: feature
@@ -22,7 +22,7 @@ Add a generation-owned declared-role style and a dedicated desktop template.
 <!-- AC:BEGIN -->
 - [x] #1 Saved declarations drive explicit style across desktop, CLI, and MCP.
 - [x] #2 Overview preserves routing, selection, trace, filters, and camera behavior.
-- [ ] #3 Verification and Code Health pass.
+- [x] #3 Verification and Code Health pass.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,3 +43,9 @@ Full run changes-my7u4omc passed automated declared-role, generation persistence
 
 The user stopped automated verification and will verify manually. Earlier runs passed the feature-specific compiler, CLI, MCP, and desktop Runtime checks. The full retry passed the live C# and Flow Comparison gates, then timed out in light-theme Flow Expansion before performance and the final CodeScene stage. Offscreen captures prompted a Fit adjustment to reserve the measured style-panel inset for the new template. CodeScene reviewed the adjustment, and its isolated development run was interrupted before tests at the user’s request. Verification evidence is under target/verification/changes-ju_jnomz.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The current full selector passed the declared-role CLI, generation persistence, MCP and Rune desktop checks and the remaining native and performance gates. The Style panel Fit adjustment is in this checkout and its earlier per-file CodeScene review is recorded. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
+<!-- SECTION:FINAL_SUMMARY:END -->

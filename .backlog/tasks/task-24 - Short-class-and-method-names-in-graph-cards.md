@@ -1,11 +1,11 @@
 ---
 id: TASK-24
 title: Short class and method names in graph cards
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-10T08:50:00Z'
-updated_date: '2026-12-01T05:47:51Z'
+updated_date: '2026-12-02T08:31:53Z'
 labels: []
 dependencies: []
 ordinal: 24000
@@ -22,7 +22,7 @@ Qualified names crowd graph cards. Implement approved short labels and visibilit
 - [x] #1 Graph labels use short names and visibility prefixes with descriptive hover/accessibility text.
 - [x] #2 All three analyzers retain declared visibility including defaults, nested and combined access.
 - [x] #3 Stable grouping, overload selection, lambda labels, file grouping and storage round trips are verified; caches refresh.
-- [ ] #4 Tests, compilation, packaging and CodeScene checks are recorded.
+- [x] #4 Tests, compilation, packaging and CodeScene checks are recorded.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -42,3 +42,9 @@ Final review clean. Shared label formatting and group resolution refactors revie
 
 User requested committing the verified implementation. Rechecked diff whitespace and CodeScene safeguard: passed, 27 eligible modified files with no regressions. Packaging limitation remains recorded; committing source changes without pushing.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The current full selector passed compilation, graph label and stored-signature coverage, release packaging, native acceptance, and CodeScene. The prior Rune packaging rejection did not recur. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
+<!-- SECTION:FINAL_SUMMARY:END -->
