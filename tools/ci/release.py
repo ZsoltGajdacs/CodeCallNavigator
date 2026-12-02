@@ -2,38 +2,84 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from release_version import STABLE_VERSION, baseline_version, next_version, version_parts
+
 ASSET_NAMES = ("CodeCallNavigator.zip", "CodeCallNavigatorEngine.zip", "CodeCallNavigator-source.tar.gz")
+
+
+@dataclass(frozen=True)
+class ReleaseTarget:
+    tag: str
+    repository: str
+    commit: str
 
 
 def git(root, *arguments):
     return subprocess.check_output(["git", "-C", str(root), *arguments], text=True).strip()
 
 
-def event_commit(root, ref):
-    if not ref.startswith("refs/tags/") and ref != "refs/heads/main":
-        raise RuntimeError("Release verification requires a tag or main ref")
+def verify_main_commit(root, ref, expected_commit):
+    if ref != "refs/heads/main":
+        raise RuntimeError("The release workflow requires the main branch")
     commit = git(root, "rev-parse", "--verify", "HEAD^{commit}")
-    if ref.startswith("refs/tags/"):
-        if git(root, "rev-parse", "--verify", ref + "^{commit}") != commit:
-            raise RuntimeError("The event ref no longer matches this checkout")
+    if commit != expected_commit:
+        raise RuntimeError("The checkout does not match the workflow's commit")
+    if commit not in main_history(root):
+        raise RuntimeError("The selected commit is not in main's first-parent history")
     return commit
 
 
-def verify_main_commit(root, ref):
-    commit = event_commit(root, ref)
-    result = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", commit, "origin/main"])
-    if result.returncode:
-        raise RuntimeError("The selected commit is not in main history")
-    return commit
+def main_history(root):
+    return git(root, "rev-list", "--first-parent", "origin/main").splitlines()
+
+
+def tag_commit(root, tag):
+    result = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.stdout.strip()
+
+
+def stable_tags(tags):
+    return [tag for tag in tags if tag.startswith("v") and STABLE_VERSION.fullmatch(tag[1:])]
+
+
+def last_published_version(root, published_tags, history):
+    for tag in sorted(stable_tags(published_tags), key=lambda tag: version_parts(tag[1:]), reverse=True):
+        target = tag_commit(root, tag)
+        if target in history:
+            return tag[1:], target
+    return baseline_version(), ""
+
+
+def release_version(root, commit, published_tags):
+    history = main_history(root)
+    baseline, previous = last_published_version(root, published_tags, history)
+    if previous and history.index(commit) >= history.index(previous):
+        return None
+    revision = f"{previous}..{commit}" if previous else commit
+    messages = git(root, "log", "--no-merges", "-z", "--format=%B", revision).split("\0")
+    return next_version(baseline, messages)
+
+
+def published_release_tags(repository):
+    return gh("api", "--paginate", f"repos/{repository}/releases",
+              "--jq", ".[] | select(.draft == false and .prerelease == false) | .tag_name").splitlines()
 
 
 def read_checksums(output):
@@ -81,47 +127,70 @@ def release_notes(tag, repository, commit):
 
 
 def prepare_draft(tag, repository, commit, notes_path):
-    existing = gh("release", "view", tag, "--repo", repository, "--json", "isDraft,body", allow_missing=True)
+    existing = gh("release", "view", tag, "--repo", repository, "--json", "isDraft,body,targetCommitish", allow_missing=True)
     if existing is None:
-        gh("release", "create", tag, "--repo", repository, "--verify-tag", "--target", commit,
+        gh("release", "create", tag, "--repo", repository, "--target", commit,
            "--title", tag, "--draft", "--notes-file", notes_path)
         return True
     release = json.loads(existing)
     if not release["isDraft"]:
         print(f"Release {tag} is already published; leaving its assets unchanged")
         return False
-    if f"<!-- CodeCallNavigator release {commit} -->" not in release["body"]:
+    if (release["targetCommitish"] != commit
+            or f"<!-- CodeCallNavigator release {commit} -->" not in release["body"]):
         raise RuntimeError("Refusing to overwrite an unrelated release draft")
     return True
 
 
-def publish(output, tag, repository, commit):
+def publish(output, target, *, tag_exists):
     verify_assets(output)
     with tempfile.TemporaryDirectory(prefix="codecallnavigator-release-notes-") as temporary:
         notes = Path(temporary) / "notes.md"
-        notes.write_text(release_notes(tag, repository, commit))
-        if not prepare_draft(tag, repository, commit, notes):
+        notes.write_text(release_notes(target.tag, target.repository, target.commit))
+        if not prepare_draft(target.tag, target.repository, target.commit, notes):
             return
         assets = [output / name for name in (*ASSET_NAMES, "SHA256SUMS")]
-        gh("release", "upload", tag, "--repo", repository, "--clobber", *assets)
-        gh("release", "edit", tag, "--repo", repository, "--draft=false")
+        gh("release", "upload", target.tag, "--repo", target.repository, "--clobber", *assets)
+        if not tag_exists:
+            gh("api", "--method", "POST", f"repos/{target.repository}/git/refs",
+               "-f", f"ref=refs/tags/{target.tag}", "-f", f"sha={target.commit}")
+        gh("release", "edit", target.tag, "--repo", target.repository, "--draft=false")
+
+
+def plan_version(root, repository, commit):
+    manual = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    version = baseline_version() if manual else release_version(root, commit, published_release_tags(repository))
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+        print(f"version={version or ''}", file=stream)
+
+
+def publish_version(root, output, target):
+    version = target.tag[1:]
+    version_parts(version)
+    existing_commit = tag_commit(root, target.tag)
+    if existing_commit and existing_commit != target.commit:
+        raise RuntimeError(f"Release tag {target.tag} already points to {existing_commit}")
+    available = release_version(root, target.commit, published_release_tags(target.repository))
+    if available is None:
+        return
+    if available != version:
+        raise RuntimeError("The published release baseline changed; rerun the entire workflow")
+    publish(output, target, tag_exists=bool(existing_commit))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("validate", "verify-assets", "publish"))
+    parser.add_argument("operation", choices=("plan", "publish"))
+    parser.add_argument("--version")
     args = parser.parse_args()
-    output = ROOT / "dist"
-    if args.operation == "verify-assets":
-        verify_assets(output)
-        return
-    ref = os.environ["GITHUB_REF"]
-    commit = verify_main_commit(ROOT, ref)
-    if args.operation == "publish":
-        if not ref.startswith("refs/tags/"):
-            raise RuntimeError("Only tag events can publish a release")
-        publish(output, ref.removeprefix("refs/tags/"), os.environ["GITHUB_REPOSITORY"], commit)
-    print(f"Verified main commit: {commit}")
+    commit = verify_main_commit(ROOT, os.environ["GITHUB_REF"], os.environ["GITHUB_SHA"])
+    repository = os.environ["GITHUB_REPOSITORY"]
+    if args.operation == "plan":
+        plan_version(ROOT, repository, commit)
+    else:
+        if not args.version:
+            parser.error("--version is required for publish")
+        publish_version(ROOT, ROOT / "dist", ReleaseTarget(f"v{args.version}", repository, commit))
 
 
 if __name__ == "__main__":

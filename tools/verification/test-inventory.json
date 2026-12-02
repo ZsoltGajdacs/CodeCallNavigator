@@ -18914,48 +18914,67 @@
       "purpose": "test unrelated draft cannot be overwritten"
     },
     {
-      "id": "tests/test_ci_release.py::TagEligibilityTests.test_lightweight_and_annotated_tags_on_main_are_eligible",
+      "id": "tests/test_ci_release.py::ReleaseHistoryTests.test_first_release_uses_develop_commits_from_merge",
       "runner": "python",
       "file": "tests/test_ci_release.py",
-      "test_name": "test_ci_release.TagEligibilityTests.test_lightweight_and_annotated_tags_on_main_are_eligible",
+      "test_name": "test_ci_release.ReleaseHistoryTests.test_first_release_uses_develop_commits_from_merge",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test lightweight and annotated tags on main are eligible"
+      "purpose": "Calculate version and release eligibility from real Git histories",
+      "requirements": [
+        "git"
+      ]
     },
     {
-      "id": "tests/test_ci_release.py::TagEligibilityTests.test_manual_build_requires_main_ref",
+      "id": "tests/test_ci_release.py::ReleaseHistoryTests.test_manual_build_requires_main_event_and_exact_checkout",
       "runner": "python",
       "file": "tests/test_ci_release.py",
-      "test_name": "test_ci_release.TagEligibilityTests.test_manual_build_requires_main_ref",
+      "test_name": "test_ci_release.ReleaseHistoryTests.test_manual_build_requires_main_event_and_exact_checkout",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test manual build requires main ref"
+      "purpose": "Calculate version and release eligibility from real Git histories",
+      "requirements": [
+        "git"
+      ]
     },
     {
-      "id": "tests/test_ci_release.py::TagEligibilityTests.test_moved_tag_cannot_publish_an_older_checkout",
+      "id": "tests/test_ci_release.py::ReleaseHistoryTests.test_only_published_stable_main_tags_are_baselines",
       "runner": "python",
       "file": "tests/test_ci_release.py",
-      "test_name": "test_ci_release.TagEligibilityTests.test_moved_tag_cannot_publish_an_older_checkout",
+      "test_name": "test_ci_release.ReleaseHistoryTests.test_only_published_stable_main_tags_are_baselines",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test moved tag cannot publish an older checkout"
+      "purpose": "Calculate version and release eligibility from real Git histories",
+      "requirements": [
+        "git"
+      ]
     },
     {
-      "id": "tests/test_ci_release.py::TagEligibilityTests.test_tag_on_unmerged_branch_is_rejected",
+      "id": "tests/test_ci_release.py::ReleaseHistoryTests.test_unmerged_commit_is_rejected",
       "runner": "python",
       "file": "tests/test_ci_release.py",
-      "test_name": "test_ci_release.TagEligibilityTests.test_tag_on_unmerged_branch_is_rejected",
+      "test_name": "test_ci_release.ReleaseHistoryTests.test_unmerged_commit_is_rejected",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test tag on unmerged branch is rejected"
+      "purpose": "Calculate version and release eligibility from real Git histories",
+      "requirements": [
+        "git"
+      ]
+    },
+    {
+      "id": "tests/test_ci_release.py::VersionRuleTests.test_selects_largest_bump",
+      "runner": "python",
+      "file": "tests/test_ci_release.py",
+      "test_name": "test_ci_release.VersionRuleTests.test_selects_largest_bump",
+      "ignored": false,
+      "component": "tooling",
+      "category": "unit",
+      "purpose": "Apply Conventional Commit version bump precedence",
+      "requirements": []
     },
     {
       "id": "tests/test_csharp_fixture_ownership.py::ExpectedPathRebasingTests.test_expected_projection_rebases_only_complete_path_prefixes",

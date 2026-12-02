@@ -196,7 +196,7 @@ class ReleaseOrchestrationTests(unittest.TestCase):
             operations.build_engine.return_value = root / "dist/Engine"
             operations.build_app.return_value = root / "dist/App"
             with patch.object(PACKAGE, "ROOT", root), \
-                 patch.object(PACKAGE.sys, "argv", ["package.py", "--release"]), \
+                 patch.object(PACKAGE.sys, "argv", ["package.py", "--release", "--version", "1.2.3"]), \
                  patch.object(PACKAGE.platform, "system", return_value="Darwin"), \
                  patch.object(PACKAGE.platform, "machine", return_value="arm64"), \
                  patch.object(PACKAGE, "require_clean_source", operations.clean), \
@@ -211,6 +211,11 @@ class ReleaseOrchestrationTests(unittest.TestCase):
             self.assertEqual([call[0] for call in operations.mock_calls],
                              ["clean", "run", "verify", "build_engine", "build_app", "finish_release"])
             operations.run.assert_called_once_with(PACKAGE.sys.executable, root / "tools/bootstrap.py", cwd=root)
+            operations.build_engine.assert_called_once_with(root / "dist", "1.2.3")
+            operations.build_app.assert_called_once_with(root / "dist", "1.2.3")
+            operations.finish_release.assert_called_once_with(
+                root / "dist", root / "dist/App", {"commit": "reviewed"}, "1.2.3"
+            )
 
 
 class NuGetNoticeTests(unittest.TestCase):

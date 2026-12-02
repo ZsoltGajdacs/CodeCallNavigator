@@ -57,7 +57,7 @@ pub(super) fn prepare(
         project.as_os_str().as_encoded_bytes(),
         &repository.project,
         &selection,
-        env!("CARGO_PKG_VERSION"),
+        codecallnavigator_engine::VERSION,
     ))?;
     let job = Preparation::open(&store, &repository, blake3::hash(&key).to_hex().as_str())?;
     // Serialize equivalent requests from this checkout. Even after waiting for
