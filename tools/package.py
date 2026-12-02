@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ElementTree
 from bootstrap import callatlas_output, checkout_patch
 from release_sources import (prepare_source_release, require_clean_source,
                              source_identity, write_build_manifest, write_release_checksums)
+from release_version import baseline_version, version_parts
 from rust_worker import (MANIFEST as RUST_WORKER_MANIFEST, NAME as RUST_WORKER_NAME,
                          build_command as rust_worker_build_command)
 
@@ -308,11 +309,11 @@ def verify_java_adapter(distribution):
     try:
         with zipfile.ZipFile(jar) as archive:
             complete = required.issubset(archive.namelist())
-            current = complete and b"kind_v12" in archive.read(package + "SourceInventory.class")
+            current = complete and b"kind_v13" in archive.read(package + "SourceInventory.class")
     except (OSError, zipfile.BadZipFile) as error:
         raise RuntimeError("Java adapter is missing or invalid; rebuild matching analyzer resources") from error
     if not current:
-        raise RuntimeError("Java adapter lacks kind_v12 attributed method declarations; rebuild matching analyzer resources")
+        raise RuntimeError("Java adapter lacks kind_v13 attributed method declarations; rebuild matching analyzer resources")
 
 
 def verify_compiler_observer(jar):
@@ -346,7 +347,7 @@ def make_engine(destination):
     write_build_manifest(ROOT, resources)
 
 
-def make_app(app):
+def make_app(app, version):
     contents = app / "Contents"
     resources = contents / "Resources"
     (contents / "MacOS").mkdir(parents=True)
@@ -359,48 +360,63 @@ def make_app(app):
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump({"CFBundleIdentifier": "dev.codecallnavigator.app", "CFBundleName": "CodeCallNavigator",
             "CFBundleExecutable": "CodeCallNavigator", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "0.1.0", "CFBundleVersion": "1",
+            "CFBundleShortVersionString": version, "CFBundleVersion": "1",
             "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "27.0"}, stream)
     (resources / "SOURCE_IDENTITY.json").write_text(json.dumps(source_identity(ROOT), indent=2) + "\n")
     run("/usr/bin/codesign", "--force", "--deep", "--sign", "-", app)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
 
 
+def package_version(value):
+    try:
+        version_parts(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--engine-only', action='store_true', help='Package engine without desktop or Graphviz')
     parser.add_argument('--release', action='store_true', help='Also preserve matching source; requires committed inputs and cached source archives')
+    parser.add_argument("--version", type=package_version, default=baseline_version(),
+                        help="Version to embed in the app and engine")
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist', help='Package output directory')
     args = parser.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise SystemExit("This package targets local Apple Silicon macOS")
-    if args.release:
-        require_clean_source(ROOT)
-        release_source = source_identity(ROOT)
-        # Existing adapter outputs may predate a committed source edit. A release
-        # must rebuild every helper, rather than trusting a capability marker.
-        run(sys.executable, ROOT / "tools/bootstrap.py", cwd=ROOT)
+    release_source = prepare_release_build() if args.release else None
     verify_dependency_sources()
-    output = ROOT / "dist"
-    output.mkdir(exist_ok=True)
-    engine = build_engine(output)
-    if args.engine_only:
-        if args.release:
-            finish_release(output, [engine / "Resources"], [], release_source)
-        return
-    app = build_app(output)
-    if args.release:
-        finish_release(output, [app / "Contents/Resources", engine / "Resources"],
-                       [output / "CodeCallNavigator.zip"], release_source)
-    print(app)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    build_engine(output, args.version)
+    app = None if args.engine_only else build_app(output, args.version)
+    if release_source is not None:
+        finish_release(output, app, release_source, args.version)
+    if app is not None:
+        print(app)
 
 
-def build_engine(output):
-    run("cargo", "build", "--release", "--locked", "-p", "codecallnavigator-engine", "--bins", cwd=ROOT)
+def prepare_release_build():
+    require_clean_source(ROOT)
+    release_source = source_identity(ROOT)
+    # Existing adapter outputs may predate a committed source edit.
+    run(sys.executable, ROOT / "tools/bootstrap.py", cwd=ROOT)
+    return release_source
+
+
+def build_engine(output, version):
+    environment = {**os.environ, "CODECALLNAVIGATOR_RELEASE_VERSION": version}
+    run("cargo", "build", "--release", "--locked", "-p", "codecallnavigator-engine", "--bins",
+        cwd=ROOT, env=environment)
     run(*rust_worker_build_command(release=True, target_dir=release_binary(RUST_WORKER_NAME).parents[1]),
         cwd=ROOT)
     with tempfile.TemporaryDirectory(prefix="codecallnavigator-engine-package-", dir=output) as temporary:
         engine = Path(temporary) / "CodeCallNavigatorEngine"
         make_engine(engine)
+        actual = run(engine / "bin/ccnavigator", "--version", capture_output=True, text=True).stdout.strip()
+        if actual != version:
+            raise RuntimeError(f"Packaged engine version is {actual!r}, expected {version}")
         verify_packaged_engine(engine)
         destination = output / "CodeCallNavigatorEngine"
         if destination.exists():
@@ -420,11 +436,11 @@ def verify_packaged_engine(destination):
         raise RuntimeError("Packaged CLI cannot find its matching Rust analysis worker")
 
 
-def build_app(output):
+def build_app(output, version):
     run("cargo", "build", "--release", "--locked", "--bin", "codecallnavigator", cwd=ROOT)
     with tempfile.TemporaryDirectory(prefix="codecallnavigator-package-", dir=output) as temporary:
         app = Path(temporary) / "CodeCallNavigator.app"
-        make_app(app)
+        make_app(app, version)
         destination = output / "CodeCallNavigator.app"
         if destination.exists():
             destination.rename(output / time.strftime("CodeCallNavigator.previous-%Y%m%d-%H%M%S.app"))
@@ -434,13 +450,31 @@ def build_app(output):
     return destination
 
 
-def finish_release(output, resources, artifacts, expected_source):
+def finish_release(output, app, expected_source, version):
     if source_identity(ROOT) != expected_source:
         raise RuntimeError("Project source changed during the build; rebuild before releasing")
     verify_dependency_sources()
-    source = prepare_source_release(ROOT, resources, output)
+    resources = [output / "CodeCallNavigatorEngine/Resources"]
+    archives = []
+    if app is not None:
+        resources.append(app / "Contents/Resources")
+        archives.append(output / "CodeCallNavigator.zip")
+    source = prepare_source_release(ROOT, resources, output, version)
     engine = archive_engine(output)
-    write_release_checksums(output, [*artifacts, engine, source])
+    companions = package_agent_release(output) if app is not None else []
+    write_release_checksums(output, [*archives, engine, *companions, source])
+
+
+def package_agent_release(output):
+    engine = output / 'CodeCallNavigatorEngine/bin/ccnavigator'
+    run(sys.executable, ROOT / 'tools/package_mcp.py', '--engine', engine, '--output', output, cwd=ROOT)
+    with tempfile.TemporaryDirectory(prefix='agent-release-', dir=output) as temporary:
+        plugins = Path(temporary) / 'plugins'
+        run(sys.executable, ROOT / 'tools/package_agent_integrations.py', '--output', plugins, cwd=ROOT)
+        names = sorted(archive.name for archive in plugins.glob('*.zip'))
+        for name in names:
+            os.replace(plugins / name, output / name)
+    return [output / 'CodeCallNavigatorMcp.zip', *(output / name for name in names)]
 
 
 def archive_engine(output):

@@ -167,6 +167,8 @@ fn report_analysis_failure(
             code: None,
             message: format!("{error:#}"),
             target: None,
+            details: None,
+            local_origin: None,
         });
     if state.cancel.load(std::sync::atomic::Ordering::Acquire) {
         state.warning = failure.to_string();

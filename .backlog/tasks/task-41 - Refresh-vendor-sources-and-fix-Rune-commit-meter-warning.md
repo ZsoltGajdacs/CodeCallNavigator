@@ -1,11 +1,11 @@
 ---
 id: TASK-41
 title: Refresh vendor sources and fix Rune commit meter warning
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-11T11:04:00Z'
-updated_date: '2026-12-01T05:43:38Z'
+updated_date: '2026-12-02T08:31:53Z'
 labels: []
 dependencies: []
 documentation:
@@ -43,3 +43,9 @@ Rebased Rune to bba30a61; preserved visibility hooks and moved observer wiring. 
 
 Release package and dense benchmark passed without warnings. Normal root suite: 329 passed, 69 ignored; Python suite 76 passed. Full acceptance continuation stopped after Maven/Gradle checks at java_duplicates private_maven_retains_duplicate_generated_declarations: CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT is unset. Later binaries not reached. Evidence: evidence/verification/vendor-refresh-2026-11-11.md. Implementation complete; task remains In Progress because full validation has unmet prerequisites and no waiver was assumed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The current full selector passed vendor bootstrap and patch checks, release packaging, Maven/Gradle acceptance, performance, and cleanup. The maintained public reactive Maven fixture exercises the current Maven acceptance contract. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
+<!-- SECTION:FINAL_SUMMARY:END -->

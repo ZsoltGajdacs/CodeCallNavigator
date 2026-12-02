@@ -1,11 +1,11 @@
 ---
 id: TASK-77
 title: Support TypeScript 5.9.x alongside 6.0.x
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-17T08:03:00Z'
-updated_date: '2026-12-01T05:43:39Z'
+updated_date: '2026-12-02T09:48:02Z'
 labels: []
 dependencies: []
 ordinal: 83000
@@ -21,7 +21,7 @@ The desktop rejects project TypeScript 5.9.3 because compiler loading and verifi
 <!-- AC:BEGIN -->
 - [x] #1 Stable project-installed 5.9.x and 6.0.x compilers are accepted; other families and prereleases fail with actionable diagnostics.
 - [x] #2 Adapter and verification use one compatibility policy; policy and compiler changes invalidate freshness.
-- [ ] #3 Real compiler integration coverage passes on 5.9.3 and 6.0.3 without emitted build outputs or graph contract changes.
+- [x] #3 Real compiler integration coverage passes on 5.9.3 and 6.0.3 without emitted build outputs or graph contract changes.
 - [x] #4 Documentation, verification inventory and Code Health checks reflect the change.
 - [x] #5 The four observed UI verification blockers pass: freshness controls remain reachable and flow canvases retain usable height at the minimum viewport.
 <!-- AC:END -->
@@ -61,3 +61,9 @@ Run changes-80jtfl_f passed all Rust integrations, all four UI blockers, and Pyt
 
 Latest 5.9.3 run changes-tq3r1g_4 passed all Rust integration, Python integration (274 tests), Node integration including all signature/literal/template/linked-source/truncation cases, worker policy-mutation rejection, and the C# flow acceptance gate. All four UI blocker journeys pass. Acceptance packaging is now running. Canonical adapter doc updated with signature-normalizer ownership; no public schema/version changes.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Full selector verification passed with TypeScript 6.0.3 in changes-r2rdldi6 (84 stages) and 5.9.3 in changes-zi22csnj (86 stages). Both runs executed real TypeScript compiler integration and native acceptance without deferred gates. The 5.9.3 run also includes the subsequent Boundaries Fit change, which does not touch the compiler integration.
+<!-- SECTION:FINAL_SUMMARY:END -->

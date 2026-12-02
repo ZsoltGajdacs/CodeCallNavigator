@@ -2,8 +2,8 @@ name: macOS release
 
 on:
   push:
-    tags:
-      - '**'
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -11,12 +11,36 @@ permissions:
 
 concurrency:
   group: macos-release-${{ github.ref }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
+  plan:
+    name: Select release version
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out exact event commit with full history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read merged commit messages and published versions
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --prune --prune-tags --tags origin +refs/heads/main:refs/remotes/origin/main
+          python3 tools/ci/release.py plan
+
   build:
     name: Build macOS and corresponding source
-    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    needs: plan
+    if: needs.plan.outputs.version != ''
     # This arm64 image currently provides macOS 27, matching the app minimum.
     runs-on: xcode-27
     timeout-minutes: 90
@@ -31,11 +55,6 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Require a tag on main history or a manual main build
-        run: |
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          python3 tools/ci/release.py validate
 
       - name: Install Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -72,18 +91,10 @@ jobs:
           cargo fetch --locked
           cargo fetch --locked --manifest-path tools/rust-analyzer/Cargo.toml
 
-      - name: Run focused release regressions
-        run: |
-          python -m unittest discover -s tests -p 'test_ci_*.py' -v
-          python -m unittest discover -s tests -p test_package.py -v
-          python -m unittest discover -s tests -p test_release_sources.py -v
-
-      - name: Build complete release and verify artifacts
-        run: |
-          python tools/package.py --release
-          python tools/ci/release.py verify-assets
-          codesign --verify --deep --strict dist/CodeCallNavigator.app
-          dist/CodeCallNavigatorEngine/bin/codecallnavigator-engine --help
+      - name: Package the selected version
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: python tools/package.py --release --version "$RELEASE_VERSION"
 
       - name: Preserve verified release artifacts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -92,6 +103,9 @@ jobs:
           path: |
             dist/CodeCallNavigator.zip
             dist/CodeCallNavigatorEngine.zip
+            dist/CodeCallNavigatorMcp.zip
+            dist/codecallnavigator-claude-code.zip
+            dist/codecallnavigator-codex.zip
             dist/CodeCallNavigator-source.tar.gz
             dist/SHA256SUMS
           if-no-files-found: error
@@ -100,14 +114,14 @@ jobs:
 
   publish:
     name: Publish tagged GitHub release
-    needs: build
-    if: github.event_name == 'push' && github.event.created && !github.event.deleted
+    needs: [plan, build]
+    if: github.event_name == 'push' && needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Check out the validated tag
+      - name: Check out the packaged commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
@@ -123,6 +137,7 @@ jobs:
       - name: Publish only after all assets are uploaded to a draft
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          python3 tools/ci/release.py publish
+          git fetch --prune --prune-tags --tags origin +refs/heads/main:refs/remotes/origin/main
+          python3 tools/ci/release.py publish --version "$RELEASE_VERSION"

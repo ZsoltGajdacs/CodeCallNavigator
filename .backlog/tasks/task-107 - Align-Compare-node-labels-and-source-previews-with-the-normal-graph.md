@@ -1,11 +1,11 @@
 ---
 id: TASK-107
 title: Align Compare node labels and source previews with the normal graph
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-23T21:06:00Z'
-updated_date: '2026-11-23T22:16:00Z'
+updated_date: '2026-12-02T08:31:54Z'
 labels: []
 dependencies: []
 type: enhancement
@@ -20,9 +20,9 @@ Compare used qualified names and signatures where the normal graph showed short 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Compare labels share the normal graph formatter and preserve detailed names and CLI compatibility.
-- [ ] #2 Compare hover source previews use the graph popup for pointer entry, scrolling, resizing, pinning, and dismissal.
-- [ ] #3 Revision-bound data, cancellation, native behavior, and required verification are covered.
+- [x] #1 Compare labels share the normal graph formatter and preserve detailed names and CLI compatibility.
+- [x] #2 Compare hover source previews use the graph popup for pointer entry, scrolling, resizing, pinning, and dismissal.
+- [x] #3 Revision-bound data, cancellation, native behavior, and required verification are covered.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -40,3 +40,9 @@ Shared the desktop label formatter and the graph source popup, including clamped
 
 Development, Cargo check, Clippy, selected Rust integration, and the changed-source CodeScene reviews passed. On the run under target/verification/changes-2koijioe all integration stages passed, including the Compare catalog, normal graph popup, and mixed Java/TypeScript recovery tests. Acceptance prepare stopped on reports copied from another checkout with foreign ownership markers. The reports were archived outside the workspace discovery tree and ownership was revalidated. The rerun under target/verification/changes-h3k832mo passed the relevant Compare catalog and normal popup tests again, but the existing mixed Java/TypeScript recovery test timed out waiting for the UI to settle. Native Compare and performance stages remain unverified. TASK-108 independently passed its full tooling plan.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The current full selector passed the Compare catalog and source preview regressions, mixed-language recovery, both live native Compare themes, and UI performance. Earlier per-file CodeScene review covered the shared popup and label implementation. Verification evidence: target/verification/changes-r2rdldi6/summary.json. All 84 stages passed with no deferrals on the current checkout.
+<!-- SECTION:FINAL_SUMMARY:END -->

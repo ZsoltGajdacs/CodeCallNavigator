@@ -106,7 +106,7 @@ def verify_aviator_version(resources, specification):
         raise RuntimeError("Packaged Aviator version does not match the reviewed corresponding source")
 
 
-def prepare_source_release(root, resources_list, output):
+def prepare_source_release(root, resources_list, output, version):
     """Create a source archive only after validating the exact packaged inputs."""
     require_clean_source(root)
     identity = source_identity(root)
@@ -140,6 +140,7 @@ def prepare_source_release(root, resources_list, output):
             copy_native_sources(resources, source_cache, dependencies, specifications)
             shutil.copy2(build_manifest_path(resources), builds / f"{index}.json")
         shutil.copy2(root / "docs/public-releases.md", staging / "REBUILD.md")
+        (staging / "RELEASE_VERSION").write_text(f"{version}\n")
         manifest = {"source": identity,
                     "files": {str(path.relative_to(staging)): digest(path)
                               for path in sorted(staging.rglob("*")) if path.is_file()}}

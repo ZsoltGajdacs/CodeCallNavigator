@@ -1,11 +1,11 @@
 ---
 id: TASK-115
 title: Replace graph grouping with Project and Entry Points views
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-25T15:56:00Z'
-updated_date: '2026-11-25T18:35:00Z'
+updated_date: '2026-12-01T19:43:57Z'
 labels: []
 dependencies: []
 type: feature
@@ -38,3 +38,9 @@ Implementation for TASK-115 through TASK-117 lives in the isolated codex/project
 
 Latest full selector report in the isolated worktree at target/verification/changes-1plcyur8/summary.json. Passed 125 stages and CodeScene. Live C#, flow comparison and flow expansion window gates were deferred because the macOS console is locked. Verified status remains open pending those gates.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Closed with the user's approval to waive the remaining live macOS window verification. Earlier verification results are retained. The deferred gates were not rerun, and any unchecked verification criteria remain unchecked.
+<!-- SECTION:FINAL_SUMMARY:END -->

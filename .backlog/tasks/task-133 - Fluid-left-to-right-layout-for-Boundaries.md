@@ -1,11 +1,11 @@
 ---
 id: TASK-133
 title: Fluid left-to-right layout for Boundaries
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-30T09:02:49Z'
-updated_date: '2026-12-01T07:27:40Z'
+updated_date: '2026-12-02T09:48:02Z'
 labels: []
 dependencies:
   - TASK-132
@@ -22,7 +22,7 @@ The dense external TypeScript overview in Auto mode is hard to trace. Preserve t
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Overview adapts left-to-right to graph size and preserves every visible bundle, without overlapping areas or routing through unrelated cards.
-- [ ] #2 external TypeScript Auto before and after captures show fewer crossings, less unrelated overlap, and distinguishable headings.
+- [x] #2 external TypeScript Auto before and after captures show fewer crossings, less unrelated overlap, and distinguishable headings.
 - [x] #3 Bundle expansion and class trace preserve existing interactions; dense and cyclic layouts complete deterministically.
 - [x] #4 Boundary boxes, standalone cards, and class cards inside boxes use individually relaxed positions without fixed rows, columns, or strips.
 - [x] #5 Boundary boxes have more routing room in the pinned external TypeScript view while retaining the continuous layout and all bundles.
@@ -30,7 +30,7 @@ The dense external TypeScript overview in Auto mode is hard to trace. Preserve t
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Run selected final verification, CodeScene and native visual acceptance.
+- [x] #1 Run selected final verification, CodeScene and native visual acceptance.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -40,6 +40,8 @@ The dense external TypeScript overview in Auto mode is hard to trace. Preserve t
 2. Place boundary boxes, standalone cards, and members using continuous call-guided coordinates and rectangle clearance. Reserve wider corridors between areas.
 3. Route existing bundles around obstacles, separate exterior tracks, and preserve expanded connectors and trace restoration.
 4. Verify the pinned external TypeScript and CodeGraph views, native captures, and selected repository gates. Record any remaining verification blockers.
+
+Reuse the measured Style panel inset for active Boundaries Overviews and verify heading clearance with the production fixture journey and the full selector.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -58,3 +60,9 @@ Latest wider layout verified against the pinned external TypeScript generation a
 
 The final selector for the spaced layout passed 56 stages and stopped at the native Flow Comparison fixture with Git gate proof changed, the same failure as the preceding run. Flow Expansion, performance, and selector CodeScene stages did not run. Independent CodeScene reviews scored all 27 changed Rust source files 10.0, with no findings. Packaging, signature, packaged engine, and native C# acceptance passed. Setup 18.370s, compilation 311.718s, test execution 220.842s, cleanup 10.179s, other stages 182.069s. Evidence is under target/verification/task-133-spaced and target/verification/task-133-evidence.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Adaptive Boundaries Overview now reserves the measured Style panel inset at Fit. The original external TypeScript geometry comparison remains recorded in the implementation notes. With user approval, fresh compiler-backed replacement captures and heading clearance assertions at both viewport sizes close the visual criterion. Per-file Code Health scored both modified Rust files 10.0. Full verification changes-zi22csnj passed all 86 stages. Replacement captures are under target/verification/task-133-fit-captures.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -213,6 +213,15 @@ the failure to a single selected build. It contains the build identity
 The same optional object appears on failed continuous activity. A failure
 leaves the last published graph available, if one exists.
 
+The CLI advertises `analysis_failure_version` in `capabilities`. An analysis
+request using failure version 2 may receive an additional `details` object.
+Automatic refresh can include the same object on failed activity. The origin is
+`project_typescript` for a compiler rejection and `analysis_engine` for an
+identified analyzer fault. TypeScript details include the compiler version,
+counts for project files, dependencies and diagnostics without a file, and up to
+three examples per group. Locations use one-based line and column when available.
+The full compiler output is available in the target's log directory.
+
 `ccnavigator watch` starts continuous analysis for the chosen builds, including
 in a checkout without a saved graph. The engine waits for edits to settle,
 keeps validated compiler preparation, and follows new saved inputs. It publishes

@@ -1,4 +1,5 @@
 //! Argument types validate wire shape and bounds, never graph meaning.
+pub mod scope;
 pub mod views;
 use crate::wire::{MAX_TRAVERSAL_DEPTH, validate_generation};
 use anyhow::{Result, bail, ensure};

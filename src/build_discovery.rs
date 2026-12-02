@@ -4,11 +4,21 @@ use crate::{
     discovery, engine_client,
     presentation::Overlay,
 };
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use anyhow::Context;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub struct Output {
     pub root: String,
-    pub result: Result<discovery::BuildDiscovery, String>,
+    pub result: Result<Discovered, String>,
+}
+
+pub struct Discovered {
+    pub canonical_root: PathBuf,
+    pub targets: Vec<discovery::BuildTarget>,
 }
 
 #[derive(Default)]
@@ -24,6 +34,7 @@ pub enum Phase {
 pub struct Workspace {
     pub phase: Phase,
     root: String,
+    pub(crate) canonical_root: Option<PathBuf>,
     previous: Option<BTreeMap<discovery::BuildIdentity, bool>>,
 }
 
@@ -31,6 +42,7 @@ impl Workspace {
     fn begin(&mut self, root: &str, targets: &[TargetChoice]) {
         if self.root != root {
             self.previous = None;
+            self.canonical_root = None;
         } else if !targets.is_empty() || matches!(self.phase, Phase::Ready) {
             self.previous = Some(
                 targets
@@ -43,35 +55,80 @@ impl Workspace {
         self.phase = Phase::Loading;
     }
 
-    fn choices(&self, state: &State, result: discovery::BuildDiscovery) -> Vec<TargetChoice> {
-        let discovery::BuildDiscovery {
-            targets,
-            default_selection: defaults,
-        } = result;
+    fn choices(
+        &self,
+        state: &State,
+        canonical_root: &Path,
+        targets: Vec<discovery::BuildTarget>,
+    ) -> Vec<TargetChoice> {
+        let defaults = root_defaults(canonical_root, &targets);
         targets
             .into_iter()
             .map(|target| {
-                let identity = target.identity();
-                let selected = self
-                    .previous
-                    .as_ref()
-                    .and_then(|previous| previous.get(&identity))
-                    .copied()
-                    .unwrap_or_else(|| {
-                        if self.previous.is_some() {
-                            defaults.contains(&identity)
-                        } else if let Some(saved) = &state.saved_targets {
-                            saved.contains(&identity)
-                        } else if state.saved_builds.is_empty() {
-                            defaults.contains(&identity)
-                        } else {
-                            target.kind != "maven" && state.saved_builds.contains(&target.path)
-                        }
-                    });
+                let selected = self.is_selected(state, &target, &defaults);
                 TargetChoice { target, selected }
             })
             .collect()
     }
+
+    fn is_selected(
+        &self,
+        state: &State,
+        target: &discovery::BuildTarget,
+        defaults: &BTreeSet<discovery::BuildIdentity>,
+    ) -> bool {
+        let identity = target.identity();
+        if let Some(previous) = &self.previous {
+            return previous
+                .get(&identity)
+                .copied()
+                .unwrap_or_else(|| defaults.contains(&identity));
+        }
+        if let Some(saved) = &state.saved_targets {
+            return saved.contains(&identity);
+        }
+        if state.saved_builds.is_empty() {
+            return defaults.contains(&identity);
+        }
+        target.kind != "maven" && state.saved_builds.contains(&target.path)
+    }
+
+    pub(crate) fn confirmation_order(&self, choices: &[TargetChoice]) -> Vec<usize> {
+        let mut indices: Vec<_> = (0..choices.len()).collect();
+        if let Some(root) = self.canonical_root.as_deref() {
+            indices.sort_by_cached_key(|&index| {
+                let target = &choices[index].target;
+                (
+                    build_depth(root, target).unwrap_or(usize::MAX),
+                    target.label.to_lowercase(),
+                    target.path.as_path(),
+                    target.kind.as_str(),
+                )
+            });
+        }
+        indices
+    }
+}
+
+fn root_defaults(
+    root: &Path,
+    targets: &[discovery::BuildTarget],
+) -> BTreeSet<discovery::BuildIdentity> {
+    let root_targets: Vec<_> = targets
+        .iter()
+        .filter(|target| build_depth(root, target) == Some(0))
+        .cloned()
+        .collect();
+    discovery::default_selection(&root_targets)
+}
+
+fn build_depth(root: &Path, target: &discovery::BuildTarget) -> Option<usize> {
+    let directory = if matches!(target.kind.as_str(), "maven" | "gradle") {
+        target.path.as_path()
+    } else {
+        target.path.parent()?
+    };
+    Some(directory.strip_prefix(root).ok()?.components().count())
 }
 
 impl State {
@@ -122,7 +179,14 @@ impl State {
                             Some(runtime) => runtime,
                             None => Arc::new(crate::runtime::Runtime::discover()?),
                         };
-                        engine_client::discover(&runtime, &path)
+                        let canonical_root = path
+                            .canonicalize()
+                            .context("Cannot open the selected project folder")?;
+                        let targets = engine_client::discover(&runtime, &canonical_root)?.targets;
+                        Ok(Discovered {
+                            canonical_root,
+                            targets,
+                        })
                     })()
                     .map_err(|error: anyhow::Error| error.to_string()),
                 }
@@ -138,9 +202,15 @@ pub fn poll(state: &mut State) -> bool {
         return false;
     }
     match output.result {
-        Ok(result) => {
+        Ok(Discovered {
+            canonical_root,
+            targets,
+        }) => {
             crate::recent_projects::remember(&mut state.recent_projects, &output.root);
-            state.targets = state.build_discovery.choices(state, result);
+            state.targets = state
+                .build_discovery
+                .choices(state, &canonical_root, targets);
+            state.build_discovery.canonical_root = Some(canonical_root);
             state.build_discovery.phase = Phase::Ready;
             if state.graph.is_none() {
                 state.status = format!("{} build targets found", state.targets.len());
@@ -159,7 +229,6 @@ pub fn poll(state: &mut State) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use discovery::BuildDiscovery;
 
     fn target(name: &str) -> discovery::BuildTarget {
         discovery::BuildTarget {
@@ -174,57 +243,61 @@ mod tests {
     fn rescan_keeps_deselections_and_defaults_new_targets() {
         let state = State::new();
         let mut workspace = Workspace::default();
+        let root = Path::new("/repo");
         workspace.begin("/repo", &[]);
+        let nested_solution = discovery::BuildTarget {
+            path: "/repo/module/App.sln".into(),
+            kind: "solution".into(),
+            ..target("App")
+        };
         let mut choices = workspace.choices(
             &state,
-            BuildDiscovery::from_targets(vec![target("A"), target("B")]),
+            root,
+            vec![target("A"), target("B"), nested_solution.clone()],
         );
-        assert!(choices.iter().all(|c| c.selected));
+        assert_eq!(
+            choices
+                .iter()
+                .map(|choice| choice.selected)
+                .collect::<Vec<_>>(),
+            [true, true, false]
+        );
         workspace.phase = Phase::Ready;
         choices[0].selected = false;
         workspace.begin("/repo", &choices);
-        let rescanned = workspace.choices(
-            &state,
-            BuildDiscovery::from_targets(vec![target("A"), target("C")]),
-        );
+        let rescanned = workspace.choices(&state, root, vec![target("A"), target("C")]);
         assert!(!rescanned[0].selected);
         assert!(rescanned[1].selected);
         workspace.begin("/repo", &choices);
-        assert!(
-            !workspace.choices(&state, BuildDiscovery::from_targets(vec![target("A")]))[0].selected
-        );
+        assert!(!workspace.choices(&state, root, vec![target("A")])[0].selected);
         workspace.begin("/other", &[]);
-        assert!(
-            workspace.choices(&state, BuildDiscovery::from_targets(vec![target("A")]))[0].selected
-        );
+        let nested_solution = discovery::BuildTarget {
+            path: "/other/module/App.sln".into(),
+            ..nested_solution
+        };
+        assert!(!workspace.choices(&state, Path::new("/other"), vec![nested_solution])[0].selected);
     }
     #[test]
     fn empty_rescan_does_not_restore_obsolete_saved_selections() {
         let mut state = State::new();
         state.saved_targets = Some(vec![]);
         let mut workspace = Workspace::default();
+        let root = Path::new("/repo");
         workspace.begin("/repo", &[]);
-        assert!(
-            !workspace.choices(&state, BuildDiscovery::from_targets(vec![target("A")]))[0].selected
-        );
+        assert!(!workspace.choices(&state, root, vec![target("A")])[0].selected);
         workspace.phase = Phase::Ready;
         workspace.begin("/repo", &[]);
-        assert!(
-            workspace
-                .choices(&state, BuildDiscovery::from_targets(vec![]))
-                .is_empty()
-        );
+        assert!(workspace.choices(&state, root, vec![]).is_empty());
         workspace.phase = Phase::Ready;
         workspace.begin("/repo", &[]);
-        assert!(
-            workspace.choices(&state, BuildDiscovery::from_targets(vec![target("B")]))[0].selected
-        );
+        assert!(workspace.choices(&state, root, vec![target("B")])[0].selected);
     }
 
     #[test]
-    fn defaults_to_engine_selected_cargo_workspace() {
-        let state = State::new();
+    fn root_cargo_defaults_and_saved_nested_cargo_is_restored() {
+        let mut state = State::new();
         let workspace = Workspace::default();
+        let root = Path::new("/repo");
         let cargo = |path: &str| discovery::BuildTarget {
             path: path.into(),
             kind: "cargo".into(),
@@ -232,17 +305,45 @@ mod tests {
             label: path.into(),
             cargo: None,
         };
-        let root = cargo("/repo/Cargo.toml");
+        let manifest = cargo("/repo/Cargo.toml");
         let member = cargo("/repo/member/Cargo.toml");
-        let result = BuildDiscovery {
-            default_selection: [root.identity()].into(),
-            targets: vec![root, member],
-        };
-
-        let choices = workspace.choices(&state, result);
+        let choices = workspace.choices(&state, root, vec![manifest.clone(), member.clone()]);
         assert!(choices[0].selected);
         assert!(!choices[1].selected);
+
+        state.saved_targets = Some(vec![member.identity()]);
+        let restored = workspace.choices(&state, root, vec![manifest, member]);
+        assert!(!restored[0].selected);
+        assert!(restored[1].selected);
     }
+
+    #[test]
+    fn confirmation_order_breaks_label_ties_by_path_then_kind() {
+        let state = State::new();
+        let root = Path::new("/repo");
+        let workspace = Workspace {
+            canonical_root: Some(root.into()),
+            ..Workspace::default()
+        };
+        let java = |path: &str, kind: &str| discovery::BuildTarget {
+            path: path.into(),
+            kind: kind.into(),
+            language: "java".into(),
+            label: "App".into(),
+            cargo: None,
+        };
+        let choices = workspace.choices(
+            &state,
+            root,
+            vec![
+                java("/repo/z", "gradle"),
+                java("/repo/a", "maven"),
+                java("/repo/a", "gradle"),
+            ],
+        );
+        assert_eq!(workspace.confirmation_order(&choices), [2, 1, 0]);
+    }
+
     #[test]
     fn changing_root_discards_old_targets_even_when_discovery_fails() {
         let mut state = State::new();

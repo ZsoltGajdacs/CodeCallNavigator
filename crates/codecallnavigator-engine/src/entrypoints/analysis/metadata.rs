@@ -32,7 +32,7 @@ pub(super) fn capture(
         "roots": analysis.roots,
         "analyzers": analyzers,
         "evidence_policy": "evaluated_build.v1",
-        "engine_version": env!("CARGO_PKG_VERSION"),
+        "engine_version": codecallnavigator_engine::VERSION,
         "dependency_identity": dependency_identity,
         "engine_versions": analysis.engine_versions
     }))

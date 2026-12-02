@@ -1,10 +1,11 @@
 ---
 id: TASK-22.9
 title: Define the optional flow explanation provider and data contract
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-11-14T11:50:00Z'
-updated_date: '2026-11-16T07:11:00Z'
+updated_date: '2026-12-02T09:47:02Z'
 labels: []
 dependencies:
   - TASK-21
@@ -20,6 +21,7 @@ documentation:
   - >-
     .backlog/docs/doc-33 -
     Internal-documentation-index-and-migration-manifest.md
+  - doc-36
 parent_task_id: TASK-22
 type: spike
 ordinal: 22090
@@ -45,3 +47,21 @@ TASK-22 requires optional AI interpretations, but the codebase has no explanatio
 - [ ] #1 Verify document references, open decisions, scope and diff; run ./verify-light.sh in documentation-only mode.
 - [ ] #2 Keep unresolved implementation choices explicit and update dependent task boundaries after decision review.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Review the local provider alternatives, document chart context and anchor validation, and obtain approval before implementation.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Draft local chart-only proposal recorded for user review. Provider implementation remains pending the design decision.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Removed from TASK-22 at the owner's request. Optional AI explanation work may be reconsidered as a new task.
+<!-- SECTION:FINAL_SUMMARY:END -->

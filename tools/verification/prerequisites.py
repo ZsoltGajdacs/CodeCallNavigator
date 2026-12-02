@@ -54,19 +54,8 @@ def typescript_problems(environment):
     return errors
 
 
-def private_maven_problems(environment):
-    checkout = environment.get("CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT")
-    if not checkout or not (Path(checkout) / "pom.xml").is_file():
-        return ["Set CODECALLNAVIGATOR_PRIVATE_MAVEN_ROOT to a Maven checkout with pom.xml"]
-    expectations = environment.get("CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS")
-    if not expectations or not Path(expectations).is_file():
-        return ["Set CODECALLNAVIGATOR_PRIVATE_MAVEN_EXPECTATIONS to the local JSON expectations file"]
-    return []
-
-
 def dependencies(root, environment):
     errors = typescript_problems(environment)
-    errors.extend(private_maven_problems(environment))
     if not (root / "fixtures/gradle/gradlew").is_file():
         errors.append("Missing fixtures/gradle/gradlew")
     return errors

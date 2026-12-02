@@ -320,6 +320,8 @@ fn failed_engine_child(child_expression: &str, bound: Duration) {
     let marker = root.path().join("child");
     let source = r#"#!/usr/bin/env python3
 import json, pathlib, subprocess, sys
+if sys.argv[1] == 'capabilities':
+    sys.exit(0)
 sys.stdin.readline()
 child = CHILD_EXPRESSION
 pathlib.Path(__file__).with_name('child').write_text(str(child.pid))
@@ -334,14 +336,22 @@ sys.exit(7)
         resources: root.path().into(),
         dot: Default::default(),
     };
-    let request = Request::Discover {
-        version: VERSION,
+    let selection = Analysis {
         project: root.path().into(),
+        targets: Vec::new(),
     };
     let started = Instant::now();
-    let result = exchange(&runtime, &request, &AtomicBool::new(false), &|_| {});
-    assert!(result.is_err());
+    assert_analysis_origin(
+        &runtime,
+        selection.clone(),
+        LocalFailureOrigin::EngineConnection,
+    );
     let elapsed = started.elapsed();
+    let missing = Analysis {
+        project: root.path().join("missing"),
+        ..selection
+    };
+    assert_analysis_origin(&runtime, missing, LocalFailureOrigin::Desktop);
     let pid: i32 = fs::read_to_string(marker).unwrap().parse().unwrap();
     let cleanup = Instant::now();
     while unsafe { libc::kill(pid, 0) } == 0 && cleanup.elapsed() < Duration::from_secs(1) {
@@ -361,4 +371,13 @@ sys.exit(7)
         !alive,
         "Engine-owned child survived its leader's failed exit"
     );
+}
+
+fn assert_analysis_origin(runtime: &Runtime, selection: Analysis, origin: LocalFailureOrigin) {
+    let failure = analyze_snapshot(runtime, selection, &AtomicBool::new(false), &|_| {})
+        .err()
+        .unwrap()
+        .downcast::<AnalysisFailure>()
+        .unwrap();
+    assert_eq!(failure.local_origin, Some(origin));
 }

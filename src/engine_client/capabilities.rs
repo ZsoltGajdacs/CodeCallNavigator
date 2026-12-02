@@ -26,6 +26,7 @@ pub(super) struct Capabilities {
     pub architecture_boundaries: ArchitectureSupport,
     pub observation: bool,
     pub automatic_refresh: bool,
+    pub analysis_failure_version: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +165,13 @@ fn validate(bytes: &[u8]) -> Result<Capabilities> {
         architecture_boundaries: architecture_support(&capabilities, operations),
         observation,
         automatic_refresh,
+        analysis_failure_version: if capabilities["analysis_failure_version"]
+            == codecallnavigator::protocol::FAILURE_VERSION
+        {
+            codecallnavigator::protocol::FAILURE_VERSION
+        } else {
+            1
+        },
     })
 }
 
@@ -346,8 +354,13 @@ mod tests {
                 .observation
         );
         capabilities.as_object_mut().unwrap().remove("freshness");
+        capabilities
+            .as_object_mut()
+            .unwrap()
+            .remove("analysis_failure_version");
         let legacy = validate(&serde_json::to_vec(&capabilities).unwrap()).unwrap();
         assert!(!legacy.observation);
+        assert_eq!(legacy.analysis_failure_version, 1);
         assert!(
             legacy
                 .flow_languages

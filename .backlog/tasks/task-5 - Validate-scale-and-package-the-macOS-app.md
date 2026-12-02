@@ -1,11 +1,11 @@
 ---
 id: TASK-5
 title: Validate scale and package the macOS app
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-07T22:00:00Z'
-updated_date: '2026-11-16T07:11:00Z'
+updated_date: '2026-12-01T19:46:56Z'
 labels: []
 dependencies:
   - TASK-3
@@ -45,3 +45,9 @@ Final staged CodeScene safeguard passes: 45 eligible files, no issues. All intro
 
 Final post-refactor 250k/2m benchmark passes: cached open 0.633s, search p95 99ms, neighbor p95 0.005ms, peak footprint 488440648 bytes. See evidence/performance/scale-final.json and scale-final-resources.txt. Resource measurement required unsandboxed kern.clockrate access; rerun completed successfully. Hardware remains 48 GB, not an exact 32 GB validation.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Closed with the user's approval. The packaged Apple Silicon app and headless interaction passed verification. The 250,000-method and 2-million-edge benchmark passed on the available 48 GB M4 Pro. No other Mac is available for testing, so exact 32 GB hardware validation and the remaining live-display check are waived. Their acceptance criteria remain unchecked.
+<!-- SECTION:FINAL_SUMMARY:END -->

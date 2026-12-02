@@ -5,6 +5,7 @@ use crate::{
     discovery::BuildTarget,
 };
 use anyhow::{Context, Result, bail, ensure};
+use codecallnavigator_core::protocol::TypeScriptDiagnostics;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -46,6 +47,7 @@ pub(super) struct Diagnostic {
     pub code: String,
     pub message: String,
     pub path: Option<PathBuf>,
+    pub typescript: Option<TypeScriptDiagnostics>,
 }
 
 #[derive(Deserialize)]
@@ -61,7 +63,7 @@ pub(super) struct Reply {
 }
 
 impl Reply {
-    fn read(path: &Path, sequence: u64) -> Result<Self> {
+    fn read(path: &Path, sequence: u64, expect_graph: bool) -> Result<Self> {
         let reply: Self = serde_json::from_slice(&fs::read(path)?)
             .context("Invalid TypeScript worker response; rebuild matching analyzer resources")?;
         ensure!(
@@ -69,14 +71,30 @@ impl Reply {
             "TypeScript worker returned a different version or response sequence"
         );
         match reply.status {
-            Status::Success => ensure!(
-                reply.metadata.is_some() && reply.error.is_none(),
-                "TypeScript worker success omitted metadata or included an error"
-            ),
-            Status::Error | Status::Restart => ensure!(
-                reply.error.is_some() && reply.graph.is_none(),
-                "Invalid TypeScript worker failure response"
-            ),
+            Status::Success => {
+                ensure!(
+                    reply.metadata.is_some() && reply.error.is_none(),
+                    "TypeScript worker success omitted metadata or included an error"
+                );
+                ensure!(
+                    reply.graph.is_some() == expect_graph,
+                    "TypeScript worker returned the wrong output"
+                );
+            }
+            Status::Error | Status::Restart => {
+                let error = reply
+                    .error
+                    .as_ref()
+                    .context("TypeScript worker omitted its error")?;
+                ensure!(
+                    reply.graph.is_none(),
+                    "TypeScript worker returned a graph with an error"
+                );
+                ensure!(
+                    (error.code == "compiler_diagnostics") == error.typescript.is_some(),
+                    "Invalid TypeScript worker diagnostic payload"
+                );
+            }
         }
         Ok(reply)
     }
@@ -108,7 +126,7 @@ impl CompilerWorker {
         clear(&response)?;
         let worker = Worker::start(
             Command::new(node)
-                .arg(adapter(context)?)
+                .arg(adapter(context).map_err(crate::failure::engine_fault)?)
                 .arg("worker")
                 .arg(&build.path)
                 .arg(&response),
@@ -122,15 +140,9 @@ impl CompilerWorker {
             sequence: 0,
         };
         let result = worker
-            .receive(context)
+            .receive(context, false)
             .and_then(|reply| match reply.status {
-                Status::Success => {
-                    ensure!(
-                        reply.graph.is_none(),
-                        "Invalid TypeScript worker startup response"
-                    );
-                    reply.into_metadata()
-                }
+                Status::Success => reply.into_metadata(),
                 Status::Error | Status::Restart => Err(super::native_error(reply, build)),
             });
         match result {
@@ -151,21 +163,14 @@ impl CompilerWorker {
             command,
         };
         self.worker.request(&serde_json::to_string(&request)?)?;
-        let reply = self.receive(context)?;
-        if matches!(reply.status, Status::Success) {
-            let analyzed = matches!(command, Operation::Analyze);
-            ensure!(
-                reply.graph.is_some() == analyzed,
-                "TypeScript worker returned the wrong output"
-            );
-        }
-        Ok(reply)
+        self.receive(context, matches!(command, Operation::Analyze))
     }
 
-    fn receive(&mut self, context: &AnalysisJob<'_>) -> Result<Reply> {
+    fn receive(&mut self, context: &AnalysisJob<'_>, expect_graph: bool) -> Result<Reply> {
         self.worker
             .wait_for_output(&self.response, context.cancel)?;
-        let reply = Reply::read(&self.response, self.sequence)?;
+        let reply = Reply::read(&self.response, self.sequence, expect_graph)
+            .map_err(crate::failure::engine_fault)?;
         if let Some(affected) = reply.affected {
             crate::metrics::count("typescript.affected_diagnostics", affected);
         }

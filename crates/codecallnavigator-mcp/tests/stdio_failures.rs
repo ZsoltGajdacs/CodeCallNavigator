@@ -109,7 +109,7 @@ fn help_and_version_do_not_require_a_configured_cli_or_project() {
             assert!(output.contains(env!("CARGO_PKG_VERSION")));
         } else {
             assert!(output.contains("--engine"));
-            assert!(output.contains("--project"));
+            assert!(output.contains("each tool call"));
         }
     }
 }
@@ -119,7 +119,7 @@ fn malformed_and_incompatible_query_responses_are_tool_errors() {
     for mode in ["malformed", "wrong_version", "missing_fields"] {
         let root = tempfile::tempdir().unwrap();
         let executable = fake_cli(root.path(), mode);
-        let mut client = Client::launch(command(&executable, root.path()));
+        let mut client = Client::launch(command(&executable, root.path()), root.path());
         let result = client.call("graph_status", json!({}));
         assert_eq!(
             result["isError"], true,
@@ -133,8 +133,11 @@ fn malformed_and_incompatible_query_responses_are_tool_errors() {
 fn cancelling_a_hung_cli_query_stops_it_and_keeps_mcp_usable() {
     let root = tempfile::tempdir().unwrap();
     let executable = fake_cli(root.path(), "hung");
-    let mut client = Client::launch(command(&executable, root.path()));
-    let id = client.start("tools/call", json!({"name":"graph_status","arguments":{}}));
+    let mut client = Client::launch(command(&executable, root.path()), root.path());
+    let id = client.start(
+        "tools/call",
+        json!({"name":"graph_status","arguments":{"project":root.path()}}),
+    );
     let pid = wait_for_marker(&executable.with_extension("pid"));
     client.notify(
         "notifications/cancelled",

@@ -436,15 +436,16 @@ fn a_late_discovery_result_cannot_populate_builds_for_a_different_root() {
         std::thread::sleep(std::time::Duration::from_millis(10));
         crate::build_discovery::Output {
             root: "/project/A".into(),
-            result: Ok(crate::discovery::BuildDiscovery::from_targets(vec![
-                crate::discovery::BuildTarget {
+            result: Ok(crate::build_discovery::Discovered {
+                canonical_root: "/project/A".into(),
+                targets: vec![crate::discovery::BuildTarget {
                     cargo: None,
                     path: "/project/A/App.csproj".into(),
                     language: "csharp".into(),
                     kind: "project".into(),
                     label: "App".into(),
-                },
-            ])),
+                }],
+            }),
         }
     });
     wait_for(&mut runtime, |state| !state.jobs.discovery.is_pending());

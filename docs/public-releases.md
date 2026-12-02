@@ -17,8 +17,10 @@ release; its source identity records the local commit and changes.
 
 ## Official release assets
 
-Official releases publish the app ZIP, standalone engine ZIP, matching
-`CodeCallNavigator-source.tar.gz`, and `SHA256SUMS` together. The macOS app is ad hoc
+Official releases publish the app, standalone engine, MCP adapter, and both
+agent plugin ZIPs alongside `CodeCallNavigator-source.tar.gz` and `SHA256SUMS`.
+The [suite installer](agent-integrations.md) selects the appropriate assets.
+The macOS app is ad hoc
 signed; notarization and Linux packages are not provided. Download matching source
 and binaries from the same release and verify their checksums.
 
@@ -42,13 +44,14 @@ Extract `CodeCallNavigator-source.tar.gz`. Verify each file against
 `SOURCE_MANIFEST.json` before rebuilding; it includes the project commit and
 SHA256s. The archive contains:
 
+- `RELEASE_VERSION`: the version embedded in the packaged app and engine.
 - `project.tar`: the committed project tree, including adapters, build scripts,
   lockfiles, notices and the exact checked-in upstream patches.
 - `project.bundle`: the project's Git history at the release commit.
 - `upstreams/*.bundle`: the pinned Rune, CallAtlas and java-callgraph2 Git
   histories. These preserve the identities used by bootstrap verification.
 - `cargo-vendor/` and `cargo-config.toml`: Cargo registry sources for the app,
-  engine, and Rust analysis worker, with a config pointing to their sibling
+  engine, MCP adapter, and Rust analysis worker, with a config pointing to their sibling
   directory.
 - `dependency-sources/`: Graphviz and libtool source archives for desktop
   releases, the full Aviator source archive, and native build formula/receipt
@@ -66,7 +69,7 @@ git clone ../upstreams/callatlas.bundle vendor/callatlas
 git clone ../upstreams/java-callgraph2.bundle vendor/java-callgraph2
 cp ../cargo-config.toml .cargo/config.toml
 python3.13 tools/bootstrap.py
-python3.13 tools/package.py
+python3.13 tools/package.py --version "$(cat ../RELEASE_VERSION)"
 ```
 
 Bootstrap checks out the locked revisions and applies the recorded patches;

@@ -1,6 +1,6 @@
 use crate::{
     arguments::*,
-    backend::{Backend, Reply},
+    backend::{AnalysisControl, Backend, Reply},
 };
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use schemars::{JsonSchema, schema_for};
@@ -15,7 +15,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::from_build_env())
-            .with_instructions("Graph queries are read-only. Use discover_builds and explicit refresh_graph to analyze the working tree. Use graph_snapshot_status to look up retained revisions and prepare_graph_snapshot to explicitly build a missing snapshot. Preserve expected_generation or expected_comparison across related queries. Static relationships express certainty/provenance, not proof of runtime execution.")
+            .with_instructions("Each tool call requires the absolute project path. Graph queries are read-only. Use discover_builds and explicit refresh_graph to analyze the working tree. Use graph_snapshot_status to look up retained revisions and prepare_graph_snapshot to explicitly build a missing snapshot. Preserve expected_generation or expected_comparison across related queries. Static relationships express certainty/provenance, not proof of runtime execution.")
     }
     async fn list_tools(
         &self,
@@ -40,53 +40,37 @@ impl ServerHandler for Server {
         if self.get_tool(request.name.as_ref()).is_none() {
             return Err(ErrorData::method_not_found::<CallToolRequestMethod>());
         }
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let reply = match request.name.as_ref() {
-            "discover_builds" => match serde_json::from_value::<Empty>(arguments) {
-                Ok(_) => self
-                    .backend
-                    .discovery(&context.ct)
-                    .await
-                    .map(|value| Reply {
-                        value,
-                        is_error: false,
-                    }),
-                Err(error) => return Ok(failure("invalid_arguments", error).into()),
-            },
-            "refresh_graph" => match serde_json::from_value::<RefreshArgs>(arguments)
-                .map_err(anyhow::Error::from)
-                .and_then(|args| {
-                    args.validate()?;
-                    Ok(args)
-                }) {
-                Ok(args) => {
-                    with_progress(&context, |progress| {
-                        self.backend.refresh(args, &context.ct, progress)
-                    })
-                    .await
-                }
-                Err(error) => return Ok(failure("invalid_arguments", error).into()),
-            },
-            "prepare_graph_snapshot" => {
-                match serde_json::from_value::<PrepareSnapshotArgs>(arguments)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|args| {
-                        args.validate()?;
-                        Ok(args)
-                    }) {
-                    Ok(args) => {
-                        with_progress(&context, |progress| {
-                            self.backend.prepare_snapshot(args, &context.ct, progress)
-                        })
-                        .await
-                    }
-                    Err(error) => return Ok(failure("invalid_arguments", error).into()),
-                }
+        let mut arguments = request.arguments.unwrap_or_default();
+        let scope = match scope::Scope::take(request.name.as_ref(), &mut arguments) {
+            Ok(scope) => scope,
+            Err(error) => return Ok(failure("invalid_arguments", format!("{error:#}")).into()),
+        };
+        let operation = match operation(request.name.as_ref(), Value::Object(arguments)) {
+            Ok(operation) => operation,
+            Err(error) => return Ok(failure("invalid_arguments", error).into()),
+        };
+        let reply = match operation {
+            Operation::Discover => self
+                .backend
+                .discovery(&scope.project, &context.ct)
+                .await
+                .map(|value| Reply {
+                    value,
+                    is_error: false,
+                }),
+            Operation::Refresh(args) => {
+                with_progress(&context, |control| {
+                    self.backend.refresh(&scope, args, control)
+                })
+                .await
             }
-            name => match crate::arguments::parse(name, arguments) {
-                Ok(query) => self.backend.query(query, &context.ct).await,
-                Err(error) => return Ok(failure("invalid_arguments", error).into()),
-            },
+            Operation::PrepareSnapshot(args) => {
+                with_progress(&context, |control| {
+                    self.backend.prepare_snapshot(&scope.project, args, control)
+                })
+                .await
+            }
+            Operation::Query(query) => self.backend.query(&scope, query, &context.ct).await,
         };
         Ok(match reply {
             Ok(reply) => result(reply),
@@ -95,15 +79,47 @@ impl ServerHandler for Server {
         .into())
     }
 }
-async fn with_progress<F: Future<Output = anyhow::Result<Reply>>>(
-    context: &RequestContext<RoleServer>,
-    operation: impl FnOnce(Option<mpsc::Sender<String>>) -> F,
+
+enum Operation {
+    Discover,
+    Refresh(RefreshArgs),
+    PrepareSnapshot(PrepareSnapshotArgs),
+    Query(Query),
+}
+
+fn operation(name: &str, arguments: Value) -> anyhow::Result<Operation> {
+    Ok(match name {
+        "discover_builds" => {
+            serde_json::from_value::<Empty>(arguments)?;
+            Operation::Discover
+        }
+        "refresh_graph" => {
+            let args = serde_json::from_value::<RefreshArgs>(arguments)?;
+            args.validate()?;
+            Operation::Refresh(args)
+        }
+        "prepare_graph_snapshot" => {
+            let args = serde_json::from_value::<PrepareSnapshotArgs>(arguments)?;
+            args.validate()?;
+            Operation::PrepareSnapshot(args)
+        }
+        name => Operation::Query(crate::arguments::parse(name, arguments)?),
+    })
+}
+
+async fn with_progress<'a, F: Future<Output = anyhow::Result<Reply>>>(
+    context: &'a RequestContext<RoleServer>,
+    operation: impl FnOnce(AnalysisControl<'a>) -> F,
 ) -> anyhow::Result<Reply> {
+    let control = |progress| AnalysisControl {
+        cancellation: &context.ct,
+        progress,
+    };
     let Some(token) = context.meta.get_progress_token() else {
-        return operation(None).await;
+        return operation(control(None)).await;
     };
     let (sender, mut progress) = mpsc::channel(32);
-    let analysis = operation(Some(sender));
+    let analysis = operation(control(Some(sender)));
     tokio::pin!(analysis);
     let mut count = 0.0;
     loop {
@@ -152,7 +168,8 @@ fn failure(code: &str, message: impl std::fmt::Display) -> CallToolResult {
     })
 }
 fn tool<T: JsonSchema>(name: &'static str, description: &'static str, read_only: bool) -> Tool {
-    let schema = schema_for!(T).to_value();
+    let mut schema = schema_for!(T).to_value();
+    scope::add_to_schema(name, &mut schema);
     let mut tool = Tool::new(
         name,
         description,
@@ -289,7 +306,7 @@ fn definitions(backend: &Backend) -> Vec<Tool> {
         ),
         tool::<DirectoryArgs>(
             "explore_directory",
-            "Paged live explorer through CLI, restricted to configured roots (limit1..1000).",
+            "Paged live explorer through CLI, restricted to request roots (limit1..1000).",
             true,
         ),
         tool::<Empty>(
@@ -299,7 +316,7 @@ fn definitions(backend: &Backend) -> Vec<Tool> {
         ),
         tool::<RefreshArgs>(
             "refresh_graph",
-            "Explicitly analyze discovered build identities and atomically refresh graph. Omit targets to use CLI defaults. Uses fixed startup project/roots. Accepts Cargo variant settings, cancellation, and progress notifications.",
+            "Explicitly analyze discovered build identities and atomically refresh graph. Omit targets to use CLI defaults. Uses the requested project and linked roots. Accepts Cargo variant settings, cancellation, and progress notifications.",
             false,
         ),
     ]);

@@ -129,6 +129,7 @@ def check_inputs(report, step):
 def run(settings, report, steps, output):
     configure_toolchain(report, steps)
     with exclusive(ROOT):
+        legacy.configure_maven(ROOT, steps)
         result = Runner(ROOT, output, steps).run()
         (output / 'change-plan.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
         write_summary(ROOT, output, verification_phase=settings.phase,

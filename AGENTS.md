@@ -23,6 +23,19 @@ Do not edit Backlog task, draft, document, decision, or milestone markdown files
 </CRITICAL_INSTRUCTION>
 <!-- BACKLOG.MD GUIDELINES END -->
 
+## Development and releases
+
+Do development work on the permanent `develop` branch. Promote changes through a
+`develop` → `main` pull request using a merge commit to retain development
+history. Direct pushes to `main` are prohibited.
+
+Use Conventional Commit subjects. `fix: retain the selected target` bumps patch,
+`feat(cli): add version reporting` bumps minor, and `feat!: change the CLI
+contract` bumps major. A `BREAKING CHANGE:` footer also bumps major. Maintenance
+types such as `docs:`, `test:`, `ci:`, and `chore:` do not trigger a release
+unless marked breaking. GitHub Actions uses the largest bump since the last
+published release. See the [release runbook](<.backlog/docs/operations/doc-23 - Release-maintenance-and-publication-runbook.md>).
+
 ## Project Structure and Coding Practices
 
 The workspace practices below apply throughout the project. For work in either

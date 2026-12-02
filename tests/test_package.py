@@ -136,8 +136,8 @@ class JavaAdapterCapabilityTests(unittest.TestCase):
             (distribution / "lib").mkdir()
             jar = distribution / "lib/codecallnavigator-bytecode.jar"
             with zipfile.ZipFile(jar, "w") as archive:
-                archive.writestr("codecallnavigator/bytecode/SourceInventory.class", b"kind_v12")
-            with self.assertRaisesRegex(RuntimeError, "lacks kind_v12"):
+                archive.writestr("codecallnavigator/bytecode/SourceInventory.class", b"kind_v13")
+            with self.assertRaisesRegex(RuntimeError, "lacks kind_v13"):
                 PACKAGE.verify_java_adapter(distribution)
 
     def test_complete_adapter_with_legacy_inventory_marker_is_rejected(self):
@@ -151,10 +151,10 @@ class JavaAdapterCapabilityTests(unittest.TestCase):
                 for name in original.namelist():
                     contents = original.read(name)
                     if name == "codecallnavigator/bytecode/SourceInventory.class":
-                        self.assertIn(b"\x00\x08kind_v12", contents)
-                        contents = contents.replace(b"\x00\x08kind_v12", b"\x00\x08kind_v11")
+                        self.assertIn(b"\x00\x08kind_v13", contents)
+                        contents = contents.replace(b"\x00\x08kind_v13", b"\x00\x08kind_v12")
                     legacy.writestr(name, contents)
-            with self.assertRaisesRegex(RuntimeError, "lacks kind_v12"):
+            with self.assertRaisesRegex(RuntimeError, "lacks kind_v13"):
                 PACKAGE.verify_java_adapter(distribution)
 
     def test_complete_v8_adapter_requires_compiler_fact_upgrade(self):
@@ -168,7 +168,7 @@ class JavaAdapterCapabilityTests(unittest.TestCase):
             with zipfile.ZipFile(distribution / "lib/codecallnavigator-bytecode.jar", "w") as archive:
                 for name in names:
                     archive.writestr("codecallnavigator/bytecode/" + name + ".class", b"kind_v8")
-            with self.assertRaisesRegex(RuntimeError, "kind_v12"):
+            with self.assertRaisesRegex(RuntimeError, "kind_v13"):
                 PACKAGE.verify_java_adapter(distribution)
 
     def test_invalid_adapter_archive_has_actionable_error(self):
@@ -196,7 +196,7 @@ class ReleaseOrchestrationTests(unittest.TestCase):
             operations.build_engine.return_value = root / "dist/Engine"
             operations.build_app.return_value = root / "dist/App"
             with patch.object(PACKAGE, "ROOT", root), \
-                 patch.object(PACKAGE.sys, "argv", ["package.py", "--release"]), \
+                 patch.object(PACKAGE.sys, "argv", ["package.py", "--release", "--version", "1.2.3"]), \
                  patch.object(PACKAGE.platform, "system", return_value="Darwin"), \
                  patch.object(PACKAGE.platform, "machine", return_value="arm64"), \
                  patch.object(PACKAGE, "require_clean_source", operations.clean), \
@@ -211,6 +211,11 @@ class ReleaseOrchestrationTests(unittest.TestCase):
             self.assertEqual([call[0] for call in operations.mock_calls],
                              ["clean", "run", "verify", "build_engine", "build_app", "finish_release"])
             operations.run.assert_called_once_with(PACKAGE.sys.executable, root / "tools/bootstrap.py", cwd=root)
+            operations.build_engine.assert_called_once_with(root / "dist", "1.2.3")
+            operations.build_app.assert_called_once_with(root / "dist", "1.2.3")
+            operations.finish_release.assert_called_once_with(
+                root / "dist", root / "dist/App", {"commit": "reviewed"}, "1.2.3"
+            )
 
 
 class NuGetNoticeTests(unittest.TestCase):

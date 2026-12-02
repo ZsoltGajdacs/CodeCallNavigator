@@ -30,6 +30,34 @@
       "purpose": "Verifies role grouping, overlapping and partial declarations, and resolved versus possible crossings."
     },
     {
+      "id": "codecallnavigator-rust-analyzer/bin:codecallnavigator-rust-analyzer::extract::tests::impl_keys_encode_trait_arguments_and_ignore_trivia",
+      "runner": "rust",
+      "file": "tools/rust-analyzer/src/extract.rs",
+      "test_name": "extract::tests::impl_keys_encode_trait_arguments_and_ignore_trivia",
+      "ignored": false,
+      "package": "codecallnavigator-rust-analyzer",
+      "target_kind": "bin",
+      "target": "codecallnavigator-rust-analyzer",
+      "component": "engine",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Distinguishes explicit trait arguments while keeping implementation keys stable through trivia edits."
+    },
+    {
+      "id": "codecallnavigator-rust-analyzer/bin:codecallnavigator-rust-analyzer::extract::tests::impl_keys_keep_the_legacy_shape_without_trait_arguments",
+      "runner": "rust",
+      "file": "tools/rust-analyzer/src/extract.rs",
+      "test_name": "extract::tests::impl_keys_keep_the_legacy_shape_without_trait_arguments",
+      "ignored": false,
+      "package": "codecallnavigator-rust-analyzer",
+      "target_kind": "bin",
+      "target": "codecallnavigator-rust-analyzer",
+      "component": "engine",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Preserves identities for inherent implementations and trait implementations without explicit arguments."
+    },
+    {
       "id": "codecallnavigator-rust-analyzer/bin:codecallnavigator-rust-analyzer::extract::test_overlay::tests::supplements_only_test_declarations_and_rekeys_their_edges",
       "runner": "rust",
       "file": "tools/rust-analyzer/src/extract/test_overlay.rs",
@@ -6880,10 +6908,10 @@
       "purpose": "unpatched symbol identities are rejected"
     },
     {
-      "id": "codecallnavigator-engine/lib:codecallnavigator_engine::analyzers::java::compiled_acceptance::private_maven_successful_build_outputs_preserve_both_generated_copies",
+      "id": "codecallnavigator-engine/lib:codecallnavigator_engine::analyzers::java::compiled_acceptance::public_reactive_maven_compiled_outputs_preserve_generated_ownership",
       "runner": "rust",
       "file": "crates/codecallnavigator-engine/src/analyzers/java.rs",
-      "test_name": "analyzers::java::compiled_acceptance::private_maven_successful_build_outputs_preserve_both_generated_copies",
+      "test_name": "analyzers::java::compiled_acceptance::public_reactive_maven_compiled_outputs_preserve_generated_ownership",
       "ignored": true,
       "package": "codecallnavigator-engine",
       "target_kind": "lib",
@@ -6892,13 +6920,9 @@
       "category": "integration",
       "requirements": [
         "java",
-        "private"
+        "maven"
       ],
-      "purpose": "private Maven fixture successful build outputs preserve both generated copies; preserve real Java compilation and both generated declaration copies while excluding the unrelated frontend build through the fixture skipUi property",
-      "environment_append": {
-        "MAVEN_OPTS": "-DskipUi"
-      },
-      "serial_group": "private-maven-fixture"
+      "purpose": "Real Maven compilation and compiled analyzer entry point preserve source ownership and separate generated declarations across reactor modules"
     },
     {
       "id": "codecallnavigator-engine/lib:codecallnavigator_engine::analyzers::java::compose::tests::later_context_replaces_placeholder_and_remaps_relationships",
@@ -9215,7 +9239,7 @@
       "component": "engine",
       "category": "integration",
       "requirements": ["cli", "git", "rust-analyzer"],
-      "purpose": "prove real Cargo and worker output passes the public CLI publication, query, Git snapshot, and comparison boundaries with compiler-resolved feature differences"
+      "purpose": "prove real Cargo publication and Git comparison preserve compiler-resolved feature differences and distinct flows for generic trait implementations"
     },
     {
       "id": "codecallnavigator-engine/test:typescript_facts::compiler_required_hidden_typescript_sources_remain_observed",
@@ -9444,10 +9468,10 @@
       "purpose": "unknown refresh identity is not invented by adapter"
     },
     {
-      "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::configuration::tests::accepts_nonexistent_fixed_paths_without_reading_them",
+      "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::configuration::tests::accepts_engine_without_startup_project",
       "runner": "rust",
       "file": "crates/codecallnavigator-mcp/src/configuration.rs",
-      "test_name": "configuration::tests::accepts_nonexistent_fixed_paths_without_reading_them",
+      "test_name": "configuration::tests::accepts_engine_without_startup_project",
       "ignored": false,
       "package": "codecallnavigator-mcp",
       "target_kind": "bin",
@@ -9455,13 +9479,13 @@
       "component": "mcp",
       "category": "unit",
       "requirements": [],
-      "purpose": "accepts nonexistent fixed paths without reading them"
+      "purpose": "accepts a configured engine without startup project state"
     },
     {
-      "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::configuration::tests::rejects_ambiguous_or_reserved_configuration",
+      "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::configuration::tests::rejects_invalid_and_project_bound_startup_configuration",
       "runner": "rust",
       "file": "crates/codecallnavigator-mcp/src/configuration.rs",
-      "test_name": "configuration::tests::rejects_ambiguous_or_reserved_configuration",
+      "test_name": "configuration::tests::rejects_invalid_and_project_bound_startup_configuration",
       "ignored": false,
       "package": "codecallnavigator-mcp",
       "target_kind": "bin",
@@ -9469,7 +9493,7 @@
       "component": "mcp",
       "category": "unit",
       "requirements": [],
-      "purpose": "rejects ambiguous or reserved configuration"
+      "purpose": "rejects invalid engine options and removed project-bound options"
     },
     {
       "id": "codecallnavigator-mcp/bin:codecallnavigator-mcp::process::descendants::tests::cleanup_captures_a_descendant_that_started_its_own_process_group",
@@ -9998,10 +10022,10 @@
       "purpose": "changing root discards old targets even when discovery fails"
     },
     {
-      "id": "codecallnavigator/bin:codecallnavigator::build_discovery::tests::defaults_to_engine_selected_cargo_workspace",
+      "id": "codecallnavigator/bin:codecallnavigator::build_discovery::tests::confirmation_order_breaks_label_ties_by_path_then_kind",
       "runner": "rust",
       "file": "src/build_discovery.rs",
-      "test_name": "build_discovery::tests::defaults_to_engine_selected_cargo_workspace",
+      "test_name": "build_discovery::tests::confirmation_order_breaks_label_ties_by_path_then_kind",
       "ignored": false,
       "package": "codecallnavigator",
       "target_kind": "bin",
@@ -10009,7 +10033,21 @@
       "component": "ui",
       "category": "unit",
       "requirements": [],
-      "purpose": "verify Cargo selections default to the workspace reported by the engine"
+      "purpose": "case-insensitive label ties are ordered by path and then kind"
+    },
+    {
+      "id": "codecallnavigator/bin:codecallnavigator::build_discovery::tests::root_cargo_defaults_and_saved_nested_cargo_is_restored",
+      "runner": "rust",
+      "file": "src/build_discovery.rs",
+      "test_name": "build_discovery::tests::root_cargo_defaults_and_saved_nested_cargo_is_restored",
+      "ignored": false,
+      "package": "codecallnavigator",
+      "target_kind": "bin",
+      "target": "codecallnavigator",
+      "component": "ui",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "select the root Cargo manifest by default and restore a saved nested manifest by exact identity"
     },
     {
       "id": "codecallnavigator/bin:codecallnavigator::build_discovery::tests::empty_rescan_does_not_restore_obsolete_saved_selections",
@@ -13636,7 +13674,7 @@
       "requirements": [
         "graphviz"
       ],
-      "purpose": "manual generation and refresh confirm current targets, guard empty selections, and roll back dismissed edits"
+      "purpose": "manual generation and refresh order rows by depth and label, preserve checkbox identity, guard empty selections, and roll back dismissed edits"
     },
     {
       "id": "codecallnavigator/bin:codecallnavigator::ui_tests::build_picker::keyboard_navigation_reveals_offscreen_builds_and_blocks_background_shortcuts",
@@ -13909,7 +13947,7 @@
         "node",
         "typescript"
       ],
-      "purpose": "manual confirmation saves the reviewed real build targets, mixed failure reaches desktop in both modes, and explicit recovery publishes and searches Java graph"
+      "purpose": "manual confirmation saves the selected nested build, real project and dependency compiler diagnostics reach both desktop paths with matching copied locations, and recovery publishes a searchable Java graph"
     },
     {
       "id": "codecallnavigator/bin:codecallnavigator::ui_tests::cli_freshness::actual_cli_automatic_refresh_requires_opt_in_and_preserves_loaded_context",
@@ -16487,10 +16525,10 @@
       "purpose": "maven duplicate classes preserve compile contexts and classpath precedence"
     },
     {
-      "id": "codecallnavigator/test:java_duplicates::private_maven_retains_duplicate_generated_declarations",
+      "id": "codecallnavigator/test:java_duplicates::public_reactive_maven_preserves_generated_declarations_and_behavior",
       "runner": "rust",
       "file": "tests/java_duplicates.rs",
-      "test_name": "private_maven_retains_duplicate_generated_declarations",
+      "test_name": "public_reactive_maven_preserves_generated_declarations_and_behavior",
       "ignored": true,
       "package": "codecallnavigator",
       "target_kind": "test",
@@ -16499,13 +16537,9 @@
       "category": "integration",
       "requirements": [
         "java",
-        "private"
+        "maven"
       ],
-      "purpose": "private Maven fixture retains duplicate generated declarations; preserve real Java compilation and both generated declaration copies while excluding the unrelated frontend build through the fixture skipUi property",
-      "environment_append": {
-        "MAVEN_OPTS": "-DskipUi"
-      },
-      "serial_group": "private-maven-fixture"
+      "purpose": "Public Maven analysis verifies module-owned generation, the authored Lombok signature, JAX-RS and Reactor links, and the database-free StepVerifier flow"
     },
     {
       "id": "codecallnavigator/test:java_flows::actual_java_completion_and_resource_traces_exist_in_the_source_chart",
@@ -17960,7 +17994,7 @@
         "node",
         "typescript"
       ],
-      "purpose": "type errors and cancellation preserve the previous generation"
+      "purpose": "project and dependency type errors reach standalone CLI users and preserve the previous published generation, as does cancellation"
     },
     {
       "id": "codecallnavigator/test:typescript_source_paths::compiler_source_aliases_match_canonical_spelling_with_named_roots",
@@ -18914,48 +18948,67 @@
       "purpose": "test unrelated draft cannot be overwritten"
     },
     {
-      "id": "tests/test_ci_release.py::TagEligibilityTests.test_lightweight_and_annotated_tags_on_main_are_eligible",
+      "id": "tests/test_ci_release.py::ReleaseHistoryTests.test_first_release_uses_develop_commits_from_merge",
       "runner": "python",
       "file": "tests/test_ci_release.py",
-      "test_name": "test_ci_release.TagEligibilityTests.test_lightweight_and_annotated_tags_on_main_are_eligible",
+      "test_name": "test_ci_release.ReleaseHistoryTests.test_first_release_uses_develop_commits_from_merge",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test lightweight and annotated tags on main are eligible"
+      "purpose": "Calculate version and release eligibility from real Git histories",
+      "requirements": [
+        "git"
+      ]
     },
     {
-      "id": "tests/test_ci_release.py::TagEligibilityTests.test_manual_build_requires_main_ref",
+      "id": "tests/test_ci_release.py::ReleaseHistoryTests.test_manual_build_requires_main_event_and_exact_checkout",
       "runner": "python",
       "file": "tests/test_ci_release.py",
-      "test_name": "test_ci_release.TagEligibilityTests.test_manual_build_requires_main_ref",
+      "test_name": "test_ci_release.ReleaseHistoryTests.test_manual_build_requires_main_event_and_exact_checkout",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test manual build requires main ref"
+      "purpose": "Calculate version and release eligibility from real Git histories",
+      "requirements": [
+        "git"
+      ]
     },
     {
-      "id": "tests/test_ci_release.py::TagEligibilityTests.test_moved_tag_cannot_publish_an_older_checkout",
+      "id": "tests/test_ci_release.py::ReleaseHistoryTests.test_only_published_stable_main_tags_are_baselines",
       "runner": "python",
       "file": "tests/test_ci_release.py",
-      "test_name": "test_ci_release.TagEligibilityTests.test_moved_tag_cannot_publish_an_older_checkout",
+      "test_name": "test_ci_release.ReleaseHistoryTests.test_only_published_stable_main_tags_are_baselines",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test moved tag cannot publish an older checkout"
+      "purpose": "Calculate version and release eligibility from real Git histories",
+      "requirements": [
+        "git"
+      ]
     },
     {
-      "id": "tests/test_ci_release.py::TagEligibilityTests.test_tag_on_unmerged_branch_is_rejected",
+      "id": "tests/test_ci_release.py::ReleaseHistoryTests.test_unmerged_commit_is_rejected",
       "runner": "python",
       "file": "tests/test_ci_release.py",
-      "test_name": "test_ci_release.TagEligibilityTests.test_tag_on_unmerged_branch_is_rejected",
+      "test_name": "test_ci_release.ReleaseHistoryTests.test_unmerged_commit_is_rejected",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test tag on unmerged branch is rejected"
+      "purpose": "Calculate version and release eligibility from real Git histories",
+      "requirements": [
+        "git"
+      ]
+    },
+    {
+      "id": "tests/test_ci_release.py::VersionRuleTests.test_selects_largest_bump",
+      "runner": "python",
+      "file": "tests/test_ci_release.py",
+      "test_name": "test_ci_release.VersionRuleTests.test_selects_largest_bump",
+      "ignored": false,
+      "component": "tooling",
+      "category": "unit",
+      "purpose": "Apply Conventional Commit version bump precedence",
+      "requirements": []
     },
     {
       "id": "tests/test_csharp_fixture_ownership.py::ExpectedPathRebasingTests.test_expected_projection_rebases_only_complete_path_prefixes",
@@ -19189,6 +19242,50 @@
       "purpose": "test unowned distribution is preserved"
     },
     {
+      "id": "tests/test_install_suite.py::InstallerTests.test_catalog_interrupt_during_replacement_finishes_publication",
+      "runner": "python",
+      "file": "tests/test_install_suite.py",
+      "test_name": "test_install_suite.InstallerTests.test_catalog_interrupt_during_replacement_finishes_publication",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "SIGTERM during marketplace replacement leaves a published catalog and removes owned staging files"
+    },
+    {
+      "id": "tests/test_install_suite.py::InstallerTests.test_codex_archive_launcher_keeps_executable_mode_and_binds_spaced_paths",
+      "runner": "python",
+      "file": "tests/test_install_suite.py",
+      "test_name": "test_install_suite.InstallerTests.test_codex_archive_launcher_keeps_executable_mode_and_binds_spaced_paths",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "real Codex archive extraction preserves launcher execution and binds both absolute runtime paths"
+    },
+    {
+      "id": "tests/test_install_suite.py::InstallerTests.test_foreign_catalog_is_preserved",
+      "runner": "python",
+      "file": "tests/test_install_suite.py",
+      "test_name": "test_install_suite.InstallerTests.test_foreign_catalog_is_preserved",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "installer refuses to overwrite a catalog owned by another installation"
+    },
+    {
+      "id": "tests/test_install_suite.py::InstallerTests.test_verified_download_rejects_missing_or_corrupt_asset",
+      "runner": "python",
+      "file": "tests/test_install_suite.py",
+      "test_name": "test_install_suite.InstallerTests.test_verified_download_rejects_missing_or_corrupt_asset",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "missing or mismatched release downloads fail during preflight before installation starts"
+    },
+    {
       "id": "tests/test_java_context.py::JavaContextTests.test_failed_artifact_inventory_does_not_poison_the_job_cache",
       "runner": "python",
       "file": "tests/test_java_context.py",
@@ -19351,6 +19448,17 @@
       "component": "tooling",
       "category": "unit",
       "purpose": "Recognize body-free Java annotation and interface declarations while rejecting executable or unrecognized syntax",
+      "requirements": []
+    },
+    {
+      "id": "tests/test_java_declarations_policy.py::JavaDeclarationPolicyTests.test_java_records_field_classes_and_generic_mapper_interfaces_are_declarations",
+      "runner": "python",
+      "file": "tests/test_java_declarations_policy.py",
+      "test_name": "test_java_declarations_policy.JavaDeclarationPolicyTests.test_java_records_field_classes_and_generic_mapper_interfaces_are_declarations",
+      "ignored": false,
+      "component": "tooling",
+      "category": "unit",
+      "purpose": "Prove that simple Java records, field classes and generic mapper declarations have no authored executable bodies",
       "requirements": []
     },
     {
@@ -20226,6 +20334,19 @@
       "purpose": "test full preflight reports independent missing inputs"
     },
     {
+      "id": "tests/test_suite_prerequisites.py::FullPreflightTests.test_verification_maven_uses_only_central_despite_user_settings",
+      "runner": "python",
+      "file": "tests/test_suite_prerequisites.py",
+      "test_name": "test_suite_prerequisites.FullPreflightTests.test_verification_maven_uses_only_central_despite_user_settings",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "purpose": "Real Maven effective settings prove the verification launcher replaces machine Maven settings and resolves against only Maven Central",
+      "requirements": [
+        "maven"
+      ]
+    },
+    {
       "id": "tests/test_suite_prerequisites.py::RequirementPolicyTests.test_jdk_unit_tests_require_java_without_analyzer_bootstrap",
       "runner": "python",
       "file": "tests/test_suite_prerequisites.py",
@@ -20281,10 +20402,10 @@
       "requirements": []
     },
     {
-      "id": "tests/test_suite_prerequisites.py::SelectedResourceTests.test_private_requirement_checks_real_checkout_without_unrelated_modules",
+      "id": "tests/test_suite_prerequisites.py::SelectedResourceTests.test_public_maven_requires_tools_without_external_fixture_paths",
       "runner": "python",
       "file": "tests/test_suite_prerequisites.py",
-      "test_name": "test_suite_prerequisites.SelectedResourceTests.test_private_requirement_checks_real_checkout_without_unrelated_modules",
+      "test_name": "test_suite_prerequisites.SelectedResourceTests.test_public_maven_requires_tools_without_external_fixture_paths",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
@@ -20292,10 +20413,10 @@
       "requirements": []
     },
     {
-      "id": "tests/test_suite_prerequisites.py::SelectedResourceTests.test_typescript_checks_selected_package_versions_without_private_checkout",
+      "id": "tests/test_suite_prerequisites.py::SelectedResourceTests.test_typescript_checks_selected_package_versions",
       "runner": "python",
       "file": "tests/test_suite_prerequisites.py",
-      "test_name": "test_suite_prerequisites.SelectedResourceTests.test_typescript_checks_selected_package_versions_without_private_checkout",
+      "test_name": "test_suite_prerequisites.SelectedResourceTests.test_typescript_checks_selected_package_versions",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
@@ -23957,6 +24078,20 @@
         "typescript"
       ],
       "purpose": "worker rejects source membership added after preparation"
+    },
+    {
+      "id": "tools/typescript/worker.test.js::worker reports project and dependency compiler diagnostics",
+      "runner": "node",
+      "file": "tools/typescript/worker.test.js",
+      "test_name": "worker reports project and dependency compiler diagnostics",
+      "ignored": false,
+      "component": "engine",
+      "category": "integration",
+      "requirements": [
+        "node",
+        "typescript"
+      ],
+      "purpose": "Real compiler worker reports project and dependency diagnostics with distinct counts and precise locations; pure cases cannot prove TypeScript diagnostic ownership through the worker boundary"
     },
     {
       "id": "tools/typescript/worker.test.js::worker retains compiler output and exits after extraction",

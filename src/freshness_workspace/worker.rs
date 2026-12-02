@@ -1,6 +1,6 @@
 //! Bounded monitor delivery and owned background cleanup, independent of UI state.
-use super::{Pending, Status};
-use crate::engine_client::{Notice, ObservationOptions, QueryContext};
+use super::{MonitorFailure, Pending, Status};
+use crate::engine_client::{AnalysisFailure, Notice, ObservationOptions, QueryContext};
 use codecallnavigator::refresh::{ObserveSession, Phase};
 use std::sync::{
     Arc, Mutex,
@@ -154,7 +154,12 @@ impl Task {
     fn complete(&self, result: anyhow::Result<bool>) {
         let terminal = match result {
             Ok(false) => Some(Status::Unsupported),
-            Err(error) => Some(Status::Failed(format!("{error:#}"))),
+            Err(error) => Some(Status::Failed(MonitorFailure {
+                message: format!("{error:#}"),
+                origin: error
+                    .downcast_ref::<AnalysisFailure>()
+                    .and_then(|failure| failure.local_origin),
+            })),
             Ok(true) => None,
         };
         if let Ok(mut pending) = self.pending.lock() {
