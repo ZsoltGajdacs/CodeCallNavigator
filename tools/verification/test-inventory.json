@@ -562,6 +562,34 @@
       "purpose": "Checks directed bundle membership, cycle routing and expanded class endpoints without a Graphviz process."
     },
     {
+      "id": "codecallnavigator/bin:codecallnavigator::projection::boundary_overview::map_geometry::separates_crossings_touches_and_obstacles",
+      "runner": "rust",
+      "file": "src/projection/boundary_overview/map_geometry.rs",
+      "test_name": "projection::boundary_overview::map_geometry::separates_crossings_touches_and_obstacles",
+      "ignored": false,
+      "package": "codecallnavigator",
+      "target_kind": "bin",
+      "target": "codecallnavigator",
+      "component": "ui",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Diagonal route measurements distinguish proper crossings, near overlap and card interior hits"
+    },
+    {
+      "id": "codecallnavigator/bin:codecallnavigator::projection::boundary_overview::tests::call_map_prototype_keeps_direction_clearance_and_stable_geometry",
+      "runner": "rust",
+      "file": "src/projection/boundary_overview/tests.rs",
+      "test_name": "projection::boundary_overview::tests::call_map_prototype_keeps_direction_clearance_and_stable_geometry",
+      "ignored": false,
+      "package": "codecallnavigator",
+      "target_kind": "bin",
+      "target": "codecallnavigator",
+      "component": "ui",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Call map candidate preserves directed endpoints, avoids unrelated cards and repeats geometry"
+    },
+    {
       "id": "codecallnavigator/bin:codecallnavigator::projection::boundary_overview::tests::dense_regions_use_free_positions_with_bounded_crossing_clearance",
       "runner": "rust",
       "file": "src/projection/boundary_overview/tests.rs",
@@ -784,6 +812,34 @@
       "category": "unit",
       "requirements": [],
       "purpose": "Keeps production call membership separate from test and reference relationships."
+    },
+    {
+      "id": "codecallnavigator-core/lib:codecallnavigator_core::query::invocation_boundaries::tests::overview_keeps_filtered_standalone_classes_and_edges_without_regions",
+      "runner": "rust",
+      "file": "crates/codecallnavigator-core/src/query/invocation_boundaries/tests.rs",
+      "test_name": "query::invocation_boundaries::tests::overview_keeps_filtered_standalone_classes_and_edges_without_regions",
+      "ignored": false,
+      "package": "codecallnavigator-core",
+      "target_kind": "lib",
+      "target": "codecallnavigator_core",
+      "component": "core",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Keeps eligible isolated classes and standalone relationships in overviews with no boundaries."
+    },
+    {
+      "id": "codecallnavigator-core/lib:codecallnavigator_core::query::invocation_boundaries::tests::overview_accepts_legacy_responses_without_standalone_data",
+      "runner": "rust",
+      "file": "crates/codecallnavigator-core/src/query/invocation_boundaries/tests.rs",
+      "test_name": "query::invocation_boundaries::tests::overview_accepts_legacy_responses_without_standalone_data",
+      "ignored": false,
+      "package": "codecallnavigator-core",
+      "target_kind": "lib",
+      "target": "codecallnavigator_core",
+      "component": "core",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Decodes and re-encodes older overview responses without adding an unsupported payload."
     },
     {
       "id": "codecallnavigator-core/lib:codecallnavigator_core::query::invocation_boundaries::tests::treats_recognized_entry_classes_as_independent_starts",
@@ -17412,6 +17468,34 @@
       "category": "unit",
       "requirements": [],
       "purpose": "Checks directed bundle membership, cycle routing and expanded class endpoints without a Graphviz process."
+    },
+    {
+      "id": "codecallnavigator/test:projection::projection::boundary_overview::map_geometry::separates_crossings_touches_and_obstacles",
+      "runner": "rust",
+      "file": "src/projection/boundary_overview/map_geometry.rs",
+      "test_name": "projection::boundary_overview::map_geometry::separates_crossings_touches_and_obstacles",
+      "ignored": false,
+      "package": "codecallnavigator",
+      "target_kind": "test",
+      "target": "projection",
+      "component": "ui",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Diagonal route measurements distinguish proper crossings, near overlap and card interior hits"
+    },
+    {
+      "id": "codecallnavigator/test:projection::projection::boundary_overview::tests::call_map_prototype_keeps_direction_clearance_and_stable_geometry",
+      "runner": "rust",
+      "file": "src/projection/boundary_overview/tests.rs",
+      "test_name": "projection::boundary_overview::tests::call_map_prototype_keeps_direction_clearance_and_stable_geometry",
+      "ignored": false,
+      "package": "codecallnavigator",
+      "target_kind": "test",
+      "target": "projection",
+      "component": "ui",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Call map candidate preserves directed endpoints, avoids unrelated cards and repeats geometry"
     },
     {
       "id": "codecallnavigator/test:projection::projection::boundary_overview::tests::dense_regions_use_free_positions_with_bounded_crossing_clearance",

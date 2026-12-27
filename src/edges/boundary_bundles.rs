@@ -6,7 +6,7 @@ use crate::{
     graph_emphasis::GraphEmphasis,
     projection::{
         ViewEdge,
-        boundary_overview::{Bundle, LayoutKind},
+        boundary_overview::{Bundle, LayoutKind, MapEndpoint},
     },
     theme,
 };
@@ -61,7 +61,9 @@ impl<'a> Display<'a> {
         let overview = state.graph_view.boundary_overview.as_ref();
         let expanded = state.expanded_boundary_bundle();
         let selected_edge = state.overview_edge_selection();
-        let target_emphasis = selected_edge.is_some() || state.overview_box_selected();
+        let target_emphasis = selected_edge.is_some()
+            || state.overview_box_selected()
+            || state.map_selection().is_some();
         let slice_calls = overview.is_some_and(|view| view.layout == LayoutKind::VerticalSlice)
             && detail
             && expanded.is_none()
@@ -129,11 +131,30 @@ impl<'a> Display<'a> {
             .bundles[index];
         let kind = BundleKind::of(bundle, &view.edges);
         let color = kind.color(kit);
-        let relevant = bundle
-            .edges
-            .iter()
-            .any(|&edge| self.emphasis.edge_emphasized(edge));
+        let relevant = self.bundle_relevant(bundle);
         let highlighted = self.target_emphasis && relevant;
+        let stroke = if let Some(map) = view.call_map() {
+            let between_boundaries = map.routes[index]
+                .endpoints
+                .iter()
+                .all(|area| matches!(area, MapEndpoint::Boundary(_)));
+            map_stroke(
+                self.state.nav.camera.zoom,
+                between_boundaries,
+                highlighted,
+                relevant,
+            )
+        } else {
+            self.overview_stroke(highlighted, relevant)
+        };
+        Style {
+            color: color.alpha(color.a * stroke.opacity),
+            width: stroke.width,
+            dashed: kind == BundleKind::Uncertain,
+        }
+    }
+
+    fn overview_stroke(&self, highlighted: bool, relevant: bool) -> Stroke {
         let opacity = if highlighted {
             1.0
         } else if self.expanded.is_some() || !relevant {
@@ -141,11 +162,42 @@ impl<'a> Display<'a> {
         } else {
             0.82
         };
-        Style {
-            color: color.alpha(color.a * opacity),
+        Stroke {
+            opacity,
             width: if highlighted { 3.0 } else { 2.25 },
-            dashed: kind == BundleKind::Uncertain,
         }
+    }
+
+    pub(super) fn bundle_relevant(&self, bundle: &Bundle) -> bool {
+        bundle
+            .edges
+            .iter()
+            .any(|&edge| self.emphasis.edge_emphasized(edge))
+    }
+}
+
+struct Stroke {
+    opacity: f32,
+    width: f32,
+}
+
+fn map_stroke(zoom: f32, between_boundaries: bool, highlighted: bool, relevant: bool) -> Stroke {
+    let detail = ((zoom - 0.1) / 0.6).clamp(0.0, 1.0);
+    let base = if between_boundaries { 0.42 } else { 0.16 };
+    let opacity = if highlighted {
+        1.0
+    } else if relevant {
+        base + detail * 0.25
+    } else {
+        0.10
+    };
+    Stroke {
+        opacity,
+        width: if highlighted {
+            3.0
+        } else {
+            1.25 + 0.45 * detail
+        },
     }
 }
 

@@ -1,10 +1,15 @@
 //! Four-sided crossing trunks and their original semantic edge leads.
 #[path = "routing_local.rs"]
 mod local;
+#[path = "routing_map.rs"]
+pub(super) mod map;
 #[path = "routing_paths.rs"]
 mod paths;
 #[path = "routing_ports.rs"]
 mod positioned_ports;
+#[cfg(test)]
+#[path = "routing_prototype.rs"]
+pub(super) mod prototype;
 #[path = "routing_rank.rs"]
 mod ranking;
 #[path = "routing_refine.rs"]
@@ -105,7 +110,19 @@ pub(super) fn route(
         check_cancel(cancel)?;
         edge.points = router.edge(index, [edge.from, edge.to], cancel)?;
     }
-    Ok(router.bundles())
+    Ok(bundles(topology, &placement.trunks))
+}
+
+pub(super) fn bundles(topology: &Topology, trunks: &[Trunk]) -> Vec<Bundle> {
+    trunks
+        .iter()
+        .zip(&topology.crossings)
+        .map(|(trunk, crossing)| Bundle {
+            edges: crossing.edges.clone(),
+            label: trunk.label(),
+            points: cubic(trunk.vertices.iter().copied()),
+        })
+        .collect()
 }
 
 pub(super) struct Router<'a> {
@@ -170,18 +187,6 @@ impl<'a> Router<'a> {
                 .chain(trunk.vertices.iter().copied())
                 .chain(to.into_iter().rev()),
         ))
-    }
-
-    pub(super) fn bundles(&self) -> Vec<Bundle> {
-        self.trunks
-            .iter()
-            .zip(&self.topology.crossings)
-            .map(|(trunk, crossing)| Bundle {
-                edges: crossing.edges.clone(),
-                label: trunk.label(),
-                points: cubic(trunk.vertices.iter().copied()),
-            })
-            .collect()
     }
 }
 

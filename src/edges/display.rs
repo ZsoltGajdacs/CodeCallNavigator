@@ -22,7 +22,9 @@ impl<'a> VisibleRoutes<'a> {
         let paint = Paint {
             pan: state.nav.camera.pan,
             viewport: Viewport::new(state.viewport),
-            detail_scale: if state.graph_view.connection_overview {
+            detail_scale: if state.graph_view.call_map().is_some() {
+                (zoom / 0.5).clamp(0.3, 1.0)
+            } else if state.graph_view.connection_overview {
                 (zoom / 0.5).clamp(0.2, 1.0)
             } else {
                 1.0
@@ -73,7 +75,11 @@ impl<'a> VisibleRoutes<'a> {
         );
 
         let result = self.fold_bundles(initial, &mut cache, &mut visit);
-        self.fold_edges(result, &mut cache, &mut visit)
+        if state.graph_view.call_map().is_some() {
+            result
+        } else {
+            self.fold_edges(result, &mut cache, &mut visit)
+        }
     }
 
     fn fold_bundles<T>(
@@ -86,10 +92,19 @@ impl<'a> VisibleRoutes<'a> {
             return result;
         };
         let geometry = self.state.canvas_geometry();
-        for (index, bundle) in overview.bundles.iter().enumerate() {
-            if !self.display.bundle_visible(index, bundle) {
-                continue;
-            }
+        let layered = self.state.map_selection().is_some();
+        let layers = [false, true].into_iter().take(if layered { 2 } else { 1 });
+        let bundles = layers.flat_map(|foreground| {
+            overview
+                .bundles
+                .iter()
+                .enumerate()
+                .filter(move |&(index, bundle)| {
+                    self.display.bundle_visible(index, bundle)
+                        && (!layered || self.display.bundle_relevant(bundle) == foreground)
+                })
+        });
+        for (index, _) in bundles {
             let slot = RouteSlot::Bundle(index);
             if let Some(route) = cache.route(slot, geometry.bundle_points(index), self.paint) {
                 result = visit(result, DisplayedRoute::Bundle(index), route);

@@ -1,10 +1,14 @@
 //! Complete membership and visible relationships for the detected regions.
 use super::{
-    InvocationBoundaryMembership, InvocationBoundaryOverview,
+    InvocationBoundaryMembership, InvocationBoundaryOverview, InvocationBoundaryStandalone,
     depth::members_within_depth,
     detection::{ClassCalls, Region, discover},
+    relationships::ClassIndex,
 };
-use crate::graph::{Filter, GraphIndex};
+use crate::{
+    graph::{Filter, GraphIndex},
+    search::ClassIdentity,
+};
 
 #[derive(Clone, Copy)]
 enum Visibility {
@@ -13,41 +17,60 @@ enum Visibility {
     Visible,
 }
 
-fn shows_relationship(source: Visibility, target: Visibility) -> bool {
-    use Visibility::{Outside, Visible};
-    matches!(
-        (source, target),
-        (Visible, Outside | Visible) | (Outside, Visible)
-    )
-}
-
 pub(super) fn select(
     graph: &GraphIndex,
     depth: Option<u32>,
     filter: &Filter,
 ) -> InvocationBoundaryOverview {
+    use Visibility::{Outside, Visible};
+
     let (calls, regions) = discover(graph);
-    let mut visibility = vec![Visibility::Outside; calls.classes.identities.len()];
+    let mut visibility = vec![Outside; calls.classes.identities.len()];
     let regions: Vec<_> = regions
         .iter()
         .map(|region| membership(&calls, region, depth, &mut visibility))
         .collect();
-    let snapshot_edges = if regions.is_empty() {
-        Vec::new()
-    } else {
-        // Count a crossing relationship once even if both endpoints belong to regions.
-        // Include within-class relationships here without making them part of discovery.
-        calls
-            .classes
-            .relationships(graph, filter)
-            .filter(|call| shows_relationship(visibility[call.source], visibility[call.target]))
-            .map(|call| call.relationship)
-            .collect()
-    };
+    let classes = standalone_classes(graph, filter, &calls.classes, &visibility);
+    let mut snapshot_edges = Vec::new();
+    let mut standalone_edges = Vec::new();
+    for call in calls.classes.relationships(graph, filter) {
+        match (visibility[call.source], visibility[call.target]) {
+            (Visible, Outside | Visible) | (Outside, Visible) => {
+                snapshot_edges.push(call.relationship);
+            }
+            (Outside, Outside) => standalone_edges.push(call.relationship),
+            _ => {}
+        }
+    }
     InvocationBoundaryOverview {
         regions,
         snapshot_edges,
+        standalone: Some(InvocationBoundaryStandalone {
+            classes,
+            snapshot_edges: standalone_edges,
+        }),
     }
+}
+
+fn standalone_classes(
+    graph: &GraphIndex,
+    filter: &Filter,
+    classes: &ClassIndex,
+    visibility: &[Visibility],
+) -> Vec<ClassIdentity> {
+    let mut included = vec![false; classes.identities.len()];
+    for (node, &class) in graph.data.nodes.iter().zip(&classes.method_classes) {
+        if matches!(visibility[class], Visibility::Outside) && filter.accepts_node(node) {
+            included[class] = true;
+        }
+    }
+    classes
+        .identities
+        .iter()
+        .zip(included)
+        .filter(|&(_, include)| include)
+        .map(|(class, _)| class.clone())
+        .collect()
 }
 
 fn membership(

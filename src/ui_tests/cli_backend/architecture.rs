@@ -26,6 +26,7 @@ pub(super) fn verify_selector(runtime: &mut Runtime<State>) {
     let auto = summary.auto_available;
     if auto {
         assert_explained_fallback(summary);
+        assert!(runtime.state.graph_view.call_map().is_some());
     }
     click(runtime, "boundary-style-trigger");
     click(runtime, if auto { "option5" } else { "option4" });
@@ -58,6 +59,7 @@ pub(super) fn verify_selector(runtime: &mut Runtime<State>) {
     settle(runtime, |state| {
         state.view_is_current() && state.nav.boundary_style == Mode::Calls
     });
+    assert!(runtime.state.graph_view.call_map().is_some());
     assert!(
         runtime
             .state

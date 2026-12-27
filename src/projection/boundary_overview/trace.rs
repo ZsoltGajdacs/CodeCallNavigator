@@ -3,7 +3,7 @@ use super::{
     BoundaryOverview, Bundle, GraphView, LayoutKind, Rect, check_cancel,
     placement::{GUTTER, MARGIN, Placement},
     relationships,
-    routing::{Router, Trunk, route_area_trunks},
+    routing::{Router, Trunk, bundles, route_area_trunks},
     topology::{Area, Topology},
 };
 use anyhow::Result;
@@ -183,11 +183,11 @@ impl Input {
             replaced_trunks.as_deref().unwrap_or(&self.trunks),
             self.layout,
         );
-        let bundles = if repacked {
-            bundle_changes(router.bundles(), &self.bundles)
-        } else {
-            BTreeMap::new()
-        };
+        let bundles = replaced_trunks
+            .as_deref()
+            .map_or_else(BTreeMap::new, |trunks| {
+                bundle_changes(bundles(&self.topology, trunks), &self.bundles)
+            });
         let edges = routes::EdgeGeometry {
             cards: &cards,
             moved: &moved,

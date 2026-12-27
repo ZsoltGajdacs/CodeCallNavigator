@@ -32,6 +32,38 @@ fn arrange(view: GraphView) -> GraphView {
     layout(view, &AtomicBool::new(false)).unwrap()
 }
 
+#[test]
+fn call_map_prototype_keeps_direction_clearance_and_stable_geometry() {
+    let mut input = graph();
+    input.nodes.push(node("Isolated"));
+    let cancel = AtomicBool::new(false);
+    let first = expanded_call_comparison(input.clone(), true, &cancel).unwrap();
+    let second = expanded_call_comparison(input, true, &cancel).unwrap();
+    let geometry = |view: &GraphView| {
+        view.boundary_overview
+            .as_ref()
+            .unwrap()
+            .bundles
+            .iter()
+            .map(|bundle| (bundle.edges.clone(), bundle.points.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(geometry(&first), geometry(&second));
+    let links = geometry(&first);
+    assert!(links.iter().any(|(edges, _)| edges == &[1, 2]));
+    assert!(links.iter().any(|(edges, _)| edges == &[5]));
+    assert_eq!(
+        first.nodes[5].size,
+        crate::projection::card_metrics::size(0)
+    );
+    let boundary = &first.boundary_boxes[0];
+    assert!(boundary.size[0] > first.nodes[0].size[0]);
+    assert!(boundary.size[1] > first.nodes[0].size[1]);
+    let metrics = call_map_measure::measure(&first, 0.7);
+    assert_eq!(metrics["routes_through_unrelated_cards"], 0);
+    assert!(metrics["straight_routes"].as_u64().unwrap() > 0);
+}
+
 fn graph() -> GraphView {
     GraphView {
         nodes: ["Desktop", "Workspace", "Engine", "Core", "Mcp"]
@@ -83,6 +115,44 @@ fn topology_bundles_directed_crossings_and_preserves_original_connectors() {
         TargetResolution::Possible
     );
     assert!(view.nodes[1].position[0] > view.nodes[0].position[0]);
+
+    let mut compact = graph();
+    compact.nodes.push(node("Isolated"));
+    compact.edges.extend([link(4, 0, true), link(4, 0, false)]);
+    compact.boundary_overview = Some(BoundaryOverview {
+        layout: LayoutKind::CallMap,
+        ..Default::default()
+    });
+    let compact = arrange(compact);
+    let map = compact.call_map().unwrap();
+    use super::MapEndpoint::{Boundary, Class};
+    assert_eq!(map.endpoints.len(), 5);
+    assert!(map.endpoints.contains(&Class(5)));
+    assert!(!map.endpoints.contains(&Class(1)));
+    let pairs = |from, to| {
+        map.routes
+            .iter()
+            .find(|route| route.endpoints == [from, to])
+            .map(|route| {
+                route
+                    .class_pairs
+                    .iter()
+                    .map(|link| link.classes)
+                    .collect::<Vec<_>>()
+            })
+    };
+    assert_eq!(pairs(Class(4), Boundary(0)), Some(vec![[4, 0]]));
+    assert_eq!(pairs(Boundary(0), Boundary(2)), Some(vec![[0, 3], [1, 3]]));
+    assert_eq!(pairs(Boundary(2), Boundary(0)), Some(vec![[3, 0]]));
+    assert!(compact.edges.iter().all(|edge| edge.points.is_empty()));
+    let overview = compact.boundary_overview.unwrap();
+    assert!(overview.trace.is_none());
+    assert!(
+        overview
+            .bundles
+            .iter()
+            .all(|bundle| bundle.points.len() >= 4)
+    );
 }
 
 #[test]

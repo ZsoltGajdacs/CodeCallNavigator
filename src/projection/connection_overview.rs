@@ -72,16 +72,55 @@ pub(crate) fn boundaries(
     graph: &GraphIndex,
     snapshot: InvocationBoundaryOverview,
 ) -> Result<GraphView> {
+    use super::boundary_overview::{BoundaryOverview, LayoutKind};
+
     let mut view = overview();
-    view.boundary_overview = Some(Default::default());
+    let layout = if snapshot.standalone.is_some() {
+        LayoutKind::CallMap
+    } else {
+        LayoutKind::Adaptive
+    };
+    view.boundary_overview = Some(BoundaryOverview {
+        layout,
+        ..Default::default()
+    });
     let mut classes = ClassCards::default();
-    view.edges = boundary_connectors(graph, &mut view, &mut classes, snapshot.snapshot_edges);
+    let edges = snapshot.snapshot_edges.into_iter().chain(
+        snapshot
+            .standalone
+            .iter()
+            .flat_map(|snapshot| snapshot.snapshot_edges.iter().copied()),
+    );
+    view.edges = boundary_connectors(graph, &mut view, &mut classes, edges);
     super::within_class::collect(&mut view);
+    let membership = place_regions(&mut view, &mut classes, snapshot.regions)?;
+    if let Some(standalone) = snapshot.standalone {
+        for identity in standalone.classes {
+            let label = nonempty_class_name(&identity.container);
+            let index = classes.insert(&mut view, &identity, Some(label));
+            ensure!(
+                !membership.contains(&index),
+                "Overview repeated a boundary member as standalone"
+            );
+        }
+    }
+    if view.boundary_boxes.is_empty() {
+        view.message =
+            "No single-gateway regions were found in the analyzed production calls.".into();
+    }
+    Ok(view)
+}
+
+fn place_regions(
+    view: &mut GraphView,
+    classes: &mut ClassCards,
+    regions: Vec<codecallnavigator::query::InvocationBoundaryMembership>,
+) -> Result<HashSet<usize>> {
     let mut membership = HashSet::new();
-    for region in snapshot.regions {
+    for region in regions {
         let mut members = Vec::with_capacity(region.members.len());
         for identity in region.members {
-            let class = classes.insert(&mut view, &identity, None);
+            let class = classes.insert(view, &identity, None);
             ensure!(
                 membership.insert(class),
                 "Overview repeated a boundary member"
@@ -99,18 +138,14 @@ pub(crate) fn boundaries(
             true,
         ));
     }
-    if view.boundary_boxes.is_empty() {
-        view.message =
-            "No single-gateway regions were found in the analyzed production calls.".into();
-    }
-    Ok(view)
+    Ok(membership)
 }
 
 fn boundary_connectors(
     graph: &GraphIndex,
     view: &mut GraphView,
     classes: &mut ClassCards,
-    snapshot_edges: Vec<u32>,
+    snapshot_edges: impl IntoIterator<Item = u32>,
 ) -> Vec<super::ViewEdge> {
     let mut connectors = Connectors::default();
     for index in snapshot_edges {
@@ -120,12 +155,20 @@ fn boundary_connectors(
             classes.insert(
                 view,
                 &ClassIdentity::from_node(node),
-                Some(class_name(node)),
+                Some(nonempty_class_name(class_name(node))),
             )
         });
         connectors.add_snapshot(graph, index, (from, to));
     }
     connectors.finish()
+}
+
+fn nonempty_class_name(name: &str) -> &str {
+    if name.is_empty() {
+        "Top-level code"
+    } else {
+        name
+    }
 }
 
 fn overview() -> GraphView {

@@ -16,6 +16,7 @@ use crate::{
     source_popup::Contents,
     view,
 };
+use boundary_selection::card_geometry as boundary_card_geometry;
 use rune::{Env, Key, KeyEvent, Modifier, Mods, Runtime};
 use std::{
     fs,
@@ -418,7 +419,9 @@ fn check_complete_canvas(runtime: &mut Runtime<State>, mode: ViewMode) {
         ViewMode::Project => unreachable!(),
     };
     capture_graph_view(runtime, name);
-    within_class::in_graph(runtime, &format!("{name}-within-class"));
+    if runtime.state.graph_view.call_map().is_none() {
+        within_class::in_graph(runtime, &format!("{name}-within-class"));
+    }
     resize_canvas(runtime, (1050.0, 680.0));
     assert_single_row(runtime, true, false);
     assert_overview_switch_row(runtime);
@@ -430,7 +433,9 @@ fn check_complete_canvas(runtime: &mut Runtime<State>, mode: ViewMode) {
     }
     capture_graph_view_at(runtime, &format!("{name}-narrow"), (1050.0, 680.0));
     resize_canvas(runtime, (1420.0, 900.0));
-    if mode == ViewMode::Boundaries {
+    if runtime.state.graph_view.call_map().is_some() {
+        boundary_selection::exercise_map(runtime);
+    } else if mode == ViewMode::Boundaries {
         exercise_boundary_bundle(runtime);
         boundary_trace::exercise(runtime);
         let key = runtime
@@ -567,21 +572,6 @@ fn assert_bundle_button(runtime: &Runtime<State>, key: &str, expanded: bool) {
     );
 }
 
-fn boundary_card_geometry(state: &State) -> Vec<([f32; 2], [f32; 2])> {
-    let graph = &state.graph_view;
-    graph
-        .nodes
-        .iter()
-        .map(|card| (card.position, card.size))
-        .chain(
-            graph
-                .boundary_boxes
-                .iter()
-                .map(|boundary| (boundary.position, boundary.size)),
-        )
-        .collect()
-}
-
 fn assert_overview_switch_row(runtime: &Runtime<State>) {
     let mode = runtime.state.nav.view;
     let (selector, y) = runtime.find("view-mode-trigger").unwrap();
@@ -673,6 +663,7 @@ fn exercise_overview_camera(runtime: &mut Runtime<State>) {
     runtime.frame(1.0 / 60.0);
     assert!(runtime.state.nav.camera.zoom > zoom);
     let pan = runtime.state.nav.camera.pan;
+    let (x, y) = boundary_selection::canvas_drag_origin(runtime, (x, y));
     runtime.pointer_down(x, y);
     runtime.pointer_move(x + 35.0, y + 8.0);
     runtime.pointer_up(x + 35.0, y + 8.0);
@@ -724,6 +715,9 @@ fn assert_complete_graph(state: &State, mode: ViewMode) -> String {
     assert!(graph.horizontal);
     assert_eq!(graph.pages, 1);
     assert_eq!((graph.omitted_nodes, graph.omitted_edges), (0, 0));
+    if graph.call_map().is_some() {
+        return boundary_selection::assert_map_complete(state);
+    }
     assert!(
         graph
             .edges

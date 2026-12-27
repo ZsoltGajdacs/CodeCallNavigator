@@ -2,7 +2,7 @@
 use super::{
     Rect, check_cancel,
     placement::{Gaps, MARGIN},
-    topology::Topology,
+    topology::{Area, Topology},
 };
 use anyhow::Result;
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
@@ -45,6 +45,16 @@ impl<'a> AreaPlacer<'a> {
             dependencies: Dependencies::new(topology, cancel)?,
             cancel,
         })
+    }
+
+    pub(super) fn prioritize_boundaries(&mut self, topology: &Topology) {
+        self.dependencies
+            .components
+            .sort_by_cached_key(|component| {
+                !component
+                    .iter()
+                    .any(|&area| matches!(topology.areas[area], Area::Boundary(_)))
+            });
     }
 
     pub(super) fn arrange(&self, height_scale: f32, reverse_first: bool) -> Result<Vec<Rect>> {

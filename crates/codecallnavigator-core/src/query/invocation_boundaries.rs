@@ -49,6 +49,16 @@ pub enum InvocationBoundarySelection {
 pub struct InvocationBoundaryOverview {
     pub regions: Vec<InvocationBoundaryMembership>,
     pub snapshot_edges: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone: Option<InvocationBoundaryStandalone>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct InvocationBoundaryStandalone {
+    /// Eligible classes that are outside every detected region, including isolated classes.
+    pub classes: Vec<ClassIdentity>,
+    /// Additional relationships with both endpoints outside all detected regions.
+    pub snapshot_edges: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -4,8 +4,8 @@ use codecallnavigator::model::{RelationshipKind, TargetResolution};
 use petgraph::{Direction, algo::toposort, graph::DiGraph};
 use std::collections::{BTreeMap, VecDeque};
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Area {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Area {
     Boundary(usize),
     Class(usize),
 }

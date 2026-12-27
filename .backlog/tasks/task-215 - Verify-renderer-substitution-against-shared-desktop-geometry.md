@@ -1,0 +1,37 @@
+---
+id: TASK-215
+title: Verify renderer substitution against shared desktop geometry
+status: To Do
+assignee: []
+created_date: '2026-12-27T19:22:55Z'
+labels:
+  - blood
+  - 05-ui
+milestone: m-1
+dependencies:
+  - TASK-199
+references:
+  - src/edges.rs
+  - src/graph_layout.rs
+  - src/canvas_fixture.rs
+  - src/pan_profile.rs
+ordinal: 235000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Exercise the same prepared scene through the selected renderer and an independent drawing consumer. Prefer a standard Blood path. Keep a test-only primitive recorder if a second native path is unavailable.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Switch consumers without changing desktop code, recomputing layout or altering navigation. Compare ordered primitives, text bounds, clipping, anchors and hit targets for dense, saved and boundary scenes at 1x and 2x.
+- [ ] #2 Demonstrate detection of omitted links, shifted labels and stale geometry. Verify teardown releases old resources and retains selection, camera and focus.
+- [ ] #3 Record which native paths actually ran. Require matched native visual, latency and memory evidence before replacing custom Metal. A recorder proves contract coverage only.
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+<!-- DOD:END -->

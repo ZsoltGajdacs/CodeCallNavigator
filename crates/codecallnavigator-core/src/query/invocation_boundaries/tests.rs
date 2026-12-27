@@ -222,6 +222,77 @@ fn assert_filtered_member_pages(graph: &GraphIndex, gateway: ClassIdentity, refe
 }
 
 #[test]
+fn overview_keeps_filtered_standalone_classes_and_edges_without_regions() {
+    let mut generated_method = node("worker.generated", "main", "Worker");
+    generated_method.is_generated = true;
+    let mut generated = node("generated.run", "main", "GeneratedOnly");
+    generated.is_generated = true;
+    let mut test = node("test.run", "main", "TestOnly");
+    test.is_test = true;
+    let graph = GraphIndex::new(Arc::new(GraphData {
+        nodes: vec![
+            node("worker.run", "main", "Worker"),
+            generated_method,
+            node("consumer.run", "main", "Consumer"),
+            node("isolated.run", "main", "Isolated"),
+            generated,
+            test,
+        ],
+        edges: vec![
+            invocation(0, 2, "direct"),
+            invocation(2, 0, "direct"),
+            invocation(1, 0, "direct"),
+            invocation(4, 2, "direct"),
+            invocation(5, 2, "direct"),
+        ],
+        entry_points: Some(EntryPoints {
+            application_starts: vec!["worker.run".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }))
+    .unwrap();
+    let overview = |filter| {
+        run_filtered::<InvocationBoundaryOverview>(
+            &graph,
+            InvocationBoundarySelection::Overview { depth: None },
+            Some(filter),
+        )
+    };
+    let result = overview(Filter::default());
+    assert!(result.regions.is_empty());
+    assert!(result.snapshot_edges.is_empty());
+    let standalone = result.standalone.unwrap();
+    assert_eq!(
+        standalone
+            .classes
+            .iter()
+            .map(|class| class.container.as_str())
+            .collect::<Vec<_>>(),
+        ["Consumer", "Isolated", "Worker"],
+    );
+    assert_eq!(standalone.snapshot_edges, [0, 1]);
+
+    let standalone = overview(Filter {
+        include_generated: true,
+        include_tests: true,
+        ..Filter::default()
+    })
+    .standalone
+    .unwrap();
+    assert_eq!(standalone.classes.len(), 5);
+    assert_eq!(standalone.snapshot_edges, [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn overview_accepts_legacy_responses_without_standalone_data() {
+    let legacy = serde_json::json!({"regions": [], "snapshot_edges": [3]});
+    let overview: InvocationBoundaryOverview = serde_json::from_value(legacy.clone()).unwrap();
+    assert!(overview.standalone.is_none());
+    assert_eq!(serde_json::to_value(overview).unwrap(), legacy);
+}
+
+#[test]
 fn treats_recognized_entry_classes_as_independent_starts() {
     let mut data = orders_data();
     data.entry_points
@@ -435,13 +506,6 @@ fn overview_includes_all_region_members_and_each_touching_call_once() {
         InvocationBoundarySelection::Overview { depth: None },
     );
 
-    let region_sizes = |overview: &InvocationBoundaryOverview| {
-        overview
-            .regions
-            .iter()
-            .map(|region| (region.gateway.container.clone(), region.members.len()))
-            .collect::<Vec<_>>()
-    };
     assert_eq!(
         region_sizes(&result),
         [
@@ -486,6 +550,7 @@ fn overview_includes_all_region_members_and_each_touching_call_once() {
         .chain(11..edge_count - 2)
         .collect::<Vec<_>>();
     assert_eq!(first_hop.snapshot_edges, expected_edges);
+    assert_standalone_ignores_depth(&result, &first_hop);
     assert_eq!(shallow(2).snapshot_edges, result.snapshot_edges);
     assert_eq!(
         execute(
@@ -499,6 +564,25 @@ fn overview_includes_all_region_members_and_each_touching_call_once() {
         .code,
         "invalid_request"
     );
+}
+
+fn region_sizes(overview: &InvocationBoundaryOverview) -> Vec<(String, usize)> {
+    overview
+        .regions
+        .iter()
+        .map(|region| (region.gateway.container.clone(), region.members.len()))
+        .collect()
+}
+
+fn assert_standalone_ignores_depth(
+    all: &InvocationBoundaryOverview,
+    shallow: &InvocationBoundaryOverview,
+) {
+    let all = all.standalone.as_ref().unwrap();
+    let shallow = shallow.standalone.as_ref().unwrap();
+    assert_eq!(shallow.classes, all.classes);
+    assert_eq!(shallow.snapshot_edges, all.snapshot_edges);
+    assert_eq!(shallow.snapshot_edges, [5]);
 }
 
 fn large_overview_graph() -> GraphData {

@@ -119,6 +119,25 @@ impl Obstacles {
         }
     }
 
+    pub(super) fn local_crossing(
+        &self,
+        preferred: [Port; 2],
+        choices: [[Port; 4]; 2],
+    ) -> Option<Trunk> {
+        let mut best = None;
+        self.simple_paths(preferred, 2, |path| {
+            Candidate::consider(&mut best, path, &uncontested)
+        });
+        if best.is_none() {
+            for pair in portal_pairs(choices).into_iter().take(6) {
+                self.simple_paths(pair, 2, |path| {
+                    Candidate::consider(&mut best, path, &uncontested)
+                });
+            }
+        }
+        best.map(|candidate| candidate.route)
+    }
+
     pub(super) fn refine(
         &self,
         ports: [[Port; 4]; 2],

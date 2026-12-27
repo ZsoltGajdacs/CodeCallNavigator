@@ -1,0 +1,40 @@
+---
+id: TASK-190
+title: Unify Graphviz geometry, motion and hit testing
+status: To Do
+assignee: []
+created_date: '2026-12-27T19:05:12Z'
+updated_date: '2026-12-27T19:23:27Z'
+labels:
+  - blood
+  - 04-desktop
+milestone: m-1
+dependencies:
+  - TASK-189
+references:
+  - src/graph_layout.rs
+  - src/projection/geometry_dot.rs
+  - src/edges
+  - src/graph_motion
+  - src/camera.rs
+ordinal: 210000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Use a single coordinate model for drawing, hit testing, interpolation and clipping rather than independent layout copies.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Verify Graphviz units, scale, text metrics, cubic routes, arrows, self loops, dash continuity, viewport clipping and spatial selection at reference zoom extremes. Fault and timeout cases preserve the prior layout.
+- [ ] #2 Compare pan-independent caching, scrolling and camera fit, pointer-centered zoom, focus transitions, interrupted gestures and reduced motion. Assert no full reroute on ordinary pan.
+- [ ] #3 Exercise dense, overlapping and disconnected graphs, resized viewports and boundary maps with reproducible geometry and hit-test cases.
+- [ ] #4 Consume measured text as values. Use the same logical coordinates, transforms and interpolated bounds for drawing and hit testing. Verify metric changes invalidate layout without requiring native handles.
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+<!-- DOD:END -->

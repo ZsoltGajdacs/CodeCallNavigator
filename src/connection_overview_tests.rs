@@ -138,7 +138,21 @@ fn boundary_canvas_keeps_crossing_links_between_separate_boxes() {
         },
     )
     .unwrap();
-    let mut view = boundaries(&graph, serde_json::from_value(response).unwrap()).unwrap();
+    let mut snapshot: codecallnavigator::query::InvocationBoundaryOverview =
+        serde_json::from_value(response).unwrap();
+    let map = boundaries(&graph, snapshot.clone()).unwrap();
+    assert_eq!(
+        map.boundary_overview.unwrap().layout,
+        crate::projection::boundary_overview::LayoutKind::CallMap
+    );
+    assert!(map.edges.iter().any(|edge| edge.snapshot_edges == [9]));
+
+    snapshot.standalone = None;
+    let mut view = boundaries(&graph, snapshot).unwrap();
+    assert_eq!(
+        view.boundary_overview.as_ref().unwrap().layout,
+        crate::projection::boundary_overview::LayoutKind::Adaptive
+    );
     position_fixture(&mut view);
     let [first, second] = view.boundary_boxes.as_slice() else {
         panic!("expected two boxes");

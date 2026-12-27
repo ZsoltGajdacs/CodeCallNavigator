@@ -51,12 +51,7 @@ pub(super) fn panel(state: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
                     .then(|| text(message).font(k.ty.small).color(k.c.text_muted).wrap()),
             )
             .children(state.graph_view.boundary_overview.as_ref().map(|_| {
-                let hint = if state.visual_selection.is_some() {
-                    "Esc clears the class trace"
-                } else {
-                    "Select a class to trace its links"
-                };
-                text(hint)
+                text(overview_hint(state))
                     .font(k.ty.small)
                     .color(k.c.text_muted)
                     .wrap()
@@ -70,6 +65,17 @@ pub(super) fn panel(state: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
                     .map(|summary| details(summary, state, k)),
             ),
     )
+}
+
+fn overview_hint(state: &State) -> &'static str {
+    if state.graph_view.call_map().is_some() {
+        return "Select a class or connection to inspect its links";
+    }
+    if state.visual_selection.is_some() {
+        "Esc clears the class trace"
+    } else {
+        "Select a class to trace its links"
+    }
 }
 
 fn current_summary(state: &State) -> Option<&Summary> {

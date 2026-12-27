@@ -1,9 +1,143 @@
 //! Exercise pointer dispatch on the real Overview canvas in both templates.
 use super::{Key, KeyEvent, Mods, Runtime, State, capture_graph_view, click, settle};
 use crate::{
+    boundary_selection::MapSelection,
     camera::OVERVIEW_DETAIL_ZOOM,
     edges::{self, OverviewRoute},
+    projection::boundary_overview::MapEndpoint,
 };
+
+pub(super) fn canvas_drag_origin(runtime: &Runtime<State>, (x, y): (f32, f32)) -> (f32, f32) {
+    if runtime.state.graph_view.call_map().is_some() {
+        let rect = runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("graph-canvas"))
+            .unwrap()
+            .rect;
+        (rect[0] + rect[2] * 0.80, rect[1] + 30.0)
+    } else {
+        (x, y)
+    }
+}
+
+pub(super) fn exercise_map(runtime: &mut Runtime<State>) {
+    let view = &runtime.state.graph_view;
+    let map = view.call_map().unwrap();
+    let (route, destination) = map
+        .routes
+        .iter()
+        .enumerate()
+        .find_map(|(index, route)| {
+            let [MapEndpoint::Boundary(group), MapEndpoint::Class(class)] = route.endpoints else {
+                return None;
+            };
+            (view.boundary_boxes[group].name.contains("dbService")
+                && view.nodes[class].label.contains("sharedLedger"))
+            .then_some((index, class))
+        })
+        .expect("dbService reaches the shared ledger");
+    assert_eq!(map.routes[route].class_pairs.len(), 2);
+    let label = view.boundary_overview.as_ref().unwrap().bundles[route].label;
+    let class_key = format!("call-map-class-{}", view.nodes[destination].key);
+    let [x, y] = view.nodes[destination].position;
+    let initial = runtime.state.nav.camera.clone();
+    let geometry = card_geometry(&runtime.state);
+    runtime.update(|state, _| {
+        state.cancel_graph_camera();
+        state.nav.camera.zoom = 1.0;
+        state.nav.camera.pan = [420.0 - label[0], 280.0 - label[1]];
+    });
+    runtime.frame(1.0 / 60.0);
+    exercise_map_count(runtime, route);
+    exercise_map_stroke(runtime, route);
+    runtime.state.nav.camera.zoom = 1.0;
+    runtime.update(|state, _| state.nav.camera.pan = [380.0 - x, 280.0 - y]);
+    runtime.frame(1.0 / 60.0);
+    click(runtime, &class_key);
+    assert_eq!(
+        runtime.state.map_selection(),
+        Some(MapSelection::Class(destination))
+    );
+    assert!(runtime.find("call-map-inspector").is_some());
+    let emphasis = runtime.state.canvas_emphasis();
+    for (index, edge) in runtime.state.graph_view.edges.iter().enumerate() {
+        assert_eq!(
+            emphasis.edge_incident(index),
+            [edge.from, edge.to].contains(&destination)
+        );
+    }
+    assert_eq!(card_geometry(&runtime.state), geometry);
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.update(|state, _| state.nav.camera = initial);
+    runtime.frame(1.0 / 60.0);
+}
+
+fn exercise_map_count(runtime: &mut Runtime<State>, route: usize) {
+    let route_camera = runtime.state.nav.camera.clone();
+    click(runtime, &format!("call-map-route-{route}"));
+    assert_eq!(
+        runtime.state.map_selection(),
+        Some(MapSelection::Route(route))
+    );
+    assert!(runtime.find("call-map-inspector").is_some());
+    assert!(runtime.elements().iter().any(|element| {
+        element.label.as_deref().is_some_and(|label| {
+            label.starts_with("Open a linked method in ") && label.contains("paymentDao")
+        })
+    }));
+    assert_eq!(runtime.state.nav.camera.pan, route_camera.pan);
+    assert_eq!(runtime.state.nav.camera.zoom, route_camera.zoom);
+    capture_graph_view(runtime, "call-map-route-selected");
+    escape(runtime);
+}
+
+pub(super) fn card_geometry(state: &State) -> Vec<([f32; 2], [f32; 2])> {
+    let graph = &state.graph_view;
+    graph
+        .nodes
+        .iter()
+        .map(|card| (card.position, card.size))
+        .chain(
+            graph
+                .boundary_boxes
+                .iter()
+                .map(|boundary| (boundary.position, boundary.size)),
+        )
+        .collect()
+}
+
+pub(super) fn assert_map_complete(state: &State) -> String {
+    let graph = &state.graph_view;
+    let map = graph.call_map().unwrap();
+    assert!(graph.boundary_boxes.len() > 50);
+    assert!(!map.routes.is_empty());
+    assert!(
+        graph
+            .edges
+            .iter()
+            .all(|edge| !edge.snapshot_edges.is_empty())
+    );
+    let boundary = graph
+        .boundary_boxes
+        .iter()
+        .find(|region| region.name.contains("dbService") && region.members.len() == 15)
+        .expect("dbService boundary summary");
+    format!("call-map-boundary-{}", boundary.key)
+}
+
+pub(super) fn exercise_map_stroke(runtime: &mut Runtime<State>, index: usize) {
+    let point = frame_stroke(runtime, OverviewRoute::Bundle(index), 0.35);
+    press(runtime, point);
+    assert_eq!(
+        runtime.state.map_selection(),
+        Some(MapSelection::Route(index))
+    );
+    escape(runtime);
+}
 
 pub(super) fn exercise_bundle_stroke(runtime: &mut Runtime<State>, bundle: usize) {
     let base = runtime.state.nav.camera.clone();
@@ -87,6 +221,9 @@ pub(super) fn exercise_box(runtime: &mut Runtime<State>, group_key: &str) {
         }
         crate::projection::boundary_overview::LayoutKind::FunctionalCoreImperativeShell => {
             "functional-core-box-selected"
+        }
+        crate::projection::boundary_overview::LayoutKind::CallMap => {
+            panic!("Call map boundary boxes open the focused boundary")
         }
     };
     capture_graph_view(runtime, name);
@@ -196,21 +333,20 @@ fn try_frame_stroke(
     for world in candidates {
         let point = center_world_point(runtime, world, zoom);
         let state = &runtime.state;
-        let covered = state
-            .graph_view
-            .nodes
-            .iter()
-            .enumerate()
-            .any(|(index, node)| {
-                let origin = state
-                    .nav
-                    .camera
-                    .screen(state.canvas_geometry().node_position(index));
-                (0..2).all(|axis| {
-                    point[axis] >= origin[axis]
-                        && point[axis] <= origin[axis] + node.size[axis] * zoom
-                })
-            });
+        let covers = |(world, size): ([f32; 2], [f32; 2])| {
+            let origin = state.nav.camera.screen(world);
+            (0..2).all(|axis| {
+                point[axis] >= origin[axis] && point[axis] <= origin[axis] + size[axis] * zoom
+            })
+        };
+        let view = &state.graph_view;
+        let covered = if let Some(map) = view.call_map() {
+            map.endpoints.iter().any(|area| covers(area.rect(view)))
+        } else {
+            view.nodes.iter().enumerate().any(|(index, node)| {
+                covers((state.canvas_geometry().node_position(index), node.size))
+            })
+        };
         if !covered
             && edges::overview_route_at(state, &state.canvas_emphasis(), point) == Some(route)
         {

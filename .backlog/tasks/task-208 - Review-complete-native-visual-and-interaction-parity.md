@@ -1,0 +1,41 @@
+---
+id: TASK-208
+title: Review complete native visual and interaction parity
+status: To Do
+assignee: []
+created_date: '2026-12-27T19:06:33Z'
+updated_date: '2026-12-27T19:23:28Z'
+labels:
+  - blood
+  - 05-ui
+milestone: m-1
+dependencies:
+  - TASK-198
+  - TASK-205
+  - TASK-207
+references:
+  - src/ui_tests/open_canvas_fidelity.rs
+  - src/scenes.rs
+  - src/ui_tests
+  - docs/reference.md
+ordinal: 228000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+A working feature is incomplete if its layout, feedback, discoverability or motion differs materially from the Rust experience.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Capture matched reference and Blood scenes at identical logical size, 1x and 2x, light and dark, varied content, focus states, reduced motion and error conditions. Include side-by-side crops, bounds checks and repeatable image differences.
+- [ ] #2 Review paired native journeys with keyboard, mouse, trackpad and accessibility checks. Verify text quality, spacing, icons, clipping, z-order, focus rings, interruption, timing and no missing actions. Record actual display limitations.
+- [ ] #3 Every visual discrepancy is resolved or explicitly accepted with rationale. No reliance on screenshots alone or blanket tolerance increases. Review the current Blood UI and Metal replacement decisions.
+- [ ] #4 Compare native inputs and resulting selections with the same headless action journeys. Verify all UI surfaces respect package boundaries, including error and recovery paths.
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+<!-- DOD:END -->

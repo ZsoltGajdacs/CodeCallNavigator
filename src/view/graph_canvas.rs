@@ -8,6 +8,7 @@ use crate::{
 use rune::{Color, Cx, Drag, El, MagnifyEvent, TextStyle, WheelEvent, canvas, col, el, text};
 use rune_kit::Kit;
 mod bundles;
+mod call_map;
 mod cards;
 pub(super) use cards::preview_card;
 
@@ -41,7 +42,10 @@ pub fn graph_canvas(state: &State, cx: &mut Cx<State>, k: &Kit) -> El {
             state.nav.camera.drag(drag);
             state.dirty_session = true;
         })
-        .child(graph_content(state, k));
+        .child(match state.graph_view.call_map() {
+            Some(map) => call_map::render(state, k, map),
+            None => graph_content(state, k),
+        });
     let canvas = if state.graph_view.boundary_overview.is_some() {
         canvas
             .on_background_press_tx(|state: &mut State, tx| {

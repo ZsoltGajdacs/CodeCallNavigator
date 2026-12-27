@@ -34,6 +34,8 @@ pub(crate) mod geometry;
 mod groups;
 #[path = "projection/navigation_inventory.rs"]
 mod navigation_inventory;
+#[path = "projection/route_geometry.rs"]
+pub(crate) mod route_geometry;
 pub(crate) type NavigationInventory = navigation_inventory::NavigationInventory;
 #[path = "projection/labels.rs"]
 pub(crate) mod labels;

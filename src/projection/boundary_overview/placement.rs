@@ -27,6 +27,29 @@ pub(super) struct Placement {
 }
 
 impl Placement {
+    #[cfg(test)]
+    pub(super) fn connection_driven(
+        view: &GraphView,
+        topology: &Topology,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        let layout = LayoutKind::Adaptive;
+        let packed = PackedAreas::new(view, topology, layout, cancel)?;
+        let areas = super::call_map_layout::arrange(&packed.areas, topology, cancel)?;
+        let trunks = super::routing::prototype::trunks(topology, &areas, cancel)?;
+        Ok(Self::finish(
+            packed.cards,
+            topology,
+            Chosen {
+                areas,
+                trunks,
+                score: None,
+                initial_crossings: None,
+            },
+            layout,
+        ))
+    }
+
     pub(super) fn new(
         view: &GraphView,
         topology: &Topology,
@@ -35,7 +58,9 @@ impl Placement {
     ) -> Result<Self> {
         let packed = PackedAreas::new(view, topology, layout, cancel)?;
         let chosen = match layout {
-            LayoutKind::Adaptive => choose_adaptive(&packed.areas, topology, cancel)?,
+            LayoutKind::Adaptive | LayoutKind::CallMap => {
+                choose_free(&packed.areas, topology, layout, cancel)?
+            }
             LayoutKind::VerticalSlice => Chosen::fixed(
                 vertical_slice::arrange(packed.areas, topology, cancel)?,
                 topology,
@@ -50,6 +75,23 @@ impl Placement {
             )?,
         };
         Ok(Self::finish(packed.cards, topology, chosen, layout))
+    }
+
+    pub(super) fn summaries(
+        endpoints: &[Rect],
+        topology: &Topology,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        let layout = LayoutKind::CallMap;
+        let areas = free_placer(endpoints, topology, layout, cancel)?.arrange(1.0, false)?;
+        let chosen = Chosen {
+            areas,
+            trunks: Vec::new(),
+            score: None,
+            #[cfg(test)]
+            initial_crossings: None,
+        };
+        Ok(Self::finish(Vec::new(), topology, chosen, layout))
     }
 
     fn finish(
@@ -85,10 +127,20 @@ impl Placement {
             node.size = rect.size;
         }
         for (&area, rect) in topology.areas.iter().zip(self.areas) {
-            if let Area::Boundary(index) = area {
-                view.boundary_boxes[index].position = rect.origin;
-                view.boundary_boxes[index].size = rect.size;
-            }
+            apply_area(view, area, rect);
+        }
+    }
+}
+
+pub(super) fn apply_area(view: &mut GraphView, area: Area, rect: Rect) {
+    match area {
+        Area::Boundary(index) => {
+            view.boundary_boxes[index].position = rect.origin;
+            view.boundary_boxes[index].size = rect.size;
+        }
+        Area::Class(index) => {
+            view.nodes[index].position = rect.origin;
+            view.nodes[index].size = rect.size;
         }
     }
 }
@@ -101,14 +153,14 @@ struct Chosen {
     initial_crossings: Option<usize>,
 }
 
-fn choose_adaptive(packed: &[Rect], topology: &Topology, cancel: &AtomicBool) -> Result<Chosen> {
-    let placer = AreaPlacer::new(packed, Gaps::for_areas(packed), topology, cancel)?;
-    let mut chosen = Chosen::route(
-        placer.arrange(1.0, false)?,
-        topology,
-        LayoutKind::Adaptive,
-        cancel,
-    )?;
+fn choose_free(
+    packed: &[Rect],
+    topology: &Topology,
+    layout: LayoutKind,
+    cancel: &AtomicBool,
+) -> Result<Chosen> {
+    let placer = free_placer(packed, topology, layout, cancel)?;
+    let mut chosen = Chosen::route(placer.arrange(1.0, false)?, topology, layout, cancel)?;
     if chosen.score.is_none() || topology.crossings.is_empty() {
         return Ok(chosen);
     }
@@ -117,11 +169,24 @@ fn choose_adaptive(packed: &[Rect], topology: &Topology, cancel: &AtomicBool) ->
     let work = packed.len().saturating_mul(topology.crossings.len());
     for (height_scale, reverse) in placement_trials(work) {
         let alternate = placer.arrange(height_scale, reverse)?;
-        let trunks = route_area_trunks(topology, &alternate, LayoutKind::Adaptive, cancel)?;
+        let trunks = route_area_trunks(topology, &alternate, layout, cancel)?;
         chosen.consider(Some(alternate), trunks, topology);
     }
     chosen.refine(topology, cancel)?;
     Ok(chosen)
+}
+
+fn free_placer<'a>(
+    packed: &'a [Rect],
+    topology: &Topology,
+    layout: LayoutKind,
+    cancel: &'a AtomicBool,
+) -> Result<AreaPlacer<'a>> {
+    let mut placer = AreaPlacer::new(packed, Gaps::for_areas(packed), topology, cancel)?;
+    if layout == LayoutKind::CallMap {
+        placer.prioritize_boundaries(topology);
+    }
+    Ok(placer)
 }
 
 fn placement_trials(work: usize) -> impl Iterator<Item = (f32, bool)> {

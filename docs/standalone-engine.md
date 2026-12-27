@@ -282,6 +282,13 @@ method or production-call hops from a boundary gateway class. Boundary results
 keep outside callers and callees connected directly to visible members. Catalog
 or focus paging limits do not apply.
 
+Boundary overviews also return a `standalone` object with `classes` and
+`snapshot_edges`. It includes classes outside every detected region with at
+least one method accepted by the code filter, including isolated classes. Its
+edge indices cover filtered relationships whose endpoints are both outside
+regions. Boundary depth continues to apply only to region membership.
+Older engines omit `standalone`; an empty object payload lists empty arrays.
+
 ### Architecture boundaries
 
 `architecture_boundaries` is a version-1 capability of the version-2 query

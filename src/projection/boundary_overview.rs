@@ -1,11 +1,22 @@
-//! Geometry for the expanded Boundaries Overview.
+//! Geometry for the desktop Boundaries Overview templates.
 use super::GraphView;
 use anyhow::{Result, ensure};
 use codecallnavigator::architecture::style::Style;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[path = "boundary_overview/call_map.rs"]
+pub(crate) mod call_map;
+#[cfg(test)]
+#[path = "boundary_overview/call_map_layout.rs"]
+mod call_map_layout;
+#[cfg(test)]
+#[path = "boundary_overview/call_map_measure.rs"]
+pub(crate) mod call_map_measure;
 #[path = "boundary_overview/headings.rs"]
 mod headings;
+#[cfg(test)]
+#[path = "boundary_overview/map_geometry.rs"]
+mod map_geometry;
 #[path = "boundary_overview/placement.rs"]
 mod placement;
 #[path = "boundary_overview/placement_areas.rs"]
@@ -31,6 +42,9 @@ pub(crate) mod trace;
 #[path = "boundary_overview/tests.rs"]
 mod tests;
 
+use call_map::Map;
+pub(crate) use topology::Area as MapEndpoint;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LayoutKind {
@@ -38,6 +52,7 @@ pub(crate) enum LayoutKind {
     Adaptive,
     VerticalSlice,
     FunctionalCoreImperativeShell,
+    CallMap,
 }
 
 impl LayoutKind {
@@ -51,7 +66,9 @@ impl LayoutKind {
 
     fn member_header(self) -> f32 {
         match self {
-            Self::Adaptive | Self::FunctionalCoreImperativeShell => placement_members::HEADER,
+            Self::Adaptive | Self::FunctionalCoreImperativeShell | Self::CallMap => {
+                placement_members::HEADER
+            }
             Self::VerticalSlice => 72.0,
         }
     }
@@ -73,6 +90,7 @@ pub(crate) struct BoundaryOverview {
     pub(crate) bundles: Vec<Bundle>,
     pub(crate) headings: Vec<String>,
     pub(crate) trace: Option<std::sync::Arc<trace::Input>>,
+    pub(crate) map: Option<Map>,
     #[cfg(test)]
     pub(crate) crossing_counts: [Option<usize>; 2],
 }
@@ -100,15 +118,28 @@ impl Rect {
     }
 }
 
-pub(crate) fn layout(mut view: GraphView, cancel: &AtomicBool) -> Result<GraphView> {
+pub(crate) fn layout(view: GraphView, cancel: &AtomicBool) -> Result<GraphView> {
     check_cancel(cancel)?;
     let topology = topology::Topology::new(&view);
     let layout = view
         .boundary_overview
         .as_ref()
         .map_or(LayoutKind::Adaptive, |overview| overview.layout);
+    if layout == LayoutKind::CallMap {
+        return call_map::layout(view, topology, cancel);
+    }
     let placement = placement::Placement::new(&view, &topology, layout, cancel)?;
-    let bundles = routing::route(&mut view, &topology, &placement, cancel)?;
+    expanded_view(view, &topology, placement, cancel)
+}
+
+fn expanded_view(
+    mut view: GraphView,
+    topology: &topology::Topology,
+    placement: placement::Placement,
+    cancel: &AtomicBool,
+) -> Result<GraphView> {
+    let layout = placement.layout;
+    let bundles = routing::route(&mut view, topology, &placement, cancel)?;
     #[cfg(test)]
     let crossing_counts = placement.crossing_counts;
     let mut overview = BoundaryOverview {
@@ -117,15 +148,31 @@ pub(crate) fn layout(mut view: GraphView, cancel: &AtomicBool) -> Result<GraphVi
         bundles,
         headings: headings::compact(&view.boundary_boxes),
         trace: None,
+        map: None,
         #[cfg(test)]
         crossing_counts,
     };
     overview.trace = Some(std::sync::Arc::new(trace::Input::new(
-        &view, &topology, &placement, &overview,
+        &view, topology, &placement, &overview,
     )));
-    placement.apply(&mut view, &topology);
+    placement.apply(&mut view, topology);
     view.boundary_overview = Some(overview);
     Ok(view)
+}
+
+#[cfg(test)]
+pub(crate) fn expanded_call_comparison(
+    view: GraphView,
+    connection_driven: bool,
+    cancel: &AtomicBool,
+) -> Result<GraphView> {
+    let topology = topology::Topology::new(&view);
+    let placement = if connection_driven {
+        placement::Placement::connection_driven(&view, &topology, cancel)?
+    } else {
+        placement::Placement::new(&view, &topology, LayoutKind::Adaptive, cancel)?
+    };
+    expanded_view(view, &topology, placement, cancel)
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {

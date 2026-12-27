@@ -18,6 +18,13 @@ enum Selection {
     Class(String),
     Edge(usize, Rc<GraphEmphasis>),
     Box(String, Rc<GraphEmphasis>),
+    Map(MapSelection, Rc<GraphEmphasis>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MapSelection {
+    Class(usize),
+    Route(usize),
 }
 
 struct DepthRefresh {
@@ -28,7 +35,11 @@ struct DepthRefresh {
 impl State {
     pub(crate) fn canvas_emphasis(&self) -> Rc<GraphEmphasis> {
         match &self.graph_interaction.overview.selection {
-            Some(Selection::Box(_, emphasis) | Selection::Edge(_, emphasis)) => emphasis.clone(),
+            Some(
+                Selection::Box(_, emphasis)
+                | Selection::Edge(_, emphasis)
+                | Selection::Map(_, emphasis),
+            ) => emphasis.clone(),
             _ => self
                 .graph_emphasis
                 .borrow_mut()
@@ -38,6 +49,45 @@ impl State {
 
     pub(crate) fn overview_has_selection(&self) -> bool {
         self.graph_interaction.overview.selection.is_some()
+    }
+
+    pub(crate) fn map_selection(&self) -> Option<MapSelection> {
+        match self.graph_interaction.overview.selection {
+            Some(Selection::Map(selection, _)) => Some(selection),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn select_map(&mut self, selection: MapSelection) {
+        if !self.view_is_current() || self.graph_view.call_map().is_none() {
+            return;
+        }
+        let repeated = self.map_selection() == Some(selection);
+        self.reset_boundary_trace();
+        if !repeated {
+            self.dismiss_within_class();
+            let emphasis = match selection {
+                MapSelection::Class(index) => {
+                    GraphEmphasis::new(&self.graph_view, Some(&self.graph_view.nodes[index].key))
+                }
+                MapSelection::Route(index) => self.emphasize_map_route(index),
+            };
+            self.graph_interaction.overview.selection =
+                Some(Selection::Map(selection, Rc::new(emphasis)));
+        }
+    }
+
+    fn emphasize_map_route(&self, index: usize) -> GraphEmphasis {
+        let view = &self.graph_view;
+        let mut nodes = vec![false; view.nodes.len()];
+        let mut edges = vec![false; view.edges.len()];
+        for &index in &view.boundary_overview.as_ref().unwrap().bundles[index].edges {
+            let edge = &view.edges[index];
+            nodes[edge.from] = true;
+            nodes[edge.to] = true;
+            edges[index] = true;
+        }
+        GraphEmphasis::for_boundary(nodes, edges)
     }
 
     pub(crate) fn overview_class_selected(&self, key: &str) -> bool {
@@ -106,6 +156,10 @@ impl State {
         if !self.view_is_current() || self.graph_view.boundary_overview.is_none() {
             return;
         }
+        if self.graph_view.call_map().is_some() {
+            self.press_map(point);
+            return;
+        }
         if self.overview_card_covers(point) {
             return;
         }
@@ -120,6 +174,40 @@ impl State {
             }
         } else {
             self.clear_boundary_trace();
+        }
+    }
+
+    fn press_map(&mut self, point: [f32; 2]) {
+        let map = self
+            .graph_view
+            .call_map()
+            .expect("Call map pointer dispatch");
+        let camera = &self.nav.camera;
+        if map.endpoints.iter().any(|&area| {
+            let (position, size) = area.rect(&self.graph_view);
+            contains(point, camera.screen(position), size, camera.zoom)
+        }) {
+            return;
+        }
+        if let Some(OverviewRoute::Bundle(index)) =
+            edges::overview_route_at(self, &self.canvas_emphasis(), point)
+        {
+            self.select_map(MapSelection::Route(index));
+        } else {
+            self.clear_boundary_trace();
+        }
+    }
+
+    pub(crate) fn open_map_boundary(&mut self, index: usize) {
+        if !self.view_is_current() || self.graph_view.call_map().is_none() {
+            return;
+        }
+        let gateway = self.graph_view.boundary_boxes[index]
+            .members
+            .iter()
+            .find_map(|&node| self.graph_view.nodes[node].boundary_gateway.clone());
+        if let Some(gateway) = gateway {
+            self.focus_boundary(gateway);
         }
     }
 

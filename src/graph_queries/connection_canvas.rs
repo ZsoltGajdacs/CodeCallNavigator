@@ -37,7 +37,7 @@ impl GraphQueries {
                 connection_overview::entry_points(&self.graph, overview)
             }
             ViewMode::Boundaries => {
-                let (view, summary) = self
+                let (view, mut summary) = self
                     .architecture(architecture_mode, filter, cancel)?
                     .canvas(depth)?;
                 if let Some(view) = view {
@@ -49,6 +49,16 @@ impl GraphQueries {
                     cancel,
                 )?;
                 validate_indices(&self.graph, &[], &overview.snapshot_edges)?;
+                if let Some(standalone) = &overview.standalone {
+                    validate_indices(&self.graph, &[], &standalone.snapshot_edges)?;
+                } else if let Some(summary) = &mut summary {
+                    const NOTICE: &str = "The Boundary map requires a compatible CLI.";
+                    summary.message = [summary.message.as_str(), NOTICE]
+                        .into_iter()
+                        .filter(|message| !message.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                }
                 let mut view = connection_overview::boundaries(&self.graph, overview)?;
                 view.architecture_summary = summary;
                 Ok(view)
