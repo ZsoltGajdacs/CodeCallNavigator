@@ -14,9 +14,11 @@ import re
 
 from .inventory_discovery import discover_tests
 
-COMPONENTS = ('ui', 'core', 'engine', 'mcp', 'tooling')
+BLOOD_PACKAGES = ('core', 'engine', 'mcp', 'desktop', 'ui')
+COMPONENTS = ('ui', 'core', 'engine', 'mcp', 'tooling', 'blood-boundaries',
+              *(f'blood-{name}' for name in BLOOD_PACKAGES))
 SUITES = ('unit', 'integration', 'acceptance', 'performance')
-TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'native', 'profile'))
+TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'native', 'profile', 'blood'))
 # Historical inventories are read when selecting changes against an older base.
 RETIRED_REQUIREMENTS = frozenset(('private',))
 REQUIREMENTS = TOOLCHAINS | frozenset(('git', 'sqlite', 'graphviz', 'process-table', 'release',

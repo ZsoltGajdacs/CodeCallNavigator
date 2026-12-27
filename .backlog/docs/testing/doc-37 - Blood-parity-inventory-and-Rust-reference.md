@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-27T19:39:16Z'
+updated_date: '2026-12-27T21:20:12Z'
 ---
 ## TASK-150 reference and restore
 
@@ -95,6 +95,7 @@ For real projects start from clean fixture copies under fixtures/. Open a valid 
 |---|---|---|
 | 335988f vs parent | TASK-146 Call map changes | Compare separately pending design and compatibility review |
 | TASK-147 to TASK-149 | Simplified rendering and Rust CLI backed experiments | Measurement context only |
+| f6f0a3c · TASK-216 | C# build preparation for restricted GUI launches checks an absolute DOTNET_ROOT after PATH and before platform defaults | Independent code review and configured_dotnet_root_precedes_system_fallbacks passed. Track the native light Worktree replay separately. Preserve the frozen source hashes. TASK-170 should cover the configured SDK case. |
 
 For every subsequent Rust delta append commit, affected inventory IDs, observed change, decision, reviewer and replacement evidence before changing any expectation. No custom Blood code is required to freeze the reference.
 
@@ -275,3 +276,7 @@ For scene rows invoke the exact `--scene` value registered in `src/main.rs`. Cap
 | `TASK-146-candidate` | `src/projection/boundary_overview/call_map.rs` | TASK-156, TASK-189, TASK-205 | Compare the parent invocation view and checkpoint Call map separately. Capture isolated classes, no regions, bundles, crossings, selection, labels and detours. Pending design approval. |
 | `TASK-144-partial` | `integrations/shared` | TASK-182, TASK-183, TASK-210 | Project routing and installer work are present. Exercise both agent hosts and shared skills on a clean installation before claiming discovery, approval and host parity. |
 | `TASK-145-partial` | `.github/workflows/release.yml` | TASK-210, TASK-211 | Dry-run version calculation and compare package metadata to tag and commit. Hosted branch protection, promotion and publication remain unverified. |
+
+## TASK-151 package isolation
+
+The selector ran six tests in tests/test_blood_boundaries.py covering allowed dependencies and rejected product references, test imports, source inclusion, native engine linkage and manifest drift. All passed. The five tests in tests/test_blood_build.py independently compiled and linked the minimal core, engine, desktop, mcp and ui entry points with frozen Blood 0.0.25, vintage e480e909. Each used a temporary compiler store, cache and output path. No product was installed. See doc-38 for the adapter exception register and replacement cases. These checks cover packaging boundaries only. CodeScene does not analyze Blood sources.

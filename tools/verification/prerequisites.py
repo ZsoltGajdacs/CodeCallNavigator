@@ -119,7 +119,7 @@ def full_problems(root, source, codescene):
     errors = []
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         errors.append("Full verification requires Apple Silicon macOS with native Metal/process-table access")
-    tools = ["git", "cargo", "rustfmt", "node", "dotnet", "java", "mvn", "dot", "codesign", "otool", "install_name_tool", "/usr/sbin/lsof", codescene]
+    tools = ["blood", "git", "cargo", "rustfmt", "node", "dotnet", "java", "mvn", "dot", "codesign", "otool", "install_name_tool", "/usr/sbin/lsof", codescene]
     errors.extend(f"Missing executable: {tool}" for tool in tools if not shutil.which(tool))
     errors.extend(checked(lambda: version_problems(root)))
     errors.extend(checked(lambda: dependencies(root, os.environ)))

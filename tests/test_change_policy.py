@@ -5,6 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from verification.inventory import COMPONENTS, SUITES
 from verification.change_inputs import Change, checked_path, parse_changes
 from verification.change_policy import INVENTORY, inventory_delta, select_changes, validate_policy
 from verification.change_plan import ChangePlan, report_scope, selected_identities
@@ -33,7 +34,7 @@ class FilePolicyTests(unittest.TestCase):
     def test_unknown_path_requires_every_component_and_category(self):
         result = select_changes(['unknown.bin'], policy(), inventory())
         self.assertTrue(result.full)
-        self.assertEqual(len(result.pairs), 20)
+        self.assertEqual(set(result.pairs), {(s, c) for s in SUITES for c in COMPONENTS})
         self.assertEqual(result.matches[0]['rules'], ['unmatched-full'])
 
     def test_documentation_cannot_downgrade_fixture_or_full_rule(self):

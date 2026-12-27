@@ -1,0 +1,6 @@
+namespace ccn_core
+
+// Public saved-graph query contract, distinct from the artifact format.
+pub fn query_version() -> u32 { 2 }
+
+pub fn main() {}

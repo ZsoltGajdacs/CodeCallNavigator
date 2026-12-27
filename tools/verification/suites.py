@@ -4,14 +4,13 @@ import os
 from pathlib import Path
 import sys
 
-from verification.inventory import validate_inventory, select_tests, select_gates, load_gates, component_names
+from verification.inventory import COMPONENTS, validate_inventory, select_tests, select_gates, load_gates, component_names
 from verification.runner import Step
 from verification.category_cleanup import temporary_path
 from verification.suite_prerequisites import requirements_for
 from rust_worker import NAME as RUST_WORKER_NAME, build_command as rust_worker_build_command
 
 CATEGORIES = ('unit', 'integration', 'acceptance', 'performance')
-COMPONENTS = ('ui', 'core', 'engine', 'mcp', 'tooling')
 BUILD_SERVER_ENVIRONMENT = {'DOTNET_CLI_USE_MSBUILD_SERVER': '0',
                             'MSBUILDDISABLENODEREUSE': '1',
                             'UseSharedCompilation': 'false'}

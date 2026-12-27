@@ -1,0 +1,53 @@
+---
+id: doc-38
+title: Blood workspace and adapter replacement guide
+type: other
+created_date: '2026-12-27T19:42:49Z'
+updated_date: '2026-12-27T19:43:55Z'
+---
+## TASK-151 workspace
+
+Use the Rust reference in doc-37 and the planning commit on develop. Keep the two trees in one checkout. Run all Blood package commands from blood/. Commands produce disposable entry points until the owning implementation tasks deliver the products. They do not install commands, touch Rust binaries, select an active profile or sign an app.
+
+### Apple Silicon build
+
+Use the official arm64 Blood 0.0.25 distribution with bundled standard store e480e909 and Clang 16 or newer. The reference compiler SHA-256 is 50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6 and the bundled std-store/sysroot.k2 SHA-256 is ec7992c5dc738493bd6a5e23d82da63645cf621a8634bfd6c4d57615edd0e84c. The workspace pins the compiler and package.lock records zero external packages initially. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
+
+For a manual development build use a new directory per run. Substitute any of core, engine, desktop, mcp or ui for the member. The selector performs independent frozen builds in owned category scratch directories.
+
+```sh
+cd blood
+member=core
+out=$(mktemp -d)
+export XDG_CACHE_HOME="$out/cache" BLOOD_DB="$out/store"
+unset BLOOD_DAEMON
+blood --version
+blood build "ccn_$member.main" --frozen -o "$out/ccn_$member"
+```
+
+For automated verification use doc-21 and ./verify-changes.sh from the repository root. Run the development phase while iterating and the complete selected plan after the last edit. Manifest and lock changes require full verification. CodeScene has no Blood analysis support. Treat the compiler, negative architecture cases, native tests and paired differential evidence as distinct signals.
+
+### Product dependency policy
+
+Keep the compiler's capability set empty until an owning task needs a specific grant. The initial checker compares complete manifest tokens, including field order, and reserves product namespace names even inside comments and strings. Unknown dependency forms require review. Keep core independent, engine and desktop on core, ui on desktop and mcp independent even in tests. Use the public CLI process contract for access to engine services. The five entry points exist solely to check compilation and linkage during bring-up.
+
+### Upgrade and rollback
+
+1. Record the current Git revision and compiler/store hashes. Use a disposable checkout. Install the candidate compiler alongside the current one and record its actual standard facilities and behavior.
+2. Update the workspace pin, version assertions and policy examples together. Recreate package.lock using blood pkg lock, review the dependency graph and capabilities and check in any required upstream patches under patches/ per doc-32.
+3. Compare both revisions using identical doc-37 inputs, order, errors, lifecycle, time and memory measurements. Evaluate the following candidates at each phase exit. Remove the custom implementation when the replacement passes the same tests and approved budgets. Record the evidence and decision here.
+4. To roll back, create a detached worktree at the recorded previous revision and use its workspace pin, package.lock and matching installed SDK. Re-run the selector against isolated copies. Never downgrade a live store or replace the active Rust CLI as part of this procedure.
+
+### Adapter decisions to revisit
+
+These are candidates for evaluation. No adapter is authorized solely by appearing here.
+
+| Owner | Boundary and reason | Standard replacement test |
+|---|---|---|
+| TASK-161 | Streaming codec for compressed canonical objects | Read Rust fixtures and round-trip Blood output in Rust with identical digests, bounds and corrupt-stream rejection |
+| TASK-162 | SQLite transactions and file publication for crash recovery | Compare recovery after interruption, lock contention, cache isolation, migration and reader consistency |
+| TASK-165 | Process ownership for compilers and sessions | Exercise cancellation, backpressure, orphan prevention and cleanup with real descendants |
+| TASK-180 and TASK-181 | MCP framing and validation for independently installed clients | Repeat stdio contract, malformed input, disconnect and child cleanup cases without application imports |
+| TASK-190 | Graphviz layout and text measurement for shared geometry | Compare routes, anchors, clipping and hit results across scales with timeouts and stale jobs |
+| TASK-195 | Native UI controls and text shaping for Rune parity | Compare both themes, glyph metrics, keyboard focus, accessibility and reduced motion |
+| TASK-199 and TASK-215 | Metal drawing only if standard drawing misses fidelity or frame budgets | Replay identical 300-card, 6000-edge scenes at both scales plus saved projects. Compare primitive counts, paired captures, frame times and memory before substitution |

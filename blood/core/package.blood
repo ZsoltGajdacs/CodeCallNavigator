@@ -1,0 +1,6 @@
+Package {
+    name: "ccn_core"
+    entry: "ccn_core.main"
+    caps: []
+    deps: []
+}

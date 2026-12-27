@@ -1,0 +1,7 @@
+namespace ccn_desktop
+
+pub fn supports_query(version: u32) -> bool {
+    version == ccn_core.query_version()
+}
+
+pub fn main() {}

@@ -31,7 +31,7 @@ def requirements_for(rows, gates):
 def tools_for(requirements, runners):
     # Even a Python-only category creates an owned scratch workspace to clean.
     tools = {'/usr/sbin/lsof'}
-    mapping = {'git': ('git',), 'node': ('node',), 'dotnet': ('dotnet',),
+    mapping = {'blood': ('blood',), 'git': ('git',), 'node': ('node',), 'dotnet': ('dotnet',),
                'java': ('java', 'javac'), 'jdk': ('java', 'javac'), 'maven': ('mvn',), 'graphviz': ('dot',),
                'native': ('/usr/sbin/screencapture', '/usr/bin/osascript'),
                'packaged': ('codesign', 'otool', 'install_name_tool'),

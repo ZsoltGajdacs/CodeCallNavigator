@@ -1,0 +1,5 @@
+namespace ccn_ui
+
+pub fn main() -> u8 {
+    if ccn_desktop.supports_query(2) { 0 } else { 1 }
+}

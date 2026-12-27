@@ -1,0 +1,6 @@
+Package {
+    name: "ccn_engine"
+    entry: "ccn_engine.main"
+    caps: []
+    deps: [Dep { name: "ccn_core" }]
+}

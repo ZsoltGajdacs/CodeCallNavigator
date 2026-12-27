@@ -1,0 +1,88 @@
+"""Check the direct product edges of the pinned five-package Blood workspace."""
+from pathlib import Path
+import re
+
+DEPENDENCY = {'core': None, 'engine': 'core', 'mcp': None, 'desktop': 'core', 'ui': 'desktop'}
+
+
+def _tokens(text):
+    # Compare complete manifests, keeping quoted names and paths intact. Any new
+    # dependency form, test override or FFI grant needs an explicit policy change.
+    return re.findall(r'"[^"\n]*"|\w+|\S', text)
+
+
+def check_workspace_manifest(text):
+    members = ', '.join(f'"{name}"' for name in DEPENDENCY)
+    expected = f'Workspace {{ toolchain: "0.0.25" members: [{members}] }}'
+    if _tokens(text) != _tokens(expected):
+        raise ValueError(f'Expected pinned Blood workspace: {expected}')
+
+
+def _package_spec(member):
+    name = f'ccn_{member}'
+    dependency = DEPENDENCY[member]
+    fields = f'name: "{name}" entry: "{name}.main" caps: []'
+    dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
+    return f'Package {{ {fields} deps: [{dep}] }}'
+
+
+def check_manifest(member, text):
+    expected = _package_spec(member)
+    if _tokens(text) != _tokens(expected):
+        raise ValueError(f'{member}/package.blood must match {expected}')
+
+
+def check_source(member, text):
+    # Blood names public definitions by qualified namespace. Test files and
+    # string interpolation can reference the same definitions as production.
+    allowed = {member, DEPENDENCY[member]}
+    names = set(re.findall(r'\bccn_(\w+)\b', text))
+    forbidden = names.intersection(DEPENDENCY) - allowed
+    if forbidden:
+        raise ValueError(f'{member} cannot reference {sorted(forbidden)}')
+    if re.search(r'\binclude(?:_str|_bytes)?\s*!?\s*[(\"<]|#\s*include\b', text):
+        raise ValueError(f'{member} cannot include external sources')
+
+
+def _read(path):
+    return path.read_text(encoding='utf-8')
+
+
+def _source_owner(root, path):
+    member = path.relative_to(root).parts[0]
+    if member not in DEPENDENCY:
+        raise ValueError(f'Blood source outside a workspace member: {path}')
+    if path.name in {'package.blood', 'workspace.blood'}:
+        raise ValueError(f'Unexpected nested Blood manifest: {path}')
+    return member
+
+
+def _check_source_file(root, path):
+    try:
+        check_source(_source_owner(root, path), _read(path))
+    except ValueError as error:
+        raise ValueError(f'{path}: {error}') from error
+
+
+def _require_local(path):
+    if path.is_symlink():
+        raise ValueError(f'Symbolic links are forbidden in Blood packages: {path}')
+
+
+def _local_sources(root):
+    _require_local(root)
+    for path in root.rglob('*'):
+        _require_local(path)
+        if path.suffix == '.blood':
+            yield path
+
+
+def check_workspace(root: Path):
+    manifests = {root / 'workspace.blood'}
+    manifests.update(root / name / 'package.blood' for name in DEPENDENCY)
+    for path in _local_sources(root):
+        if path not in manifests:
+            _check_source_file(root, path)
+    check_workspace_manifest(_read(root / 'workspace.blood'))
+    for member in DEPENDENCY:
+        check_manifest(member, _read(root / member / 'package.blood'))

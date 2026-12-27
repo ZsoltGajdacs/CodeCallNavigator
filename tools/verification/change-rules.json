@@ -19,6 +19,9 @@
     {
       "id": "dependency-build-release-full",
       "patterns": [
+        "blood/workspace.blood",
+        "blood/*/package.blood",
+        "blood/package.lock",
         "Cargo.toml",
         "Cargo.lock",
         "*/Cargo.toml",
@@ -48,6 +51,77 @@
         "tools/*/gradle.lockfile"
       ],
       "full": true
+    },
+    {
+      "id": "blood-core",
+      "patterns": [
+        "blood/core/*.blood"
+      ],
+      "correctness": [
+        "blood-boundaries",
+        "blood-core",
+        "blood-engine",
+        "blood-desktop",
+        "blood-ui"
+      ]
+    },
+    {
+      "id": "blood-engine",
+      "patterns": [
+        "blood/engine/*.blood"
+      ],
+      "correctness": [
+        "blood-boundaries",
+        "blood-engine",
+        "blood-desktop",
+        "blood-mcp",
+        "blood-ui"
+      ]
+    },
+    {
+      "id": "blood-mcp",
+      "patterns": [
+        "blood/mcp/*.blood"
+      ],
+      "correctness": [
+        "blood-boundaries",
+        "blood-mcp"
+      ]
+    },
+    {
+      "id": "blood-desktop",
+      "patterns": [
+        "blood/desktop/*.blood"
+      ],
+      "correctness": [
+        "blood-boundaries",
+        "blood-desktop",
+        "blood-ui"
+      ]
+    },
+    {
+      "id": "blood-ui",
+      "patterns": [
+        "blood/ui/*.blood"
+      ],
+      "correctness": [
+        "blood-boundaries",
+        "blood-ui"
+      ]
+    },
+    {
+      "id": "blood-architecture",
+      "patterns": [
+        "tools/verification/blood_boundaries.py"
+      ],
+      "correctness": [
+        "blood-boundaries",
+        "blood-core",
+        "blood-engine",
+        "blood-mcp",
+        "blood-desktop",
+        "blood-ui"
+      ]
     },
     {
       "id": "desktop-production",

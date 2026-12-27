@@ -24392,6 +24392,137 @@
         "typescript"
       ],
       "purpose": "Real retained TypeScript builder over independent modules performs fewer native affected-file diagnostics after a body-only edit without starting another Node worker, preserves the entire graph against independent cold compilation, propagates exported type edits to consumers and emits neither JS/declarations nor build metadata. Native compiler incrementality and semantic equivalence cannot be proved by fake worker output or pure units."
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_allowed_qualified_calls_are_accepted",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_allowed_qualified_calls_are_accepted",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Enforce the five-package dependency graph across source and test declarations"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_core_and_mcp_cannot_depend_on_consumers_even_in_tests",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_core_and_mcp_cannot_depend_on_consumers_even_in_tests",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Enforce the five-package dependency graph across source and test declarations"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_desktop_cannot_link_engine_by_dependency_or_native_link",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_desktop_cannot_link_engine_by_dependency_or_native_link",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Enforce the five-package dependency graph across source and test declarations"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_forbidden_product_references_and_source_inclusion_are_rejected",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_forbidden_product_references_and_source_inclusion_are_rejected",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Enforce the five-package dependency graph across source and test declarations"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_only_direct_product_dependencies_are_accepted",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_only_direct_product_dependencies_are_accepted",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Enforce the five-package dependency graph across source and test declarations"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_workspace_rejects_extra_members_and_toolchain_drift",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_workspace_rejects_extra_members_and_toolchain_drift",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Enforce the five-package dependency graph across source and test declarations"
+    },
+    {
+      "id": "tests/test_blood_build.py::BloodBuild.test_core",
+      "runner": "python",
+      "file": "tests/test_blood_build.py",
+      "test_name": "test_blood_build.BloodBuild.test_core",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Compile and link the pinned core entry point in a disposable store"
+    },
+    {
+      "id": "tests/test_blood_build.py::BloodBuild.test_desktop",
+      "runner": "python",
+      "file": "tests/test_blood_build.py",
+      "test_name": "test_blood_build.BloodBuild.test_desktop",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Compile and link the pinned desktop entry point in a disposable store"
+    },
+    {
+      "id": "tests/test_blood_build.py::BloodBuild.test_engine",
+      "runner": "python",
+      "file": "tests/test_blood_build.py",
+      "test_name": "test_blood_build.BloodBuild.test_engine",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Compile and link the pinned engine entry point in a disposable store"
+    },
+    {
+      "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
+      "runner": "python",
+      "file": "tests/test_blood_build.py",
+      "test_name": "test_blood_build.BloodBuild.test_mcp",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Compile and link the pinned mcp entry point in a disposable store"
+    },
+    {
+      "id": "tests/test_blood_build.py::BloodBuild.test_ui",
+      "runner": "python",
+      "file": "tests/test_blood_build.py",
+      "test_name": "test_blood_build.BloodBuild.test_ui",
+      "ignored": false,
+      "component": "blood-ui",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Compile and link the pinned ui entry point in a disposable store"
     }
   ],
   "gates": [
