@@ -1,0 +1,277 @@
+---
+id: doc-37
+title: Blood parity inventory and Rust reference
+type: other
+created_date: '2026-12-27T19:38:14Z'
+updated_date: '2026-12-27T19:39:16Z'
+---
+## TASK-150 reference and restore
+
+Use `cd964c4d64113d12120916115a4da9db5830884dfd9bc9e1713c6d6686dde51b` for the committed Rust baseline and `335988f297240c9098b10979198fa3f1668f5359eba13c0691bee3b4bbbbd93d` for the planning checkout including TASK-146. The second commit captures the full source overlay. Its Backlog-only changes do not enter the manifest. The installed 0.1.0 CLI and older packaged desktop are secondary comparison points. Neither establishes checkout parity.
+
+In a clean clone containing both commits, create separate detached worktrees in unused directories. Use the same platform, doc-21 prerequisites and bootstrap in both. Keep generated profiles and evidence isolated. To reproduce the manifest, run the following from the candidate worktree. Compare the output against the block below, including the final newline and two spaces before each path.
+
+```sh
+git worktree add --detach ../ccn-reference cd964c4d64113d12120916115a4da9db5830884dfd9bc9e1713c6d6686dde51b
+git worktree add --detach ../ccn-candidate 335988f297240c9098b10979198fa3f1668f5359eba13c0691bee3b4bbbbd93d
+cd ../ccn-candidate
+export LC_ALL=C
+git rev-parse HEAD^
+git diff --name-only HEAD^ HEAD -- ':!.backlog' | while IFS= read -r file
+do
+  shasum -a 256 "$file"
+done
+```
+
+Verified all 36 Git blobs against the planning manifest, SHA-256 `6c3c453ccbbfc9272a4bca438299c24834cd528891fcdf723ad5413ce150f927`. The following 9 paths were untracked at planning time. The remaining 27 were modified.
+
+- `src/projection/boundary_overview/call_map.rs`
+- `src/projection/boundary_overview/call_map_layout.rs`
+- `src/projection/boundary_overview/call_map_measure.rs`
+- `src/projection/boundary_overview/map_geometry.rs`
+- `src/projection/boundary_overview/routing_map.rs`
+- `src/projection/boundary_overview/routing_prototype.rs`
+- `src/projection/route_geometry.rs`
+- `src/view/graph_canvas/call_map.rs`
+- `src/view/graph_canvas/call_map_inspector.rs`
+
+```text
+cd964c4d64113d12120916115a4da9db5830884dfd9bc9e1713c6d6686dde51b
+747f79558f50446200ca4791219e3cb224332a7f9d525af6799ac1a47abd14af  crates/codecallnavigator-core/src/query/invocation_boundaries.rs
+1dadf740f20d029a8bb9e55f37e709480ae96ea995387d3ce050962e194cd21f  crates/codecallnavigator-core/src/query/invocation_boundaries/overview.rs
+662647cb527fda80a475ff46e9089bad8f9789186909d2a4331af49b6b690532  crates/codecallnavigator-core/src/query/invocation_boundaries/tests.rs
+5b35c66f08ee29d35bc1fecf1a0c028fb11768ea0c6e16b77395df7566f856d5  docs/standalone-engine.md
+b826959a122c6339db11d0066fb0abd0b32ca4634149d109ee8140240f0586a6  src/boundary_selection.rs
+af70e71267bd8788374f9689c1ed8db5502fac452b35c5f4f5fa58008589ee5a  src/connection_overview_tests.rs
+c65106f03afa61687a13d935a82e1c4fad5cd33933057dc6c5e1948437d0ae18  src/edges/boundary_bundles.rs
+b8b5a8151ef09aa11f52fedea7420b8c350ac8b935578a2a8ec5c2991e918e7c  src/edges/display.rs
+e636906d7914b10a952ea53909f8c437bf3a16a323f143df3d6aafaeea5c71a2  src/edges/geometry.rs
+08769e5cb4b5ee81ec135492f3a336c7c6ed55da35a1e8722cb954435f8317e6  src/graph_queries/connection_canvas.rs
+e93e281f2c3b4bd6c0d356995660345cebe63add886727ec964dbbff0e103065  src/projection.rs
+c1ff579b37dab675b24a24ff9c2461f11276f6f984452dcbef2b1ba6c964a4fd  src/projection/boundary_overview.rs
+4bcee0075b72717ae423947bb7984eaeab8559ba61ea15c69673e7d414eeaff0  src/projection/boundary_overview/call_map.rs
+26da0f05eb3216496bd332a6185bd810ab5cc7297d8f3e829cdb44f4fba50b4a  src/projection/boundary_overview/call_map_layout.rs
+be62f09d4b718121aba6223c150bbfea245b578fdb6e79874af094aa22924962  src/projection/boundary_overview/call_map_measure.rs
+ef36640fbef7e00a5e5d291b827731e9b0287eb51f60a0348cb0860f2208b847  src/projection/boundary_overview/map_geometry.rs
+c3ffa0b21f7b415eb186879a6fcac39fab1558acc2c218360e5f71507c13d1a8  src/projection/boundary_overview/placement.rs
+841d32e3c41a663a683ee116f4a0aff0628d1dc4a273f5e71e1b4ea596c0cb1c  src/projection/boundary_overview/placement_areas.rs
+830a7ef24178804be6cb2e8fa107d69c0a106acce037e64995a70aab860cbcc9  src/projection/boundary_overview/routing.rs
+baac02fa8f9843b6c5ce1820f900fb639c47911caf5c82e99648420266068fdd  src/projection/boundary_overview/routing_map.rs
+7915d340313863e04e2ab8ff4b93241749204cc8abd131c106d74d2585ef5e1f  src/projection/boundary_overview/routing_paths.rs
+ed5098fcc9ebf92e57d9337c04bd174e2c49a17394baa0e1656dc5059da72871  src/projection/boundary_overview/routing_prototype.rs
+76f28d6b69bc514864274478e370dfdd31d4220725c02a173ff579717cd0153d  src/projection/boundary_overview/tests.rs
+e9c2b1bcb153f18d20d3d83a792c4b1693324448f6e742f996ff3acd7695343a  src/projection/boundary_overview/topology.rs
+36351e670b01631544129368de6e89f240568d4f0337dc004eb14efd237f1b79  src/projection/boundary_overview/trace.rs
+a79e0125df5c9bc8ef5dd04405af94e52b7914b6dc4ecd621c9b66f9f8c2c246  src/projection/connection_overview.rs
+19f78ac7b73f033513cbe243a6b03e40a8f38ee1ce64572f9db0277acacfb0ce  src/projection/route_geometry.rs
+7b6da9ce885efa7725f34d423da1ffe22f5e15562b83b9a7d617cbc66f8b488c  src/ui_tests/cli_backend.rs
+7c93d640b5a4affb5af1b21926075800e3dfc33624965098212a5cdc3e65901d  src/ui_tests/cli_backend/architecture.rs
+17622f0761d0e94be9274ba15ee247c996fce300cc9df97fbbad913352f2359a  src/ui_tests/cli_backend/boundary_selection.rs
+5ae2fcdeaae230314f37727f8deb8d6ddc51f13d821f9cb2961994111eea6648  src/ui_tests/cli_backend/rust.rs
+775fb5c42c70c264e1195934b5beea38b72786548daf2ff5cda5970326ded251  src/view/architecture_status.rs
+49e51196395dcaa9a923bac8a1825b461f5b7b0e1dad5be4d6288b2271e3830b  src/view/graph_canvas.rs
+f257f31b69d56d00b03ce44d12df652be040ff82410700a3327912d4e7ee8c82  src/view/graph_canvas/call_map.rs
+fa6ab78fd51d1979bbe15ce25aeb489e92b3fde715c7e13f086c17b4c4d9b42f  src/view/graph_canvas/call_map_inspector.rs
+6a00eb70a4d0e6063b65b7a6c95f929397197fcfb78d412e614dca716cbc1fa6  tools/verification/test-inventory.json
+```
+
+### Environment and dependencies
+
+Apple Silicon, macOS 27.2.1, Apple clang 21.0.0, Git 2.98.0, Python 3.15.3, Graphviz 16.1.2, Blood 0.0.25 store e480e909. At freeze time Rust and Cargo were absent from PATH and only .NET 10.0.405 was visible. The selector stopped at prerequisites before compiling. This is a source inventory, with runtime comparison results pending. Keep the actual compiler versions alongside each run.
+
+Use Cargo.lock (SHA-256 f48401cd228182b28dbdb7834105fcdbc5939d07160aec7715a227c2682f87a7) and analyzers.lock.json (1d20073e326880bba865502bad80a4500c5bf2fdba64a877eb2ffbc34953f47e). Follow doc-32 and tools/bootstrap.py. Verified active patches against the lock for Rune 8fa6403ae9c34b502f22cf04946bd803bb18d7da and CallAtlas 916c2419c0cdb91b5b86b84df4842dadb17bb6b4. Do not stack historical patches.
+
+### Repeatable capture controls
+
+Use a fresh isolated profile for each product and a separate copy of the same saved generation for every paired replay. Record the fixture digest, generation, project roots, filters, selected IDs, logical bounds, backing scale, camera center and zoom with each pair. Reject mismatched inputs. Use 1420 × 900 logical points and repeat at 1050 × 768 and 1717 × 1341. Capture both system appearances at 1× and 2×, normal and reduced motion, US English and default text scaling. Match src/theme.rs system UI 14 pt at 400 and 550 weight with 20 pt line height, compact 18 pt line height and SystemMono for code. Preserve OS font versions. Record unavailable display modes separately.
+
+Use the explicit --scene fixture from src/main.rs with six symbols and six relationships, fixture/project/Start at depth four, Fit and default filters. Capture the settled frame, select Start, zoom in one step at viewport center, pan 120 points right and 60 down over 500 ms, release, Fit and return via history. For dense-canvas use 300 cards and 6000 edges, identical visible counts and Fit before each run. Keep saved-canvas, cached and cached-focus tied to the copied profile. Replay class-tree, method-tree, method-callers, method-callees, graph-motion, function-flow, source-preview and source-files from their initial cameras. Capture at rest, mid-transition and after settling. Compare hit targets and selected IDs alongside pixels.
+
+For real projects start from clean fixture copies under fixtures/. Open a valid build, search, focus a result and preserve the last good graph. Switch to an empty folder, then a copy with a compiler error. Capture no-build, failure, cancel and retry, restore the original inputs and verify recovery. For source errors remove a file only in the copy after analysis, request preview, restore it and retry. Never publish private captures. Keep evidence under target/verification/.
+
+### Reviewed differences
+
+| Reference | Difference | Disposition |
+|---|---|---|
+| 335988f vs parent | TASK-146 Call map changes | Compare separately pending design and compatibility review |
+| TASK-147 to TASK-149 | Simplified rendering and Rust CLI backed experiments | Measurement context only |
+
+For every subsequent Rust delta append commit, affected inventory IDs, observed change, decision, reviewer and replacement evidence before changing any expectation. No custom Blood code is required to freeze the reference.
+
+## Surface index
+
+This is a catalog of reference cases, not a record of passed tests. Resolve named tests in `tools/verification/test-inventory.json` at the checkpoint. Each prose case specifies a capture to perform under the fixed controls. Use isolated copies of the named inputs. Unless marked otherwise, rows target current Rust behavior. A shipped binary may predate that behavior. Preserve both raw output and failure context locally.
+
+Both `ccnavigator` and `codecallnavigator-engine` use the parser in `crates/codecallnavigator-engine/src/entrypoints/arguments.rs`. Compare standard output, standard error, status, file mutations and cancellation. For query operations send v2 JSON through one-shot and negotiated session transports where supported. Repeat against a stale generation.
+
+### Engine commands
+
+| Surface | Rust owner | Blood | Reference case or capture |
+|---|---|---|
+| `--help/-h` | `crates/codecallnavigator-engine/src/entrypoints/arguments.rs` | TASK-166 | `path_command_exposes_the_same_public_contract` |
+| `--version/-V` | `crates/codecallnavigator-engine/src/entrypoints/arguments.rs` | TASK-166 | Compare both aliases and both executables with the package version. Reject extra arguments. |
+| `capabilities` | `crates/codecallnavigator-engine/src/entrypoints/arguments.rs` | TASK-166 | `capabilities_and_missing_graph_are_machine_readable` |
+| `query` | `crates/codecallnavigator-engine/src/entrypoints/query.rs` | TASK-167 | `queries_preserve_stable_ids_uncertainty_source_and_bounds` |
+| `query-session` | `crates/codecallnavigator-engine/src/entrypoints/query_session.rs` | TASK-167 | `session_rechecks_inputs_and_rejects_replaced_generations` |
+| `observe` | `crates/codecallnavigator-engine/src/entrypoints/observer.rs` | TASK-176 | `observer_stream_emits_initial_and_stale_repairs_then_exits_on_eof` |
+| `discover` | `crates/codecallnavigator-engine/src/analyzers/build_discovery.rs` | TASK-169 | Discover a copy of fixtures and then a missing project. Compare target order and labels. |
+| `analyze` | `crates/codecallnavigator-engine/src/entrypoints/analysis.rs` | TASK-169 | `cargo_analysis_publishes_queryable_views_and_verified_feature_variants` |
+| `watch` | `crates/codecallnavigator-engine/src/entrypoints/analysis.rs` | TASK-176 | Start on a TypeScript project, edit one source, await publication and terminate. Check descendants and last valid graph. |
+| `verify` | `crates/codecallnavigator-engine/src/entrypoints/verification.rs` | TASK-176 | `cli_checks_inputs_preserves_bytes_and_reports_mixed_failures` |
+| `clear-cache` | `crates/codecallnavigator-engine/src/entrypoints/arguments.rs` | TASK-169 | `cli_clears_only_inference_cache_and_is_idempotent` |
+| `graph-path` | `crates/codecallnavigator-engine/src/entrypoints/arguments.rs` | TASK-166 | Request --project for a copied project with and without a graph and compare path and exit status. |
+| `compare` | `crates/codecallnavigator-engine/src/entrypoints/comparison.rs` | TASK-178 | `committed_comparison_needs_no_working_graph_or_linked_checkout` |
+| `impact-preview` | `crates/codecallnavigator-engine/src/entrypoints/impact_preview.rs` | TASK-178 | Compare two local commits changing a called method. Capture affected callers and a missing revision error. |
+| `snapshot-status` | `crates/codecallnavigator-engine/src/entrypoints/snapshots.rs` | TASK-177 | Check local HEAD before and after preparation. Compare variants and missing status. |
+| `prepare-snapshot` | `crates/codecallnavigator-engine/src/entrypoints/snapshots.rs` | TASK-177 | `prepared_and_retained_graphs_compare_across_worktrees` |
+| `serve-once` | `crates/codecallnavigator-engine/src/entrypoints/machine.rs` | TASK-166 | `initial_request_eof_and_malformed_protocol_fail_without_replacing_graph` |
+| `analysis-session` | `crates/codecallnavigator-engine/src/entrypoints/analysis_session.rs` | TASK-169 | Start analysis on a copied build, cancel, close stdin and verify child cleanup. |
+| `analyze-native` | `crates/codecallnavigator-engine/src/entrypoints/arguments.rs` | TASK-169 | Compare native target output on fixtures/dotnet/Fixture.sln and the missing-target error. |
+
+### Query operations
+
+| Surface | Rust owner | Blood | Reference case or capture |
+|---|---|---|
+| `flow_resources` | `crates/codecallnavigator-engine/src/entrypoints/query_session.rs` | TASK-168 | `flow_resources::session_residency_is_explicit_and_structure_stays_lazy` |
+| `status` | `crates/codecallnavigator-engine/src/entrypoints/query.rs` | TASK-167 | `path_command_exposes_the_same_public_contract` |
+| `freshness` | `crates/codecallnavigator-core/src/freshness.rs` | TASK-176 | `query_freshness_is_bounded_while_verify_retains_the_complete_report` |
+| `snapshot` | `crates/codecallnavigator-engine/src/entrypoints/query.rs` | TASK-167 | `snapshot_preserves_recorded_analyzer_versions` |
+| `inspect` | `crates/codecallnavigator-engine/src/entrypoints/query.rs` | TASK-167 | `inspector_and_render_metadata_preserve_large_graph_and_parallel_relationships` |
+| `live_source` | `crates/codecallnavigator-engine/src/entrypoints/query.rs` | TASK-167 | `live_file_and_architecture_operations_remain_explicit` |
+| `architecture` | `crates/codecallnavigator-core/src/architecture.rs` | TASK-157, TASK-167 | `architecture_session_cache_distinguishes_configuration_roots` |
+| `search` | `crates/codecallnavigator-core/src/search.rs` | TASK-155, TASK-167 | `class_search_does_not_expand_all_member_identities` |
+| `entry_points` | `crates/codecallnavigator-core/src/entry_points.rs` | TASK-155, TASK-167 | `generation_bound_entry_and_boundary_queries_round_trip_saved_graph` |
+| `invocation_boundaries` | `crates/codecallnavigator-core/src/query/invocation_boundaries.rs` | TASK-156, TASK-167 | `generation_bound_entry_and_boundary_queries_round_trip_saved_graph` |
+| `architecture_boundaries` | `crates/codecallnavigator-core/src/architecture.rs` | TASK-157, TASK-167 | `generation_bound_entry_and_boundary_queries_round_trip_saved_graph` |
+| `symbol` | `crates/codecallnavigator-engine/src/entrypoints/query.rs` | TASK-167 | `queries_preserve_stable_ids_uncertainty_source_and_bounds` |
+| `source` | `crates/codecallnavigator-engine/src/entrypoints/query.rs` | TASK-167 | `queries_preserve_stable_ids_uncertainty_source_and_bounds` |
+| `explorer` | `crates/codecallnavigator-engine/src/entrypoints/query.rs` | TASK-167 | `explorer_includes_hidden_entries_and_does_not_follow_symlinks` |
+| `selection` | `crates/codecallnavigator-core/src/query.rs` | TASK-154, TASK-167 | `render_membership_is_complete_while_agent_selection_is_bounded` |
+| `render_selection` | `crates/codecallnavigator-core/src/query.rs` | TASK-154, TASK-167 | `render_membership_is_complete_while_agent_selection_is_bounded` |
+| `neighbors` | `crates/codecallnavigator-core/src/query.rs` | TASK-154, TASK-167 | `queries_preserve_stable_ids_uncertainty_source_and_bounds` |
+| `flow` | `crates/codecallnavigator-core/src/flow.rs` | TASK-158, TASK-168 | `csharp_flow_queries_keep_exact_snapshot_and_overload_targets_without_dotnet` |
+| `compare` | `crates/codecallnavigator-engine/src/entrypoints/comparison.rs` | TASK-163, TASK-178 | `comparison_identity_keeps_the_original_endpoint_tuple_and_field_serialization` |
+| `comparison_changes` | `crates/codecallnavigator-engine/src/entrypoints/comparison_changes.rs` | TASK-178 | `change_pages_and_source_diff_use_the_same_saved_revision_binding` |
+| `git_comparison_changes` | `crates/codecallnavigator-engine/src/entrypoints/git_comparison_changes.rs` | TASK-178 | `git_source_pages_survive_missing_graphs_and_require_reload_after_edits` |
+| `class_flow_comparison` | `crates/codecallnavigator-engine/src/entrypoints/class_flow_comparison.rs` | TASK-178 | `committed_catalog_and_detail_use_endpoint_source_and_targets_without_working_graph` |
+| `class_comparison_source` | `crates/codecallnavigator-engine/src/entrypoints/class_comparison_source.rs` | TASK-178 | `change_pages_and_source_diff_use_the_same_saved_revision_binding` |
+| `flow_comparison` | `crates/codecallnavigator-engine/src/entrypoints/flow_comparison.rs` | TASK-178 | `session::session_and_oneshot_match_without_using_or_mutating_current_graph` |
+| `flow_expansion` | `crates/codecallnavigator-engine/src/entrypoints/flow_expansion.rs` | TASK-159, TASK-168 | `expansion_cli_is_generation_bound_and_keeps_ordinary_flow_unchanged` |
+| `snapshot_status` | `crates/codecallnavigator-engine/src/entrypoints/snapshots.rs` | TASK-177 | Inspect retained and absent revisions in the same project before and after preparing HEAD. |
+| `impact_preview` | `crates/codecallnavigator-engine/src/entrypoints/impact_preview.rs` | TASK-163, TASK-178 | Repeat the impact-preview command case over JSON and compare affected identities and paging. |
+
+For each MCP tool capture tools/list schema and tools/call over stdio with a copied project, then omit project and verify rejection. Compare with the corresponding direct CLI result. Also exercise unsupported optional capabilities, disconnect and cancellation through TASK-181.
+
+### MCP catalog
+
+| Surface | Rust owner | Blood | Reference case or capture |
+|---|---|---|
+| `compare_graphs` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_comparison_preserves_cli_pages_metadata_and_errors` |
+| `compare_function_flows` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_comparison_preserves_cli_pages_metadata_and_errors` |
+| `preview_graph_impact` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_comparison_preserves_cli_pages_metadata_and_errors` |
+| `graph_snapshot_status` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_snapshot_preparation_and_comparison_preserve_cli_results` |
+| `prepare_graph_snapshot` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_snapshot_preparation_and_comparison_preserve_cli_results` |
+| `compare_changes` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_comparison_preserves_cli_pages_metadata_and_errors` |
+| `compare_source_changes` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_comparison_preserves_cli_pages_metadata_and_errors` |
+| `compare_class_flows` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_comparison_preserves_cli_pages_metadata_and_errors` |
+| `entry_points` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `invocation_boundaries` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `architecture_boundaries` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `graph_status` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `graph_freshness` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_freshness_preserves_cli_observations_and_generation_errors` |
+| `find_symbols` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `symbol_details` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `graph_section` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `neighbors` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `symbol_source` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `function_flow` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `explore_directory` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `discover_builds` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+| `refresh_graph` | `crates/codecallnavigator-mcp/src/tools.rs` | TASK-180, TASK-181 | `real_stdio_refresh_queries_and_errors_preserve_the_cli_contract` |
+
+### Schemas, transports and additional entry points
+
+| Surface | Rust owner | Blood | Reference case or capture |
+|---|---|---|
+| `graph` | `docs/graph.schema.json` | TASK-153, TASK-161 | `test_graph_contract.GraphContract.test_invalid_known_fields_are_rejected_by_schema` |
+| `manifest` | `docs/graph.manifest.schema.json` | TASK-161, TASK-162 | Check a published manifest, then corrupt an object digest and require rejection. |
+| `Request/Event-v2` | `crates/codecallnavigator-core/src/protocol.rs` | TASK-166 | `initial_request_eof_and_malformed_protocol_fail_without_replacing_graph` |
+| `failure-v1/v2` | `crates/codecallnavigator-core/src/protocol.rs` | TASK-166 | `busy_failure_is_structured_only_when_requested_and_old_envelope_is_unchanged` |
+| `query-v2` | `crates/codecallnavigator-core/src/query/contract.rs` | TASK-167 | `invalid_requests_and_legacy_csharp_flow_unavailability_remain_explicit` |
+| `capability-extensions` | `crates/codecallnavigator-core/src/query.rs` | TASK-166, TASK-167 | Diff complete capabilities JSON, including negotiated versions, generation rules, styles, selections, paging, resource actions and byte limits. |
+| `freshness-v1` | `crates/codecallnavigator-core/src/freshness.rs` | TASK-176 | `freshness_negotiation_and_generation_errors_do_not_mix_context` |
+| `observe/analysis/activity-v1` | `crates/codecallnavigator-core/src/refresh.rs` | TASK-169, TASK-176 | `automatic_refresh_rejects_a_pinned_observation_without_touching_the_project` |
+| `MCP-stdio` | `crates/codecallnavigator-mcp/src/wire.rs` | TASK-180, TASK-181 | `malformed_and_incompatible_query_responses_are_tool_errors` |
+| `MCP-help/version` | `crates/codecallnavigator-mcp/src/main.rs` | TASK-180 | `help_and_version_do_not_require_a_configured_cli_or_project` |
+| `MCP---engine` | `crates/codecallnavigator-mcp/src/configuration.rs` | TASK-180 | `incompatible_cli_is_rejected_before_serving_mcp_tools` |
+| `desktop-analyze` | `src/cli.rs` | TASK-187, TASK-194 | Analyze a project with --project, --timings, --layers and --layer-root. Reject a timing destination inside graph storage. |
+
+### Analysis adapters
+
+| Surface | Rust owner | Blood | Reference case or capture |
+|---|---|---|
+| `CSharp-CallAtlas` | `crates/codecallnavigator-engine/src/analyzers/csharp.rs` | TASK-170 | `every_roslyn_target_framework_import_is_observed` |
+| `Java-Gradle` | `crates/codecallnavigator-engine/src/analyzers/java.rs` | TASK-171 | `gradle_snapshot_proves_custom_class_output_and_ignores_unrelated_directory` |
+| `Java-Maven` | `crates/codecallnavigator-engine/src/analyzers/java.rs` | TASK-171 | `maven_preparation_retains_a_revision_with_generated_source_roots` |
+| `Java-javac/BCEL` | `crates/codecallnavigator-engine/src/analyzers/java.rs` | TASK-172 | Analyze fixtures/flow/java-execution and compare exact targets, unresolved calls, source spans and bytecode attribution. |
+| `TypeScript/JavaScript` | `crates/codecallnavigator-engine/src/analyzers/typescript.rs` | TASK-173 | `real_typescript_facts_survive_stable_ids_cached_queries_and_excluded_targets` |
+| `Rust-Cargo` | `crates/codecallnavigator-engine/src/analyzers/rust.rs` | TASK-174 | `cargo_analysis_publishes_queryable_views_and_verified_feature_variants` |
+| `composition` | `crates/codecallnavigator-engine/src/analyzers/compose.rs` | TASK-175 | Compare fixtures/mediatr-dispatch, spring-events and reactive-inventory. Preserve dispatch evidence, routing uncertainty and unsupported diagnostics. |
+
+For scene rows invoke the exact `--scene` value registered in `src/main.rs`. Capture before and after each interaction. Use normal workspace boot for real project actions. Start with a copied fixtures tree containing dotnet/Fixture.sln, typescript-corpus/tsconfig.json and the flow projects. Generate comparison histories exclusively in disposable copies.
+
+### Registered native scenes
+
+| Surface | Rust owner | Blood | Reference case or capture |
+|---|---|---|
+| `fixture` | `src/scenes.rs` | TASK-200 | Fit, click LoadOrder, wait past double-click interval, select ValidateOrder, then Back. |
+| `dense-canvas` | `src/canvas_fixture.rs` | TASK-199, TASK-209 | Verify 300 cards and 6000 edges, drag diagonally, reverse and release. |
+| `saved-canvas` | `src/canvas_fixture.rs` | TASK-199, TASK-209 | Repeat dense drag on the same saved generation for both clients. |
+| `class-tree` | `src/traversal_scenes.rs` | TASK-201 | Select a neighbor, change depth and return. |
+| `method-tree` | `src/traversal_scenes.rs` | TASK-201 | Change direction, expand depth and return. |
+| `function-flow` | `src/flow_scenes.rs` | TASK-206 | Select a branch, inspect details and reset zoom. |
+| `source-preview` | `src/source_popup.rs` | TASK-203 | Pin, resize, select text, copy and dismiss. |
+| `source-files` | `src/source_popup.rs` | TASK-203 | Filter a group, open a file and return. |
+| `method-callees` | `src/method_scenes.rs` | TASK-201 | Select a callee and inspect incoming context. |
+| `graph-motion` | `src/method_scenes.rs` | TASK-200 | Interrupt focus with pan. Repeat with Reduce Motion. |
+| `method-callers` | `src/method_scenes.rs` | TASK-201 | Select a caller and inspect outgoing context. |
+| `cached` | `src/scenes.rs` | TASK-186, TASK-196 | Restore a saved workspace and check pane sizes. |
+| `cached-focus` | `src/scenes.rs` | TASK-188, TASK-201 | Restore the saved symbol and compare camera and filter state. |
+
+### Native workspace journeys
+
+| Surface | Rust owner | Blood | Reference case or capture |
+|---|---|---|
+| `shell` | `src/view.rs` | TASK-195, TASK-196 | Launch empty, resize to 1050 × 680, enter full screen and return. Check menus, focus order, appearance, keyboard and accessibility. |
+| `panes` | `src/view/pane_controls.rs` | TASK-186, TASK-196 | Toggle Files and Inspector independently, drag divider, double-click reset, relaunch. |
+| `projects` | `src/view/project_picker.rs` | TASK-187, TASK-197 | Cmd-O, cancel, open project, switch recent, reopen missing path and retry. |
+| `builds` | `src/view/build_picker.rs` | TASK-187, TASK-197 | Find builds, scroll, toggle targets, Escape, rescan, inspect retained defaults and tooltips. Repeat with linked roots, Cargo options and empty folder. |
+| `analysis` | `src/view/activity.rs` | TASK-187, TASK-197 | Start, inspect counts, relationship legend, timings and busy actions. Cancel and restart. Clear cache and confirm graph survives. |
+| `failure` | `src/view/analysis_failure.rs` | TASK-187, TASK-197 | Break a build after success, inspect diagnostics, repair and retry. Preserve old graph during failure. |
+| `freshness` | `src/view/freshness_diagnostics.rs` | TASK-187, TASK-198 | Edit saved source, verify, copy details, reload generation, disconnect and retry. |
+| `automatic-refresh` | `src/view/automatic_refresh.rs` | TASK-187, TASK-198 | Compare opt-in and disabled modes. Trigger saved edit, cancel attempt, fail build, recover and disable. |
+| `files` | `src/view/explorer.rs` | TASK-191, TASK-202 | Expand hidden directory, confirm symlink stays a leaf, refresh, retry missing directory, single-select then double-click file. Select graph node and check reciprocal reveal. |
+| `search` | `src/view/search_modal.rs` | TASK-191, TASK-202 | Double Shift within 400 ms, query hidden symbol, page categories, arrow and Enter. Reopen with Cmd-F, check retained query and Escape. |
+| `inspector` | `src/inspector.rs` | TASK-191, TASK-202 | Select parallel relationships and verify signatures, certainty, provenance, source location and unavailable actions. |
+| `canvas` | `src/view/graph_canvas.rs` | TASK-190, TASK-199, TASK-200 | Hover and select direct, reference and uncertain links. Check dimming, trackpad pan, pinch anchor, wheel, drag, motion cancellation and hit targets. |
+| `controls` | `src/view/graph_controls.rs` | TASK-188, TASK-201 | Cycle project, namespace, folder, layer, class, file and method. Change depth and direction, page and Fit. |
+| `filters` | `src/view/graph_filters.rs` | TASK-188, TASK-200 | Toggle test, generated, relationship and resolution options independently. Reach empty state, Reset, click outside. |
+| `history` | `src/navigation.rs` | TASK-188, TASK-201 | Drill down, select path endpoints, change page, Back, Forward and Overview. Reopen after generation replacement. |
+| `within-class` | `src/view/within_class.rs` | TASK-188, TASK-201 | Double-click class, scroll methods independently, inspect external callers and return. |
+| `source` | `src/source_popup.rs` | TASK-191, TASK-203 | Hover for 400 ms, transfer pointer, pin, resize, scroll both axes, copy Unicode and close. Repeat with missing, oversized and stale source. |
+| `entries` | `src/connection_listing.rs` | TASK-189, TASK-204 | Switch overview/list, compare start and candidate badges, search handler and route, inspect witness, page and return from focus. |
+| `invocation` | `src/boundary_selection.rs` | TASK-189, TASK-205 | Select region, gateway, crossing and member page. Compare directional totals, camera and source. |
+| `architecture` | `src/view/architecture_status.rs` | TASK-189, TASK-205 | Cycle Auto and advertised styles. Inspect evidence, violations, ambiguity and fallback. |
+| `flow` | `src/flow_view.rs` | TASK-192, TASK-206 | Open fixtures/flow/csharp-desktop method, select step, resize source, follow target, Alt-Left and Escape. Check unavailable bodies and immutable analyzed source. |
+| `expansion` | `src/flow_workspace.rs` | TASK-192, TASK-206 | Use fixtures/flow/expansion-desktop, expand repeated and nested calls, cancel, retry and collapse one occurrence. Reopen after 60 seconds hidden. |
+| `compare` | `src/flow_comparison_view.rs` | TASK-193, TASK-207 | Compare two local commits and Worktree on fixtures/flow/csharp-comparison. Prepare missing snapshot, refresh Changes, inspect added and deleted files, source diffs, class depth, independent cameras, manual pairing, follow and return. Cancel and close. |
+| `profile` | `src/pan_profile.rs` | TASK-209 | Record repeated saved-view drag with frame, memory and child lifetime telemetry. Reject mismatched membership or viewport. |
+| `native-flow-driver` | `src/flow_acceptance.rs` | TASK-208 | Boot normally with native tracing. Run expansion and comparison acceptance and compare source, selection and focus restoration. |
+
+### Explicit exceptions and open work
+
+| Surface | Rust owner | Blood | Reference case or capture |
+|---|---|---|
+| `TASK-146-candidate` | `src/projection/boundary_overview/call_map.rs` | TASK-156, TASK-189, TASK-205 | Compare the parent invocation view and checkpoint Call map separately. Capture isolated classes, no regions, bundles, crossings, selection, labels and detours. Pending design approval. |
+| `TASK-144-partial` | `integrations/shared` | TASK-182, TASK-183, TASK-210 | Project routing and installer work are present. Exercise both agent hosts and shared skills on a clean installation before claiming discovery, approval and host parity. |
+| `TASK-145-partial` | `.github/workflows/release.yml` | TASK-210, TASK-211 | Dry-run version calculation and compare package metadata to tag and commit. Hosted branch protection, promotion and publication remain unverified. |
