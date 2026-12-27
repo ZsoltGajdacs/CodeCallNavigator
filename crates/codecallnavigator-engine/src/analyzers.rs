@@ -159,14 +159,25 @@ fn cargo_tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 fn find_tool(name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&paths)
+    let dotnet_root = std::env::var_os("DOTNET_ROOT").map(PathBuf::from);
+    tool_candidates(name, &paths, dotnet_root).find(|path| path.is_file())
+}
+
+fn tool_candidates<'a>(
+    name: &'a str,
+    paths: &'a std::ffi::OsStr,
+    dotnet_root: Option<PathBuf>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    // A native launch may expose Git alone on PATH even with a configured SDK.
+    let sdk = dotnet_root.filter(|root| name == "dotnet" && root.is_absolute());
+    std::env::split_paths(paths)
+        .chain(sdk)
         .chain([
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
             PathBuf::from("/usr/bin"),
         ])
-        .map(|path| path.join(name))
-        .find(|path| path.is_file())
+        .map(move |path| path.join(name))
 }
 
 pub fn analyze(
@@ -290,6 +301,31 @@ fn ensure_unchanged(before: &[FileFingerprint]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_dotnet_root_precedes_system_fallbacks() {
+        let paths = std::env::join_paths(["/git/bin", "/tools/bin"]).unwrap();
+        let sdk = Some(PathBuf::from("/sdk"));
+        let candidates = |name, root| tool_candidates(name, &paths, root).collect::<Vec<_>>();
+        assert_eq!(
+            candidates("dotnet", sdk.clone()),
+            [
+                "/git/bin/dotnet",
+                "/tools/bin/dotnet",
+                "/sdk/dotnet",
+                "/opt/homebrew/bin/dotnet",
+                "/usr/local/bin/dotnet",
+                "/usr/bin/dotnet",
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(candidates("node", sdk), candidates("node", None));
+        assert_eq!(
+            candidates("dotnet", Some(PathBuf::from("relative"))),
+            candidates("dotnet", None)
+        );
+    }
+
     #[test]
     fn edits_after_the_pre_analysis_snapshot_are_rejected() {
         let directory = tempfile::tempdir().unwrap();

@@ -7731,6 +7731,20 @@
       "purpose": "timeout wait reports context and worker is reaped on drop"
     },
     {
+      "id": "codecallnavigator-engine/lib:codecallnavigator_engine::analyzers::tests::configured_dotnet_root_precedes_system_fallbacks",
+      "runner": "rust",
+      "file": "crates/codecallnavigator-engine/src/analyzers.rs",
+      "test_name": "analyzers::tests::configured_dotnet_root_precedes_system_fallbacks",
+      "ignored": false,
+      "package": "codecallnavigator-engine",
+      "target_kind": "lib",
+      "target": "codecallnavigator_engine",
+      "component": "engine",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Search the configured .NET SDK after PATH and before platform fallbacks without changing unrelated tools"
+    },
+    {
       "id": "codecallnavigator-engine/lib:codecallnavigator_engine::analyzers::tests::configured_java_home_requires_a_full_jdk25",
       "runner": "rust",
       "file": "crates/codecallnavigator-engine/src/analyzers.rs",
