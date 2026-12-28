@@ -1,0 +1,224 @@
+namespace ccn_core
+
+priv struct ClassCalls {
+    identities: Vec<ClassIdentity> = []
+    method_class: Vec<u64>
+    outgoing: Vec<Vec<u64>>
+    incoming: Vec<Vec<u64>>
+}
+
+priv struct CallRegion { gateway: u64, members: Vec<u64> }
+priv struct Discovery { calls: ClassCalls, regions: Vec<CallRegion> }
+
+priv fn production_calls() -> Filter {
+    Filter { include_generated: true, include_unavailable: true, relationship_kinds: [.Call] }
+}
+
+priv fn empty_rows(count: u64) -> Vec<Vec<u64>> {
+    let rows = Vec.with_capacity<Vec<u64>>(count)
+    for i in 0..count { rows.push([]) }
+    rows
+}
+
+// Put production classes first. The synthetic ingress vertex is the last
+// adjacency row, never an addressable class or a displayed relationship.
+priv fn class_calls(g: GraphIndex) -> ClassCalls {
+    let groups = Map.new<ClassIdentity, Vec<u64>>()
+    let production = Set.new<ClassIdentity>()
+    for i in 0..g.data.nodes.len() {
+        let identity = class_identity(g.data.nodes[i])
+        if !g.data.nodes[i].is_test { let _ = production.insert(identity.clone()) }
+        groups.push_entry(move identity, i)
+    }
+    let identities = groups.keys()
+    identities.sort_by { a, b =>
+        let a_prod = production.contains(a)
+        let b_prod = production.contains(b)
+        if a_prod == b_prod { compare_class(a, b) } else if a_prod { .Less } else { .Greater }
+    }
+    let method_class = Vec.filled<u64>(g.data.nodes.len(), 0)
+    for i in 0..identities.len() {
+        for method in groups.take_or(identities[i], []) { method_class[method] = i }
+    }
+    let count = production.len() + 1
+    let calls = ClassCalls { identities, method_class, outgoing: empty_rows(count), incoming: empty_rows(count) }
+    let f = production_calls()
+    for i in 0..g.data.edges.len() {
+        if !accepts_edge(g, i.to_u32(), f) { continue }
+        let edge = g.data.edges[i]
+        let source = calls.method_class[edge.source.to_u64()]
+        let target = calls.method_class[edge.target.to_u64()]
+        if source != target {
+            calls.outgoing[source].push(target)
+            calls.incoming[target].push(source)
+        }
+    }
+    calls
+}
+
+@derive(Copy)
+priv struct ClassVisit { node: u64, cursor: u64 = 0 }
+
+// Iterative DFS for both disconnected components and the rooted dominator tree.
+priv fn class_postorder(rows: [Vec<u64>], first: u64) -> Vec<u64> {
+    let seen = Vec.filled<bool>(rows.len(), false)
+    let stack = Vec.new<ClassVisit>()
+    let order = Vec.new<u64>()
+    for i in 0..rows.len() {
+        let start = if i == 0 { first } else if i == first { 0u64 } else { i }
+        if seen[start] { continue }
+        seen[start] = true
+        stack.push(ClassVisit { node: start })
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let visit = stack[top]
+            if visit.cursor == rows[visit.node].len() {
+                order.push(visit.node)
+                stack.truncate(top)
+                continue
+            }
+            let child = rows[visit.node][visit.cursor]
+            stack[top].cursor += 1
+            if !seen[child] {
+                seen[child] = true
+                stack.push(ClassVisit { node: child })
+            }
+        }
+    }
+    order
+}
+
+// Every member of a source SCC is an independent ingress. A single arbitrary
+// representative would make other members look like exclusive gateways.
+priv fn source_classes(calls: ClassCalls) -> Vec<bool> {
+    let order = class_postorder(calls.outgoing, 0)
+    order.reverse()
+    let count = order.len()
+    let components = Vec.filled<u64>(count, count)
+    let roots = Vec.filled<bool>(count, false)
+    for start in order {
+        if components[start] != count { continue }
+        let members: Vec<u64> = [start]
+        components[start] = start
+        let head = 0u64
+        let source = true
+        while head < members.len() {
+            for caller in calls.incoming[members[head]] {
+                if components[caller] == count {
+                    components[caller] = start
+                    members.push(caller)
+                } else if components[caller] != start {
+                    source = false
+                }
+            }
+            head += 1
+        }
+        if source { for member in members { roots[member] = true } }
+    }
+    roots
+}
+
+priv fn connect_ingress(g: GraphIndex, mut calls: ClassCalls) {
+    let roots = source_classes(calls)
+    let ingress = roots.len() - 1
+    let entries = recognized_entries(g, production_calls())
+    for entry in entries.entries {
+        if node_index(g, entry.symbol) is .Some(method) {
+            roots[calls.method_class[method.to_u64()]] = true
+        }
+    }
+    for i in 0..ingress {
+        if roots[i] || calls.identities[i].container.is_empty() {
+            calls.outgoing[ingress].push(i)
+            calls.incoming[i].push(ingress)
+        }
+    }
+}
+
+priv fn common_dominator(a: u64, b: u64, parents: [u64], ranks: [u64]) -> u64 {
+    let left = a
+    let right = b
+    while left != right {
+        if ranks[left] > ranks[right] { left = parents[left] }
+        else { right = parents[right] }
+    }
+    left
+}
+
+// Cooper-Harvey-Kennedy immediate dominators, indexed by reverse postorder.
+priv fn dominator_tree(calls: ClassCalls, ingress: u64) -> Vec<Vec<u64>> {
+    let order = class_postorder(calls.outgoing, ingress)
+    order.reverse()
+    let count = order.len()
+    let ranks = Vec.filled<u64>(count, 0)
+    for i in 0..count { ranks[order[i]] = i }
+    let parents = Vec.filled<u64>(count, count)
+    parents[ingress] = ingress
+    let changed = true
+    while changed {
+        changed = false
+        for node in order {
+            if node == ingress { continue }
+            let parent = count
+            for pred in calls.incoming[node] {
+                if parents[pred] == count { continue }
+                parent = if parent == count { pred } else { common_dominator(parent, pred, parents, ranks) }
+            }
+            if parents[node] != parent {
+                parents[node] = parent
+                changed = true
+            }
+        }
+    }
+    let children = empty_rows(count)
+    for node in 0..ingress { children[parents[node]].push(node) }
+    children
+}
+
+// A dominator subtree cannot have an outside caller of a non-gateway:
+// that caller would provide a path from ingress bypassing the dominator.
+priv fn maximal_regions(calls: ClassCalls) -> Vec<CallRegion> {
+    let ingress = calls.outgoing.len() - 1
+    let children = dominator_tree(calls, ingress)
+    let order = class_postorder(children, ingress)
+    let sizes = Vec.filled<u64>(order.len(), 1)
+    for node in order {
+        for child in children[node] {
+            let size = sizes[child]
+            sizes[node] += size
+        }
+    }
+    order.reverse()
+    let positions = Vec.filled<u64>(order.len(), 0)
+    for i in 0..order.len() { positions[order[i]] = i }
+    let regions = Vec.new<CallRegion>()
+    let i = 1u64
+    while i < order.len() {
+        let gateway = order[i]
+        let end = i + sizes[gateway]
+        let called = false
+        if sizes[gateway] >= 3 && !calls.identities[gateway].container.is_empty() {
+            for caller in calls.incoming[gateway] {
+                if caller != ingress && (positions[caller] < i || positions[caller] >= end) {
+                    called = true
+                    break
+                }
+            }
+        }
+        if called {
+            let members = order.slice(i, end)
+            members.sort()
+            regions.push(CallRegion { gateway, members })
+            i = end
+        } else { i += 1 }
+    }
+    regions.sort_by { a, b => b.members.len().cmp(a.members.len()).then(a.gateway.cmp(b.gateway)) }
+    regions
+}
+
+priv fn discover_regions(g: GraphIndex) -> Discovery {
+    let calls = class_calls(g)
+    connect_ingress(g, mut calls)
+    let regions = maximal_regions(calls)
+    Discovery { calls, regions }
+}

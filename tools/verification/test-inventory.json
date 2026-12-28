@@ -24867,6 +24867,48 @@
         "rust-reference"
       ],
       "purpose": "Compare compiled Rust and Blood name rankings, recognized entry pages, focus depth and reverse witnesses"
+    },
+    {
+      "id": "tests/test_blood_parity.py::RegionParity.test_gateway_pages_and_directed_crossings",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.RegionParity.test_gateway_pages_and_directed_crossings",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real invocation region queries, ordered crossings, page counts and both wire formats"
+    },
+    {
+      "id": "tests/test_blood_parity.py::RegionParity.test_legacy_and_standalone_overviews",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.RegionParity.test_legacy_and_standalone_overviews",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real invocation region queries, ordered crossings, page counts and both wire formats"
+    },
+    {
+      "id": "tests/test_blood_parity.py::RegionParity.test_inference_blockers_and_provenance",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.RegionParity.test_inference_blockers_and_provenance",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real invocation region queries, ordered crossings, page counts and both wire formats"
     }
   ],
   "gates": [

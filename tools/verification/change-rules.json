@@ -57,6 +57,8 @@
       "patterns": [
         "blood/core/*.blood",
         "tools/verification/incident.blood",
+        "tools/verification/probes/*.blood",
+        "crates/codecallnavigator-core/examples/incident/*.rs",
         "crates/codecallnavigator-core/examples/incident.rs"
       ],
       "correctness": [

@@ -1,0 +1,69 @@
+namespace ccn_core
+
+@derive(Eq)
+pub struct CallTarget {
+    symbol: str
+    certainty: Certainty
+    provenance: str
+    kind: str = "call"
+}
+
+/// Existing analyzer calls only. A navigation link need not have a flow call.
+pub struct FlowCall {
+    symbol: str
+    file: str
+    span: SourceSpan
+    targets: Vec<CallTarget> = []
+    diagnostic: Option<str> = .None
+}
+
+priv fn clear_flow_diagnostic(text: str) -> Option<str> {
+    let lines = std.text.lines(text)
+    lines.retain { line =>
+        !line.starts_with("Possible http boundary;") && !line.starts_with("Possible navigation boundary;")
+    }
+    let remaining = std.text.join(lines, "\n")
+    if remaining.is_empty() { .None } else { .Some(remaining) }
+}
+
+priv fn clear_boundary_calls(mut calls: Vec<FlowCall>) -> Map<str, Vec<u64>> {
+    let by_symbol = Map.new<str, Vec<u64>>()
+    for i in 0..calls.len() {
+        calls[i].targets.retain { target => target.provenance != BOUNDARY_PROVENANCE }
+        if calls[i].diagnostic is .Some(text) {
+            calls[i].diagnostic = clear_flow_diagnostic(text)
+        }
+        by_symbol.push_entry(calls[i].symbol.clone(), i)
+    }
+    by_symbol
+}
+
+priv fn attach_target(mut call: FlowCall, symbol: str, kind: str) {
+    let target = CallTarget {
+        symbol: symbol.clone(), certainty: .Possible, provenance: BOUNDARY_PROVENANCE, kind: kind.clone()
+    }
+    if !call.targets.contains(target) {
+        call.targets.push(target)
+        call.targets.sort_by { a, b =>
+            a.symbol.cmp(b.symbol).then(a.kind.cmp(b.kind)).then(a.provenance.cmp(b.provenance))
+        }
+    }
+    let message = "Possible $kind boundary; runtime dispatch is not proven"
+    if call.diagnostic is .Some(previous) {
+        call.diagnostic = .Some("$previous\n$message")
+    } else {
+        call.diagnostic = .Some(message)
+    }
+}
+
+priv fn attach_flow(mut calls: Vec<FlowCall>, by_symbol: Map<str, Vec<u64>>, usage: BoundaryUse, symbol: str) -> bool {
+    let found = false
+    if by_symbol.get_view(usage.symbol) is .Some(indices) {
+        for i in indices {
+            if calls[i].file != usage.site.file || usage.site.span != .Some(calls[i].span) { continue }
+            attach_target(mut calls[i], symbol, usage.kind)
+            found = true
+        }
+    }
+    found
+}

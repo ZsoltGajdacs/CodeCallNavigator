@@ -1,0 +1,178 @@
+namespace ccn_core
+
+pub struct InvocationBoundaryEdge {
+    from_class: ClassIdentity
+    to_class: ClassIdentity
+    relationship: u32
+}
+
+pub struct InvocationBoundaryWithinClass {
+    class: ClassIdentity
+    classification: RelationshipClassification
+    count: u64
+}
+
+pub struct InvocationBoundaryRegion {
+    gateway: ClassIdentity
+    members: Vec<ClassIdentity> = []
+    edges: Vec<InvocationBoundaryEdge> = []
+    within_class_edges: Vec<InvocationBoundaryWithinClass> = []
+    total_members: u64
+    omitted_members: u64 = 0
+    omitted_edges: u64 = 0
+    more: bool
+}
+
+pub struct InvocationBoundaryCatalog {
+    regions: Vec<InvocationBoundaryRegion> = []
+    total_regions: u64
+    more: bool
+}
+
+pub struct InvocationBoundaryDetail { r#region: Option<InvocationBoundaryRegion> = .None }
+
+pub struct InvocationBoundaryNeighborhood {
+    r#region: Option<InvocationBoundaryRegion> = .None
+    eligible_members: u64 = 0
+}
+
+priv struct PageLimits { offset: u64, members: u64, edges: u64 = 600, depth: Option<u32> = .None }
+
+priv fn displayed_rows(g: GraphIndex, calls: ClassCalls, f: Filter) -> Vec<Vec<u64>> {
+    let rows = empty_rows(calls.identities.len())
+    for i in 0..g.data.edges.len() {
+        if !accepts_edge(g, i.to_u32(), f) { continue }
+        let edge = g.data.edges[i]
+        let source = calls.method_class[edge.source.to_u64()]
+        let target = calls.method_class[edge.target.to_u64()]
+        rows[source].push(i)
+        if source != target { rows[target].push(i) }
+    }
+    rows
+}
+
+// Rust's classification order is declaration order, independent of which
+// filters are enabled. Aggregate original occurrence counts in 64 bits.
+priv fn append_within(g: GraphIndex, calls: ClassCalls, key: u64, row: [u64], mut page: InvocationBoundaryRegion) {
+    let kinds = Filter {}.relationship_kinds
+    let resolutions = Filter {}.target_resolutions
+    let counts = Vec.filled<u64>(kinds.len() * resolutions.len(), 0)
+    for i in row {
+        let edge = g.data.edges[i]
+        if calls.method_class[edge.source.to_u64()] != calls.method_class[edge.target.to_u64()] { continue }
+        let fact = g.classifications[i]
+        for k in 0..kinds.len() {
+            if fact.kind != kinds[k] { continue }
+            for r in 0..resolutions.len() {
+                if fact.resolution == resolutions[r] { counts[k * resolutions.len() + r] += edge.count.to_u64() }
+            }
+        }
+    }
+    for i in 0..counts.len() {
+        if counts[i] == 0 { continue }
+        let classification = RelationshipClassification {
+            kind: kinds[i / resolutions.len()], resolution: resolutions[i % resolutions.len()]
+        }
+        page.within_class_edges.push(InvocationBoundaryWithinClass {
+            class: calls.identities[key].clone(), classification, count: counts[i]
+        })
+    }
+}
+
+@derive(Copy)
+priv struct OrderedLink { priority: u64, source: u64, target: u64, id: u64 }
+
+priv fn page_edges(g: GraphIndex, calls: ClassCalls, rows: [Vec<u64>], area: CallRegion,
+                   shown: Set<u64>, limit: u64, mut page: InvocationBoundaryRegion) {
+    let inside = Set.new<u64>()
+    for key in area.members { let _ = inside.insert(key) }
+    let links = Vec.new<OrderedLink>()
+    for key in area.members {
+        for i in rows[key] {
+            let edge = g.data.edges[i]
+            let a = calls.method_class[edge.source.to_u64()]
+            let b = calls.method_class[edge.target.to_u64()]
+            if a == b || (key != a && inside.contains(a)) { continue }
+            page.omitted_edges += 1
+            if inside.contains(a) && !shown.contains(a) { continue }
+            if inside.contains(b) && !shown.contains(b) { continue }
+            let priority = if !inside.contains(a) { 0u64 } else if !inside.contains(b) { 1u64 } else { 2u64 }
+            links.push(OrderedLink { priority, source: a, target: b, id: i })
+        }
+    }
+    links.sort_by { a, b =>
+        a.priority.cmp(b.priority).then(a.source.cmp(b.source)).then(a.target.cmp(b.target)).then(a.id.cmp(b.id))
+    }
+    links.truncate(limit)
+    for link in links {
+        page.edges.push(InvocationBoundaryEdge {
+            from_class: calls.identities[link.source].clone(),
+            to_class: calls.identities[link.target].clone(), relationship: link.id.to_u32()
+        })
+    }
+    page.omitted_edges -= page.edges.len()
+}
+
+priv fn region_page(g: GraphIndex, calls: ClassCalls, area: CallRegion, eligible: [u64],
+                    rows: [Vec<u64>], limits: PageLimits) -> InvocationBoundaryRegion {
+    let start = std.num.min(limits.offset, eligible.len() - 1) + 1
+    let count = std.num.min(limits.members, eligible.len() - start)
+    let page = InvocationBoundaryRegion {
+        gateway: calls.identities[area.gateway].clone(),
+        total_members: area.members.len(), more: start + count < eligible.len()
+    }
+    let shown = Set.new<u64>()
+    for i in 0..(count + 1) {
+        let key = if i == 0 { area.gateway } else { eligible[start + i - 1] }
+        let _ = shown.insert(key)
+        page.members.push(calls.identities[key].clone())
+        append_within(g, calls, key, rows[key], mut page)
+    }
+    page.omitted_members = page.total_members - page.members.len()
+    page_edges(g, calls, rows, area, shown, limits.edges, mut page)
+    page
+}
+
+pub fn invocation_catalog(g: GraphIndex, offset: u64, limit: u64, filter: Option<Filter>) -> InvocationBoundaryCatalog fails { QueryError } {
+    if limit == 0 || limit > 50 { fail QueryError { code: "invalid_request" } }
+    let found = discover_regions(g)
+    let total = found.regions.len()
+    let start = std.num.min(total, offset)
+    let count = std.num.min(total - start, limit)
+    let result = InvocationBoundaryCatalog { total_regions: total, more: total - start > count }
+    let rows = displayed_rows(g, found.calls, filter ?? production_calls())
+    let limits = PageLimits { offset: 0, members: 12, edges: 96 }
+    for i in start..(start + count) {
+        let area = found.regions[i]
+        let eligible = members_in_order(found.calls, area, .None)
+        result.regions.push(region_page(g, found.calls, area, eligible, rows, limits))
+    }
+    result
+}
+
+priv fn invocation_page(g: GraphIndex, gateway: ClassIdentity, limits: PageLimits,
+                        filter: Option<Filter>) -> InvocationBoundaryNeighborhood fails { QueryError } {
+    if limits.members == 0 || limits.members > 200 { fail QueryError { code: "invalid_request" } }
+    check_boundary_depth(limits.depth)?
+    let found = discover_regions(g)
+    for area in found.regions {
+        if found.calls.identities[area.gateway] != gateway { continue }
+        let rows = displayed_rows(g, found.calls, filter ?? production_calls())
+        let eligible = members_in_order(found.calls, area, limits.depth)
+        let page = region_page(g, found.calls, area, eligible, rows, limits)
+        return InvocationBoundaryNeighborhood { r#region: .Some(page), eligible_members: eligible.len() }
+    }
+    InvocationBoundaryNeighborhood {}
+}
+
+pub fn invocation_detail(g: GraphIndex, gateway: ClassIdentity, offset: u64, limit: u64,
+                         filter: Option<Filter>) -> InvocationBoundaryDetail fails { QueryError } {
+    let limits = PageLimits { offset, members: limit }
+    let page = invocation_page(g, gateway, limits, filter)?
+    InvocationBoundaryDetail { r#region: page.r#region }
+}
+
+pub fn invocation_neighborhood(g: GraphIndex, gateway: ClassIdentity, depth: u32, offset: u64, limit: u64,
+                               filter: Option<Filter>) -> InvocationBoundaryNeighborhood fails { QueryError } {
+    invocation_page(g, gateway, PageLimits { offset, members: limit, depth: .Some(depth) }, filter)?
+}

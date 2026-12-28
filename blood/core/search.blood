@@ -1,6 +1,6 @@
 namespace ccn_core
 
-@derive(Eq, Hash)
+@derive(Eq, Hash, std.Json)
 pub struct ClassIdentity { build: str, project: str, container: str }
 
 pub fn class_identity(node: Node) -> ClassIdentity {

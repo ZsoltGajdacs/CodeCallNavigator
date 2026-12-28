@@ -1,0 +1,67 @@
+namespace differential
+
+@derive(std.Json)
+priv struct RegionFixture {
+    op: str
+    ids: Vec<str>
+    links: Vec<Vec<u32>>
+    gateway: str
+    depth: u32
+    offset: u64
+    limit: u64
+}
+
+priv fn region_graph(q: RegionFixture) -> ccn_core.GraphIndex fails { std.Malformed, ccn_core.InvalidGraph } {
+    let data = ccn_core.GraphData {}
+    for id in q.ids { data.nodes.push(ccn_core.Node { id: id.clone(), container: id.clone() }) }
+    for pair in q.links {
+        if pair.len() != 2 { fail std.Malformed { at: 0 } }
+        data.edges.push(ccn_core.Edge { source: pair[0], target: pair[1], count: 1, certainty: .Direct })
+    }
+    ccn_core.graph_index(move data)?
+}
+
+priv fn region_row(row: ccn_core.InvocationBoundaryRegion) -> str {
+    let links = Vec.new<Vec<str>>()
+    for e in row.edges { links.push([e.from_class.container.clone(), e.to_class.container.clone()]) }
+    let within = Vec.new<str>()
+    for item in row.within_class_edges {
+        within.push("[${std.json.encode(item.class.container)},${item.count}]")
+    }
+    let counts = "${row.total_members},${row.omitted_members},${row.omitted_edges},${row.more}"
+    let classes = "${std.json.encode(row.gateway)},${std.json.encode(row.members)}"
+    "[$classes,${std.json.encode(links)},${array(within)},$counts]"
+}
+
+priv fn region_detail(row: Option<ccn_core.InvocationBoundaryRegion>) -> str {
+    if row is .Some(value) { return region_row(value) }
+    "null"
+}
+
+priv fn region_probe(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_core.InvalidGraph, ccn_core.QueryError } {
+    let q = std.json.decode<RegionFixture>(input)?
+    let g = region_graph(q)?
+    let gateway = ccn_core.ClassIdentity { build: "", project: "", container: q.gateway.clone() }
+    if q.op == "overview" {
+        let depth: Option<u32> = if q.depth == 0 { .None } else { .Some(q.depth) }
+        return std.json.encode(ccn_core.invocation_overview(g, depth, .None)?)
+    }
+    if q.op == "catalog" {
+        let page = ccn_core.invocation_catalog(g, q.offset, q.limit, .None)?
+        let rows = Vec.new<str>()
+        for item in page.regions { rows.push(region_row(item)) }
+        return "[${page.total_regions},${page.more},${array(rows)}]"
+    }
+    if q.op == "detail" {
+        let page = ccn_core.invocation_detail(g, gateway, q.offset, q.limit, .None)?
+        return "[null,${region_detail(page.r#region)}]"
+    }
+    if q.op != "neighborhood" { fail std.Malformed { at: 0 } }
+    let page = ccn_core.invocation_neighborhood(g, gateway, q.depth, q.offset, q.limit, .None)?
+    "[${page.eligible_members},${region_detail(page.r#region)}]"
+}
+
+priv fn legacy_probe(input: str) -> str fails { std.json.Bad } {
+    let value = std.json.decode<ccn_core.InvocationBoundaryOverview>(input)?
+    "[${std.json.encode(value.regions)},${std.json.encode(value.snapshot_edges)},${std.json.encode(value.standalone)}]"
+}

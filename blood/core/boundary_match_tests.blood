@@ -1,0 +1,115 @@
+namespace ccn_core
+
+priv fn matcher_use(path: str) -> BoundaryUse {
+    BoundaryUse {
+        symbol: "caller", build: "web", application: "client", kind: "http", path: path.clone(),
+        method: .Some("GET"), site: SourceSite { file: "web.ts", line: 1 }, rule: "fetch", flow: false
+    }
+}
+
+priv fn matcher_route(framework: str, path: str) -> RouteFact {
+    RouteFact {
+        symbol: .Some("handler"), build: "api", application: "server", framework: framework.clone(),
+        kind: "http", path: .Some(path.clone()), methods: ["GET"], order: .Some(0),
+        site: SourceSite { file: "Handler.java", line: 1 }
+    }
+}
+
+priv fn no_boundary_match() -> BoundaryDecision {
+    .Unresolved { reason: "route is missing, ambiguous or blocked by unsupported routing behavior" }
+}
+
+test "matcher rejects ambiguous paths before normalization and ignores query and fragment" {
+    let routes = [matcher_route("spring", "/items/{id}")]
+    for path in ["//host/a", "/a/%2f", "/a\\b", "/a/../b", "/./a", "/a//b", "/a/", "/a b", "/ü", "relative"] {
+        let result = match_boundary(matcher_use(path), routes, mapped_http())
+        assert result == .Unresolved { reason: "unsupported or ambiguous URL" }
+    }
+    let usage = matcher_use("/items/one?q=%2F#part")
+    assert match_boundary(usage, routes, mapped_http()) == .Resolved { route: 0 }
+    usage.method = .None
+    assert match_boundary(usage, routes, mapped_http()) == .Unresolved { reason: "unknown request method" }
+}
+
+test "only same framework supported static routes can dominate parameter competitors" {
+    let usage = matcher_use("/items/one")
+    for framework in ["spring", "aspnet", "axum", "next"] {
+        let routes = [matcher_route(framework, "/items/{item_id}"), matcher_route(framework, "/items/one")]
+        assert match_boundary(usage, routes, mapped_http()) == .Resolved { route: 1 }
+    }
+    let routes = [matcher_route("actix_web", "/items/{id}"), matcher_route("actix_web", "/items/one")]
+    assert match_boundary(usage, routes, mapped_http()) == no_boundary_match()
+    let exact = matcher_route("spring", "/items/one")
+    assert match_boundary(usage, [exact.clone(), exact.clone()], mapped_http()) == no_boundary_match()
+    let blockers = Vec.new<RouteFact>()
+    let unknown = matcher_route("spring", "/items/{id}")
+    unknown.path = .None
+    blockers.push(unknown)
+    let unbound = matcher_route("spring", "/items/{id}")
+    unbound.symbol = .None
+    blockers.push(unbound)
+    let unordered = matcher_route("spring", "/items/{id}")
+    unordered.order = .None
+    blockers.push(unordered)
+    let restricted = matcher_route("spring", "/items/{id}")
+    restricted.restrictions.push("condition")
+    blockers.push(restricted)
+    blockers.push(matcher_route("spring", "/items/**"))
+    blockers.push(matcher_route("spring", "/items/{id:[0-9]+}"))
+    blockers.push(matcher_route("axum", "/items/{id}"))
+    for blocker in blockers {
+        assert match_boundary(usage, [blocker.clone(), exact.clone()], mapped_http()) == no_boundary_match()
+    }
+    let unrelated = matcher_route("spring", "/other/**")
+    assert match_boundary(usage, [unrelated, exact], mapped_http()) == .Resolved { route: 1 }
+}
+
+test "framework special cases distinguish ASP.NET casing, implicit Spring OPTIONS and declaration-only routes" {
+    let usage = matcher_use("/items")
+    let config = mapped_http()
+    assert match_boundary(usage, [matcher_route("aspnet", "/ITEMS/")], config) == .Resolved { route: 0 }
+    assert match_boundary(usage, [matcher_route("spring", "/ITEMS")], config) == no_boundary_match()
+    assert match_boundary(usage, [matcher_route("jax_rs", "/items")], config) == no_boundary_match()
+    usage.method = .Some("OPTIONS")
+    let route = matcher_route("spring", "/items")
+    route.methods = []
+    assert match_boundary(usage, [route.clone()], config) == no_boundary_match()
+    route.methods.push("OPTIONS")
+    assert match_boundary(usage, [route], config) == .Resolved { route: 0 }
+}
+
+test "reqwest needs an exact mapped origin, including the port, and never uses relative mappings" {
+    let config = mapped_http()
+    let usage = matcher_use("https://api.local:8443/items?q=%2F")
+    usage.rule = "rust.reqwest.literal"
+    let routes = [matcher_route("axum", "/items"), matcher_route("axum", "/")]
+    assert match_boundary(usage, routes, config) == no_boundary_match()
+    config.http[0].servers[0].origin = .Some("https://api.local:443")
+    assert match_boundary(usage, routes, config) == no_boundary_match()
+    config.http[0].servers[0].origin = .Some("https://api.local:8443")
+    assert match_boundary(usage, routes, config) == .Resolved { route: 0 }
+    usage.path = "https://api.local:8443#fragment"
+    assert match_boundary(usage, routes, config) == .Resolved { route: 1 }
+    for path in ["https://user@host/a", "https://host//a", "https://host/a/../b", "/items"] {
+        usage.path = path.clone()
+        assert match_boundary(usage, routes, config) == .Unresolved { reason: "unsupported or ambiguous absolute URL" }
+    }
+    assert match_boundary(matcher_use("/items"), routes, config) == no_boundary_match()
+}
+
+test "Next navigation stays local and mapped HTTP competitors remain ambiguous across owners" {
+    let usage = matcher_use("/items")
+    let own = matcher_route("next", "/items")
+    own.build = "web"
+    own.application = "client"
+    assert match_boundary(usage, [own.clone()], BoundaryConfiguration {}) == .Resolved { route: 0 }
+    let other = matcher_route("next", "/{name}")
+    assert match_boundary(usage, [own.clone(), other.clone()], mapped_http()) == no_boundary_match()
+    usage.kind = "navigation"
+    usage.method = .None
+    own.kind = "navigation"
+    other.kind = "navigation"
+    assert match_boundary(usage, [own.clone(), other.clone()], mapped_http()) == .Resolved { route: 0 }
+    own.application = "another"
+    assert match_boundary(usage, [own, other], mapped_http()) == no_boundary_match()
+}

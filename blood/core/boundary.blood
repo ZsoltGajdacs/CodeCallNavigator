@@ -32,7 +32,7 @@ pub struct BoundaryUse {
 }
 
 priv fn validate_boundary_owner(build: str, application: str, kind: str, site: SourceSite) fails { InvalidGraph } {
-    if build.is_empty() || application.trim().is_empty() {
+    if build.is_empty() || is_blank(application) {
         fail InvalidGraph { message: "Boundary fact needs build/application owner" }
     }
     if kind != "http" && kind != "navigation" { fail InvalidGraph { message: "Invalid boundary kind" } }
@@ -77,7 +77,7 @@ priv fn validate_boundaries(inventory: BoundaryInventory, ids: Set<str>) fails {
     for usage in inventory.uses {
         validate_boundary_owner(usage.build, usage.application, usage.kind, usage.site)?
         if !ids.contains(usage.symbol) { fail InvalidGraph { message: "Boundary use references missing symbol" } }
-        if usage.rule.trim().is_empty() { fail InvalidGraph { message: "Boundary use needs a rule" } }
+        if is_blank(usage.rule) { fail InvalidGraph { message: "Boundary use needs a rule" } }
         if usage.flow && usage.site.span.is_none() { fail InvalidGraph { message: "Boundary flow needs exact call span" } }
     }
 }

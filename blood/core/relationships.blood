@@ -102,8 +102,16 @@ pub fn classification(edge: Edge) -> RelationshipClassification {
     RelationshipClassification { kind: relationship_kind(edge), resolution }
 }
 
+// Rust validates evidence and deployment labels against Unicode White_Space.
+priv fn is_blank(value: str) -> bool {
+    for c in value.chars() {
+        if !std.text.is_whitespace(c) { return false }
+    }
+    true
+}
+
 priv fn valid_site(site: SourceSite) -> bool {
-    if site.file.trim().is_empty() || site.line == 0 || site.column == .Some(0) { return false }
+    if is_blank(site.file) || site.line == 0 || site.column == .Some(0) { return false }
     if site.span is .Some(span) { return span.start < span.end }
     true
 }
@@ -116,13 +124,13 @@ priv fn known_semantics(tag: str) -> bool {
 }
 
 priv fn valid_fact(fact: RelationshipEvidence, ids: Set<str>) -> bool {
-    if fact.version != 1 || fact.rule.trim().is_empty() || !known_semantics(fact.semantics) { return false }
+    if fact.version != 1 || is_blank(fact.rule) || !known_semantics(fact.semantics) { return false }
     if !valid_site(fact.invocation) { return false }
     if fact.registration is .Some(site) {
         if !valid_site(site) { return false }
     }
     for key in fact.qualifiers.keys_view() {
-        if key.trim().is_empty() { return false }
+        if is_blank(key) { return false }
     }
     for symbol in fact.supporting_symbols {
         if !ids.contains(symbol) { return false }

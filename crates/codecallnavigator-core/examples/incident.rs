@@ -1,4 +1,8 @@
 //! Headless differential probe for core graph and search operations.
+#[path = "incident/regions.rs"]
+mod regions;
+#[path = "incident/routes.rs"]
+mod routes;
 use anyhow::{Context, Result, bail};
 use codecallnavigator_core::{
     graph::{Direction, Filter, GraphIndex},
@@ -102,6 +106,18 @@ fn symbol_ids(input: &str) -> Result<String> {
 fn run() -> Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
+    if let Some(data) = input.strip_prefix("routes:") {
+        print!("{}", routes::evaluate(data)?);
+        return Ok(());
+    }
+    if let Some(data) = input.strip_prefix("region:") {
+        print!("{}", regions::evaluate(data)?);
+        return Ok(());
+    }
+    if let Some(data) = input.strip_prefix("legacy:") {
+        print!("{}", regions::legacy(data)?);
+        return Ok(());
+    }
     if let Some(data) = input.strip_prefix("search:") {
         print!(
             "{}",

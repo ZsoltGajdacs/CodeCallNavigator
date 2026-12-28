@@ -1,0 +1,69 @@
+namespace ccn_core
+
+priv fn mapped_http() -> BoundaryConfiguration {
+    BoundaryConfiguration { http: [HttpScope { client: "web", servers: [BoundaryServer { target: "api" }] }] }
+}
+
+test "boundary configuration rejects overlapping scopes, empty deployments and unknown versions" {
+    let graph = GraphData {}
+    let config = mapped_http()
+    config.http.push(HttpScope { client: "web", client_application: .Some("A"), servers: [BoundaryServer { target: "service" }] })
+    let overlap = try validate_boundary_config(graph, config)
+    assert overlap.is_err()
+    config.http[0].client_application = .Some("B")
+    validate_boundary_config(graph, config)?
+    config.http[0].client_application = .Some(" ")
+    let blank = try validate_boundary_config(graph, config)
+    assert blank.is_err()
+    let no_servers = BoundaryConfiguration { http: [HttpScope { client: "web", servers: [] }] }
+    let empty = try validate_boundary_config(graph, no_servers)
+    let version = try validate_boundary_config(graph, BoundaryConfiguration { version: 2 })
+    assert empty.is_err() && version.is_err()
+}
+
+test "boundary configuration checks exact literal HTTP origins and nonzero u16 ports" {
+    let config = mapped_http()
+    for origin in ["http://localhost", "https://127.0.0.1:65535", "https://api-1.example.com:8443"] {
+        config.http[0].servers[0].origin = .Some(origin.clone())
+        validate_boundary_config(GraphData {}, config)?
+    }
+    for origin in ["https://", "ftp://api", "HTTPS://api", "http://host/", "http://host?key",
+                   "https://host:0", "http://host:65536", "http://host:+80", "http://user@host",
+                   "http://.host", "http://api-.local", "http://a..b", "https://host:"] {
+        config.http[0].servers[0].origin = .Some(origin.clone())
+        let rejected = try validate_boundary_config(GraphData {}, config)
+        assert rejected.is_err()
+    }
+}
+
+test "explicit application selectors disambiguate server and client ownership excluding JAX-RS" {
+    let routes = [matcher_route("spring", "/"), matcher_route("jax_rs", "/")]
+    let inventory = BoundaryInventory { routes: [routes[0].clone(), routes[1].clone()], uses: [matcher_use("/")] }
+    inventory.routes[1].application = "other"
+    let config = mapped_http()
+    validate_boundary_config(GraphData { boundaries: .Some(inventory.clone()) }, config)?
+    inventory.routes[1].framework = "spring"
+    let ambiguous = try validate_boundary_config(GraphData { boundaries: .Some(inventory.clone()) }, config)
+    assert ambiguous.is_err()
+    config.http[0].servers[0].application = .Some("unknown")
+    let unknown = try validate_boundary_config(GraphData { boundaries: .Some(inventory.clone()) }, config)
+    assert unknown.is_err()
+    config.http[0].servers[0].application = .Some("server")
+    validate_boundary_config(GraphData { boundaries: .Some(inventory.clone()) }, config)?
+    let second = matcher_use("/")
+    second.application = "second"
+    inventory.uses.push(second)
+    let graph = GraphData { boundaries: .Some(inventory) }
+    let clients = try validate_boundary_config(graph, config)
+    assert clients.is_err()
+    config.http[0].client_application = .Some("client")
+    validate_boundary_config(graph, config)?
+}
+
+test "Unicode whitespace alone is not an application name or source file" {
+    let config = mapped_http()
+    config.http[0].client_application = .Some("　")
+    let invalid = try validate_boundary_config(GraphData {}, config)
+    assert invalid.is_err()
+    assert !valid_site(SourceSite { file: " ", line: 1 })
+}

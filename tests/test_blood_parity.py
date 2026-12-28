@@ -228,3 +228,68 @@ class SearchParity(unittest.TestCase):
         self.compare_search('focus', 'main', witness=['main', 'missing', 'save'])
         self.assertIsNone(self.compare_search('focus', 'unused'))
         self.assertFalse(self.compare_search('entry', 'Store', links=[[0, 2]] * 2049)[2])
+
+
+class RegionParity(unittest.TestCase):
+    ids = ['web', 'jobs', 'gateway', 'store', 'mapper', 'shared', 'isolated']
+    links = [[0, 2], [1, 2], [2, 3], [2, 4], [3, 5], [0, 5], [2, 2], [2, 2], [0, 2]]
+
+    def paired(self, prefix, payload, status=0):
+        # Object field order is immaterial. Array order and multiplicity are contractual.
+        data = prefix + json.dumps(payload, separators=(',', ':')).encode()
+        build = Path(os.environ['CARGO_TARGET_DIR'])
+        rust = observe(build / 'debug/examples/incident', data)
+        blood = observe(build / 'warm/probe', data)
+        self.assertEqual((rust.status, blood.status), (status, status))
+        if status:
+            self.assertEqual((rust.output, blood.output), (b'', b''))
+            return None
+        reference = json.loads(rust.output)
+        self.assertEqual(json.loads(blood.output), reference)
+        return reference
+
+    def query(self, op, status=0, **options):
+        request_data = dict(op=op, ids=self.ids, links=self.links,
+                            gateway='gateway', depth=0, offset=0, limit=1)
+        request_data.update(options)
+        return self.paired(b'region:', request_data, status)
+
+    def test_gateway_pages_and_directed_crossings(self):
+        page = self.query('catalog')
+        self.assertEqual(page[0], 1)
+        self.assertEqual(page[2][0][2][:4], [['jobs', 'gateway'], ['web', 'gateway'],
+                                          ['web', 'gateway'], ['store', 'shared']])
+        for offset in range(4):
+            self.query('detail', offset=offset)
+            self.query('neighborhood', depth=1, offset=offset)
+        self.query('detail', gateway='shared')
+        self.query('neighborhood', status=2, depth=65)
+        self.query('catalog', status=2, limit=51)
+
+    def test_legacy_and_standalone_overviews(self):
+        view = self.query('overview')
+        self.assertEqual(view['standalone']['snapshot_edges'], [5])
+        self.assertIn('isolated', [c['container'] for c in view['standalone']['classes']])
+        self.assertIsNotNone(self.paired(b'legacy:', view)[2])
+        del view['standalone']  # cd964c4 response, before the additive TASK-146 field.
+        self.assertEqual(self.paired(b'legacy:', view), [view['regions'], view['snapshot_edges'], None])
+        empty = self.query('overview', ids=[], links=[])
+        self.assertEqual(empty['standalone'], dict(classes=[], snapshot_edges=[]))
+        none = self.query('overview', links=[[0, 1], [1, 0]])
+        self.assertEqual(none['regions'], [])
+        self.assertEqual(none['standalone']['snapshot_edges'], [0, 1])
+        self.query('overview', links=[[0, 2], [1, 2], [2, 3], [3, 4]], depth=1)
+
+    def test_inference_blockers_and_provenance(self):
+        for framework in ('spring', 'axum', 'aspnet', 'actix_web', 'next'):
+            for extra in ([], [None], ['/items/new'], ['/items/{id}']):
+                with self.subTest(framework=framework, extra=extra):
+                    payload = dict(kind='http', framework=framework, path='/items/new?q=1',
+                                   templates=['/items/new', *extra], method='GET', mapped=True)
+                    links, diagnostics = self.paired(b'routes:', payload)
+                    self.assertEqual(bool(links), not extra or (extra == ['/items/{id}'] and framework != 'actix_web'))
+                    self.assertNotEqual(bool(links), bool(diagnostics))
+        navigation = dict(kind='navigation', framework='next', path='/orders',
+                          templates=['/orders'], method=None, mapped=False)
+        self.paired(b'routes:', navigation)
+        self.paired(b'routes:', dict(navigation, path='/orders/%2f'))

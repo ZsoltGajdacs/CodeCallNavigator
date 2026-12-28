@@ -62,6 +62,8 @@ def probe_workspace(build):
     shutil.copytree(WORKSPACE / 'core', workspace / 'core')
     shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
     shutil.copyfile(ROOT / 'tools/verification/incident.blood', package / 'main.blood')
+    for source in sorted((ROOT / 'tools/verification/probes').glob('*.blood')):
+        shutil.copyfile(source, package / source.name)
     (workspace / 'workspace.blood').write_text(
         'Workspace { toolchain: "0.0.25", members: ["core", "differential"] }\n')
     (package / 'package.blood').write_text(

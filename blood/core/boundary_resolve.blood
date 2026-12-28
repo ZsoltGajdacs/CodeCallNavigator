@@ -1,0 +1,109 @@
+namespace ccn_core
+
+priv const BOUNDARY_PROVENANCE: str = "codecallnavigator.boundary.v1"
+
+@derive(Eq, Hash)
+priv struct BoundaryPair { source: u32, target: u32, kind: str }
+
+priv struct BoundaryResults {
+    groups: Map<BoundaryPair, u64> = Map.new()
+    edges: Vec<Edge> = []
+    diagnostics: Vec<str> = []
+}
+
+priv fn unresolved(mut results: BoundaryResults, usage: BoundaryUse, reason: str) {
+    results.diagnostics.push("${usage.kind} boundary unresolved at ${usage.site.file}:${usage.site.line}: $reason")
+}
+
+priv fn compare_site(a: SourceSite, b: SourceSite) -> Ordering {
+    // Zero column and empty spans cannot occur at a validated source site.
+    let left = a.span ?? SourceSpan { start: 0, end: 0 }
+    let right = b.span ?? SourceSpan { start: 0, end: 0 }
+    a.file.cmp(b.file).then(a.line.cmp(b.line)).then((a.column ?? 0).cmp(b.column ?? 0))
+        .then(left.start.cmp(right.start)).then(left.end.cmp(right.end))
+}
+
+// Within one generated edge, version, supporting symbols and semantics are
+// constant. Registration, channel and framework are always present.
+priv fn compare_boundary_facts(a: RelationshipEvidence, b: RelationshipEvidence) -> Ordering {
+    let order = a.rule.cmp(b.rule).then(compare_site(a.invocation, b.invocation))
+    if order != .Equal { return order }
+    if a.registration is .Some(left) && b.registration is .Some(right) {
+        let registration = compare_site(left, right)
+        if registration != .Equal { return registration }
+    }
+    if a.channel is .Some(left) && b.channel is .Some(right) {
+        if left != right { return left.cmp(right) }
+    }
+    let left = a.qualifiers.lookup("boundary.framework") ?? ""
+    left.cmp(b.qualifiers.lookup("boundary.framework") ?? "")
+}
+
+priv fn record_boundary(mut results: BoundaryResults, pair: BoundaryPair, usage: BoundaryUse, route: RouteFact, symbol: str) {
+    let index = results.groups.lookup(pair) ?? results.edges.len()
+    if index == results.edges.len() {
+        results.edges.push(Edge {
+            source: pair.source, target: pair.target, kind: pair.kind.clone(), count: 1,
+            certainty: .Possible, provenance: BOUNDARY_PROVENANCE
+        })
+        results.groups.insert(pair.clone(), index)
+    }
+    let method = usage.method.clone() ?? "NAVIGATE"
+    let fact = RelationshipEvidence {
+        rule: usage.rule.clone(), version: 1, invocation: usage.site.clone(), registration: .Some(route.site.clone()),
+        supporting_symbols: [usage.symbol.clone(), symbol.clone()], channel: .Some("$method ${usage.path}"),
+        semantics: usage.kind.clone()
+    }
+    fact.qualifiers.insert("boundary.framework", route.framework.clone())
+    results.edges[index].evidence.push(fact)
+}
+
+priv fn resolve_inventory(inventory: BoundaryInventory, nodes: [Node], config: BoundaryConfiguration,
+                          mut calls: Vec<FlowCall>, by_symbol: Map<str, Vec<u64>>) -> BoundaryResults fails { InvalidGraph } {
+    let results = BoundaryResults {}
+    let ids = Map.new<str, u32>()
+    for i in 0..nodes.len() { ids.insert(nodes[i].id.clone(), i.to_u32()) }
+    for usage in inventory.uses {
+        let index = match match_boundary(usage, inventory.routes, config) {
+            .Unresolved { reason } => {
+                unresolved(mut results, usage, reason)
+                continue
+            },
+            .Resolved { route } => route,
+        }
+        let handler = inventory.routes[index]
+        let symbol = handler.symbol.clone() ?? fail InvalidGraph { message: "Matched route has no symbol" }
+        if usage.flow && !attach_flow(mut calls, by_symbol, usage, symbol) {
+            unresolved(mut results, usage, "exact flow call site unavailable")
+            continue
+        }
+        let source = ids.lookup(usage.symbol) ?? fail InvalidGraph { message: "Missing boundary caller" }
+        let target = ids.lookup(symbol) ?? fail InvalidGraph { message: "Missing boundary handler" }
+        let pair = BoundaryPair { source, target, kind: usage.kind.clone() }
+        record_boundary(mut results, pair, usage, handler, symbol)
+    }
+    results
+}
+
+/// Resolve once per use. Only compiler facts and current configuration are
+/// inputs. Remove all prior owned derivations, even when inventory disappeared.
+pub fn resolve_boundaries(mut graph: GraphData, config: BoundaryConfiguration, mut calls: Vec<FlowCall>) fails { InvalidGraph } {
+    let _before = validate_graph(graph)?
+    validate_boundary_config(graph, config)?
+    graph.edges.retain { edge => edge.provenance != BOUNDARY_PROVENANCE }
+    graph.diagnostics.retain { text =>
+        !text.starts_with("http boundary unresolved at ") && !text.starts_with("navigation boundary unresolved at ")
+    }
+    let by_symbol = clear_boundary_calls(mut calls)
+    if graph.boundaries is .Some(inventory) {
+        let results = resolve_inventory(inventory, graph.nodes, config, mut calls, by_symbol)?
+        for edge in move results.edges {
+            edge.evidence.sort_by { a, b => compare_boundary_facts(a, b) }
+            edge.evidence.dedup_by { a, b => compare_boundary_facts(a, b) == .Equal }
+            edge.count = edge.evidence.len().to_u32()
+            graph.edges.push(edge)
+        }
+        for text in move results.diagnostics { graph.diagnostics.push(text) }
+    }
+    let _after = validate_graph(graph)?
+}

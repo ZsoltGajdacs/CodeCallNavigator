@@ -1,0 +1,128 @@
+namespace ccn_core
+
+/// Discovery resolves selectors to the selected build identities first.
+/// Origin and application remain independent constraints on a server.
+pub struct BoundaryConfiguration {
+    version: u32 = 1
+    http: Vec<HttpScope> = []
+}
+
+pub struct HttpScope {
+    client: str
+    client_application: Option<str> = .None
+    servers: Vec<BoundaryServer>
+}
+
+pub struct BoundaryServer {
+    target: str
+    application: Option<str> = .None
+    origin: Option<str> = .None
+}
+
+priv fn valid_port(text: str) -> bool {
+    let port = 0u32
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_digit(c) { return false }
+        port = port * 10 + (c - '0').to_u32()
+        if port > 65535 { return false }
+    }
+    port > 0
+}
+
+priv fn valid_host_label(label: str) -> bool {
+    if label.is_empty() || label.starts_with("-") || label.ends_with("-") { return false }
+    for i in 0..label.len() {
+        let c = label.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' { return false }
+    }
+    true
+}
+
+priv fn valid_origin(origin: str) -> bool {
+    let parts = origin.split("://")
+    if parts.len() != 2 || (parts[0] != "http" && parts[0] != "https") || parts[1].is_empty() { return false }
+    let authority = parts[1].split(":")
+    if authority.len() > 2 || (authority.len() == 2 && !valid_port(authority[1])) { return false }
+    for label in authority[0].split(".") {
+        if !valid_host_label(label) { return false }
+    }
+    true
+}
+
+priv fn overlapping_scopes(a: HttpScope, b: HttpScope) -> bool {
+    a.client == b.client && (a.client_application.is_none() || b.client_application.is_none() ||
+        a.client_application == b.client_application)
+}
+
+priv fn validate_http_scope(scope: HttpScope, earlier: [HttpScope]) fails { InvalidGraph } {
+    if scope.servers.is_empty() { fail InvalidGraph { message: "Boundary scope needs a server" } }
+    for server in scope.servers {
+        if server.origin is .Some(origin) && !valid_origin(origin) {
+            fail InvalidGraph { message: "Boundary origin must be a literal HTTP(S) scheme and authority" }
+        }
+    }
+    if scope.client_application is .Some(app) && is_blank(app) {
+        fail InvalidGraph { message: "Empty boundary client application" }
+    }
+    for prior in earlier {
+        if overlapping_scopes(prior, scope) { fail InvalidGraph { message: "Overlapping boundary client scopes" } }
+    }
+}
+
+priv fn check_applications(owners: Set<str>, selected: Option<str>) fails { InvalidGraph } {
+    if selected is .Some(app) {
+        if is_blank(app) || (owners.len() > 0 && !owners.contains(app)) {
+            fail InvalidGraph { message: "Unknown boundary application: $app" }
+        }
+    } else if owners.len() > 1 {
+        fail InvalidGraph { message: "Boundary build has multiple applications; select application explicitly" }
+    }
+}
+
+priv fn validate_deployments(inventory: BoundaryInventory, scope: HttpScope) fails { InvalidGraph } {
+    let clients = Set.new<str>()
+    for usage in inventory.uses {
+        if usage.build == scope.client { let _ = clients.insert(usage.application.clone()) }
+    }
+    check_applications(clients, scope.client_application)?
+    for server in scope.servers {
+        let owners = Set.new<str>()
+        for route in inventory.routes {
+            if route.framework != "jax_rs" && route.build == server.target {
+                let _ = owners.insert(route.application.clone())
+            }
+        }
+        check_applications(owners, server.application)?
+    }
+}
+
+pub fn validate_boundary_config(graph: GraphData, config: BoundaryConfiguration) fails { InvalidGraph } {
+    if config.version != 1 { fail InvalidGraph { message: "Unsupported boundary configuration version" } }
+    for i in 0..config.http.len() { validate_http_scope(config.http[i], config.http[0..i])? }
+    if graph.boundaries is .Some(inventory) {
+        for scope in config.http { validate_deployments(inventory, scope)? }
+    }
+}
+
+priv fn selected_app(selected: Option<str>, app: str) -> bool {
+    if selected is .Some(expected) { return app == expected }
+    true
+}
+
+priv fn in_boundary_scope(route: RouteFact, usage: BoundaryUse, origin: Option<str>, config: BoundaryConfiguration) -> bool {
+    if route.framework == "jax_rs" || route.kind != usage.kind { return false }
+    let own = route.framework == "next" && route.build == usage.build && route.application == usage.application
+    if usage.kind == "navigation" { return own }
+    if own && origin.is_none() { return true }
+    for scope in config.http {
+        if scope.client != usage.build || !selected_app(scope.client_application, usage.application) { continue }
+        for server in scope.servers {
+            if server.target == route.build && server.origin == origin && selected_app(server.application, route.application) {
+                return true
+            }
+        }
+        return false
+    }
+    false
+}

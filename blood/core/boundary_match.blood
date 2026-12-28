@@ -1,0 +1,150 @@
+namespace ccn_core
+
+@derive(Eq)
+pub enum BoundaryDecision {
+    Resolved { route: u64 },
+    Unresolved { reason: str }
+}
+
+priv struct RequestPath {
+    origin: Option<str> = .None
+    segments: Vec<str>
+}
+
+priv fn safe_template(path: str) -> bool {
+    if !path.starts_with("/") || path.contains("//") { return false }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c <= 32 || c >= 127 || c == '%' || c == '\\' { return false }
+    }
+    true
+}
+
+// Inspect literal input before any URL normalization. Queries and fragments
+// belong to the invocation evidence, not the routing decision.
+priv fn request_path(url: str, move origin: Option<str>) -> Option<RequestPath> {
+    let end = std.text.find_byte_from(url, 0) { c => c == '?' || c == '#' } ?? url.len()
+    let path = url[0..end].clone()
+    if !safe_template(path) || (path != "/" && path.ends_with("/")) { return .None }
+    let segments = path.split("/")
+    for segment in segments {
+        if segment == "." || segment == ".." { return .None }
+    }
+    .Some(RequestPath { segments, origin })
+}
+
+priv fn absolute_request(url: str) -> Option<RequestPath> {
+    let scheme: Option<u64> = try url.find("://")
+    if scheme is .Some(i) {
+        let end = std.text.find_byte_from(url, i + 3) { c => c == '/' || c == '?' || c == '#' } ?? url.len()
+        let origin = url[0..end]
+        if !valid_origin(origin) { return .None }
+        let resource = if end < url.len() && url.byte(end) == '/' { url[end..].clone() } else { "/" }
+        return request_path(resource, .Some(origin.clone()))
+    }
+    .None
+}
+
+priv fn accepts_method(route: RouteFact, method: Option<str>) -> bool {
+    if method is .Some(name) {
+        if route.methods.is_empty() { return route.framework != "spring" || name != "OPTIONS" }
+        return route.methods.contains(name)
+    }
+    true
+}
+
+priv fn route_parameter(segment: str) -> bool {
+    if segment.len() <= 2 || !segment.starts_with("{") || !segment.ends_with("}") { return false }
+    for i in 1..segment.len() - 1 {
+        let c = segment.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' { return false }
+    }
+    true
+}
+
+priv fn unsupported_segment(segment: str) -> bool {
+    for i in 0..segment.len() {
+        let c = segment.byte(i)
+        if c == '[' || c == ']' || c == '*' || c == '?' || c == ':' || c == '{' || c == '}' { return true }
+    }
+    false
+}
+
+@derive(Copy, Eq)
+priv enum RouteMatch { Miss, Blocked, Parameter, Literal }
+
+priv fn template_match(template: str, actual: [str], insensitive: bool) -> RouteMatch {
+    if !safe_template(template) { return .Blocked }
+    let pattern = template.split("/")
+    if insensitive && template != "/" && template.ends_with("/") { pattern.truncate(pattern.len() - 1) }
+    let result: RouteMatch = .Literal
+    for i in 0..pattern.len() {
+        let segment = pattern[i]
+        if route_parameter(segment) {
+            if i >= actual.len() || actual[i].is_empty() { return .Miss }
+            result = .Parameter
+        } else {
+            // Unsupported suffixes can match any resource below a matched prefix.
+            if unsupported_segment(segment) { return .Blocked }
+            if i >= actual.len() { return .Miss }
+            if segment != actual[i] && !(insensitive && std.text.eq_ignore_ascii_case(segment, actual[i])) {
+                return .Miss
+            }
+        }
+    }
+    if pattern.len() == actual.len() { result } else { .Miss }
+}
+
+priv fn route_match(route: RouteFact, actual: [str]) -> RouteMatch {
+    if route.path is .Some(template) {
+        let result = template_match(template, actual, route.framework == "aspnet")
+        if result == .Miss { return .Miss }
+        if route.symbol.is_some() && route.restrictions.is_empty() && route.order == .Some(0) { return result }
+    }
+    .Blocked
+}
+
+priv fn same_routing_rules(a: RouteFact, b: RouteFact) -> bool {
+    a.build == b.build && a.application == b.application && a.framework == b.framework && a.framework != "actix_web"
+}
+
+// A single literal can dominate any number of supported parameter routes
+// under the same routing rules. A second literal is always ambiguous.
+priv fn select_route(usage: BoundaryUse, routes: [RouteFact], config: BoundaryConfiguration,
+                     request: RequestPath) -> Option<u64> {
+    let first: Option<u64> = .None
+    let literal: Option<u64> = .None
+    let count = 0u64
+    for i in 0..routes.len() {
+        let route = routes[i]
+        if !in_boundary_scope(route, usage, request.origin, config) || !accepts_method(route, usage.method) { continue }
+        let result = route_match(route, request.segments)
+        if result == .Miss { continue }
+        if result == .Blocked { return .None }
+        if first is .Some(index) {
+            if !same_routing_rules(routes[index], route) { return .None }
+        } else { first = .Some(i) }
+        if result == .Literal {
+            if literal.is_some() { return .None }
+            literal = .Some(i)
+        }
+        count += 1
+    }
+    if count == 1 { first } else { literal }
+}
+
+/// Resolve against validated compiler facts and normalized deployment scopes.
+/// Equal route records at different positions remain distinct competitors.
+pub fn match_boundary(usage: BoundaryUse, routes: [RouteFact], config: BoundaryConfiguration) -> BoundaryDecision {
+    if usage.kind == "http" && usage.method.is_none() {
+        return .Unresolved { reason: "unknown request method" }
+    }
+    let absolute = usage.kind == "http" && usage.rule == "rust.reqwest.literal"
+    let request = if absolute { absolute_request(usage.path) } else { request_path(usage.path, .None) }
+    if request is .Some(path) {
+        if select_route(usage, routes, config, path) is .Some(route) { return .Resolved { route } }
+        return .Unresolved { reason: "route is missing, ambiguous or blocked by unsupported routing behavior" }
+    }
+    if absolute { return .Unresolved { reason: "unsupported or ambiguous absolute URL" } }
+    .Unresolved { reason: "unsupported or ambiguous URL" }
+}

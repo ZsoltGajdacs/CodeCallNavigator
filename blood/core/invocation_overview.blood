@@ -1,0 +1,99 @@
+namespace ccn_core
+
+@derive(std.Json)
+pub struct InvocationBoundaryMembership {
+    gateway: ClassIdentity
+    members: Vec<ClassIdentity>
+}
+
+@derive(std.Json)
+pub struct InvocationBoundaryStandalone {
+    classes: Vec<ClassIdentity> = []
+    snapshot_edges: Vec<u32> = []
+}
+
+@derive(std.Json)
+pub struct InvocationBoundaryOverview {
+    regions: Vec<InvocationBoundaryMembership> = []
+    snapshot_edges: Vec<u32> = []
+    @std.Json(omit_empty)
+    standalone: Option<InvocationBoundaryStandalone> = .None
+}
+
+priv fn check_boundary_depth(depth: Option<u32>) fails { QueryError } {
+    if depth is .Some(limit) && (limit == 0 || limit > 64) { fail QueryError { code: "invalid_request" } }
+}
+
+priv fn members_in_order(calls: ClassCalls, area: CallRegion, depth: Option<u32>) -> Vec<u64> {
+    let members: Vec<u64> = [area.gateway]
+    if depth.is_none() {
+        for node in area.members { if node != area.gateway { members.push(node) } }
+        return members
+    }
+    let unseen = Set.new<u64>()
+    for node in area.members { if node != area.gateway { let _ = unseen.insert(node) } }
+    let head = 0u64
+    for level in 0..(depth ?? 0) {
+        let stop = members.len()
+        if head == stop { break }
+        let layer = Vec.new<u64>()
+        while head < stop {
+            for target in calls.outgoing[members[head]] {
+                if unseen.remove(target) { layer.push(target) }
+            }
+            head += 1
+        }
+        layer.sort()
+        members.append_move(move layer)
+    }
+    members
+}
+
+@derive(Copy, Eq)
+priv enum RegionVisibility { Outside, Hidden, Visible }
+
+priv fn standalone_classes(g: GraphIndex, calls: ClassCalls, states: [RegionVisibility], f: Filter) -> Vec<ClassIdentity> {
+    let included = Vec.filled<bool>(states.len(), false)
+    for i in 0..g.data.nodes.len() {
+        let key = calls.method_class[i]
+        if states[key] == .Outside && visible(g, i.to_u32(), f) { included[key] = true }
+    }
+    let classes = Vec.new<ClassIdentity>()
+    for i in 0..included.len() {
+        if included[i] { classes.push(calls.identities[i].clone()) }
+    }
+    classes
+}
+
+/// The original snapshot_edges list contains only links touching a visible
+/// region. Extra standalone links are additive, including on region-free graphs.
+pub fn invocation_overview(g: GraphIndex, depth: Option<u32>, filter: Option<Filter>) -> InvocationBoundaryOverview fails { QueryError } {
+    check_boundary_depth(depth)?
+    let f = filter ?? production_calls()
+    let found = discover_regions(g)
+    let calls = found.calls
+    let states = Vec.filled<RegionVisibility>(calls.identities.len(), .Outside)
+    let result = InvocationBoundaryOverview {}
+    for area in found.regions {
+        let members = Vec.new<ClassIdentity>()
+        for key in area.members { states[key] = .Hidden }
+        for key in members_in_order(calls, area, depth) {
+            states[key] = .Visible
+            members.push(calls.identities[key].clone())
+        }
+        result.regions.push(InvocationBoundaryMembership { gateway: calls.identities[area.gateway].clone(), members })
+    }
+    let outside = InvocationBoundaryStandalone { classes: standalone_classes(g, calls, states, f) }
+    for i in 0..g.data.edges.len() {
+        if !accepts_edge(g, i.to_u32(), f) { continue }
+        let edge = g.data.edges[i]
+        let source = states[calls.method_class[edge.source.to_u64()]]
+        let target = states[calls.method_class[edge.target.to_u64()]]
+        if source == .Hidden || target == .Hidden { continue }
+        if source == .Outside && target == .Outside {
+            outside.snapshot_edges.push(i.to_u32())
+        } else { result.snapshot_edges.push(i.to_u32()) }
+    }
+    result.standalone = .Some(outside)
+    result
+}

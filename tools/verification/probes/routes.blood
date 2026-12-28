@@ -1,0 +1,48 @@
+namespace differential
+
+@derive(std.Json)
+priv struct RouteFixture {
+    kind: str
+    framework: str
+    path: str
+    templates: Vec<Option<str>>
+    method: Option<str>
+    mapped: bool
+}
+
+priv fn route_graph(q: RouteFixture) -> ccn_core.GraphData {
+    let graph = ccn_core.GraphData { nodes: [ccn_core.Node { id: "caller" }] }
+    let inventory = ccn_core.BoundaryInventory { uses: [ccn_core.BoundaryUse {
+        symbol: "caller", build: "web", application: "app", kind: q.kind.clone(), path: q.path.clone(),
+        method: q.method.clone(), site: ccn_core.SourceSite { file: "fixture", line: 1 }, rule: "fetch", flow: false
+    }] }
+    for i in 0..q.templates.len() {
+        graph.nodes.push(ccn_core.Node { id: "r$i" })
+        inventory.routes.push(ccn_core.RouteFact {
+            symbol: .Some("r$i"), build: if q.mapped { "api" } else { "web" }, application: "app",
+            kind: q.kind.clone(), framework: q.framework.clone(), methods: ["GET"], path: q.templates[i].clone(),
+            site: ccn_core.SourceSite { file: "fixture", line: i.to_u32() + 2 }, order: .Some(0)
+        })
+    }
+    graph.boundaries = .Some(move inventory)
+    graph
+}
+
+priv fn route_probe(input: str) -> str fails { std.json.Bad, ccn_core.InvalidGraph } {
+    let q = std.json.decode<RouteFixture>(input)?
+    let graph = route_graph(q)
+    let config = ccn_core.BoundaryConfiguration {}
+    if q.mapped {
+        config.http.push(ccn_core.HttpScope { client: "web", servers: [ccn_core.BoundaryServer { target: "api" }] })
+    }
+    let calls = Vec.new<ccn_core.FlowCall>()
+    for i in 0..2 { ccn_core.resolve_boundaries(mut graph, config, mut calls)? }
+    let links = Vec.new<str>()
+    for e in graph.edges {
+        let fact = e.evidence[0]
+        let tags = "${std.json.encode(e.kind)},${std.json.encode(ccn_core.certainty_tag(e.certainty))},${std.json.encode(e.provenance)}"
+        let evidence = "${std.json.encode(fact.channel)},${std.json.encode(fact.supporting_symbols)},${std.json.encode(fact.qualifiers)}"
+        links.push("[${e.source},${e.target},$tags,${e.count},$evidence]")
+    }
+    "[${array(links)},${std.json.encode(graph.diagnostics)}]"
+}

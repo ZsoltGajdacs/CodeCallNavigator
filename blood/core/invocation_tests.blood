@@ -1,0 +1,168 @@
+namespace ccn_core
+
+priv fn region_node(id: str) -> Node {
+    Node { id: id.clone(), container: id.clone(), build: "build", project: "project" }
+}
+
+priv fn region_link(source: u32, target: u32) -> Edge {
+    Edge { source, target, certainty: .Direct, count: 1 }
+}
+
+priv fn order_data() -> GraphData {
+    let graph = GraphData {
+        nodes: [
+            region_node("web"), region_node("jobs"), region_node("gateway"),
+            region_node("store"), region_node("mapper"), region_node("shared"), region_node("isolated")
+        ],
+        edges: [
+            region_link(0, 2), region_link(1, 2), region_link(2, 3), region_link(2, 4),
+            region_link(3, 5), region_link(0, 5)
+        ]
+    }
+    graph.nodes[3].build = "db"
+    graph.edges[1].certainty = .Possible
+    graph
+}
+
+test "single gateway spans builds and leaves shared dependencies and isolated classes outside" {
+    let g = graph_index(order_data())?
+    let overview = invocation_overview(g, .None, .None)?
+    assert overview.regions.len() == 1
+    let area = overview.regions[0]
+    assert area.gateway.container == "gateway" && area.members.len() == 3
+    assert area.members[0] == area.gateway
+    assert area.members[1].container == "mapper" && area.members[2].build == "db"
+    assert overview.snapshot_edges == [0u32, 1u32, 2u32, 3u32, 4u32]
+    let outside = overview.standalone ?? InvocationBoundaryStandalone {}
+    assert outside.classes.len() == 4 && outside.classes[0].container == "isolated"
+    assert outside.snapshot_edges == [5u32]
+}
+
+test "possible bypasses disqualify a region but selected references never change discovery" {
+    let data = order_data()
+    let bypass = region_link(1, 4)
+    bypass.certainty = .Possible
+    data.edges.push(bypass)
+    let bypassed = graph_index(data.clone())?
+    let none = invocation_overview(bypassed, .None, .None)?
+    assert none.regions.is_empty() && none.snapshot_edges.is_empty()
+    let outside = none.standalone ?? InvocationBoundaryStandalone {}
+    assert outside.classes.len() == 7 && outside.snapshot_edges.len() == 7
+    data.edges[6].kind = "reference"
+    let refs = graph_index(data.clone())?
+    let f = Filter { relationship_kinds: [.FunctionReference] }
+    let visible_refs = invocation_overview(refs, .None, .Some(f))?
+    assert visible_refs.regions.len() == 1 && visible_refs.snapshot_edges == [6u32]
+    data.entry_points = .Some(EntryPoints { framework_entries: ["mapper"] })
+    let rooted = graph_index(move data)?
+    assert invocation_overview(rooted, .None, .None)?.regions.is_empty()
+}
+
+test "outermost gateway wins and depth uses complete outgoing layers before paging" {
+    let data = GraphData {
+        nodes: [region_node("in"), region_node("z"), region_node("y"), region_node("b"), region_node("a")],
+        edges: [region_link(0, 1), region_link(1, 2), region_link(2, 3), region_link(3, 4)]
+    }
+    let g = graph_index(move data)?
+    let gateway = class_identity(g.data.nodes[1])
+    let catalog = invocation_catalog(g, 0, 50, .None)?
+    assert catalog.total_regions == 1 && catalog.regions[0].gateway == gateway
+    assert catalog.regions[0].members[1].container == "a"
+    let shallow = invocation_overview(g, .Some(1), .None)?
+    assert shallow.regions[0].members[1].container == "y" && shallow.snapshot_edges == [0u32, 1u32]
+    assert (shallow.standalone ?? InvocationBoundaryStandalone {}).classes.len() == 1
+    let page = invocation_neighborhood(g, gateway, 2, 1, 1, .None)?
+    assert page.eligible_members == 3 && page.r#region.is_some()
+    if page.r#region is .Some(area) {
+        assert area.members[0] == gateway && area.members[1].container == "b"
+        assert area.omitted_members == 2 && area.omitted_edges == 3 && !area.more
+    }
+}
+
+test "source cycle members are independent roots and unnamed gateways are ineligible" {
+    let data = GraphData {
+        nodes: [region_node("a"), region_node("b"), region_node("c"), region_node("d")],
+        edges: [region_link(0, 1), region_link(1, 0), region_link(1, 2), region_link(2, 3)]
+    }
+    let g = graph_index(data.clone())?
+    let overview = invocation_overview(g, .None, .None)?
+    assert overview.regions.len() == 1 && overview.regions[0].gateway.container == "b"
+    data.nodes[1].container = ""
+    let unnamed = graph_index(move data)?
+    assert invocation_overview(unnamed, .None, .None)?.regions.is_empty()
+}
+
+test "legacy payloads omit standalone while new standalone fields preserve isolated identities" {
+    let legacy = std.json.decode<InvocationBoundaryOverview>(r#"{"regions":[],"snapshot_edges":[]}"#)?
+    assert legacy.standalone.is_none()
+    let wire = r#"{"regions":[],"snapshot_edges":[],"standalone":{"classes":[{"build":"b","project":"p","container":"c"}],"snapshot_edges":[2]}}"#
+    let current = std.json.decode<InvocationBoundaryOverview>(wire)?
+    let outside = current.standalone ?? InvocationBoundaryStandalone {}
+    assert outside.classes[0].container == "c" && outside.snapshot_edges == [2u32]
+    assert std.json.encode(current) == wire
+}
+
+test "member pages repeat the gateway with directed crossing order and 64-bit within-class counts" {
+    let data = order_data()
+    let loop_call = region_link(2, 2)
+    loop_call.count = std.u32.MAX
+    data.edges.push(loop_call)
+    data.edges.push(region_link(2, 2))
+    let g = graph_index(move data)?
+    let gateway = class_identity(g.data.nodes[2])
+    let first = invocation_detail(g, gateway, 0, 1, .None)?
+    assert first.r#region.is_some()
+    if first.r#region is .Some(page) {
+        assert page.members[0] == gateway && page.members[1].container == "mapper" && page.more
+        assert page.edges.len() == 3 && page.omitted_edges == 2 && page.omitted_members == 1
+        assert page.edges[0].relationship == 1 && page.edges[1].relationship == 0
+        assert page.edges[2].relationship == 3
+        assert page.within_class_edges.len() == 1 && page.within_class_edges[0].count == 4294967296u64
+    }
+    let second = invocation_detail(g, gateway, 1, 1, .None)?
+    assert second.r#region.is_some()
+    if second.r#region is .Some(page) {
+        assert page.members[0] == gateway && page.members[1].container == "store" && !page.more
+        assert page.edges[2].relationship == 4 && page.edges[3].relationship == 2
+        assert page.edges[2].to_class.container == "shared" && page.omitted_edges == 1
+    }
+}
+
+test "empty discovery and boundary limits distinguish missing membership from invalid requests" {
+    let empty = graph_index(GraphData {})?
+    let missing = class_identity(region_node("missing"))
+    let none = invocation_overview(empty, .None, .None)?
+    assert none.regions.is_empty() && none.standalone.is_some()
+    assert invocation_detail(empty, missing, 0, 200, .None)?.r#region.is_none()
+    assert invocation_catalog(empty, std.u64.MAX, 1, .None)?.regions.is_empty()
+    for depth in [0u32, 65u32] {
+        let invalid = try invocation_overview(empty, .Some(depth), .None)
+        assert invalid.is_err()
+    }
+    for limit in [0u64, 51u64] {
+        let invalid = try invocation_catalog(empty, 0, limit, .None)
+        assert invalid.is_err()
+    }
+    let too_large = try invocation_neighborhood(empty, missing, 64, 0, 201, .None)
+    assert too_large.is_err()
+}
+
+test "bounded previews count every directed edge while leaving overview membership intact" {
+    let data = GraphData { nodes: [region_node("outside"), region_node("entry")] }
+    for i in 0..601 { data.edges.push(region_link(0, 1)) }
+    for i in 2..16 {
+        data.nodes.push(region_node("node$i"))
+        data.edges.push(region_link(1, i.to_u32()))
+    }
+    let g = graph_index(move data)?
+    let catalog = invocation_catalog(g, 0, 1, .None)?
+    let preview = catalog.regions[0]
+    assert preview.members.len() == 13 && preview.more && preview.omitted_members == 2
+    assert preview.edges.len() == 96 && preview.omitted_edges == 519
+    let detail = invocation_detail(g, preview.gateway, 0, 200, .None)?
+    assert detail.r#region.is_some()
+    if detail.r#region is .Some(page) {
+        assert page.edges.len() == 600 && page.omitted_edges == 15 && !page.more
+    }
+    assert invocation_overview(g, .None, .None)?.snapshot_edges.len() == 615
+}

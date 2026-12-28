@@ -156,120 +156,16 @@ priv fn evaluate(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_cor
     "[${std.json.encode(s.nodes)},${std.json.encode(s.edges)},${std.json.encode(s.roots)},${s.omitted_nodes},${s.omitted_edges}]"
 }
 
-@derive(std.Json)
-priv struct SearchFixture {
-    rows: Vec<Vec<str>>
-    links: Vec<Vec<u32>>
-    op: str
-    text: str
-    offset: u64
-    limit: u64
-    metadata: bool
-    witness: Vec<str>
-    depth: u32
-}
-
-priv fn search_graph(q: SearchFixture) -> ccn_core.GraphIndex fails { std.Malformed, ccn_core.InvalidGraph } {
-    let data = ccn_core.GraphData {}
-    for row in q.rows {
-        if row.len() != 6 { fail std.Malformed { at: 0 } }
-        data.nodes.push(ccn_core.Node {
-            id: row[0].clone(), label: row[1].clone(), signature: row[2].clone(),
-            container: row[3].clone(), build: row[4].clone(), language: row[5].clone(),
-            project: "app", is_test: row[0] == "hidden"
-        })
-    }
-    for pair in q.links {
-        if pair.len() != 2 { fail std.Malformed { at: 0 } }
-        data.edges.push(ccn_core.Edge { source: pair[0], target: pair[1], count: 1, certainty: .Direct })
-    }
-    if q.metadata {
-        data.entry_points = .Some(ccn_core.EntryPoints {
-            application_starts: ["main"], framework_entries: ["handler"], candidates: ["unused"]
-        })
-        data.boundaries = .Some(ccn_core.BoundaryInventory { routes: [ccn_core.RouteFact {
-            symbol: .Some("handler"), build: "web", application: "app", framework: "axum", kind: "http",
-            path: .Some("/orders"), methods: ["GET"], site: ccn_core.SourceSite { file: "main.rs", line: 1 }, order: .Some(0)
-        }] })
-    }
-    ccn_core.graph_index(move data)?
-}
-
-priv fn array(rows: Vec<str>) -> str {
-    let body = std.text.join(rows, ",")
-    "[$body]"
-}
-
-priv fn names(g: ccn_core.GraphIndex, q: SearchFixture) -> str {
-    let category: ccn_core.SearchCategory = match q.op {
-        "classes" => .Classes, "methods" => .Methods, _ => .All,
-    }
-    let page = ccn_core.name_search(ccn_core.name_index(g.data), ccn_core.NameSearchQuery {
-        text: q.text.clone(), category, offset: q.offset, limit: q.limit
-    })
-    let rows = Vec.new<str>()
-    for hit in page.hits {
-        let target = match hit.target {
-            .Method { member, .. } => "\"Method\",[$member]",
-            .Class { members, file_container, .. } => {
-                let kind = if file_container { "File" } else { "Class" }
-                "${std.json.encode(kind)},${std.json.encode(members)}"
-            },
-        }
-        rows.push("[${std.json.encode(hit.name)},${std.json.encode(hit.detail)},$target]")
-    }
-    "[${page.more},${array(rows)}]"
-}
-
-priv fn catalog_result(page: ccn_core.EntryPointCatalog) -> str {
-    let rows = Vec.new<str>()
-    for row in page.rows {
-        let e = row.entry
-        let kind = match e.kind { .ApplicationStart => "application_start", .Http => "http", .Framework => "framework" }
-        let fields = "${std.json.encode(e.symbol)},${std.json.encode(e.name)},${std.json.encode(e.handler)}"
-        rows.push("[$fields,${std.json.encode(kind)},${std.json.encode(e.routes)},${row.omitted_classes},${row.omitted_edges}]")
-    }
-    "[${page.metadata_available},${page.more},${page.total_rows},${array(rows)}]"
-}
-
-priv fn entry_result(page: ccn_core.EntryPointSearch) -> str {
-    let hits = Vec.new<str>()
-    for hit in page.hits {
-        let symbol = std.json.encode(hit.entry.symbol)
-        if hit.witness is .Some(w) {
-            let tag = if w.certainty == .Direct { "direct" } else { "possible" }
-            hits.push("[$symbol,${std.json.encode(w.symbols)},${std.json.encode(tag)},${w.truncated}]")
-        } else { hits.push("[$symbol,null,null,null]") }
-    }
-    "[${page.metadata_available},${page.more},${page.complete},${array(hits)}]"
-}
-
-priv fn search_probe(input: str) -> str fails { std.json.Bad, std.Malformed, ccn_core.InvalidGraph, ccn_core.QueryError, std.NotFound } {
-    let q = std.json.decode<SearchFixture>(input.strip_prefix("search:")?)?
-    let g = search_graph(q)?
-    let f = ccn_core.Filter {}
-    if q.op == "catalog" { return catalog_result(ccn_core.entry_catalog(g, q.offset, q.limit, f)?) }
-    if q.op == "entry" { return entry_result(ccn_core.entry_search(g, q.text, q.offset, q.limit, f)?) }
-    if q.op == "overview" {
-        let v = ccn_core.entry_overview(g, .Some(q.depth), f)?
-        return "[${v.metadata_available},${std.json.encode(v.snapshot_nodes)},${std.json.encode(v.snapshot_edges)}]"
-    }
-    if q.op == "focus" {
-        let view = ccn_core.entry_focus(g, q.text, q.depth, q.witness, f)?
-        if view is .Some(v) {
-            let members = Vec.new<str>()
-            for m in v.members { members.push("[${std.json.encode(m.symbol)},${m.depth}]") }
-            return "[${array(members)},${v.omitted_nodes},${v.omitted_edges}]"
-        }
-        return "null"
-    }
-    names(g, q)
-}
-
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
         let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-        let output = if input.starts_with("search:") { search_probe(input)? } else if input.starts_with("[") { symbol_ids(input)? } else if input.starts_with("{") { evaluate(input)? } else { probe_result(input)? }
+        let output = if input.starts_with("routes:") { route_probe(input.strip_prefix("routes:")?)? }
+            else if input.starts_with("region:") { region_probe(input.strip_prefix("region:")?)? }
+            else if input.starts_with("legacy:") { legacy_probe(input.strip_prefix("legacy:")?)? }
+            else if input.starts_with("search:") { search_probe(input)? }
+            else if input.starts_with("[") { symbol_ids(input)? }
+            else if input.starts_with("{") { evaluate(input)? }
+            else { probe_result(input)? }
         std.sys.Stdio.write_out(output)?
         0
     } catch {
