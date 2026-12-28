@@ -1,0 +1,89 @@
+namespace ccn_core
+
+// Native bindings remain on the graph. The exported IDs are the wire keys,
+// and only the reverse index depends on this particular node order.
+pub struct SymbolTable {
+    priv exports: Map<str, str>
+    priv indices: Map<str, u32>
+}
+
+priv fn four_strings(a: str, b: str, c: str, d: str) -> str {
+    let parts = Vec.new<str>()
+    parts.push(a.clone())
+    parts.push(b.clone())
+    parts.push(c.clone())
+    parts.push(d.clone())
+    std.json.encode(parts)
+}
+
+priv fn existing_semantic(node: Node, build: str, file: str) -> Option<str> {
+    if !node.id.starts_with("[") { return .None }
+    let decoded: Option<Vec<str>> = try std.json.decode<Vec<str>>(node.id)
+    if decoded is .Some(parts) {
+        if parts.len() == 4 && four_strings(node.language, build, file, parts[3]) == node.id {
+            return .Some(parts[3].clone())
+        }
+    }
+    .None
+}
+
+priv fn semantic_key(node: Node, owners: Roots, build: str, file: str, supplied: Option<str>) -> str fails { InvalidGraph } {
+    if supplied is .Some(key) {
+        // TypeScript semantic keys already use logical owners. A source
+        // literal that happens to contain the checkout path must be preserved.
+        if node.language == "typescript" { return key.clone() }
+        return embedded(owners, key)
+    }
+    if existing_semantic(node, build, file) is .Some(key) { return key }
+    if node.language != "typescript" { return embedded(owners, node.id) }
+    if node.label.starts_with("<callback:") {
+        fail InvalidGraph { message: "Anonymous TypeScript callable needs an adapter identity: ${node.id}" }
+    }
+    four_strings(node.container, node.kind, node.label, node.signature)
+}
+
+pub fn canonical_id(node: Node, owners: Roots, supplied: Option<str>) -> str fails { InvalidGraph, InvalidPath } {
+    let build = portable(owners, node.build)?
+    let file = portable(owners, node.file)?
+    let key = semantic_key(node, owners, build, file, supplied)?
+    four_strings(node.language, build, file, key)
+}
+
+priv fn validate_owned_paths(graph: GraphData, owners: Roots) fails { InvalidPath } {
+    for root in graph.roots { let _root = portable(owners, root)? }
+    for owner in graph.identity_roots { let _identity = portable(owners, owner)? }
+    for build in graph.folder_project_builds { let _build = portable(owners, build)? }
+    for edge in graph.edges {
+        for fact in edge.evidence {
+            let _invocation = portable(owners, fact.invocation.file)?
+            if fact.registration is .Some(site) {
+                let _registration = portable(owners, site.file)?
+            }
+        }
+    }
+}
+
+pub fn symbol_table(graph: GraphData, owners: Roots) -> SymbolTable fails { InvalidGraph, InvalidPath } {
+    let _ids = validate_graph(graph)?
+    validate_owned_paths(graph, owners)?
+    let exports = Map.new<str, str>()
+    let indices = Map.new<str, u32>()
+    for index in 0..graph.nodes.len() {
+        let node = graph.nodes[index]
+        let key = canonical_id(node, owners, graph.export_identities.lookup(node.id))?
+        if indices.contains(key) { fail InvalidGraph { message: "Portable symbol collision: $key" } }
+        indices.insert(key.clone(), index.to_u32())
+        exports.insert(node.id.clone(), key)
+    }
+    SymbolTable { exports, indices }
+}
+
+pub fn export_symbol(table: SymbolTable, native_id: str) -> str fails { InvalidGraph } {
+    if table.exports.lookup(native_id) is .Some(id) { return id }
+    fail InvalidGraph { message: "Unknown native symbol: $native_id" }
+}
+
+pub fn symbol_index(table: SymbolTable, exported_id: str) -> u32 fails { InvalidGraph } {
+    if table.indices.lookup(exported_id) is .Some(index) { return index }
+    fail InvalidGraph { message: "Unknown exported symbol: $exported_id" }
+}

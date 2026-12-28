@@ -1,0 +1,121 @@
+namespace ccn_core
+
+pub struct InvalidPath { path: str }
+pub struct LogicalRoot { name: str, path: str }
+pub struct Roots { priv entries: Vec<LogicalRoot> }
+
+priv fn root_char(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_' || c == '-'
+}
+
+priv fn check_relative(path: str) fails { InvalidPath } {
+    if path.starts_with("/") { fail InvalidPath { path: path.clone() } }
+    if !path.contains("..") { return }
+    for component in path.split("/") {
+        if component == ".." { fail InvalidPath { path: path.clone() } }
+    }
+}
+
+priv fn root_depth(path: str) -> u64 {
+    if path == "/" { return 1 }
+    path.split("/").len()
+}
+
+/// The caller resolves checkout paths against its working directory before
+/// entering core. Stable depth order lets nested checkouts own their files.
+pub fn roots(entries: [LogicalRoot]) -> Roots fails { InvalidPath } {
+    let ordered = Vec.new<LogicalRoot>()
+    if entries.is_empty() { fail InvalidPath { path: "" } }
+    for entry in entries {
+        let name = entry.name
+        if name.is_empty() { fail InvalidPath { path: "" } }
+        for i in 0..name.len() {
+            if !root_char(name.byte(i)) { fail InvalidPath { path: name.clone() } }
+        }
+        for prior in ordered {
+            if prior.name == name { fail InvalidPath { path: name.clone() } }
+        }
+        if !entry.path.starts_with("/") { fail InvalidPath { path: entry.path.clone() } }
+        let path = std.path.normalize(entry.path)
+        let depth = root_depth(path)
+        let i = ordered.len()
+        ordered.push(LogicalRoot { name: name.clone(), path })
+        while i > 0 && root_depth(ordered[i - 1].path) < depth {
+            ordered.swap(i - 1, i)
+            i -= 1
+        }
+    }
+    Roots { entries: ordered }
+}
+
+priv fn directory_prefix(path: str) -> str {
+    if path.ends_with("/") { return path.clone() }
+    "$path/"
+}
+
+pub fn portable(owners: Roots, path: str) -> str fails { InvalidPath } {
+    if path.is_empty() { return "" }
+    for owner in owners.entries {
+        if path == owner.path { return "@${owner.name}/" }
+        let prefix = directory_prefix(owner.path)
+        if path.starts_with(prefix) {
+            let start = prefix.len()
+            while start < path.len() && path.byte(start) == '/' { start += 1 }
+            let relative = path[start..].clone().replace("\\", "/")
+            check_relative(relative)?
+            return "@${owner.name}/$relative"
+        }
+    }
+    fail InvalidPath { path: path.clone() }
+}
+
+pub fn local_path(owners: Roots, path: str) -> str fails { InvalidPath } {
+    if path.is_empty() { return "" }
+    for owner in owners.entries {
+        let marker = "@${owner.name}/"
+        if path.starts_with(marker) {
+            let relative = path[marker.len()..].clone()
+            check_relative(relative)?
+            return "${directory_prefix(owner.path)}$relative"
+        }
+    }
+    fail InvalidPath { path: path.clone() }
+}
+
+priv fn replace_spelling(text: str, spelling: str, name: str) -> str {
+    let parts = text.split(spelling)
+    let result = parts[0].clone()
+    for i in 1..parts.len() {
+        let suffix = parts[i]
+        if !suffix.is_empty() && (root_char(suffix.byte(0)) || suffix.byte(0) == '.') {
+            result.push(spelling)
+        } else {
+            result.push("@$name")
+            if !suffix.starts_with("/") && (!suffix.is_empty() || i + 1 == parts.len()) {
+                result.push("/")
+            }
+        }
+        result.push(suffix)
+    }
+    result
+}
+
+/// Rewrite analyzer-owned identities and diagnostics only, never source text.
+pub fn embedded(owners: Roots, text: str) -> str {
+    if !text.contains("/") { return text.clone() }
+    let result = text.clone()
+    for owner in owners.entries {
+        let spelling = owner.path.clone()
+        let limit = result.len()
+        while spelling.len() <= limit {
+            if result.contains(spelling) {
+                result = replace_spelling(result, spelling, owner.name)
+            }
+            let encoded = std.json.encode(spelling)
+            let escaped = encoded[1..encoded.len() - 1]
+            if escaped == spelling { break }
+            spelling = escaped.clone()
+        }
+    }
+    result
+}

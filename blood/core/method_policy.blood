@@ -1,0 +1,73 @@
+namespace ccn_core
+
+pub const METHOD_POLICY_VERSION: u32 = 3
+
+/// A present but malformed scalar must never fall back to older graph metadata.
+pub fn method_policy_supported(scalar: Option<str>, metadata: Option<u32>) -> bool {
+    if scalar is .Some(value) {
+        let offset = if value.starts_with("+") { 1u64 } else { 0u64 }
+        for i in offset..value.len() {
+            if value.byte(i) < '0' || value.byte(i) > '9' { return false }
+        }
+        let version = std.num.parse_u64(value[offset..]) ?? 0
+        return version == METHOD_POLICY_VERSION.to_u64()
+    }
+    metadata is .Some(version) && version == METHOD_POLICY_VERSION
+}
+
+/// Full generation reads independently verify the graph metadata even with a scalar.
+pub fn graph_policy_supported(scalar: Option<str>, metadata: Option<u32>) -> bool {
+    method_policy_supported(scalar, metadata) && method_policy_supported(.None, metadata)
+}
+
+// Even a graph with u32.MAX nodes ends at index u32.MAX - 1.
+priv const REMOVED_NODE: u32 = std.u32.MAX
+
+priv fn retained_indices(nodes: [Node], excluded: Set<str>) -> Vec<u32> {
+    let remap = Vec.with_capacity<u32>(nodes.len())
+    let next = 0u32
+    for node in nodes {
+        if excluded.contains(node.id) {
+            remap.push(REMOVED_NODE)
+        } else {
+            remap.push(next)
+            next += 1
+        }
+    }
+    remap
+}
+
+priv fn prune_edges(mut edges: Vec<Edge>, remap: [u32], excluded: Set<str>) {
+    edges.retain { edge =>
+        remap[edge.source.to_u64()] != REMOVED_NODE && remap[edge.target.to_u64()] != REMOVED_NODE
+    }
+    for i in 0..edges.len() {
+        edges[i].source = remap[edges[i].source.to_u64()]
+        edges[i].target = remap[edges[i].target.to_u64()]
+        for j in 0..edges[i].evidence.len() {
+            edges[i].evidence[j].supporting_symbols.retain { id => !excluded.contains(id) }
+        }
+    }
+}
+
+priv fn prune_entries(move entries: EntryPoints, excluded: Set<str>) -> EntryPoints {
+    entries.candidates.retain { id => !excluded.contains(id) }
+    entries.application_starts.retain { id => !excluded.contains(id) }
+    entries.framework_entries.retain { id => !excluded.contains(id) }
+    entries
+}
+
+/// Adapters supply exclusions by native ID. Never synthesize a shortcut through a removed node.
+pub fn prune_graph(move graph: GraphData, excluded: Set<str>) -> GraphData fails { InvalidGraph } {
+    let _before = validate_graph(graph)?
+    if excluded.len() == 0 { return graph }
+    let remap = retained_indices(graph.nodes, excluded)
+    graph.nodes.retain { node => !excluded.contains(node.id) }
+    for id in excluded.items_view() {
+        let _removed = graph.export_identities.remove(id)
+    }
+    prune_edges(mut graph.edges, remap, excluded)
+    graph.entry_points = graph.entry_points.map { move entries => prune_entries(move entries, excluded) }
+    let _after = validate_graph(graph)?
+    graph
+}

@@ -4,7 +4,11 @@ use codecallnavigator_core::{
     graph::{Direction, Filter, GraphIndex},
     model::{Edge, GraphData, Node},
 };
-use std::{io, process::ExitCode, sync::Arc};
+use std::{
+    io::{self, Read},
+    process::ExitCode,
+    sync::Arc,
+};
 
 fn edge(line: &str) -> Result<Edge> {
     let fields = line.split_whitespace().collect::<Vec<_>>();
@@ -25,14 +29,10 @@ fn edge(line: &str) -> Result<Edge> {
     })
 }
 
-fn read_graph() -> Result<GraphIndex> {
-    let mut lines = io::stdin().lines();
-    let count: u32 = lines
-        .next()
-        .context("Missing node count")??
-        .trim()
-        .parse()?;
-    let edges = lines.map(|line| edge(&line?)).collect::<Result<Vec<_>>>()?;
+fn read_graph(input: &str) -> Result<GraphIndex> {
+    let mut lines = input.lines();
+    let count: u32 = lines.next().context("Missing node count")?.trim().parse()?;
+    let edges = lines.map(edge).collect::<Result<Vec<_>>>()?;
     let nodes = (0..count)
         .map(|index| Node {
             id: index.to_string(),
@@ -46,14 +46,67 @@ fn read_graph() -> Result<GraphIndex> {
     }))
 }
 
-fn main() -> ExitCode {
-    let graph = match read_graph() {
-        Ok(graph) => graph,
-        Err(error) => {
-            eprintln!("{error:#}");
-            return ExitCode::from(2);
+fn symbol_ids(input: &str) -> Result<String> {
+    let rows: Vec<Vec<String>> = serde_json::from_str(input)?;
+    let root = rows
+        .first()
+        .and_then(|row| row.first())
+        .context("Missing root")?;
+    let mut graph = GraphData::default();
+    for row in rows.iter().skip(1) {
+        let [
+            language,
+            id,
+            build,
+            file,
+            container,
+            kind,
+            label,
+            signature,
+            key,
+        ] = row.as_slice()
+        else {
+            bail!("Expected nine symbol fields");
+        };
+        graph.nodes.push(Node {
+            language: language.clone(),
+            id: id.clone(),
+            build: build.clone(),
+            file: file.clone(),
+            container: container.clone(),
+            kind: kind.clone(),
+            label: label.clone(),
+            signature: signature.clone(),
+            ..Node::default()
+        });
+        if !key.is_empty() {
+            graph.export_identities.insert(id.clone(), key.clone());
         }
-    };
+    }
+    let artifact = codecallnavigator_core::artifact::canonical_with_identities(
+        &graph,
+        &[("repo".into(), root.into())],
+        &graph.export_identities,
+    )?;
+    let nodes = artifact.graph["nodes"]
+        .as_array()
+        .context("Missing nodes")?;
+    let mut ids = nodes
+        .iter()
+        .map(|n| n["id"].as_str().context("Missing ID"))
+        .collect::<Result<Vec<_>>>()?;
+    ids.sort_unstable();
+    Ok(serde_json::to_string(&ids)?)
+}
+
+fn run() -> Result<()> {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input)?;
+    if input.starts_with('[') {
+        print!("{}", symbol_ids(&input)?);
+        return Ok(());
+    }
+    let graph = read_graph(&input)?;
     for index in graph.incident_edges(0, Direction::Both, &Filter::default()) {
         let edge = &graph.data.edges[index as usize];
         println!(
@@ -61,5 +114,15 @@ fn main() -> ExitCode {
             edge.from, edge.to, edge.count, edge.certainty
         );
     }
-    ExitCode::SUCCESS
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::from(2)
+        }
+    }
 }

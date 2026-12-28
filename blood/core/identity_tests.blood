@@ -1,0 +1,95 @@
+namespace ccn_core
+
+priv fn example_owners() -> Roots fails { InvalidPath } {
+    roots([LogicalRoot { name: "repo", path: "/checkout" }])?
+}
+
+priv fn example_symbol(id: str) -> Node {
+    Node { id: id.clone(), language: "csharp", label: "Start", kind: "method",
+           build: "/checkout/App.csproj", file: "/checkout/Program.cs" }
+}
+
+test "native IDs remain separate from canonical IDs and references must resolve" {
+    let graph = GraphData {}
+    graph.nodes.push(example_symbol("/checkout/App.csproj|[App]::Program::Start()"))
+    let table = symbol_table(graph, example_owners()?)?
+    let canonical = export_symbol(table, graph.nodes[0].id)?
+    assert canonical == r#"["csharp","@repo/App.csproj","@repo/Program.cs","@repo/App.csproj|[App]::Program::Start()"]"#
+    assert symbol_index(table, canonical)? == 0
+    assert graph.nodes[0].id.starts_with("/checkout")
+    let missing = try export_symbol(table, "not-bound")
+    assert missing.is_err()
+    let alias = try symbol_index(table, graph.nodes[0].id)
+    assert alias.is_err()
+}
+
+test "canonical input is reusable only for the complete original owner" {
+    let owners = example_owners()?
+    let id = canonical_id(example_symbol("semantic"), owners, .None)?
+    assert canonical_id(example_symbol(id), owners, .None)? == id
+    let changed = example_symbol(id)
+    changed.file = "/checkout/Another.cs"
+    let moved = canonical_id(changed, owners, .None)?
+    let parts = std.json.decode<Vec<str>>(moved)?
+    assert parts[3] == id
+}
+
+test "adapter keys disambiguate anonymous methods without touching literal type text" {
+    let owners = example_owners()?
+    let node = example_symbol("native")
+    node.language = "typescript"
+    node.label = "<callback:7>"
+    let absent: Option<str> = try canonical_id(node, owners, .None)
+    assert absent.is_none()
+    let id = canonical_id(node, owners, .Some("type:/checkout/literal"))?
+    let parts = std.json.decode<Vec<str>>(id)?
+    assert parts[3] == "type:/checkout/literal"
+}
+
+test "duplicate semantic keys and unmapped owned paths reject the generation" {
+    let graph = GraphData {}
+    graph.nodes.push(example_symbol("native A"))
+    graph.nodes.push(example_symbol("native B"))
+    graph.export_identities.insert("native A", "shared")
+    graph.export_identities.insert("native B", "shared")
+    let collision: Option<SymbolTable> = try symbol_table(graph, example_owners()?)
+    assert collision.is_none()
+    let external = example_symbol("native C")
+    external.file = "/unowned/source"
+    let unknown: Option<str> = try canonical_id(external, example_owners()?, .None)
+    assert unknown.is_none()
+}
+
+priv fn ts_overload(root: str, argument: str) -> Node {
+    Node { id: "$root:$argument", language: "typescript", container: "Owner",
+           kind: "method", label: "parse", signature: "parse($argument)",
+           build: "$root/tsconfig.json", file: "$root/app.ts" }
+}
+
+test "relocated and reordered overloads have stable keys but lookup uses current indices" {
+    let source = GraphData { nodes: [ts_overload("/checkout", "number"), ts_overload("/checkout", "string")] }
+    let copy = GraphData { nodes: [ts_overload("/copy", "string"), ts_overload("/copy", "number")] }
+    let original = symbol_table(source, example_owners()?)?
+    let relocated = symbol_table(copy, roots([LogicalRoot { name: "repo", path: "/copy" }])?)?
+    let key = export_symbol(original, "/checkout:number")?
+    assert key == export_symbol(relocated, "/copy:number")?
+    assert key != export_symbol(relocated, "/copy:string")?
+    assert symbol_index(original, key)? == 0
+    assert symbol_index(relocated, key)? == 1
+}
+
+test "export rejects unmapped ownership even outside the declaration" {
+    let site = SourceSite { file: "/checkout/in.cs", line: 1 }
+    let outside = SourceSite { file: "/external/reg.cs", line: 1 }
+    let fact = RelationshipEvidence { rule: "registration", version: 1, semantics: "deferred",
+                                      invocation: site, registration: .Some(outside) }
+    let graph = GraphData {
+        nodes: [example_symbol("only")],
+        edges: [Edge { source: 0, target: 0, count: 1, certainty: .Possible, evidence: [fact] }]
+    }
+    let unowned: Option<SymbolTable> = try symbol_table(graph, example_owners()?)
+    assert unowned.is_none()
+    let orphan = GraphData { identity_roots: ["/outside"] }
+    let unknown: Option<SymbolTable> = try symbol_table(orphan, example_owners()?)
+    assert unknown.is_none()
+}

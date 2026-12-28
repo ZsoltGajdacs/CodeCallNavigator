@@ -1,0 +1,98 @@
+namespace ccn_core
+
+test "adapter exclusions preserve authored overloads, diagnostics and original relationship order" {
+    let graph = GraphData {
+        nodes: [
+            Node { id: "app", language: "C#", kind: "toplevel" },
+            Node { id: "ctor", language: "C#", kind: "constructor" },
+            Node { id: "overload", language: "Java", signature: "toString(int)" },
+            Node { id: "init", language: "TypeScript", kind: "initializer" },
+            Node { id: "trait", language: "rust", body_unavailable: true }
+        ],
+        edges: [
+            Edge { source: 0, target: 1, count: 1, certainty: .Direct },
+            Edge { source: 1, target: 2, count: 1, certainty: .Direct },
+            Edge { source: 4, target: 2, count: 7, certainty: .Possible, provenance: "compiler" },
+            Edge { source: 2, target: 4, count: 1, certainty: .Direct }
+        ],
+        diagnostics: ["opaque diagnostic\nΔ"],
+        entry_points: .Some(EntryPoints {
+            candidates: ["app", "ctor"], application_starts: ["app"], framework_entries: ["init"]
+        })
+    }
+    graph.export_identities.insert("app", "main")
+    graph.export_identities.insert("init", "initializer")
+    let excluded = Set.new<str>()
+    assert excluded.insert("ctor")
+    assert excluded.insert("init")
+    let result = prune_graph(move graph, excluded)?
+    assert result.nodes.len() == 3
+    assert result.export_identities.len() == 1
+    assert result.export_identities.contains("app")
+    assert result.nodes[1].signature == "toString(int)"
+    assert result.nodes[2].body_unavailable
+    assert result.edges.len() == 2
+    assert result.edges[0].source == 2 && result.edges[0].target == 1
+    assert result.edges[0].count == 7 && result.edges[0].provenance == "compiler"
+    assert result.edges[0].certainty is .Possible
+    assert result.edges[1].source == 1 && result.edges[1].target == 2
+    assert result.diagnostics == ["opaque diagnostic\nΔ"]
+    let entries = result.entry_points ?? EntryPoints {}
+    assert entries.candidates == ["app"]
+    assert entries.application_starts == ["app"]
+    assert entries.framework_entries.is_empty()
+}
+
+test "pruning validates first and permits an empty result" {
+    let excluded = Set.new<str>()
+    assert excluded.insert("discard")
+    let invalid = [
+        Edge { source: 0, target: 0, count: 0, certainty: .Direct },
+        Edge { source: 0, target: 1, count: 1, certainty: .Direct }
+    ]
+    for edge in invalid {
+        let graph = GraphData { nodes: [Node { id: "discard" }], edges: [edge.clone()] }
+        let result = try prune_graph(move graph, excluded)
+        assert result.is_err()
+    }
+    let graph = GraphData { nodes: [Node { id: "discard" }] }
+    let empty = prune_graph(move graph, excluded)?
+    assert empty.nodes.is_empty() && empty.edges.is_empty()
+    assert empty.entry_points.is_none()
+}
+
+test "only absent scalar policy permits legacy fallback and full reads check graph metadata" {
+    assert method_policy_supported(.Some("3"), .None)
+    assert method_policy_supported(.Some("+03"), .None)
+    assert !method_policy_supported(.Some(" 3"), .Some(3))
+    assert method_policy_supported(.None, .Some(3))
+    assert !method_policy_supported(.Some("0"), .Some(3))
+    assert !method_policy_supported(.Some("invalid"), .Some(3))
+    assert !method_policy_supported(.None, .None)
+    assert !method_policy_supported(.None, .Some(2))
+    assert !graph_policy_supported(.Some("3"), .Some(2))
+    assert !graph_policy_supported(.Some("3"), .None)
+    assert graph_policy_supported(.None, .Some(3))
+}
+
+test "evidence is validated before removing supporting symbols" {
+    let graph = GraphData {
+        nodes: [Node { id: "kept" }, Node { id: "excluded" }],
+        edges: [Edge {
+            source: 0, target: 0, count: 1, certainty: .Direct,
+            evidence: [RelationshipEvidence {
+                rule: "observer", version: 1, semantics: "reference",
+                invocation: SourceSite { file: "Main.java", line: 42 },
+                supporting_symbols: ["excluded", "kept"]
+            }]
+        }]
+    }
+    let excluded = Set.new<str>()
+    assert excluded.insert("excluded")
+    let broken = graph.clone()
+    broken.edges[0].evidence[0].supporting_symbols.push("unknown")
+    let invalid = try prune_graph(move broken, excluded)
+    assert invalid.is_err()
+    let kept = prune_graph(move graph, excluded)?
+    assert kept.edges[0].evidence[0].supporting_symbols == ["kept"]
+}

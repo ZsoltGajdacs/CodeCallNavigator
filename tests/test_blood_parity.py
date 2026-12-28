@@ -1,4 +1,5 @@
 """Only the two real executables can prove ordered graph results and exit behavior."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -40,13 +41,15 @@ def observe(executable, data):
 
 
 class GraphParity(unittest.TestCase):
-    def compare_graph(self, data, expected):
+    def compare_graph(self, data, expected=None):
         build = Path(os.environ['CARGO_TARGET_DIR'])
         rust = observe(build / 'debug/examples/incident', data)
-        self.assertEqual(expected, rust)
+        if expected is not None:
+            self.assertEqual(expected, rust)
         for temperature in ('cold', 'warm'):
             with self.subTest(build=temperature):
                 compare(rust, observe(build / temperature / 'probe', data))
+        return rust
 
     def test_incident_edges(self):
         self.compare_graph(GRAPH, Observation(0, b''.join(RESULT)))
@@ -64,3 +67,49 @@ class GraphParity(unittest.TestCase):
         env.pop('BLOOD_DAEMON', None)
         subprocess.run(['blood', 'test', 'differential', '--frozen'],
                        cwd=build / 'probe-workspace', env=env, check=True)
+
+    def test_symbol_owners_are_portable_and_order_independent(self):
+        before = self.compare_graph(symbol_input('/first', symbols('/first')))
+        self.assertEqual(before.status, 0)
+        after = self.compare_graph(symbol_input('/second', reversed(symbols('/second'))))
+        self.assertEqual(before, after)
+        ids = json.loads(before.output)
+        self.assertEqual(len(set(ids)), len(symbols('/first')))
+        self.assertNotIn('/first', before.output.decode())
+        self.assertIn(['csharp', '@repo/App.csproj', '@repo/Program.cs',
+                       '@repo/App.csproj|[App]::Program::Start()'], [json.loads(i) for i in ids])
+
+    def test_invalid_symbol_ownership(self):
+        rows = symbols('/repo')
+        missing = rows[-1][:-1] + ['']
+        outside = rows[0].copy()
+        outside[3] = '/other/Program.cs'
+        collision = rows[0].copy()
+        collision[1] = 'other-native'
+        collision[8] = rows[0][1]
+        for case in ([missing], [outside], [rows[0], collision], [rows[0], rows[0]]):
+            with self.subTest(case=case):
+                self.compare_graph(symbol_input('/repo', case), Observation(2, b''))
+
+
+def symbol_input(root, rows):
+    return json.dumps([[root], *rows], ensure_ascii=False).encode()
+
+
+def symbols(root):
+    return [
+        ['csharp', root + '/App.csproj|[App]::Program::Start()', root + '/App.csproj',
+         root + '/Program.cs', 'Program', 'method', 'Start', 'Start()', ''],
+        ['rust', 'crate::entry', root + '/Cargo.toml', root + '/src/main.rs',
+         'crate', 'function', 'entry', 'fn entry()', ''],
+        ['java', 'Parser.parse(I)V', root + '/pom.xml', root + '/Parser.java',
+         'Parser', 'method', 'parse', 'parse(int)', ''],
+        ['java', 'Parser.parse(J)V', root + '/pom.xml', root + '/Parser.java',
+         'Parser', 'method', 'parse', 'parse(long)', ''],
+        ['typescript', 'source:10', root + '/tsconfig.json', root + '/app.ts',
+         'App', 'method', 'parse', 'parse(x: "å")', ''],
+        ['typescript', 'source:20', root + '/tsconfig.json', root + '/app.ts',
+         'App', 'method', '<callback:1>', '() => void', 'owner:handler#1'],
+        ['typescript', 'source:21', root + '/tsconfig.json', root + '/app.ts',
+         'App', 'method', '<callback:2>', '() => void', 'owner:handler#2'],
+    ]

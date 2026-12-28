@@ -1,0 +1,50 @@
+namespace ccn_core
+
+test "deepest logical root wins and paths relocate to another checkout" {
+    let source = roots([
+        LogicalRoot { name: "repo", path: "/work/repo" },
+        LogicalRoot { name: "lib-2", path: "/work/repo/lib" }
+    ])?
+    let target = roots([LogicalRoot { name: "lib-2", path: "/another" }])?
+    let file = portable(source, "/work/repo/lib/é.cs")?
+    assert file == "@lib-2/é.cs"
+    assert local_path(target, file)? == "/another/é.cs"
+    assert portable(source, "/work/repo/lib")? == "@lib-2/"
+    assert portable(source, "/work/repo/lib2/main")? == "@repo/lib2/main"
+    assert portable(source, "")? == ""
+    assert local_path(target, "")? == ""
+}
+
+test "logical names are unique nonempty ASCII identifiers" {
+    let root = LogicalRoot { name: "repo", path: "/work" }
+    let empty = try roots([])
+    assert empty.is_err()
+    let duplicate = try roots([root.clone(), root.clone()])
+    assert duplicate.is_err()
+    for name in ["", "répo", "a.b", "a/b"] {
+        let invalid = try roots([LogicalRoot { name: name.clone(), path: "/work" }])
+        assert invalid.is_err()
+    }
+}
+
+test "path conversion rejects escapes and undeclared locations" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/work" }])?
+    for path in ["relative", "/work2/file", "/work/../file", "/work/lib/../main"] {
+        let invalid = try portable(owners, path)
+        assert invalid.is_err()
+    }
+    for path in ["@repo", "repo/file", "@other/file", "@repo//etc", "@repo/a/../file"] {
+        let invalid = try local_path(owners, path)
+        assert invalid.is_err()
+    }
+}
+
+test "embedded identities respect root boundaries and nested JSON escaping" {
+    let owners = roots([
+        LogicalRoot { name: "repo", path: "/work" },
+        LogicalRoot { name: "nested", path: r#"/work/quo"te"# }
+    ])?
+    let text = std.json.encode(std.json.encode(r#"/work/quo"te/main"#))
+    assert embedded(owners, text) == std.json.encode(std.json.encode("@nested/main"))
+    assert embedded(owners, "/work:/work/ok /work-x /work.a /work2") == "@repo/:@repo/ok /work-x /work.a /work2"
+}

@@ -1,0 +1,51 @@
+namespace ccn_core
+
+test "native ids differ from exported keys and entry categories may overlap" {
+    let exported = Map.new<str, str>()
+    exported.insert("native", "portable")
+    let graph = GraphData {
+        nodes: [Node { id: "native", r#namespace: "Example", visibility: .Some(.Public) }],
+        export_identities: exported,
+        entry_points: .Some(EntryPoints {
+            candidates: ["native"], application_starts: ["native"], framework_entries: ["native"]
+        })
+    }
+    let ids = validate_graph(graph)?
+    assert ids.len() == 1
+    assert ids.contains("native")
+    assert !ids.contains("portable")
+    assert graph.nodes[0].r#namespace == "Example"
+}
+
+test "reject empty and duplicate symbol identities even across different builds" {
+    let empty = try validate_graph(GraphData { nodes: [Node { id: "" }] })
+    assert empty.is_err()
+    let duplicate = try validate_graph(GraphData {
+        nodes: [Node { id: "same", build: "x" }, Node { id: "same", build: "y" }]
+    })
+    assert duplicate.is_err()
+}
+
+test "each entry list requires known and distinct native symbols" {
+    let invalid = [
+        EntryPoints { candidates: ["absent"] },
+        EntryPoints { application_starts: ["absent"] },
+        EntryPoints { framework_entries: ["absent"] },
+        EntryPoints { candidates: ["entry", "entry"] },
+        EntryPoints { application_starts: ["entry", "entry"] },
+        EntryPoints { framework_entries: ["entry", "entry"] }
+    ]
+    for entries in invalid {
+        let result = try validate_graph(GraphData {
+            nodes: [Node { id: "entry" }], entry_points: .Some(entries.clone())
+        })
+        assert result.is_err()
+    }
+}
+
+test "export identities bind only to existing native symbols" {
+    let graph = GraphData {}
+    graph.export_identities.insert("absent", "semantic")
+    let result = try validate_graph(graph)
+    assert result.is_err()
+}

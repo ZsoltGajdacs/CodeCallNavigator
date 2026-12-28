@@ -1,0 +1,138 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub struct SourceSpan { start: u64, end: u64 }
+
+@derive(Eq)
+pub struct SourceSite {
+    file: str
+    line: u32
+    column: Option<u32> = .None
+    span: Option<SourceSpan> = .None
+}
+
+pub struct RelationshipEvidence {
+    rule: str
+    version: u32
+    invocation: SourceSite
+    registration: Option<SourceSite> = .None
+    supporting_symbols: Vec<str> = []
+    channel: Option<str> = .None
+    // Opaque restrictions. Only supporting_symbols and source sites hold references.
+    qualifiers: Map<str, str> = Map.new()
+    semantics: str
+}
+
+@derive(Eq)
+pub enum Certainty { Direct, ProvenDirect, Possible, VirtualDispatch, Other { raw: str } }
+
+pub struct Edge {
+    source: u32
+    target: u32
+    count: u32
+    certainty: Certainty
+    kind: str = "call"
+    provenance: str = ""
+    evidence: Vec<RelationshipEvidence> = []
+}
+
+pub fn parse_certainty(raw: str) -> Certainty {
+    match raw {
+        "direct" => .Direct,
+        "proven-direct" => .ProvenDirect,
+        "possible" => .Possible,
+        "dispatch" => .VirtualDispatch,
+        _ => .Other { raw: raw.clone() },
+    }
+}
+
+pub fn certainty_tag(value: Certainty) -> str {
+    match value {
+        .Direct => "direct",
+        .ProvenDirect => "proven-direct",
+        .Possible => "possible",
+        .VirtualDispatch => "dispatch",
+        .Other { raw } => raw.clone(),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum RelationshipKind { Call, FunctionReference, FrameworkLifecycle, HttpNavigation, Other }
+
+@derive(Copy, Eq)
+pub enum TargetResolution { Direct, VirtualDispatch, Possible, Other }
+
+@derive(Copy, Eq)
+pub struct RelationshipClassification {
+    kind: RelationshipKind
+    resolution: TargetResolution
+}
+
+priv fn framework_relationship(edge: Edge) -> bool {
+    if edge.provenance == "codecallnavigator.mediatr.v1" { return true }
+    for fact in edge.evidence {
+        if fact.semantics == "deferred" || fact.semantics == "async-boundary" { return true }
+    }
+    false
+}
+
+priv fn relationship_kind(edge: Edge) -> RelationshipKind {
+    match edge.kind {
+        "http" | "navigation" => .HttpNavigation,
+        "methodgroup" | "reference" | "callback" | "_LM" | "react-event" | "react-prop" => .FunctionReference,
+        "react-render" | "react-effect" | "react-cleanup" | "react-memo" | "react-initializer" |
+        "react-reducer" | "spring-event" | "_RIR2" | "_CIC2" | "_TCID2" | "_TCWRID2" | "_TSR" => .FrameworkLifecycle,
+        _ if framework_relationship(edge) => .FrameworkLifecycle,
+        "call" | "new" | "construct" | "ctorinit" | "get" | "set" | "event" | "accessor" |
+        "STA" | "SPE" | "VIR" | "INT" | "DYN" | "_ACT_I" | "_ACT_C" | "_SPR_ACT_I" |
+        "_SPR_ACT_C" | "_RIR1" | "_CIC1" | "_TCID1" | "_TCWRID1" | "_CCS_SPE" => .Call,
+        _ => .Other,
+    }
+}
+
+/// Static resolution and relationship kind are independent. Even a direct
+/// reference to a method does not establish a call or runtime execution.
+pub fn classification(edge: Edge) -> RelationshipClassification {
+    let resolution: TargetResolution = match edge.certainty {
+        .Direct | .ProvenDirect => .Direct,
+        .VirtualDispatch => .VirtualDispatch,
+        .Possible => .Possible,
+        .Other { .. } => .Other,
+    }
+    RelationshipClassification { kind: relationship_kind(edge), resolution }
+}
+
+priv fn valid_site(site: SourceSite) -> bool {
+    if site.file.trim().is_empty() || site.line == 0 || site.column == .Some(0) { return false }
+    if site.span is .Some(span) { return span.start < span.end }
+    true
+}
+
+priv fn known_semantics(tag: str) -> bool {
+    match tag {
+        "reference" | "possible-invocation" | "deferred" | "async-boundary" | "navigation" | "http" => true,
+        _ => false,
+    }
+}
+
+priv fn valid_fact(fact: RelationshipEvidence, ids: Set<str>) -> bool {
+    if fact.version != 1 || fact.rule.trim().is_empty() || !known_semantics(fact.semantics) { return false }
+    if !valid_site(fact.invocation) { return false }
+    if fact.registration is .Some(site) {
+        if !valid_site(site) { return false }
+    }
+    for key in fact.qualifiers.keys_view() {
+        if key.trim().is_empty() { return false }
+    }
+    for symbol in fact.supporting_symbols {
+        if !ids.contains(symbol) { return false }
+    }
+    true
+}
+
+pub fn validate_evidence(edge: Edge, ids: Set<str>) -> bool {
+    for fact in edge.evidence {
+        if !valid_fact(fact, ids) { return false }
+    }
+    true
+}

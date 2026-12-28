@@ -1,16 +1,5 @@
 namespace ccn_core
 
-@derive(Copy, Eq)
-pub enum Certainty { Direct, Possible, VirtualDispatch }
-
-@derive(Copy, Eq)
-pub struct Edge {
-    source: u32
-    target: u32
-    count: u32
-    certainty: Certainty
-}
-
 @derive(Copy)
 pub struct InvalidEdge { index: u64 }
 

@@ -1,0 +1,123 @@
+namespace ccn_core
+
+priv fn example_edge() -> Edge {
+    Edge { source: 0, target: 1, count: 2, certainty: .Direct }
+}
+
+priv fn example_evidence() -> RelationshipEvidence {
+    RelationshipEvidence {
+        rule: "observer",
+        version: 1,
+        invocation: SourceSite { file: "Main.java", line: 9, column: .Some(1),
+                                span: .Some(SourceSpan { start: 0, end: 8 }) },
+        registration: .Some(SourceSite { file: "Listener.java", line: 3 }),
+        channel: .Some("orders"),
+        semantics: "possible-invocation"
+    }
+}
+
+test "certainty preserves exact tags and classifies only known resolution facts" {
+    let edge = example_edge()
+    let tags = ["direct", "proven-direct", "dispatch", "possible", "virtual_dispatch", "Direct", "?", ""]
+    let expected: Vec<TargetResolution> = [.Direct, .Direct, .VirtualDispatch, .Possible, .Other, .Other, .Other, .Other]
+    for i in 0..tags.len() {
+        edge.certainty = parse_certainty(tags[i])
+        assert certainty_tag(edge.certainty) == tags[i]
+        assert classification(edge).resolution == expected[i]
+    }
+}
+
+test "static references and navigation retain priority over framework evidence" {
+    let edge = example_edge()
+    edge.provenance = "codecallnavigator.mediatr.v1"
+    assert classification(edge).kind == .FrameworkLifecycle
+    edge.provenance = "compiler"
+    let fact = example_evidence()
+    fact.semantics = "deferred"
+    edge.evidence.push(move fact)
+    assert classification(edge).kind == .FrameworkLifecycle
+    edge.evidence[0].semantics = "async-boundary"
+    assert classification(edge).kind == .FrameworkLifecycle
+    for name in ["methodgroup", "reference", "callback", "_LM", "react-event", "react-prop"] {
+        edge.kind = name.clone()
+        assert classification(edge).kind == .FunctionReference
+        assert classification(edge).resolution == .Direct
+    }
+    for name in ["http", "navigation"] {
+        edge.kind = name.clone()
+        assert classification(edge).kind == .HttpNavigation
+    }
+}
+
+test "call and lifecycle tags distinguish Java execution from bootstrap links" {
+    let edge = example_edge()
+    for name in ["call", "new", "construct", "ctorinit", "get", "set", "event", "accessor",
+                 "STA", "SPE", "VIR", "INT", "DYN", "_ACT_I", "_ACT_C", "_SPR_ACT_I",
+                 "_SPR_ACT_C", "_RIR1", "_CIC1", "_TCID1", "_TCWRID1", "_CCS_SPE"] {
+        edge.kind = name.clone()
+        assert classification(edge).kind == .Call
+    }
+    for name in ["react-render", "react-effect", "react-cleanup", "react-memo", "react-initializer",
+                 "react-reducer", "spring-event", "_RIR2", "_CIC2", "_TCID2", "_TCWRID2", "_TSR"] {
+        edge.kind = name.clone()
+        assert classification(edge).kind == .FrameworkLifecycle
+    }
+    for name in ["bootstrap", "inherits", "unknown", "Call"] {
+        edge.kind = name.clone()
+        assert classification(edge).kind == .Other
+    }
+}
+
+test "supporting symbols must resolve but qualifier values are opaque" {
+    let ids = Set.new<str>()
+    let edge = example_edge()
+    let fact = example_evidence()
+    fact.supporting_symbols.push("listener")
+    fact.qualifiers.insert("topic", "not-a-symbol")
+    edge.evidence.push(move fact)
+    assert !validate_evidence(edge, ids)
+    let _ = ids.insert("listener")
+    assert validate_evidence(edge, ids)
+    edge.evidence[0].qualifiers.insert(" \t", "")
+    assert !validate_evidence(edge, ids)
+}
+
+test "both evidence sites require a path and positive locations with ordered spans" {
+    let ids = Set.new<str>()
+    let edge = example_edge()
+    edge.evidence.push(example_evidence())
+    let invalid_sites = [
+        SourceSite { file: " ", line: 1 },
+        SourceSite { file: "f", line: 0 },
+        SourceSite { file: "f", line: 1, column: .Some(0) },
+        SourceSite { file: "f", line: 1, span: .Some(SourceSpan { start: 2, end: 2 }) },
+        SourceSite { file: "f", line: 1, span: .Some(SourceSpan { start: 2, end: 1 }) }
+    ]
+    for site in move invalid_sites {
+        edge.evidence[0].registration = .Some(site.clone())
+        assert !validate_evidence(edge, ids)
+        edge.evidence[0].registration = .None
+        edge.evidence[0].invocation = move site
+        assert !validate_evidence(edge, ids)
+        edge.evidence[0] = example_evidence()
+    }
+}
+
+test "evidence rule version and semantics are validated for every item" {
+    let ids = Set.new<str>()
+    let edge = example_edge()
+    edge.evidence.push(example_evidence())
+    edge.evidence.push(example_evidence())
+    for tag in ["reference", "possible-invocation", "deferred", "async-boundary", "navigation", "http"] {
+        edge.evidence[1].semantics = tag.clone()
+        assert validate_evidence(edge, ids)
+    }
+    edge.evidence[1].semantics = "executed"
+    assert !validate_evidence(edge, ids)
+    edge.evidence[1].semantics = "reference"
+    edge.evidence[1].version = 2
+    assert !validate_evidence(edge, ids)
+    edge.evidence[1].version = 1
+    edge.evidence[1].rule = " \t"
+    assert !validate_evidence(edge, ids)
+}

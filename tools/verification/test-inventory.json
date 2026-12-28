@@ -24769,6 +24769,34 @@
         "binary-inspection"
       ],
       "purpose": "Check compiled package contracts without a window or inherited host configuration"
+    },
+    {
+      "id": "tests/test_blood_parity.py::GraphParity.test_symbol_owners_are_portable_and_order_independent",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.GraphParity.test_symbol_owners_are_portable_and_order_independent",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real Rust canonical artifact IDs to Blood across relocations and invalid symbol ownership"
+    },
+    {
+      "id": "tests/test_blood_parity.py::GraphParity.test_invalid_symbol_ownership",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.GraphParity.test_invalid_symbol_ownership",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real Rust canonical artifact IDs to Blood across relocations and invalid symbol ownership"
     }
   ],
   "gates": [

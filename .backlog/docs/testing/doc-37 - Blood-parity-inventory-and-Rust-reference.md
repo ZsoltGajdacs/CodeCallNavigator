@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T10:19:20Z'
+updated_date: '2026-12-28T10:27:53Z'
 ---
 ## TASK-150 reference and restore
 
@@ -316,3 +316,20 @@ Keep these checks until compiler dependency and public signature inspection can
 detect the same negative cases. Replace the minimal UI launch with a dedicated
 headless consumer before granting real UI window capabilities. No visual parity
 is implied.
+
+## TASK-153 shared graph facts and canonical IDs
+
+The incident differential driver also sends synthetic declarations through
+Rust artifact::canonical_with_identities and the Blood symbol table. Compare
+sorted ID sets only for this unordered identity case. The ordered edge test
+still compares bytes without sorting. C#, Java overloads, Rust, TypeScript
+named and anonymous callables matched across different checkout roots and
+reversed input, including quotes and Unicode. Unknown ownership, native
+duplicates, semantic collisions and missing anonymous keys all failed closed.
+The additional Blood suite checks both index directions, span bounds,
+evidence and diagnostics, raw certainty and relationship precedence, legacy
+method policy v3 and pruning by adapter-supplied exclusions. Adapters resolve
+relative roots before entering the pure core. Revisit binding and reference
+rewrites when boundary, architecture and flow inventories land in TASK-156
+through TASK-158 and verify wire hydration in TASK-161. Preserve compact Rust
+JSON identity bytes when replacing path or JSON operations.

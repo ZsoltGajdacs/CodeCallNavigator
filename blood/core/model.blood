@@ -1,0 +1,108 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum Visibility {
+    Public, Private, Protected, Package, Internal, ProtectedInternal, PrivateProtected
+}
+
+/// The analyzer's native ID survives normalization. Export keys are owned by the graph.
+pub struct Node {
+    id: str
+    project: str = ""
+    build: str = ""
+    language: str = ""
+    kind: str = ""
+    label: str = ""
+    signature: str = ""
+    visibility: Option<Visibility> = .None
+    container_visibility: Option<Visibility> = .None
+    r#namespace: str = ""
+    container: str = ""
+    file: str = ""
+    line: u32 = 0
+    is_test: bool = false
+    is_generated: bool = false
+    body_unavailable: bool = false
+}
+
+pub struct EntryPoints {
+    framework_entries: Vec<str> = []
+    candidates: Vec<str> = []
+    application_starts: Vec<str> = []
+}
+
+pub struct GraphData {
+    nodes: Vec<Node> = []
+    edges: Vec<Edge> = []
+    diagnostics: Vec<str> = []
+    roots: Vec<str> = []
+    identity_roots: Vec<str> = []
+    folder_project_builds: Vec<str> = []
+    export_identities: Map<str, str> = Map.new()
+    engine_versions: str = ""
+    entry_points: Option<EntryPoints> = .None
+}
+
+pub struct InvalidGraph { message: str }
+
+priv fn validate_entries(entries: [str], ids: Set<str>) fails { InvalidGraph } {
+    let seen = Set.new<str>()
+    for id in entries {
+        if !ids.contains(id) {
+            fail InvalidGraph { message: "Entry point references a missing graph symbol: $id" }
+        }
+        if !seen.insert(id.clone()) {
+            fail InvalidGraph { message: "Duplicate entry point identity: $id" }
+        }
+    }
+}
+
+priv fn validated_ids(nodes: [Node]) -> Set<str> fails { InvalidGraph } {
+    let ids = Set.new<str>()
+    for node in nodes {
+        if node.id.is_empty() {
+            fail InvalidGraph { message: "A graph symbol has no identity" }
+        }
+        if !ids.insert(node.id.clone()) {
+            fail InvalidGraph { message: "Duplicate graph identity: ${node.id}" }
+        }
+    }
+    ids
+}
+
+priv fn validate_edges(edges: [Edge], ids: Set<str>) fails { InvalidGraph } {
+    for edge in edges {
+        if edge.source.to_u64() >= ids.len() || edge.target.to_u64() >= ids.len() {
+            fail InvalidGraph { message: "Relationship references a missing graph node" }
+        }
+        if edge.count == 0 {
+            fail InvalidGraph { message: "Relationship count must be positive" }
+        }
+        if !validate_evidence(edge, ids) {
+            fail InvalidGraph { message: "Invalid relationship evidence for ${edge.source} -> ${edge.target}" }
+        }
+    }
+}
+
+/// Each entry list has its own uniqueness constraint. Roles can overlap.
+pub fn validate_graph(graph: GraphData) -> Set<str> fails { InvalidGraph } {
+    if graph.nodes.len() > std.u32.MAX.to_u64() {
+        fail InvalidGraph { message: "Too many graph nodes" }
+    }
+    if graph.edges.len() > std.u32.MAX.to_u64() {
+        fail InvalidGraph { message: "Too many graph edges" }
+    }
+    let ids = validated_ids(graph.nodes)?
+    for id in graph.export_identities.keys_view() {
+        if !ids.contains(id) {
+            fail InvalidGraph { message: "Unknown export identity: $id" }
+        }
+    }
+    if graph.entry_points is .Some(entries) {
+        validate_entries(entries.candidates, ids)?
+        validate_entries(entries.framework_entries, ids)?
+        validate_entries(entries.application_starts, ids)?
+    }
+    validate_edges(graph.edges, ids)?
+    ids
+}

@@ -8,20 +8,10 @@ priv fn unsigned_field(field: str) -> u32 fails { std.Malformed, std.Overflow } 
 }
 
 priv fn certainty_field(field: str) -> ccn_core.Certainty fails { std.Malformed } {
-    match field {
-        "direct" => .Direct,
-        "possible" => .Possible,
-        "dispatch" => .VirtualDispatch,
-        _ => fail std.Malformed { at: 0 },
+    if field != "direct" && field != "possible" && field != "dispatch" {
+        fail std.Malformed { at: 0 }
     }
-}
-
-priv fn certainty_label(kind: ccn_core.Certainty) -> str {
-    match kind {
-        .Direct => "direct",
-        .Possible => "possible",
-        .VirtualDispatch => "dispatch",
-    }
+    ccn_core.parse_certainty(field)
 }
 
 priv fn probe_edge(line: str) -> ccn_core.Edge fails { std.Malformed, std.Overflow } {
@@ -44,18 +34,42 @@ priv fn probe_result(input: str) -> str fails { std.Malformed, std.Overflow, ccn
     let output = ""
     for index in ccn_core.incident_edges(count, edges, 0)? {
         let edge = edges[index]
-        output.push("$index ${edge.source} ${edge.target} ${edge.count} ${certainty_label(edge.certainty)}\n")
+        output.push("$index ${edge.source} ${edge.target} ${edge.count} ${ccn_core.certainty_tag(edge.certainty)}\n")
     }
     output
+}
+
+priv fn symbol_ids(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_core.InvalidPath, ccn_core.InvalidGraph } {
+    let rows = std.json.decode<Vec<Vec<str>>>(input)?
+    if rows.is_empty() || rows[0].len() != 1 { fail std.Malformed { at: 0 } }
+    let owners = ccn_core.roots([ccn_core.LogicalRoot { name: "repo", path: rows[0][0].clone() }])?
+    let graph = ccn_core.GraphData {}
+    for i in 1..rows.len() {
+        let row = rows[i]
+        if row.len() != 9 { fail std.Malformed { at: i } }
+        if !row[8].is_empty() { graph.export_identities.insert(row[1].clone(), row[8].clone()) }
+        graph.nodes.push(ccn_core.Node {
+            language: row[0].clone(), id: row[1].clone(), build: row[2].clone(),
+            file: row[3].clone(), container: row[4].clone(), kind: row[5].clone(),
+            label: row[6].clone(), signature: row[7].clone()
+        })
+    }
+    let table = ccn_core.symbol_table(graph, owners)?
+    let result = Vec.new<str>()
+    for node in graph.nodes { result.push(ccn_core.export_symbol(table, node.id)?) }
+    result.sort()
+    std.json.encode(result)
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
         let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-        std.sys.Stdio.write_out(probe_result(input)?)?
+        let output = if input.starts_with("[") { symbol_ids(input)? } else { probe_result(input)? }
+        std.sys.Stdio.write_out(output)?
         0
     } catch {
         std.sys.IoError { .. } => 1,
+        std.json.Bad { .. } | ccn_core.InvalidPath { .. } | ccn_core.InvalidGraph { .. } => 2,
         std.Malformed { .. } | std.Overflow { .. } | ccn_core.InvalidEdge { .. } => 2,
     }
 }

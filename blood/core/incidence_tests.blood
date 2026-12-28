@@ -18,8 +18,8 @@ test "an unrelated edge must still have valid endpoints and positive count" {
         Edge { source: 1, target: 3, count: 1, certainty: .Direct },
         Edge { source: 1, target: 2, count: 0, certainty: .Direct }
     ]
-    for edge in invalid {
-        let result = try incident_edges(3, [edge], 0)
+    for edge in move invalid {
+        let result = try incident_edges(3, [move edge], 0)
         assert result.is_err()
     }
 }
