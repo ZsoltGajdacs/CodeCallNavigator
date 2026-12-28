@@ -1,0 +1,163 @@
+namespace ccn_core
+
+priv struct FlowBuilder {
+    chart: FlowChart
+    calls: CallFrame = CallFrame {}
+}
+
+priv struct FunctionAssembly { entry: u64, exits: Vec<FlowExit> }
+
+pub fn build_flow(function: FunctionFlowIR) -> FlowChart fails { FlowError } {
+    if function.span.start > function.span.end { fail FlowError { message: "Invalid function source span" } }
+    validate_flow_metadata(function)?
+    let b = FlowBuilder { chart: FlowChart {
+        symbol: function.symbol.clone(), file: function.file.clone(), span: function.span,
+        diagnostics: function.diagnostics.clone(), partial: !function.diagnostics.is_empty()
+    } }
+    let assembly = flow_function(mut b, "start", "Function entry", function.span, function.body)?
+    b.chart.entry = assembly.entry
+    flow_finish(mut b, move assembly.exits, function.span)?
+    let _positions = prune_flow(mut b.chart)?
+    b.chart
+}
+
+priv fn flow_function(mut b: FlowBuilder, kind: str, label: str, span: SourceSpan,
+                      body: [Statement]) -> FunctionAssembly fails { FlowError } {
+    let entry = flow_step(mut b, kind, label, span, [], [])?
+    let exits = flow_block(mut b, body, [FlowExit { from: entry }])?
+    FunctionAssembly { entry, exits }
+}
+
+priv fn compact_flow_label(text: str) -> str {
+    let result = ""
+    let space = false
+    let size = 0u64
+    for c in text.chars() {
+        if std.text.is_whitespace(c) {
+            space = size > 0
+            continue
+        }
+        if space && size < 160 {
+            result.push(" ")
+            size += 1
+        }
+        if size == 160 {
+            result.push("…")
+            break
+        }
+        std.text.push_char(mut result, c)
+        space = false
+        size += 1
+    }
+    result
+}
+
+priv fn flow_step(mut b: FlowBuilder, kind: str, label: str, span: SourceSpan, calls: [CallSite],
+                  incoming: [FlowExit]) -> u64 fails { FlowError } {
+    let id = b.chart.steps.len()
+    if id >= MAX_STEPS { fail FlowError { message: "Function flow exceeds $MAX_STEPS steps; choose a smaller function" } }
+    if span.start > span.end { fail FlowError { message: "Invalid flow source span" } }
+    let step = FlowStep { id, kind: kind.clone(), label: compact_flow_label(label), span, calls: [] }
+    for site in calls { step.calls.push(site.clone()) }
+    if !step.calls.is_empty() { b.calls.steps.push(id) }
+    b.chart.steps.push(step)
+    for exit in incoming { flow_link(mut b, exit, id)? }
+    id
+}
+
+priv fn flow_link(mut b: FlowBuilder, exit: FlowExit, to: u64) fails { FlowError } {
+    if b.chart.links.len() >= MAX_LINKS {
+        fail FlowError { message: "Function flow exceeds $MAX_LINKS links; choose a smaller function" }
+    }
+    b.chart.links.push(FlowLink { from: exit.from, to, label: exit.label.clone(), kind: exit.kind.clone() })
+}
+
+priv fn flow_diagnostic(mut b: FlowBuilder, message: str) {
+    b.chart.partial = true
+    if !b.chart.diagnostics.contains(message) { b.chart.diagnostics.push(message.clone()) }
+}
+
+priv fn flow_block(mut b: FlowBuilder, body: [Statement], move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    for statement in body {
+        let split = split_exits(move incoming)
+        if split.normal.is_empty() { return split.abrupt }
+        let exits = flow_statement(mut b, statement, move split.normal)?
+        split.abrupt.append_move(move exits)
+        incoming = split.abrupt
+    }
+    incoming
+}
+
+priv fn flow_statement(mut b: FlowBuilder, statement: Statement, move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    let span = statement.span
+    match statement.kind {
+        .Action { text, calls } => {
+            let id = flow_step(mut b, "action", text, span, calls, incoming)?
+            [FlowExit { from: id }]
+        },
+        .Evaluate { value } => flow_expression(mut b, value, move incoming)?,
+        .If { .. } => flow_branch(mut b, statement, move incoming)?,
+        .Loop { .. } => flow_loop(mut b, statement, move incoming)?,
+        .Switch { .. } => flow_switch(mut b, statement, move incoming)?,
+        .Try { .. } => flow_try(mut b, statement, move incoming)?,
+        .Return { value } => {
+            if value is .Some(expr) { incoming = flow_expression(mut b, expr, move incoming)? }
+            flow_complete(mut b, "return", .Return, span, move incoming)?
+        },
+        .Throw { value } => {
+            let exits = flow_expression(mut b, value, move incoming)?
+            flow_complete(mut b, "throw", .Throw, span, move exits)?
+        },
+        .Yield { value } => {
+            if value is .Some(expr) { incoming = flow_expression(mut b, expr, move incoming)? }
+            flow_complete(mut b, "yield", .Yield, span, move incoming)?
+        },
+        .Break { label } => flow_jump(mut b, "break", label, span, incoming)?,
+        .Continue { label } => flow_jump(mut b, "continue", label, span, incoming)?,
+        .Block { label, body } => {
+            let exits = flow_block(mut b, body, move incoming)?
+            consume_breaks(mut exits, label)
+            exits
+        },
+        .Region { .. } => flow_region(mut b, statement, move incoming)?,
+        .Unsupported { text, reason } => {
+            flow_diagnostic(mut b, reason)
+            let id = flow_step(mut b, "unsupported", text, span, [], incoming)?
+            [FlowExit { from: id, label: "flow not expanded", kind: "unknown" }]
+        },
+    }
+}
+
+priv fn flow_jump(mut b: FlowBuilder, kind: str, label: Option<str>, span: SourceSpan,
+                  incoming: [FlowExit]) -> Vec<FlowExit> fails { FlowError } {
+    let text = if label is .Some(name) { "$kind $name" } else { kind.clone() }
+    let id = flow_step(mut b, kind, text, span, [], incoming)?
+    let completion: Completion = if kind == "break" { .Break { label: label.clone() } }
+        else { .Continue { label: label.clone() } }
+    [FlowExit { from: id, completion }]
+}
+
+priv fn flow_complete(mut b: FlowBuilder, kind: str, move completion: Completion, span: SourceSpan,
+                      move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    let split = split_exits(move incoming)
+    if !split.normal.is_empty() {
+        let id = flow_step(mut b, kind, kind, span, [], split.normal)?
+        split.abrupt.push(FlowExit { from: id, completion })
+    }
+    split.abrupt
+}
+
+priv fn flow_finish(mut b: FlowBuilder, move exits: Vec<FlowExit>, span: SourceSpan) fails { FlowError } {
+    for group in completion_groups(move exits) {
+        let label = match group.pending {
+            .Normal => "Function exit",
+            .Return => "Return to caller",
+            .Throw => "Exception escapes",
+            _ => {
+                flow_diagnostic(mut b, "Unresolved jump target is shown as an incomplete exit")
+                "Unresolved jump"
+            },
+        }
+        let _id = flow_step(mut b, "exit", label, span, [], group.exits)?
+    }
+}

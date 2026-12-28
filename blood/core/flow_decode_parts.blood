@@ -1,0 +1,152 @@
+namespace ccn_core
+
+priv fn flow_array(n: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { n } fails { FlowError } {
+    if n.get(key) is .Some(items) && !items.is_array() { fail bad_flow(key) }
+    n.get(key)
+}
+
+// Blood 0.0.25 refuses recursive generic callbacks during native linking.
+priv fn read_calls(n: std.json.DocNode, key: str) -> Vec<CallSite> fails { FlowError } {
+    let result = Vec.new<CallSite>()
+    if flow_array(n, key)? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(item) { result.push(read_call(item)?) }
+    }
+    result
+}
+
+priv fn read_targets(n: std.json.DocNode, key: str) -> Vec<CallTarget> fails { FlowError } {
+    let result = Vec.new<CallTarget>()
+    if flow_array(n, key)? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(item) { result.push(read_target(item)?) }
+    }
+    result
+}
+
+priv fn read_strings(n: std.json.DocNode, key: str) -> Vec<str> fails { FlowError } {
+    let result = Vec.new<str>()
+    if flow_array(n, key)? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(item) { result.push(read_string(item)?) }
+    }
+    result
+}
+
+priv fn read_functions(n: std.json.DocNode, key: str) -> Vec<FunctionFlowIR> fails { FlowError } {
+    let result = Vec.new<FunctionFlowIR>()
+    if flow_array(n, key)? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(item) { result.push(read_function(item)?) }
+    }
+    result
+}
+
+priv fn read_statements(n: std.json.DocNode, key: str) -> Vec<Statement> fails { FlowError } {
+    let result = Vec.new<Statement>()
+    if flow_array(n, key)? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(item) { result.push(read_statement(item)?) }
+    }
+    result
+}
+
+priv fn read_expressions(n: std.json.DocNode, key: str) -> Vec<Expression> fails { FlowError } {
+    let result = Vec.new<Expression>()
+    if flow_array(n, key)? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(item) { result.push(read_expression(item)?) }
+    }
+    result
+}
+
+priv fn read_cases(n: std.json.DocNode, key: str) -> Vec<SwitchCase> fails { FlowError } {
+    let result = Vec.new<SwitchCase>()
+    if flow_array(n, key)? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(item) { result.push(read_case(item)?) }
+    }
+    result
+}
+
+priv fn read_catches(n: std.json.DocNode, key: str) -> Vec<CatchClause> fails { FlowError } {
+    let result = Vec.new<CatchClause>()
+    if flow_array(n, key)? is .Some(items) {
+        let it = items.elems()
+        while it.next(items) is .Some(item) { result.push(read_catch(item)?) }
+    }
+    result
+}
+
+priv fn read_string(n: std.json.DocNode) -> str fails { FlowError } {
+    n.as_str() ?? fail bad_flow("text")
+}
+
+priv fn read_case(n: std.json.DocNode) -> SwitchCase fails { FlowError } {
+    if !n.is_object() { fail bad_flow("case") }
+    SwitchCase { labels: read_strings(n, "labels")?, r#test: optional_expression(n, "test")?,
+        span: read_span(n)?, is_default: flow_flag(n, "is_default", false)?,
+        falls_through: flow_flag(n, "falls_through", false)?, body: read_statements(n, "body")? }
+}
+
+priv fn read_catch(n: std.json.DocNode) -> CatchClause fails { FlowError } {
+    CatchClause { parameter: flow_string(n, "parameter", "")?, catch_all: flow_flag(n, "catch_all", false)?,
+        body: read_statements(n, "body")? }
+}
+
+priv fn optional_expression(n: std.json.DocNode, key: str) -> Option<Expression> fails { FlowError } {
+    if n.get(key) is .Some(child) {
+        if !child.is_null() { return .Some(read_expression(child)?) }
+    }
+    .None
+}
+
+priv fn expression_field(n: std.json.DocNode, key: str) -> Expression fails { FlowError } {
+    optional_expression(n, key)? ?? fail bad_flow(key)
+}
+
+priv fn read_expression(n: std.json.DocNode) -> Expression fails { FlowError } {
+    let kind: ExpressionKind = match flow_required(n, "kind")? {
+        "sequence" => {
+            if n.get("items").is_none() { fail bad_flow("items") }
+            .Sequence { items: read_expressions(n, "items")? }
+        },
+        "switch" => .Switch { subject: Box.new(expression_field(n, "subject")?), cases: read_cases(n, "cases")? },
+        "value" => .Value { text: flow_required(n, "text")?, calls: read_calls(n, "calls")?,
+            regions: read_statements(n, "regions")? },
+        "and" => .And { left: Box.new(expression_field(n, "left")?), right: Box.new(expression_field(n, "right")?) },
+        "or" => .Or { left: Box.new(expression_field(n, "left")?), right: Box.new(expression_field(n, "right")?) },
+        "conditional" => .Conditional { condition: Box.new(expression_field(n, "condition")?),
+            when_true: Box.new(expression_field(n, "when_true")?), when_false: Box.new(expression_field(n, "when_false")?) },
+        _ => fail bad_flow("expression kind"),
+    }
+    Expression { span: read_span(n)?, kind }
+}
+
+priv fn read_statement(n: std.json.DocNode) -> Statement fails { FlowError } {
+    let kind: StatementKind = match flow_required(n, "kind")? {
+        "evaluate" => .Evaluate { value: expression_field(n, "value")? },
+        "action" => .Action { text: flow_required(n, "text")?, calls: read_calls(n, "calls")? },
+        "if" => .If { condition: expression_field(n, "condition")?,
+            then_branch: read_statements(n, "then_branch")?, else_branch: read_statements(n, "else_branch")? },
+        "loop" => .Loop { label: flow_optional(n, "label")?, condition: optional_expression(n, "condition")?,
+            body: read_statements(n, "body")?, update: read_statements(n, "update")?,
+            test_first: flow_flag(n, "test_first", true)? },
+        "switch" => .Switch { label: flow_optional(n, "label")?, subject: expression_field(n, "subject")?,
+            cases: read_cases(n, "cases")? },
+        "try" => .Try { resources: read_statements(n, "resources")?, body: read_statements(n, "body")?,
+            catches: read_catches(n, "catches")?, r#finally: read_statements(n, "finally")?,
+            cleanup: read_statements(n, "cleanup")? },
+        "return" => .Return { value: optional_expression(n, "value")? },
+        "throw" => .Throw { value: expression_field(n, "value")? },
+        "yield" => .Yield { value: optional_expression(n, "value")? },
+        "break" => .Break { label: flow_optional(n, "label")? },
+        "continue" => .Continue { label: flow_optional(n, "label")? },
+        "block" => .Block { label: flow_optional(n, "label")?, body: read_statements(n, "body")? },
+        "region" => .Region { label: flow_required(n, "label")?, deferred: flow_flag(n, "deferred", false)?,
+            body: read_statements(n, "body")? },
+        "unsupported" => .Unsupported { text: flow_required(n, "text")?, reason: flow_required(n, "reason")? },
+        _ => fail bad_flow("statement kind"),
+    }
+    Statement { span: read_span(n)?, kind }
+}

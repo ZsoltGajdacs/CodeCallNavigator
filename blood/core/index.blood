@@ -60,6 +60,8 @@ priv fn identity_order(nodes: [Node]) -> Vec<u32> {
 
 pub fn graph_index(move data: GraphData) -> GraphIndex fails { InvalidGraph } {
     let _ = validate_graph(data)?
+    // Ordinary graph navigation has no dependency on the flow inventory.
+    data.flow_inventory = .None
     let identities = identity_order(data.nodes)
     let incoming = adjacency(data, true)
     let outgoing = adjacency(data, false)

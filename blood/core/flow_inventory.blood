@@ -1,0 +1,53 @@
+namespace ccn_core
+
+pub const INVENTORY_UNAVAILABLE: str = "Refresh this workspace to collect function flowcharts."
+pub const FUNCTION_UNAVAILABLE: str = "No unambiguous source flow was exported for this callable. Refresh an older graph; unsupported or ambiguous bodies remain unavailable."
+
+pub fn check_flow_body(language: str, body_unavailable: bool) fails { FlowError } {
+    if language != "java" && language != "typescript" && language != "csharp" && language != "rust" {
+        fail FlowError { reason: .UnsupportedLanguage, message: "Function flowcharts currently support Java, TypeScript, C#, and Rust." }
+    }
+    if body_unavailable { fail FlowError { reason: .BodyUnavailable, message: "No source body is available for this declaration." } }
+}
+
+pub fn lookup_flow(graph: GraphData, symbol: str) -> FunctionFlowIR fails { FlowError } {
+    for node in graph.nodes {
+        if node.id != symbol { continue }
+        check_flow_body(node.language, node.body_unavailable)?
+        if graph.flow_inventory is .Some(inventory) && inventory.version == 1 {
+            for function in inventory.functions {
+                if function.symbol == symbol { return function.clone() }
+            }
+            fail FlowError { message: FUNCTION_UNAVAILABLE }
+        }
+        fail FlowError { message: INVENTORY_UNAVAILABLE }
+    }
+    fail FlowError { message: "The selected method is no longer in this graph." }
+}
+
+pub fn merge_flow_inventory(mut target: Option<FlowInventory>, move part: Option<FlowInventory>) fails { FlowError } {
+    let .Some(addition) = part else { return }
+    if addition.version != 1 { fail FlowError { message: "Unsupported function flow inventory version" } }
+    let .Some(current) = target.take() else {
+        target = .Some(addition)
+        return
+    }
+    if current.version != addition.version {
+        target = .Some(current)
+        fail FlowError { message: "Conflicting function flow inventory versions" }
+    }
+    let known = Map.new<str, u64>()
+    for i in 0..current.functions.len() { known.insert(current.functions[i].symbol.clone(), i) }
+    for function in move addition.functions {
+        if known.lookup(function.symbol) is .Some(index) {
+            if current.functions[index] != function {
+                target = .Some(current)
+                fail FlowError { message: "Conflicting function flow identity: ${function.symbol}" }
+            }
+        } else {
+            known.insert(function.symbol.clone(), current.functions.len())
+            current.functions.push(function)
+        }
+    }
+    target = .Some(current)
+}

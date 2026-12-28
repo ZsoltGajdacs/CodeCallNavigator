@@ -1,0 +1,136 @@
+namespace ccn_core
+
+priv fn builder_statement(move kind: StatementKind) -> Statement {
+    Statement { span: SourceSpan { start: 1, end: 9 }, kind }
+}
+
+priv fn builder_action(text: str) -> Statement {
+    builder_statement(.Action { text: text.clone(), calls: [] })
+}
+
+priv fn builder_call(text: str) -> Statement {
+    let site = CallSite { span: SourceSpan { start: 2, end: 6 }, label: text.clone() }
+    builder_statement(.Action { text: text.clone(), calls: [site] })
+}
+
+priv fn builder_throw() -> Statement {
+    let value = Expression { span: SourceSpan { start: 2, end: 6 }, kind: .Value { text: "error", calls: [], regions: [] } }
+    builder_statement(.Throw { value })
+}
+
+priv fn builder_ir(move body: Vec<Statement>) -> FunctionFlowIR {
+    FunctionFlowIR { symbol: "main", file: "Main.java", span: SourceSpan { start: 0, end: 12 }, body }
+}
+
+priv fn builder_labels(chart: FlowChart) -> Vec<str> {
+    let labels = Vec.new<str>()
+    for step in chart.steps { labels.push(step.label.clone()) }
+    labels
+}
+
+test "opaque steps compact Unicode labels preserve spans and report incomplete transfers once" {
+    let opaque = builder_statement(.Unsupported { text: "  user　\n input ", reason: "Unknown source" })
+    let ir = builder_ir([opaque.clone(), opaque, builder_action(std.text.repeat("é", 161)),
+                         builder_statement(.Break { label: .Some("missing") }), builder_action("never")])
+    let chart = build_flow(ir)?
+    assert chart.partial && chart.diagnostics.len() == 2 && chart.diagnostics[0] == "Unknown source"
+    assert chart.steps[1].label == "user input" && chart.steps[1].span == ir.body[0].span
+    assert chart.links[1].kind == "unknown" && chart.links[1].label == "flow not expanded"
+    let prefix = std.text.repeat("é", 160)
+    assert chart.steps[3].label == "$prefix…"
+    assert chart.steps[4].label == "break missing" && chart.steps[5].label == "Unresolved jump"
+    assert chart.steps.len() == 6 && chart.links.len() == 5
+}
+
+test "abrupt finally overrides a throw and matching labeled blocks resume normally" {
+    let protected = builder_statement(.Try {
+        resources: [], body: [builder_throw()], catches: [], cleanup: [],
+        r#finally: [builder_statement(.Return { value: .None })]
+    })
+    let block = builder_statement(.Block {
+        label: .Some("done"), body: [builder_statement(.Break { label: .Some("done") }), builder_action("never")]
+    })
+    let chart = build_flow(builder_ir([block, protected, builder_action("unreachable")]))?
+    assert builder_labels(chart) == ["Function entry", "break done", "error", "throw", "return", "Return to caller"]
+    assert !chart.partial
+}
+
+test "failed resource acquisition closes only previous resources before catch and finally" {
+    let protected = builder_statement(.Try {
+        resources: [builder_action("open"), builder_throw()], body: [builder_action("unreachable")],
+        cleanup: [builder_action("close second"), builder_action("close first")],
+        catches: [CatchClause { parameter: "e", catch_all: true, body: [builder_action("caught")] }],
+        r#finally: [builder_action("cleanup")]
+    })
+    let chart = build_flow(builder_ir([protected, builder_action("after")]))?
+    assert builder_labels(chart) == ["Function entry", "open", "error", "throw", "close first",
+                                     "catch e", "caught", "cleanup", "after", "Function exit"]
+    assert !chart.partial && chart.links[4].kind == "exception" && chart.links[4].label == "possible catch"
+}
+
+test "nested protected calls cannot bypass either cleanup on normal or exceptional paths" {
+    let inner = builder_statement(.Try {
+        resources: [], body: [builder_call("work")], catches: [], cleanup: [], r#finally: [builder_action("inner")]
+    })
+    let outer = builder_statement(.Try {
+        resources: [], body: [inner], catches: [], cleanup: [], r#finally: [builder_action("outer")]
+    })
+    let chart = build_flow(builder_ir([outer]))?
+    assert builder_labels(chart) == ["Function entry", "work", "inner", "inner", "outer", "outer",
+                                     "Function exit", "Exception escapes"]
+    assert chart.partial && chart.diagnostics.len() == 1
+    assert chart.steps[1].calls.len() == 1 && chart.steps[1].calls[0].span.start == 2
+    assert chart.links[2].from == 1 && chart.links[2].to == 3 && chart.links[2].label == "may throw"
+    assert chart.links[4].from == 3 && chart.links[4].to == 5 && chart.links[6].to == 7
+    assert chart.links.len() == 7
+}
+
+test "typed catches retain uncaught possibilities and deferred calls never escape the enclosing try" {
+    let deferred = builder_statement(.Region { label: "later", deferred: true, body: [builder_call("callback")] })
+    let protected = builder_statement(.Try {
+        resources: [], body: [deferred, builder_throw()], cleanup: [], r#finally: [],
+        catches: [CatchClause { parameter: "Specific", catch_all: false, body: [builder_action("handled")] }]
+    })
+    let chart = build_flow(builder_ir([protected]))?
+    assert chart.regions.len() == 1 && chart.partial && chart.diagnostics.len() == 1
+    assert chart.diagnostics[0].starts_with("Catch type dispatch is unresolved")
+    assert builder_labels(chart).contains("Exception escapes")
+    for link in chart.links { assert link.label != "may throw" }
+}
+
+test "builder rejects reversed source spans missing cleanup and overflowing step budgets" {
+    let bad = builder_ir([builder_action("action")])
+    bad.body[0].span.start = 11
+    assert (try build_flow(bad)).is_err()
+    let mismatch = builder_statement(.Try {
+        resources: [builder_action("open")], cleanup: [], catches: [], body: [], r#finally: []
+    })
+    assert (try build_flow(builder_ir([mismatch]))).is_err()
+    let ir = builder_ir([])
+    for i in 0..1498 { ir.body.push(builder_action("next")) }
+    assert build_flow(ir)?.steps.len() == 1500
+    ir.body.push(builder_action("extra"))
+    assert (try build_flow(ir)).is_err()
+}
+
+test "pruning preserves deferred roots and remaps every surviving reference once" {
+    let chart = FlowChart {
+        entry: 1,
+        steps: [FlowStep { id: 0 }, FlowStep { id: 1 }, FlowStep { id: 2 }, FlowStep { id: 3 }, FlowStep { id: 4 }],
+        links: [FlowLink { from: 0, to: 1 }, FlowLink { from: 3, to: 4 }, FlowLink { from: 2, to: 3 }],
+        regions: [FlowRegion { label: "callback", deferred: true, entry: 3, steps: [2, 3, 4] }]
+    }
+    let positions = prune_flow(mut chart)?
+    assert positions == [.None, .Some(0), .None, .Some(1), .Some(2)]
+    assert chart.entry == 0 && chart.steps.len() == 3 && chart.steps[2].id == 2
+    assert chart.regions[0].entry == 1 && chart.regions[0].steps == [1, 2]
+    assert chart.links.len() == 1 && chart.links[0].from == 1 && chart.links[0].to == 2
+}
+
+test "link budget rejects overflow before appending" {
+    let b = FlowBuilder { chart: FlowChart { steps: [FlowStep { id: 0 }] } }
+    let exit = FlowExit { from: 0 }
+    for i in 0..MAX_LINKS { flow_link(mut b, exit, 0)? }
+    assert (try flow_link(mut b, exit, 0)).is_err()
+    assert b.chart.links.len() == 6000
+}

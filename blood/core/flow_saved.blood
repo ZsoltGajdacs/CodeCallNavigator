@@ -1,0 +1,102 @@
+namespace ccn_core
+
+// Positions refer to one immutable graph generation. Duplicate keys remain
+// ambiguous even if both declarations have identical bodies.
+pub struct FlowIndex {
+    priv graph: GraphData
+    priv nodes: Map<str, u64> = Map.new()
+    priv functions: Map<str, u64> = Map.new()
+    priv sources: Map<str, u64> = Map.new()
+}
+
+pub struct PreparedFlow {
+    node: u64
+    function: u64
+    source: u64
+    targets: Vec<str>
+    chart: FlowChart
+}
+
+priv fn index_owner(mut positions: Map<str, u64>, move key: str, position: u64) {
+    // Zero denotes a collision. Valid offsets are one-based here only.
+    let slot = if positions.contains(key) { 0u64 } else { position + 1 }
+    positions.insert(key, slot)
+}
+
+pub fn flow_index(move graph: GraphData) -> FlowIndex fails { FlowError } {
+    let index = FlowIndex { graph: GraphData {} }
+    for i in 0..graph.nodes.len() {
+        if graph.nodes[i].id == "" { fail FlowError { reason: .InvalidArtifact, message: "Saved node has no symbol identity" } }
+        index_owner(mut index.nodes, graph.nodes[i].id.clone(), i)
+    }
+    if graph.flow_inventory is .Some(inventory) {
+        for i in 0..inventory.functions.len() {
+            index_owner(mut index.functions, inventory.functions[i].symbol.clone(), i)
+        }
+    }
+    if graph.architecture is .Some(facts) {
+        for i in 0..facts.files.len() {
+            let file = facts.files[i]
+            index_owner(mut index.sources, four_strings(file.build, file.project, file.file, ""), i)
+        }
+    }
+    index.graph = GraphData { nodes: move graph.nodes, architecture: move graph.architecture,
+        flow_inventory: move graph.flow_inventory }
+    index
+}
+
+priv fn node_position(index: FlowIndex, symbol: str, target: bool) -> u64 fails { FlowError } {
+    let absent = if target { "Flow target is absent from this endpoint" } else { "The selected method is no longer in this graph." }
+    let slot = index.nodes.lookup(symbol) ?? fail FlowError {
+        reason: if target { .InvalidTarget } else { .MissingNode }, message: absent }
+    if slot == 0 {
+        fail FlowError { reason: if target { .InvalidTarget } else { .DuplicateNode },
+            message: "Saved symbol has multiple node owners" }
+    }
+    slot - 1
+}
+
+priv fn flow_targets(index: FlowIndex, function: FunctionFlowIR) -> Vec<str> fails { FlowError } {
+    let seen = Set.new<str>()
+    let symbols = Vec.new<str>()
+    for site in flow_calls(function) {
+        for target in site.targets {
+            if seen.insert(target.symbol.clone()) {
+                let _node = node_position(index, target.symbol, true)?
+                symbols.push(target.symbol.clone())
+            }
+        }
+    }
+    symbols.sort()
+    symbols
+}
+
+pub fn prepare_flow(index: FlowIndex, symbol: str) -> PreparedFlow fails { FlowError } {
+    let n = node_position(index, symbol, false)?
+    let graph = index.graph
+    let node = graph.nodes[n]
+    check_flow_body(node.language, node.body_unavailable)?
+    let inventory = graph.flow_inventory ?? fail FlowError { reason: .MissingInventory, message: INVENTORY_UNAVAILABLE }
+    if inventory.version != 1 { fail FlowError { reason: .InventoryVersion, message: INVENTORY_UNAVAILABLE } }
+    let position = index.functions.lookup(symbol) ?? fail FlowError { reason: .MissingFunction, message: FUNCTION_UNAVAILABLE }
+    if position == 0 { fail FlowError { reason: .DuplicateFunction, message: "Saved symbol has multiple function flows" } }
+    let i = position - 1
+    let function = inventory.functions[i]
+    if function.build != node.build || function.project != node.project ||
+        function.file != node.file || function.language != node.language {
+        fail FlowError { reason: .FunctionOwnership, message: "Saved function does not match its symbol's build, project, file and language" }
+    }
+    let missing = "Refresh to collect analyzed source for this declaration"
+    if node.file == "" { fail FlowError { reason: .MissingSource, message: missing } }
+    let facts = graph.architecture ?? fail FlowError { reason: .MissingSource, message: missing }
+    if facts.version != 1 { fail FlowError { reason: .InvalidSource, message: "Unsupported saved analyzed source facts version" } }
+    let key = four_strings(node.build, node.project, node.file, "")
+    let slot = index.sources.lookup(key) ?? fail FlowError { reason: .MissingSource, message: missing }
+    if slot == 0 {
+        fail FlowError { reason: .DuplicateSource, message: "Analyzed source has multiple owners for this build, project and file" }
+    }
+    let source = slot - 1
+    let targets = flow_targets(index, function)?
+    let chart = checked_chart(function, facts.files[source].content)?
+    PreparedFlow { node: n, function: i, source, targets, chart }
+}

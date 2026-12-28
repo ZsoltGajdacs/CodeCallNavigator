@@ -1,0 +1,105 @@
+namespace ccn_core
+
+priv fn flow_branch(mut b: FlowBuilder, statement: Statement, move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    if statement.kind is .If { condition, then_branch, else_branch } {
+        let branch = flow_condition(mut b, condition, move incoming)?
+        let exits = branch.abrupt
+        exits.append_move(flow_block(mut b, then_branch, move branch.yes)?)
+        exits.append_move(flow_block(mut b, else_branch, move branch.no)?)
+        return exits
+    }
+    fail FlowError { message: "Expected an if statement" }
+}
+
+priv fn flow_switch(mut b: FlowBuilder, statement: Statement, move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    if statement.kind is .Switch { label, subject, cases } {
+        return switch_parts(mut b, subject, cases, label, statement.span, false, move incoming)?
+    }
+    fail FlowError { message: "Expected a switch statement" }
+}
+
+priv fn case_label(arm: SwitchCase) -> str {
+    if arm.is_default { "default" } else {
+        let labels = std.text.join(arm.labels, ", ")
+        "case $labels"
+    }
+}
+
+priv fn case_span(arm: SwitchCase, fallback: SourceSpan) -> SourceSpan {
+    if arm.span.start < arm.span.end { arm.span } else { fallback }
+}
+
+// Compute the dispatch chain before emitting bodies. A default in the
+// middle receives the last failed comparison but keeps its source position.
+priv fn switch_dispatch(mut b: FlowBuilder, cases: [SwitchCase], span: SourceSpan, expression: bool,
+                        selector: u64, mut exits: Vec<FlowExit>) -> Vec<Vec<FlowExit>> fails { FlowError } {
+    let dispatch = Vec.new<Vec<FlowExit>>()
+    let fallback: Option<u64> = .None
+    for i in 0..cases.len() {
+        dispatch.push([])
+        if cases[i].is_default {
+            if fallback.is_some() { fail FlowError { message: "Multiple default arms in switch flow metadata" } }
+            fallback = .Some(i)
+        }
+    }
+    let remaining: Vec<FlowExit> = [FlowExit { from: selector }]
+    for i in 0..cases.len() {
+        let arm = cases[i]
+        if arm.is_default { continue }
+        if arm.r#test is .Some(expr) { remaining = flow_expression(mut b, expr, move remaining)? }
+        let split = split_exits(move remaining)
+        exits.append_move(move split.abrupt)
+        if split.normal.is_empty() {
+            remaining = []
+            break
+        }
+        let comparison = flow_step(mut b, "decision", "Matches ${case_label(arm)}", case_span(arm, span), [], split.normal)?
+        dispatch[i].push(FlowExit { from: comparison, label: "match", kind: "yes" })
+        remaining = [FlowExit { from: comparison, label: "no match", kind: "no" }]
+    }
+    if fallback is .Some(index) {
+        dispatch[index] = remaining
+    } else {
+        for exit in move remaining {
+            if expression {
+                exit.completion = .Throw
+                exit.label = "no matching arm"
+                exit.kind = "exception"
+            }
+            exits.push(exit)
+        }
+    }
+    dispatch
+}
+
+priv fn switch_parts(mut b: FlowBuilder, subject: Expression, cases: [SwitchCase], label: Option<str>,
+                     span: SourceSpan, expression: bool, move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    let split = split_exits(flow_expression(mut b, subject, move incoming)?)
+    let selector = flow_step(mut b, "switch", "switch (${flow_expression_text(subject)})", span, [], split.normal)?
+    let exits = split.abrupt
+    let dispatch = switch_dispatch(mut b, cases, span, expression, selector, mut exits)?
+    let fallthrough = Vec.new<FlowExit>()
+    let index = 0u64
+    for matches in move dispatch {
+        let arm = cases[index]
+        index += 1
+        fallthrough.append_move(move matches)
+        if fallthrough.is_empty() { continue }
+        let entry = flow_step(mut b, "case", case_label(arm), case_span(arm, span), [], fallthrough)?
+        fallthrough.clear()
+        let results = flow_block(mut b, arm.body, [FlowExit { from: entry }])?
+        for exit in move results {
+            if exit.completion == .Normal && arm.falls_through {
+                fallthrough.push(exit)
+                continue
+            }
+            if expression && exit.completion == .Yield { exit.completion = .Normal }
+            if exit.completion is .Break { label: target } && (target.is_none() || target == label) {
+                exit.completion = .Normal
+            }
+            exits.push(exit)
+        }
+    }
+    exits.append_move(move fallthrough)
+    exits
+}

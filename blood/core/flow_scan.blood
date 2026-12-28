@@ -1,0 +1,118 @@
+namespace ccn_core
+
+// Rust's parts stack visits children last-first, which determines the first
+// validation error. Reverse the collected calls once for inventory order.
+priv struct FlowScan {
+    scope: Option<SourceSpan> = .None
+    problem: Option<str> = .None
+    collecting: bool = false
+    sites: Vec<CallSite> = []
+}
+
+pub fn flow_calls(function: FunctionFlowIR) -> Vec<CallSite> {
+    let scan = FlowScan { collecting: true }
+    scan_statements(mut scan, "", function.body)
+    scan.sites.reverse()
+    scan.sites
+}
+
+priv fn scan_calls(mut scan: FlowScan, content: str, sites: [CallSite], owner: Option<SourceSpan>, isolated: bool) {
+    for i in 0..sites.len() {
+        let index = sites.len() - 1 - i
+        if scan.collecting {
+            scan.sites.push(sites[index].clone())
+            continue
+        }
+        scan_range(mut scan, content, sites[index].span)
+        if scan.problem.is_some() { return }
+        scan.problem = invocation_problem(sites[index], owner, isolated)
+        if scan.problem.is_some() { return }
+    }
+}
+
+priv fn scan_statements(mut scan: FlowScan, content: str, body: [Statement]) {
+    for i in 0..body.len() {
+        if scan.problem.is_some() { return }
+        let index = body.len() - 1 - i
+        scan_range(mut scan, content, body[index].span)
+        scan_statement(mut scan, content, body[index].kind)
+    }
+}
+
+priv fn scan_statement(mut scan: FlowScan, content: str, kind: StatementKind) {
+    match kind {
+        .Action { calls, .. } => scan_calls(mut scan, content, calls, .None, false),
+        .Evaluate(value) | .Throw(value) => scan_expression(mut scan, content, value),
+        .Return(value) | .Yield(value) => scan_optional(mut scan, content, value),
+        .If { condition, then_branch, else_branch } => {
+            scan_statements(mut scan, content, else_branch)
+            scan_statements(mut scan, content, then_branch)
+            scan_expression(mut scan, content, condition)
+        },
+        .Loop { condition, body, update, .. } => {
+            scan_statements(mut scan, content, update)
+            scan_statements(mut scan, content, body)
+            scan_optional(mut scan, content, condition)
+        },
+        .Switch { subject, cases, .. } => {
+            scan_cases(mut scan, content, cases)
+            scan_expression(mut scan, content, subject)
+        },
+        .Try { resources, body, catches, finally, cleanup } => {
+            // The validation stack pushes catches last. Inventory visitors
+            // instead enumerate them between the body and finally.
+            if !scan.collecting { scan_catches(mut scan, content, catches) }
+            scan_statements(mut scan, content, cleanup)
+            scan_statements(mut scan, content, finally)
+            if scan.collecting { scan_catches(mut scan, content, catches) }
+            scan_statements(mut scan, content, body)
+            scan_statements(mut scan, content, resources)
+        },
+        .Block { body, .. } | .Region { body, .. } => scan_statements(mut scan, content, body),
+        .Break { .. } | .Continue { .. } | .Unsupported { .. } => (),
+    }
+}
+
+priv fn scan_catches(mut scan: FlowScan, content: str, catches: [CatchClause]) {
+    for i in 0..catches.len() { scan_statements(mut scan, content, catches[catches.len() - 1 - i].body) }
+}
+
+priv fn scan_cases(mut scan: FlowScan, content: str, cases: [SwitchCase]) {
+    for i in 0..cases.len() {
+        let index = cases.len() - 1 - i
+        scan_range(mut scan, content, cases[index].span)
+        scan_statements(mut scan, content, cases[index].body)
+        scan_optional(mut scan, content, cases[index].r#test)
+    }
+}
+
+priv fn scan_optional(mut scan: FlowScan, content: str, value: Option<Expression>) {
+    if value is .Some(inner) { scan_expression(mut scan, content, inner) }
+}
+
+priv fn scan_expression(mut scan: FlowScan, content: str, value: Expression) {
+    scan_range(mut scan, content, value.span)
+    if scan.problem.is_some() { return }
+    match value.kind {
+        .Value { calls, regions, .. } => {
+            scan_statements(mut scan, content, regions)
+            scan_calls(mut scan, content, calls, .Some(value.span), calls.len() == 1 && regions.is_empty())
+        },
+        .Sequence(items) => {
+            for i in 0..items.len() { scan_expression(mut scan, content, items[items.len() - 1 - i]) }
+        },
+        .Switch { subject, cases } => {
+            scan_cases(mut scan, content, cases)
+            scan_expression(mut scan, content, subject.view())
+        },
+        .And { left, right } | .Or { left, right } => {
+            scan_expression(mut scan, content, right.view())
+            scan_expression(mut scan, content, left.view())
+        },
+        .Conditional { condition, when_true, when_false } => {
+            scan_expression(mut scan, content, when_false.view())
+            scan_expression(mut scan, content, when_true.view())
+            scan_expression(mut scan, content, condition.view())
+        },
+    }
+}

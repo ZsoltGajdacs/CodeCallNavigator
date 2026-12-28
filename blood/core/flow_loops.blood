@@ -1,0 +1,43 @@
+namespace ccn_core
+
+priv fn flow_loop(mut b: FlowBuilder, statement: Statement, move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    if statement.kind is .Loop { label, condition, body, update, test_first } {
+        let span = statement.span
+        let entry = flow_step(mut b, "loop", "Loop", span, [], incoming)?
+        let start = flow_step(mut b, "loop_body", "Loop body", span, [], [])?
+        let check = flow_step(mut b, "loop_condition", "Loop condition", span, [], [])?
+        let next = flow_step(mut b, "loop_update", "Next iteration", span, [], [])?
+        flow_link(mut b, FlowExit { from: entry }, if test_first { check } else { start })?
+
+        let branch = if condition is .Some(expr) {
+            flow_condition(mut b, expr, [FlowExit { from: check }])?
+        } else { FlowCondition { yes: [FlowExit { from: check }] } }
+        for exit in branch.yes { flow_link(mut b, exit, start)? }
+        let exits = branch.abrupt
+        exits.append_move(move branch.no)
+        let results = flow_block(mut b, body, [FlowExit { from: start }])?
+        for exit in move results {
+            if exit.completion is .Continue { label: target } && (target.is_none() || target == label) {
+                exit.completion = .Normal
+            }
+            if exit.completion == .Normal {
+                flow_link(mut b, exit, next)?
+                continue
+            }
+            if exit.completion is .Break { label: target } && (target.is_none() || target == label) {
+                exit.completion = .Normal
+            }
+            exits.push(exit)
+        }
+        let updated = flow_block(mut b, update, [FlowExit { from: next }])?
+        for exit in move updated {
+            if exit.completion == .Normal {
+                exit.label = "repeat"
+                exit.kind = "back"
+                flow_link(mut b, exit, check)?
+            } else { exits.push(exit) }
+        }
+        return exits
+    }
+    fail FlowError { message: "Expected a loop statement" }
+}

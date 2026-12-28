@@ -1,4 +1,6 @@
 //! Headless differential probe for core graph and search operations.
+#[path = "incident/flows.rs"]
+mod flows;
 #[path = "incident/layers.rs"]
 mod layers;
 #[path = "incident/regions.rs"]
@@ -110,6 +112,10 @@ fn symbol_ids(input: &str) -> Result<String> {
 fn run() -> Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
+    if let Some(data) = input.strip_prefix("flows:") {
+        print!("{}", flows::evaluate(data)?);
+        return Ok(());
+    }
     if let Some(data) = input.strip_prefix("layers:") {
         print!("{}", layers::evaluate(data)?);
         return Ok(());

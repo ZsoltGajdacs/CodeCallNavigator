@@ -35,8 +35,7 @@ priv fn route_probe(input: str) -> str fails { std.json.Bad, ccn_core.InvalidGra
     if q.mapped {
         config.http.push(ccn_core.HttpScope { client: "web", servers: [ccn_core.BoundaryServer { target: "api" }] })
     }
-    let calls = Vec.new<ccn_core.FlowCall>()
-    for i in 0..2 { ccn_core.resolve_boundaries(mut graph, config, mut calls)? }
+    for i in 0..2 { ccn_core.resolve_boundaries(mut graph, config)? }
     let links = Vec.new<str>()
     for e in graph.edges {
         let fact = e.evidence[0]

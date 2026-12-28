@@ -59,7 +59,15 @@ priv fn prune_entries(move entries: EntryPoints, excluded: Set<str>) -> EntryPoi
 
 /// Adapters supply exclusions by native ID. Never synthesize a shortcut through a removed node.
 pub fn prune_graph(move graph: GraphData, excluded: Set<str>) -> GraphData fails { InvalidGraph } {
-    let _before = validate_graph(graph)?
+    let retained = validate_graph(graph)?
+    // Even an empty exclusion set can leave analyzer targets outside this graph.
+    if graph.flow_inventory.is_some() {
+        for id in excluded.items_view() { let _removed = retained.remove(id) }
+        graph.flow_inventory = graph.flow_inventory.map { move inventory =>
+            retain_flow_symbols(mut inventory, retained)
+            inventory
+        }
+    }
     if excluded.len() == 0 { return graph }
     let remap = retained_indices(graph.nodes, excluded)
     graph.nodes.retain { node => !excluded.contains(node.id) }

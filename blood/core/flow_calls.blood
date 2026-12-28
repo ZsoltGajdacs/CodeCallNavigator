@@ -1,0 +1,26 @@
+namespace ccn_core
+
+// Pending calls are registered once in assembly order. The innermost
+// protected scope consumes the call so an outer catch cannot skip cleanup.
+priv struct CallFrame {
+    steps: Vec<u64> = []
+    deferred: Set<u64> = Set.new()
+    handled: Set<u64> = Set.new()
+}
+
+priv fn defer_calls(mut b: FlowBuilder, steps: [u64]) {
+    for id in steps { let _ = b.calls.deferred.insert(id) }
+}
+
+priv fn possible_call_exceptions(mut b: FlowBuilder, first: u64, mut exits: Vec<FlowExit>) {
+    let count = exits.len()
+    for id in b.calls.steps {
+        if id < first || b.calls.deferred.contains(id) { continue }
+        if b.calls.handled.insert(id) {
+            exits.push(FlowExit { from: id, completion: .Throw, label: "may throw", kind: "exception" })
+        }
+    }
+    if count != exits.len() {
+        flow_diagnostic(mut b, "Calls inside protected regions may throw; exceptional paths are conservative, not runtime predictions")
+    }
+}

@@ -1,0 +1,178 @@
+namespace ccn_core
+
+priv fn wire_optional_expression(mut out: str, key: str, value: Option<Expression>) {
+    if value is .Some(expr) {
+        wire_expression(mut out, key, expr)
+    } else {
+        wire_key(mut out, key)
+        out.push("null")
+    }
+}
+
+priv fn wire_cases(mut out: str, cases: [SwitchCase]) {
+    wire_array(mut out, "cases")
+    for arm in cases {
+        wire_row(mut out)
+        wire_value(mut out, "labels", arm.labels)
+        wire_optional_expression(mut out, "test", arm.r#test)
+        wire_span(mut out, arm.span)
+        wire_value(mut out, "is_default", arm.is_default)
+        wire_value(mut out, "falls_through", arm.falls_through)
+        wire_statements(mut out, "body", arm.body)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn wire_catches(mut out: str, catches: [CatchClause]) {
+    wire_array(mut out, "catches")
+    for clause in catches {
+        wire_row(mut out)
+        wire_value(mut out, "parameter", clause.parameter)
+        wire_value(mut out, "catch_all", clause.catch_all)
+        wire_statements(mut out, "body", clause.body)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn wire_expression(mut out: str, key: str, value: Expression) {
+    wire_key(mut out, key)
+    out.push("{")
+    wire_expression_fields(mut out, value)
+    out.push("}")
+}
+
+priv fn wire_expression_fields(mut out: str, expr: Expression) {
+    match expr.kind {
+        .Sequence { items } => {
+            wire_value(mut out, "kind", "sequence")
+            wire_array(mut out, "items")
+            for item in items {
+                wire_row(mut out)
+                wire_expression_fields(mut out, item)
+                out.push("}")
+            }
+            out.push("]")
+        },
+        .Switch { subject, cases } => {
+            wire_value(mut out, "kind", "switch")
+            wire_expression(mut out, "subject", subject.view())
+            wire_cases(mut out, cases)
+        },
+        .Value { text, calls, regions } => {
+            wire_value(mut out, "kind", "value")
+            wire_value(mut out, "text", text)
+            wire_span(mut out, expr.span)
+            wire_calls(mut out, calls)
+            wire_statements(mut out, "regions", regions)
+            return
+        },
+        .And { left, right } => {
+            wire_value(mut out, "kind", "and")
+            wire_expression(mut out, "left", left.view())
+            wire_expression(mut out, "right", right.view())
+        },
+        .Or { left, right } => {
+            wire_value(mut out, "kind", "or")
+            wire_expression(mut out, "left", left.view())
+            wire_expression(mut out, "right", right.view())
+        },
+        .Conditional { condition, when_true, when_false } => {
+            wire_value(mut out, "kind", "conditional")
+            wire_expression(mut out, "condition", condition.view())
+            wire_expression(mut out, "when_true", when_true.view())
+            wire_expression(mut out, "when_false", when_false.view())
+        },
+    }
+    wire_span(mut out, expr.span)
+}
+
+priv fn wire_statements(mut out: str, key: str, body: [Statement]) {
+    wire_array(mut out, key)
+    for statement in body {
+        wire_row(mut out)
+        wire_span(mut out, statement.span)
+        wire_statement_kind(mut out, statement.kind)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn wire_statement_kind(mut out: str, kind: StatementKind) {
+    match kind {
+        .Evaluate { value } => {
+            wire_value(mut out, "kind", "evaluate")
+            wire_expression(mut out, "value", value)
+        },
+        .Action { text, calls } => {
+            wire_value(mut out, "kind", "action")
+            wire_value(mut out, "text", text)
+            wire_calls(mut out, calls)
+        },
+        .If { condition, then_branch, else_branch } => {
+            wire_value(mut out, "kind", "if")
+            wire_expression(mut out, "condition", condition)
+            wire_statements(mut out, "then_branch", then_branch)
+            wire_statements(mut out, "else_branch", else_branch)
+        },
+        .Loop { label, condition, body, update, test_first } => {
+            wire_value(mut out, "kind", "loop")
+            wire_value(mut out, "label", label)
+            wire_optional_expression(mut out, "condition", condition)
+            wire_statements(mut out, "body", body)
+            wire_statements(mut out, "update", update)
+            wire_value(mut out, "test_first", test_first)
+        },
+        .Switch { label, subject, cases } => {
+            wire_value(mut out, "kind", "switch")
+            wire_value(mut out, "label", label)
+            wire_expression(mut out, "subject", subject)
+            wire_cases(mut out, cases)
+        },
+        .Try { resources, body, catches, r#finally, cleanup } => {
+            wire_value(mut out, "kind", "try")
+            wire_statements(mut out, "resources", resources)
+            wire_statements(mut out, "body", body)
+            wire_catches(mut out, catches)
+            wire_statements(mut out, "finally", r#finally)
+            wire_statements(mut out, "cleanup", cleanup)
+        },
+        .Return { value } => {
+            wire_value(mut out, "kind", "return")
+            wire_optional_expression(mut out, "value", value)
+        },
+        .Throw { value } => {
+            wire_value(mut out, "kind", "throw")
+            wire_expression(mut out, "value", value)
+        },
+        .Yield { value } => {
+            wire_value(mut out, "kind", "yield")
+            wire_optional_expression(mut out, "value", value)
+        },
+        .Break { label } => {
+            wire_value(mut out, "kind", "break")
+            wire_value(mut out, "label", label)
+        },
+        .Continue { label } => {
+            wire_value(mut out, "kind", "continue")
+            wire_value(mut out, "label", label)
+        },
+        .Block { label, body } => {
+            wire_value(mut out, "kind", "block")
+            wire_value(mut out, "label", label)
+            wire_statements(mut out, "body", body)
+        },
+        .Region { label, deferred, body } => {
+            wire_value(mut out, "kind", "region")
+            wire_value(mut out, "label", label)
+            wire_value(mut out, "deferred", deferred)
+            wire_statements(mut out, "body", body)
+        },
+        .Unsupported { text, reason } => {
+            wire_value(mut out, "kind", "unsupported")
+            wire_value(mut out, "text", text)
+            wire_value(mut out, "reason", reason)
+        },
+    }
+}

@@ -42,6 +42,7 @@ pub struct GraphData {
     engine_versions: str = ""
     entry_points: Option<EntryPoints> = .None
     architecture: Option<ArchitectureFacts> = .None
+    flow_inventory: Option<FlowInventory> = .None
     boundaries: Option<BoundaryInventory> = .None
 }
 
@@ -95,6 +96,9 @@ pub fn validate_graph(graph: GraphData) -> Set<str> fails { InvalidGraph } {
         fail InvalidGraph { message: "Too many graph edges" }
     }
     let ids = validated_ids(graph.nodes)?
+    if graph.flow_inventory is .Some(flows) && flows.version != 1 {
+        fail InvalidGraph { message: "Unsupported function flow inventory version" }
+    }
     if graph.architecture is .Some(facts) && facts.version != 1 {
         fail InvalidGraph { message: "Unsupported architecture declaration facts version" }
     }

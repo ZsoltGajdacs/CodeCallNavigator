@@ -1,0 +1,83 @@
+namespace ccn_core
+
+priv fn range_ir(move body: Vec<Statement>) -> FunctionFlowIR {
+    FunctionFlowIR { symbol: "a", file: "Main.java", language: "java", span: SourceSpan { start: 2, end: 9 }, body }
+}
+
+priv fn range_value(span: SourceSpan, move calls: Vec<CallSite>) -> Expression {
+    Expression { span, kind: .Value { text: "v", calls, regions: [] } }
+}
+
+priv fn range_eval(move value: Expression) -> Statement {
+    Statement { span: SourceSpan { start: 2, end: 6 }, kind: .Evaluate { value } }
+}
+
+test "source binds UTF-8 bytes within the function and permits unlocated and earlier deferred spans" {
+    let source = "é😀abc"
+    let invalid = range_ir([range_eval(range_value(SourceSpan { start: 3, end: 6 }, []))])
+    assert (try validate_source(invalid, source)).is_err()
+    let outside = range_ir([range_eval(range_value(SourceSpan { start: 0, end: 2 }, []))])
+    assert (try validate_source(outside, source)).is_err()
+    let valid = range_ir([Statement { span: SourceSpan { start: 6, end: 7 }, kind: .Region {
+        label: "later", deferred: true, body: [range_eval(range_value(SourceSpan { start: 0, end: 0 }, []))]
+    } }])
+    validate_source(valid, source)?
+    assert (try validate_source(valid, "é😀ab")).is_err()
+    let chart = checked_chart(valid, source)?
+    assert !chart.steps.is_empty()
+}
+
+test "source publication accepts large snapshots but chart display is capped" {
+    let source = std.text.repeat("x", 16777217)
+    let ir = range_ir([])
+    validate_source(ir, source)?
+    let result = try checked_chart(ir, source)
+    assert result is .Err(problem) && problem.message == "The analyzed source exceeds the 16 MiB flow source limit"
+}
+
+test "isolated synchronous invocation belongs only to a sole equally located Value" {
+    let span = SourceSpan { start: 2, end: 6 }
+    let site = CallSite { span, label: "f", invocation: InvocationFacts { isolated_ordered: true, timing: .Synchronous } }
+    validate_flow_metadata(range_ir([range_eval(range_value(span, [site.clone()]))]))?
+    let late = Statement { span, kind: .Action { text: "f", calls: [site.clone()] } }
+    let stop = Statement { span, kind: .Return { value: .None } }
+    assert (try validate_flow_metadata(range_ir([stop, late]))).is_err()
+    let wrong = range_value(SourceSpan { start: 2, end: 7 }, [site.clone()])
+    assert (try validate_flow_metadata(range_ir([range_eval(wrong)]))).is_err()
+    let many = range_value(span, [site.clone(), site.clone()])
+    assert (try validate_flow_metadata(range_ir([range_eval(many)]))).is_err()
+    site.invocation.timing = .Unknown
+    assert (try validate_flow_metadata(range_ir([range_eval(range_value(span, [site]))]))).is_err()
+}
+
+test "direct dispatch permits repeated native symbols and independent navigation targets" {
+    let span = SourceSpan { start: 2, end: 6 }
+    let site = CallSite { span, label: "f", invocation: InvocationFacts { dispatch: .Direct },
+        targets: [
+            CallTarget { certainty: .Possible, provenance: "compiler", symbol: "a" },
+            CallTarget { certainty: .Possible, provenance: "compiler", symbol: "a" },
+            CallTarget { certainty: .Possible, provenance: "compiler", kind: "navigation", symbol: "b" }
+        ] }
+    validate_flow_metadata(range_ir([range_eval(range_value(span, [site.clone()]))]))?
+    site.targets.push(CallTarget { certainty: .Possible, provenance: "compiler", symbol: "b" })
+    let malformed = range_ir([range_eval(range_value(span, [site]))])
+    assert (try validate_flow_metadata(malformed)).is_err()
+    assert (try validate_source(malformed, "é😀abc")).is_err()
+}
+
+test "validation reports the last nested part first and checks the call range before its facts" {
+    let bad = SourceSpan { start: 3, end: 6 }
+    let outside = SourceSpan { start: 0, end: 2 }
+    let invalid = CallSite { span: bad, invocation: InvocationFacts { isolated_ordered: true } }
+    let stmt = Statement { kind: .Switch {
+        label: .None, subject: range_value(outside, []),
+        cases: [SwitchCase { body: [range_eval(range_value(bad, []))], span: outside }]
+    } }
+    let source = "é😀abc"
+    let first = try validate_source(range_ir([stmt.clone(), range_eval(range_value(outside, [])),
+                                            range_eval(range_value(SourceSpan { start: 2, end: 6 }, [invalid]))]), source)
+    assert first is .Err(issue) && issue.message == "Flow range does not match its analyzed UTF-8 source"
+    let second = try validate_source(range_ir([stmt]), source)
+    assert second is .Err(issue) && issue.message == "Flow range is outside its callable's analyzed source"
+    assert (try validate_source(FunctionFlowIR {}, source)).is_err()
+}

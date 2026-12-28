@@ -1,0 +1,21 @@
+namespace ccn_core
+
+// Transform only the symbol references. Owner paths are mapped alongside
+// nodes and architecture sources by the artifact conversion layer.
+pub fn export_flow_symbols(move inventory: FlowInventory, table: SymbolTable) -> FlowInventory fails { InvalidGraph } {
+    for function in mut inventory.functions {
+        function.symbol = export_symbol(table, function.symbol)?
+        let missing: Option<str> = .None
+        visit_flow_calls(mut function) { site =>
+            for target in mut site.targets {
+                if table.exports.lookup(target.symbol) is .Some(id) {
+                    target.symbol = id
+                } else if missing.is_none() {
+                    missing = .Some(target.symbol.clone())
+                }
+            }
+        }
+        if missing is .Some(symbol) { fail InvalidGraph { message: "Unknown native symbol: $symbol" } }
+    }
+    inventory
+}

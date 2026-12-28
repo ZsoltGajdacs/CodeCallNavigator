@@ -1,0 +1,147 @@
+namespace ccn_core
+
+pub const MAX_STEPS: u64 = 1500
+pub const MAX_LINKS: u64 = 6000
+
+@derive(Copy, Eq)
+pub enum FlowIssue {
+    InvalidArtifact, MissingNode, DuplicateNode, UnsupportedLanguage, BodyUnavailable,
+    MissingInventory, InventoryVersion, MissingFunction, DuplicateFunction, FunctionOwnership,
+    MissingSource, DuplicateSource, InvalidSource, InvalidFlow, InvalidTarget
+}
+
+pub struct FlowError {
+    message: str
+    reason: FlowIssue = .InvalidFlow
+}
+
+@derive(Copy, Eq)
+pub enum ExecutionTiming { Unknown, Synchronous, Deferred }
+
+@derive(Copy, Eq)
+pub enum InvocationDispatch { Unknown, Direct, Virtual, Candidate }
+
+@derive(Copy, Eq)
+pub struct InvocationFacts {
+    timing: ExecutionTiming = .Unknown
+    dispatch: InvocationDispatch = .Unknown
+    isolated_ordered: bool = false
+}
+
+pub struct FlowInventory {
+    version: u32 = 1
+    functions: Vec<FunctionFlowIR> = []
+}
+
+@derive(Eq)
+pub struct FunctionFlowIR {
+    execution: ExecutionTiming = .Unknown
+    symbol: str = ""
+    file: str = ""
+    build: str = ""
+    project: str = ""
+    language: str = ""
+    span: SourceSpan = SourceSpan { start: 0, end: 0 }
+    body: Vec<Statement> = []
+    diagnostics: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct CallSite {
+    invocation: InvocationFacts = InvocationFacts {}
+    span: SourceSpan = SourceSpan { start: 0, end: 0 }
+    label: str = ""
+    targets: Vec<CallTarget> = []
+    diagnostic: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct Statement {
+    span: SourceSpan = SourceSpan { start: 0, end: 0 }
+    kind: StatementKind
+}
+
+@derive(Eq)
+pub enum StatementKind {
+    Evaluate { value: Expression },
+    Action { text: str, calls: Vec<CallSite> },
+    If { condition: Expression, then_branch: Vec<Statement>, else_branch: Vec<Statement> },
+    Loop { label: Option<str>, condition: Option<Expression>, body: Vec<Statement>, update: Vec<Statement>, test_first: bool },
+    Switch { label: Option<str>, subject: Expression, cases: Vec<SwitchCase> },
+    Try { resources: Vec<Statement>, body: Vec<Statement>, catches: Vec<CatchClause>, r#finally: Vec<Statement>, cleanup: Vec<Statement> },
+    Return { value: Option<Expression> },
+    Throw { value: Expression },
+    Yield { value: Option<Expression> },
+    Break { label: Option<str> },
+    Continue { label: Option<str> },
+    Block { label: Option<str>, body: Vec<Statement> },
+    Region { label: str, deferred: bool, body: Vec<Statement> },
+    Unsupported { text: str, reason: str }
+}
+
+@derive(Eq)
+pub struct SwitchCase {
+    labels: Vec<str> = []
+    r#test: Option<Expression> = .None
+    span: SourceSpan = SourceSpan { start: 0, end: 0 }
+    is_default: bool = false
+    falls_through: bool = false
+    body: Vec<Statement> = []
+}
+
+@derive(Eq)
+pub struct CatchClause {
+    parameter: str = ""
+    catch_all: bool = false
+    body: Vec<Statement> = []
+}
+
+@derive(Eq)
+pub struct Expression {
+    span: SourceSpan = SourceSpan { start: 0, end: 0 }
+    kind: ExpressionKind
+}
+
+@derive(Eq)
+pub enum ExpressionKind {
+    Sequence { items: Vec<Expression> },
+    Switch { subject: Box<Expression>, cases: Vec<SwitchCase> },
+    Value { text: str, calls: Vec<CallSite>, regions: Vec<Statement> },
+    And { left: Box<Expression>, right: Box<Expression> },
+    Or { left: Box<Expression>, right: Box<Expression> },
+    Conditional { condition: Box<Expression>, when_true: Box<Expression>, when_false: Box<Expression> }
+}
+
+pub struct FlowStep {
+    id: u64 = 0
+    kind: str = ""
+    label: str = ""
+    span: SourceSpan = SourceSpan { start: 0, end: 0 }
+    calls: Vec<CallSite> = []
+}
+
+pub struct FlowLink {
+    from: u64 = 0
+    to: u64 = 0
+    label: str = ""
+    kind: str = ""
+}
+
+pub struct FlowRegion {
+    label: str = ""
+    deferred: bool = false
+    entry: u64 = 0
+    steps: Vec<u64> = []
+}
+
+pub struct FlowChart {
+    symbol: str = ""
+    file: str = ""
+    span: SourceSpan = SourceSpan { start: 0, end: 0 }
+    entry: u64 = 0
+    steps: Vec<FlowStep> = []
+    links: Vec<FlowLink> = []
+    regions: Vec<FlowRegion> = []
+    diagnostics: Vec<str> = []
+    partial: bool = false
+}

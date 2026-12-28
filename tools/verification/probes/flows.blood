@@ -1,0 +1,23 @@
+namespace differential
+
+// The fixture supplies one analyzed source per function in inventory order.
+// Build the complete response before writing so failed checks cannot leak a prefix.
+priv fn flow_probe(input: str) -> str fails { std.json.Bad, std.Malformed, ccn_core.FlowError } {
+    let doc = std.json.Doc.parse(input)?
+    let root = doc.root()
+    let record = root.get("inventory") ?? fail std.Malformed { at: 0 }
+    let sources = root.get("sources") ?? fail std.Malformed { at: 0 }
+    let inventory = ccn_core.decode_flow_inventory(record)?
+    let charts = Vec.new<str>()
+    let it = sources.elems()
+    while it.next(sources) is .Some(source) {
+        let i = charts.len()
+        if i >= inventory.functions.len() { fail std.Malformed { at: i } }
+        let content = source.as_str() ?? fail std.Malformed { at: i }
+        let chart = ccn_core.checked_chart(inventory.functions[i], content)?
+        charts.push(ccn_core.encode_flow_chart(chart))
+    }
+    if charts.len() != inventory.functions.len() { fail std.Malformed { at: charts.len() } }
+    let rows = std.text.join(charts, ",")
+    "[${ccn_core.encode_flow_inventory(inventory)},[$rows]]"
+}

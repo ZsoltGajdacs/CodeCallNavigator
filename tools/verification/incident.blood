@@ -159,7 +159,8 @@ priv fn evaluate(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_cor
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
         let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-        let output = if input.starts_with("layers:") { layer_probe(input.strip_prefix("layers:")?)? }
+        let output = if input.starts_with("flows:") { flow_probe(input.strip_prefix("flows:")?)? }
+            else if input.starts_with("layers:") { layer_probe(input.strip_prefix("layers:")?)? }
             else if input.starts_with("styles:") { style_probe(input.strip_prefix("styles:")?)? }
             else if input.starts_with("routes:") { route_probe(input.strip_prefix("routes:")?)? }
             else if input.starts_with("region:") { region_probe(input.strip_prefix("region:")?)? }
@@ -172,7 +173,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         0
     } catch {
         std.sys.IoError { .. } => 1,
-        ccn_core.LayerError { .. } | std.json.Bad { .. } | ccn_core.InvalidPath { .. } | ccn_core.InvalidGraph { .. } => 2,
+        ccn_core.FlowError { .. } | ccn_core.LayerError { .. } | std.json.Bad { .. } | ccn_core.InvalidPath { .. } | ccn_core.InvalidGraph { .. } => 2,
         std.NotFound { .. } | std.Malformed { .. } | std.Overflow { .. } | ccn_core.QueryError { .. } => 2,
     }
 }

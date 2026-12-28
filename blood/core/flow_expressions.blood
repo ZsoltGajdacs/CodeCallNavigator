@@ -1,0 +1,138 @@
+namespace ccn_core
+
+priv struct FlowCondition {
+    yes: Vec<FlowExit> = []
+    no: Vec<FlowExit> = []
+    abrupt: Vec<FlowExit> = []
+}
+
+priv fn flow_expression_text(value: Expression) -> str {
+    match value.kind {
+        .Value { text, .. } => text.clone(),
+        .Sequence { items } => {
+            let parts = Vec.new<str>()
+            for item in items { parts.push(flow_expression_text(item)) }
+            std.text.join(parts, ", ")
+        },
+        .Switch { subject, .. } => "switch (${flow_expression_text(subject.view())})",
+        .And { left, right } => "${flow_expression_text(left.view())} && ${flow_expression_text(right.view())}",
+        .Or { left, right } => "${flow_expression_text(left.view())} || ${flow_expression_text(right.view())}",
+        .Conditional { condition, when_true, when_false } => {
+            let check = flow_expression_text(condition.view())
+            "$check ? ${flow_expression_text(when_true.view())} : ${flow_expression_text(when_false.view())}"
+        },
+    }
+}
+
+priv fn flow_sequence(mut b: FlowBuilder, items: [Expression], count: u64,
+                      move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    for i in 0..count {
+        let split = split_exits(move incoming)
+        if split.normal.is_empty() { return split.abrupt }
+        split.abrupt.append_move(flow_expression(mut b, items[i], move split.normal)?)
+        incoming = split.abrupt
+    }
+    incoming
+}
+
+priv fn flow_expression(mut b: FlowBuilder, value: Expression, move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    if incoming.is_empty() { return [] }
+    match value.kind {
+        .Sequence { items } => flow_sequence(mut b, items, items.len(), move incoming)?,
+        .Value { text, calls, regions } => {
+            let id = flow_step(mut b, "expression", text, value.span, calls, incoming)?
+            for child in regions { let _ = flow_statement(mut b, child, [FlowExit { from: id }])? }
+            [FlowExit { from: id }]
+        },
+        .Conditional { condition, when_true, when_false } => {
+            let branch = flow_condition(mut b, condition.view(), move incoming)?
+            let exits = branch.abrupt
+            exits.append_move(flow_expression(mut b, when_true.view(), move branch.yes)?)
+            exits.append_move(flow_expression(mut b, when_false.view(), move branch.no)?)
+            exits
+        },
+        .Switch { subject, cases } => switch_parts(mut b, subject.view(), cases, .None, value.span, true, move incoming)?,
+        _ => {
+            let branch = flow_condition(mut b, value, move incoming)?
+            let exits = branch.abrupt
+            exits.append_move(move branch.yes)
+            exits.append_move(move branch.no)
+            exits
+        },
+    }
+}
+
+priv fn decision_exits(id: u64, text: str) -> FlowCondition {
+    let result = FlowCondition {}
+    let literal = compact_flow_label(text)
+    if literal != "false" { result.yes.push(FlowExit { from: id, label: "true", kind: "yes" }) }
+    if literal != "true" { result.no.push(FlowExit { from: id, label: "false", kind: "no" }) }
+    result
+}
+
+priv fn flow_condition(mut b: FlowBuilder, value: Expression, move incoming: Vec<FlowExit>) -> FlowCondition fails { FlowError } {
+    if incoming.is_empty() { return FlowCondition {} }
+    match value.kind {
+        .Sequence { items } => {
+            if !items.is_empty() {
+                let last = items.len() - 1
+                let split = split_exits(flow_sequence(mut b, items, last, move incoming)?)
+                let branch = flow_condition(mut b, items[last], move split.normal)?
+                branch.abrupt.append_move(move split.abrupt)
+                return branch
+            }
+        },
+        .And { left, right } => {
+            let first = flow_condition(mut b, left.view(), move incoming)?
+            let second = flow_condition(mut b, right.view(), move first.yes)?
+            first.yes = second.yes
+            first.no.append_move(move second.no)
+            first.abrupt.append_move(move second.abrupt)
+            return first
+        },
+        .Or { left, right } => {
+            let first = flow_condition(mut b, left.view(), move incoming)?
+            let second = flow_condition(mut b, right.view(), move first.no)?
+            first.no = second.no
+            first.yes.append_move(move second.yes)
+            first.abrupt.append_move(move second.abrupt)
+            return first
+        },
+        .Conditional { condition, when_true, when_false } => {
+            let branch = flow_condition(mut b, condition.view(), move incoming)?
+            let first = flow_condition(mut b, when_true.view(), move branch.yes)?
+            let second = flow_condition(mut b, when_false.view(), move branch.no)?
+            first.yes.append_move(move second.yes)
+            first.no.append_move(move second.no)
+            branch.abrupt.append_move(move first.abrupt)
+            branch.abrupt.append_move(move second.abrupt)
+            return FlowCondition { yes: first.yes, no: first.no, abrupt: branch.abrupt }
+        },
+        .Value { text, calls, regions } => {
+            let id = flow_step(mut b, "decision", text, value.span, calls, incoming)?
+            for child in regions { let _ = flow_statement(mut b, child, [FlowExit { from: id }])? }
+            return decision_exits(id, text)
+        },
+        .Switch { .. } => {},
+    }
+    let split = split_exits(flow_expression(mut b, value, move incoming)?)
+    let id = flow_step(mut b, "decision", "Expression is true", value.span, [], split.normal)?
+    let result = decision_exits(id, "")
+    result.abrupt = split.abrupt
+    result
+}
+
+priv fn flow_region(mut b: FlowBuilder, statement: Statement, move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+    if statement.kind is .Region { label, deferred, body } {
+        if !deferred { return flow_block(mut b, body, move incoming)? }
+        let first = b.chart.steps.len()
+        let assembled = flow_function(mut b, "deferred", label, statement.span, body)?
+        flow_finish(mut b, move assembled.exits, statement.span)?
+        let steps = Vec.new<u64>()
+        for i in first..b.chart.steps.len() { steps.push(i) }
+        defer_calls(mut b, steps)
+        b.chart.regions.push(FlowRegion { label: label.clone(), deferred: true, entry: assembled.entry, steps })
+        return incoming
+    }
+    fail FlowError { message: "Expected a region statement" }
+}

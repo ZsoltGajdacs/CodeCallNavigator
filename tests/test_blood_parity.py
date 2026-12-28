@@ -375,3 +375,87 @@ languages:
                        dict(split=True, possible=True), dict(links=[*values['links'], [2, 0]])):
             with self.subTest(options=change):
                 self.paired(b'styles:', dict(values, mode='auto', **change))
+
+
+def flow_value(text, **fields):
+    return dict(kind='value', text=text, **fields)
+
+
+def flow_action(text):
+    return dict(kind='action', text=text)
+
+
+def flow_body(language, source, body):
+    return dict(language=language, file={'rust': 'main.rs', 'csharp': 'Main.cs'}[language],
+                symbol=language + ':run', execution='synchronous', body=body,
+                span=dict(start=0, end=len(source.encode())))
+
+
+class FlowParity(PairedQueries):
+    """Both production codecs and checked builders must preserve the same ordered charts."""
+
+    def check_flows(self, functions, sources, status=0):
+        payload = dict(inventory=dict(version=1, functions=functions), sources=sources)
+        return self.paired(b'flows:', payload, status)
+
+    def test_saved_java_and_typescript_inventory(self):
+        path = Path(__file__).resolve().parents[1] / 'fixtures' / 'graph.semantic.json'
+        graph = json.loads(path.read_bytes())['graph']
+        functions = graph['flow_inventory']['functions']
+        self.assertEqual(len(functions), 104)
+        self.assertEqual({f['language'] for f in functions}, {'java', 'typescript'})
+
+        def owner(item):
+            return item['file'], item['build'], item['project']
+
+        files = {owner(f): f['content'] for f in graph['architecture']['files']}
+        sources = [files[owner(f)] for f in functions]
+        inventory, charts = self.paired(b'flows:', dict(inventory=graph['flow_inventory'], sources=sources))
+        self.assertEqual(inventory, graph['flow_inventory'])
+        self.assertEqual([chart['symbol'] for chart in charts], [f['symbol'] for f in functions])
+
+    def test_csharp_cleanup_metadata_and_rust_branch_order(self):
+        csharp = 'using var x = Open(); try { return Read(); } catch { throw error; } finally { Log(); }'
+        start = csharp.index('Read()')
+        span = dict(start=start, end=start + len('Read()'))
+        site = dict(label='Read()', span=span, targets=[
+            dict(symbol='Read(System.Int32)', certainty='direct', provenance='roslyn:call')],
+            invocation=dict(dispatch='direct', isolated_ordered=True, timing='synchronous'))
+        protected = {'kind': 'try', 'resources': [flow_action('Open()')],
+                     'body': [dict(kind='return', value=flow_value('Read()', calls=[site], span=span))],
+                     'cleanup': [flow_action('x.Dispose()')],
+                     'catches': [dict(catch_all=True, body=[dict(kind='throw', value=flow_value('error'))])],
+                     'finally': [flow_action('Log()')]}
+        rust = 'loop { if a && b { continue; } break; } match n { 1 => ok, _ => todo!() }'
+        condition = dict(kind='and', left=flow_value('a'), right=flow_value('b'))
+        loop = dict(kind='loop', body=[
+            dict(kind='if', condition=condition, then_branch=[dict(kind='continue')]),
+            dict(kind='break'), flow_action('dead')])
+        choice = dict(kind='switch', subject=flow_value('n'), cases=[
+            dict(labels=['1'], body=[dict(kind='yield', value=flow_value('ok'))]),
+            dict(is_default=True, body=[dict(kind='unsupported', text='todo!()', reason='opaque macro')])])
+        functions = [flow_body('csharp', csharp, [protected]),
+                     flow_body('rust', rust, [loop, dict(kind='evaluate', value=choice)])]
+        _, charts = self.check_flows(functions, [csharp, rust])
+        self.assertEqual([step['label'] for step in charts[0]['steps']].count('x.Dispose()'), 2)
+        self.assertNotIn('dead', [step['label'] for step in charts[1]['steps']])
+        self.assertIn('opaque macro', charts[1]['diagnostics'])
+
+    def test_rejects_malformed_inventory_or_late_chart_failure_without_output(self):
+        source = 'é😀run();'
+        valid = flow_body('rust', source, [flow_action('run()')])
+        cases = [
+            dict(kind='evaluate', value=flow_value('run', span=dict(start=3, end=6))),
+            dict(kind='loop', body='wrong shape'),
+            dict(kind='switch', subject=flow_value('x'), cases=[dict(is_default=True)] * 2),
+            dict(kind='try', resources=[flow_action('open')]),
+            dict(kind='action', text='call', calls=[dict(targets=[dict(kind='invalid')])]),
+            dict(kind='action', text='call', calls=[dict(invocation=dict(dispatch='direct'),
+                                                        targets=[dict(symbol='a'), dict(symbol='b')])]),
+            dict(kind='action', text='call', calls=[dict(invocation=dict(isolated_ordered=True))]),
+            dict(kind='unknown'),
+        ]
+        for body in cases:
+            with self.subTest(body=body):
+                invalid = flow_body('csharp', source, [body])
+                self.check_flows([valid, invalid], [source, source], status=2)

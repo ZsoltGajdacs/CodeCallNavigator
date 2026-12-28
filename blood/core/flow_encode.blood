@@ -1,0 +1,139 @@
+namespace ccn_core
+
+// The Rust wire contract flattens statement and expression variants and
+// omits only selected defaults. Stream fields in declaration order, delegating
+// text escaping, numbers, arrays of scalars and nullable values to std.json.
+priv fn wire_key(mut out: str, key: str) {
+    if !out.ends_with("{") { out.push(",") }
+    out.push("\"$key\":")
+}
+
+priv fn wire_value<T: std.Json>(mut out: str, key: str, value: T) {
+    wire_key(mut out, key)
+    out.push(std.json.encode(value))
+}
+
+priv fn wire_span(mut out: str, span: SourceSpan) {
+    wire_key(mut out, "span")
+    out.push("{\"start\":${span.start},\"end\":${span.end}}")
+}
+
+priv fn wire_array(mut out: str, key: str) {
+    wire_key(mut out, key)
+    out.push("[")
+}
+
+priv fn wire_row(mut out: str) {
+    if !out.ends_with("[") { out.push(",") }
+    out.push("{")
+}
+
+priv fn wire_timing(mut out: str, key: str, timing: ExecutionTiming) {
+    match timing {
+        .Synchronous => wire_value(mut out, key, "synchronous"),
+        .Deferred => wire_value(mut out, key, "deferred"),
+        .Unknown => {},
+    }
+}
+
+priv fn wire_invocation(mut out: str, facts: InvocationFacts) {
+    if facts == (InvocationFacts {}) { return }
+    wire_key(mut out, "invocation")
+    out.push("{")
+    wire_timing(mut out, "timing", facts.timing)
+    match facts.dispatch {
+        .Direct => wire_value(mut out, "dispatch", "direct"),
+        .Virtual => wire_value(mut out, "dispatch", "virtual"),
+        .Candidate => wire_value(mut out, "dispatch", "candidate"),
+        .Unknown => {},
+    }
+    if facts.isolated_ordered { wire_value(mut out, "isolated_ordered", true) }
+    out.push("}")
+}
+
+priv fn wire_calls(mut out: str, sites: [CallSite]) {
+    wire_array(mut out, "calls")
+    for site in sites {
+        wire_row(mut out)
+        wire_invocation(mut out, site.invocation)
+        wire_span(mut out, site.span)
+        wire_value(mut out, "label", site.label)
+        wire_array(mut out, "targets")
+        for target in site.targets {
+            wire_row(mut out)
+            if target.kind != "call" { wire_value(mut out, "kind", target.kind) }
+            wire_value(mut out, "symbol", target.symbol)
+            wire_value(mut out, "certainty", certainty_tag(target.certainty))
+            wire_value(mut out, "provenance", target.provenance)
+            out.push("}")
+        }
+        out.push("]")
+        wire_value(mut out, "diagnostic", site.diagnostic)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+pub fn encode_flow_chart(chart: FlowChart) -> str {
+    let out = "{"
+    wire_value(mut out, "symbol", chart.symbol)
+    wire_value(mut out, "file", chart.file)
+    wire_span(mut out, chart.span)
+    wire_value(mut out, "entry", chart.entry)
+    wire_array(mut out, "steps")
+    for step in chart.steps {
+        wire_row(mut out)
+        wire_value(mut out, "id", step.id)
+        wire_value(mut out, "kind", step.kind)
+        wire_value(mut out, "label", step.label)
+        wire_span(mut out, step.span)
+        wire_calls(mut out, step.calls)
+        out.push("}")
+    }
+    out.push("]")
+    wire_array(mut out, "links")
+    for link in chart.links {
+        wire_row(mut out)
+        wire_value(mut out, "from", link.from)
+        wire_value(mut out, "to", link.to)
+        wire_value(mut out, "label", link.label)
+        wire_value(mut out, "kind", link.kind)
+        out.push("}")
+    }
+    out.push("]")
+    wire_array(mut out, "regions")
+    for area in chart.regions {
+        wire_row(mut out)
+        wire_value(mut out, "label", area.label)
+        wire_value(mut out, "deferred", area.deferred)
+        wire_value(mut out, "entry", area.entry)
+        wire_value(mut out, "steps", area.steps)
+        out.push("}")
+    }
+    out.push("]")
+    wire_value(mut out, "diagnostics", chart.diagnostics)
+    wire_value(mut out, "partial", chart.partial)
+    out.push("}")
+    out
+}
+
+pub fn encode_flow_inventory(inventory: FlowInventory) -> str {
+    let out = "{"
+    wire_value(mut out, "version", inventory.version)
+    wire_array(mut out, "functions")
+    for function in inventory.functions {
+        wire_row(mut out)
+        wire_timing(mut out, "execution", function.execution)
+        wire_value(mut out, "symbol", function.symbol)
+        wire_value(mut out, "file", function.file)
+        wire_value(mut out, "build", function.build)
+        wire_value(mut out, "project", function.project)
+        wire_value(mut out, "language", function.language)
+        wire_span(mut out, function.span)
+        wire_statements(mut out, "body", function.body)
+        wire_value(mut out, "diagnostics", function.diagnostics)
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}

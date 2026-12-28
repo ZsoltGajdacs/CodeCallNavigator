@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T11:42:07Z'
+updated_date: '2026-12-28T11:44:38Z'
 ---
 ## TASK-150 reference and restore
 
@@ -357,3 +357,7 @@ The pinned graph package lacks immediate dominators. Replace the iterative class
 ## TASK-157 Architecture classification and layers
 
 ArchitectureParity compares Rust configuration signatures, imported layer rules, presets, failures and style reports. Blood tests cover doc-35 evidence, ambiguity and abstention across Auto and eight explicit styles. Inputs are read-only snapshots with a canonical root supplied by discovery. Replace the glob translation and embedded preset adapters when standard facilities preserve these cases. See doc-38. Mac headless passed 65/68 with three window checks deferred. Offline Linux passed 11/11.
+
+## TASK-158 Checked control flow
+
+FlowParity compares saved inventories and checked charts against Rust across TypeScript, Java and language-specific cleanup fixtures. Malformed inventory, missing body, lookup ambiguity and pruning cases exercise the same typed operations. FlowIndex binds offsets to an immutable graph generation. Replace direct decoder loops only when the compiler supports recursive generic callbacks on the native target and these tests still pass. Mac 15/15 and offline Linux 11/11.

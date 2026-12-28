@@ -59,7 +59,7 @@ priv fn record_boundary(mut results: BoundaryResults, pair: BoundaryPair, usage:
 }
 
 priv fn resolve_inventory(inventory: BoundaryInventory, nodes: [Node], config: BoundaryConfiguration,
-                          mut calls: Vec<FlowCall>, by_symbol: Map<str, Vec<u64>>) -> BoundaryResults fails { InvalidGraph } {
+                          mut flows: FlowInventory, by_symbol: Map<str, Vec<u64>>) -> BoundaryResults fails { InvalidGraph } {
     let results = BoundaryResults {}
     let ids = Map.new<str, u32>()
     for i in 0..nodes.len() { ids.insert(nodes[i].id.clone(), i.to_u32()) }
@@ -73,7 +73,7 @@ priv fn resolve_inventory(inventory: BoundaryInventory, nodes: [Node], config: B
         }
         let handler = inventory.routes[index]
         let symbol = handler.symbol.clone() ?? fail InvalidGraph { message: "Matched route has no symbol" }
-        if usage.flow && !attach_flow(mut calls, by_symbol, usage, symbol) {
+        if usage.flow && !attach_flow(mut flows, by_symbol, usage, symbol) {
             unresolved(mut results, usage, "exact flow call site unavailable")
             continue
         }
@@ -87,16 +87,23 @@ priv fn resolve_inventory(inventory: BoundaryInventory, nodes: [Node], config: B
 
 /// Resolve once per use. Only compiler facts and current configuration are
 /// inputs. Remove all prior owned derivations, even when inventory disappeared.
-pub fn resolve_boundaries(mut graph: GraphData, config: BoundaryConfiguration, mut calls: Vec<FlowCall>) fails { InvalidGraph } {
+pub fn resolve_boundaries(mut graph: GraphData, config: BoundaryConfiguration) fails { InvalidGraph } {
     let _before = validate_graph(graph)?
     validate_boundary_config(graph, config)?
     graph.edges.retain { edge => edge.provenance != BOUNDARY_PROVENANCE }
     graph.diagnostics.retain { text =>
         !text.starts_with("http boundary unresolved at ") && !text.starts_with("navigation boundary unresolved at ")
     }
-    let by_symbol = clear_boundary_calls(mut calls)
+    let recorded = graph.flow_inventory.is_some()
+    let flows = graph.flow_inventory.take() ?? FlowInventory {}
+    let by_symbol = clear_boundary_calls(mut flows)
     if graph.boundaries is .Some(inventory) {
-        let results = resolve_inventory(inventory, graph.nodes, config, mut calls, by_symbol)?
+        let outcome = try resolve_inventory(inventory, graph.nodes, config, mut flows, by_symbol)
+        if recorded { graph.flow_inventory = .Some(flows) }
+        let results = match move outcome {
+            .Ok(value) => value,
+            .Err(problem) => fail problem,
+        }
         for edge in move results.edges {
             edge.evidence.sort_by { a, b => compare_boundary_facts(a, b) }
             edge.evidence.dedup_by { a, b => compare_boundary_facts(a, b) == .Equal }
@@ -104,6 +111,8 @@ pub fn resolve_boundaries(mut graph: GraphData, config: BoundaryConfiguration, m
             graph.edges.push(edge)
         }
         for text in move results.diagnostics { graph.diagnostics.push(text) }
+    } else if recorded {
+        graph.flow_inventory = .Some(flows)
     }
     let _after = validate_graph(graph)?
 }

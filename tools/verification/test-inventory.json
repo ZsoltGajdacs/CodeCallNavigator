@@ -24937,6 +24937,48 @@
         "rust-reference"
       ],
       "purpose": "Compare Rust and Blood layer assignments, signatures, classification, ordered evidence and explanations"
+    },
+    {
+      "id": "tests/test_blood_parity.py::FlowParity.test_saved_java_and_typescript_inventory",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.FlowParity.test_saved_java_and_typescript_inventory",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare saved function flow inventories, ordered checked charts and atomic error handling between Rust and Blood"
+    },
+    {
+      "id": "tests/test_blood_parity.py::FlowParity.test_csharp_cleanup_metadata_and_rust_branch_order",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.FlowParity.test_csharp_cleanup_metadata_and_rust_branch_order",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare saved function flow inventories, ordered checked charts and atomic error handling between Rust and Blood"
+    },
+    {
+      "id": "tests/test_blood_parity.py::FlowParity.test_rejects_malformed_inventory_or_late_chart_failure_without_output",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.FlowParity.test_rejects_malformed_inventory_or_late_chart_failure_without_output",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare saved function flow inventories, ordered checked charts and atomic error handling between Rust and Blood"
     }
   ],
   "gates": [

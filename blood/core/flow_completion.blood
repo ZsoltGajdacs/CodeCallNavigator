@@ -1,0 +1,78 @@
+namespace ccn_core
+
+@derive(Eq, Hash)
+priv enum Completion {
+    Normal, Return, Throw, Break { label: Option<str> }, Continue { label: Option<str> }, Yield
+}
+
+priv struct FlowExit {
+    from: u64
+    completion: Completion = .Normal
+    label: str = ""
+    kind: str = "normal"
+}
+
+priv struct SplitExits {
+    normal: Vec<FlowExit> = []
+    abrupt: Vec<FlowExit> = []
+}
+
+priv fn split_exits(move exits: Vec<FlowExit>) -> SplitExits {
+    let split = SplitExits {}
+    for exit in move exits {
+        if exit.completion == .Normal { split.normal.push(exit) }
+        else { split.abrupt.push(exit) }
+    }
+    split
+}
+
+// Completion order is observable in chart step IDs. Within a group retain
+// assembly order, including distinct branches that have the same source.
+priv fn completion_rank(value: Completion) -> u8 {
+    match value {
+        .Normal => 0, .Return => 1, .Throw => 2,
+        .Break { .. } => 3, .Continue { .. } => 4, .Yield => 5,
+    }
+}
+
+priv fn compare_jump(a: Option<str>, b: Option<str>) -> Ordering {
+    if a is .Some(left) {
+        if b is .Some(right) { return left.cmp(right) }
+        return .Greater
+    }
+    if b.is_none() { .Equal } else { .Less }
+}
+
+priv fn compare_completion(a: Completion, b: Completion) -> Ordering {
+    if a is .Break { label: left } && b is .Break { label: right } { return compare_jump(left, right) }
+    if a is .Continue { label: left } && b is .Continue { label: right } { return compare_jump(left, right) }
+    completion_rank(a).cmp(completion_rank(b))
+}
+
+priv struct CompletionGroup { pending: Completion, exits: Vec<FlowExit> }
+
+priv fn completion_groups(move exits: Vec<FlowExit>) -> Vec<CompletionGroup> {
+    let groups = Map.new<Completion, Vec<FlowExit>>()
+    for exit in move exits {
+        let pending = exit.completion
+        exit.completion = .Normal
+        groups.push_entry(move pending, exit)
+    }
+    let ordered = groups.keys()
+    ordered.sort_by { a, b => compare_completion(a, b) }
+    let result = Vec.new<CompletionGroup>()
+    for pending in move ordered {
+        let routes = groups.take_or(pending, [])
+        result.push(CompletionGroup { pending, exits: routes })
+    }
+    result
+}
+
+priv fn consume_breaks(mut exits: Vec<FlowExit>, label: Option<str>) {
+    if label.is_none() { return }
+    for i in 0..exits.len() {
+        if exits[i].completion is .Break { label: target } && target == label {
+            exits[i].completion = .Normal
+        }
+    }
+}

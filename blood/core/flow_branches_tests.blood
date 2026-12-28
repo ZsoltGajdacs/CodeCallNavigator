@@ -1,0 +1,93 @@
+namespace ccn_core
+
+priv fn branch_value(text: str) -> Expression {
+    Expression { span: SourceSpan { start: 2, end: 5 }, kind: .Value { text: text.clone(), calls: [], regions: [] } }
+}
+
+priv fn branch_if(move condition: Expression) -> Statement {
+    builder_statement(.If { condition, then_branch: [builder_action("yes")], else_branch: [builder_action("no")] })
+}
+
+test "short circuit order and literal decisions prune skipped operands and untaken branches" {
+    let choice = Expression { span: SourceSpan { start: 1, end: 7 }, kind: .And {
+        left: Box.new(branch_value(" false ")), right: Box.new(branch_value("skipped"))
+    } }
+    let chart = build_flow(builder_ir([branch_if(choice)]))?
+    assert builder_labels(chart) == ["Function entry", "false", "no", "Function exit"]
+    assert chart.links[1].kind == "no" && chart.links[1].label == "false"
+    let logical = Expression { span: SourceSpan { start: 1, end: 7 }, kind: .Or {
+        left: Box.new(branch_value("a")), right: Box.new(branch_value("b"))
+    } }
+    let test_value = Expression { span: SourceSpan { start: 1, end: 7 }, kind: .Sequence {
+        items: [branch_value("first"), logical]
+    } }
+    let ordered = build_flow(builder_ir([branch_if(test_value)]))?
+    assert builder_labels(ordered) == ["Function entry", "first", "a", "b", "yes", "no", "Function exit"]
+    assert ordered.links[2].from == 2 && ordered.links[2].to == 3 && ordered.links[2].kind == "no"
+    assert ordered.links[3].from == 2 && ordered.links[4].from == 3 && ordered.links[4].to == 4
+}
+
+test "post-test loops route labeled continue through update and prune dead back edges" {
+    let loop_body = builder_statement(.Loop {
+        test_first: false, condition: .Some(branch_value("false")), label: .Some("outer"),
+        body: [builder_statement(.Continue { label: .Some("outer") }), builder_action("never")],
+        update: [builder_action("advance")]
+    })
+    let chart = build_flow(builder_ir([loop_body, builder_action("done")]))?
+    assert builder_labels(chart) == ["Function entry", "Loop", "Loop body", "Loop condition",
+                                     "Next iteration", "false", "continue outer", "advance", "done", "Function exit"]
+    assert chart.links[1].to == 2 && chart.links[4].from == 6 && chart.links[4].to == 4
+    assert chart.links[6].kind == "back" && chart.links[6].to == 3 && chart.links[6].label == "repeat"
+    let forever = builder_statement(.Loop {
+        test_first: true, condition: .None, label: .None,
+        body: [builder_statement(.Break { label: .None })], update: [builder_action("never")]
+    })
+    let ended = build_flow(builder_ir([forever, builder_action("done")]))?
+    assert builder_labels(ended) == ["Function entry", "Loop", "Loop body", "Loop condition", "break", "done", "Function exit"]
+}
+
+test "switch tests run in sequence before default and body fallthrough bypasses later tests" {
+    let cases: Vec<SwitchCase> = [
+        SwitchCase { is_default: true, falls_through: true, body: [builder_action("fallback")] },
+        SwitchCase { labels: ["A", "B"], r#test: .Some(branch_value("probe")), body: [builder_action("selected")] }
+    ]
+    let stmt = builder_statement(.Switch { label: .None, subject: branch_value("x"), cases })
+    let chart = build_flow(builder_ir([stmt]))?
+    assert builder_labels(chart) == ["Function entry", "x", "switch (x)", "probe", "Matches case A, B",
+                                     "default", "fallback", "case A, B", "selected", "Function exit"]
+    assert chart.links[4].label == "no match" && chart.links[4].to == 5
+    assert chart.links[6].from == 6 && chart.links[6].to == 7
+    assert chart.links[7].from == 4 && chart.links[7].label == "match" && chart.links[7].to == 7
+    let invalid = builder_statement(.Switch { label: .None, subject: branch_value("x"),
+        cases: [SwitchCase { is_default: true }, SwitchCase { is_default: true }] })
+    assert (try build_flow(builder_ir([invalid]))).is_err()
+}
+
+test "switch expression consumes yield and unmatched arms throw before further evaluation" {
+    let choice = Expression { span: SourceSpan { start: 1, end: 7 }, kind: .Switch {
+        subject: Box.new(branch_value("x")), cases: [SwitchCase { labels: ["1"],
+            body: [builder_statement(.Yield { value: .Some(branch_value("answer")) })] }]
+    } }
+    let chart = build_flow(builder_ir([builder_statement(.Evaluate { value: choice }), builder_action("after")]))?
+    assert builder_labels(chart) == ["Function entry", "x", "switch (x)", "Matches case 1", "case 1",
+                                     "answer", "yield", "after", "Function exit", "Exception escapes"]
+    assert chart.links[6].from == 6 && chart.links[6].to == 7
+    assert chart.links[8].from == 3 && chart.links[8].label == "no matching arm" && chart.links[8].kind == "exception"
+}
+
+test "conditional values keep deferred callback entries separate from the enclosing branch" {
+    let area = builder_statement(.Region { label: "callback", deferred: true, body: [builder_action("later")] })
+    let yes = Expression { kind: .Value { text: "ready", calls: [], regions: [area] } }
+    let choice = Expression { kind: .Conditional {
+        condition: Box.new(branch_value("flag")), when_true: Box.new(yes), when_false: Box.new(branch_value("false"))
+    } }
+    assert flow_expression_text(choice) == "flag ? ready : false"
+    let chart = build_flow(builder_ir([branch_if(choice)]))?
+    assert builder_labels(chart) == ["Function entry", "flag", "ready", "callback", "later", "Function exit",
+                                     "false", "yes", "no", "Function exit"]
+    assert chart.regions.len() == 1 && chart.regions[0].entry == 3 && chart.regions[0].steps == [3, 4, 5]
+    for link in chart.links { assert link.to != 3 && link.from != 5 }
+    assert chart.links[5].from == 2 && chart.links[5].to == 7
+    assert chart.links[6].from == 2 && chart.links[6].to == 8
+    assert chart.links[7].from == 6 && chart.links[7].to == 8
+}

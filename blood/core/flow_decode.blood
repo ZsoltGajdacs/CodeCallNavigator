@@ -1,0 +1,98 @@
+namespace ccn_core
+
+// Decode directly from the document so nested branches share the input buffer.
+priv fn bad_flow(key: str) -> FlowError {
+    FlowError { message: "Invalid or missing flow field: $key" }
+}
+
+priv fn flow_string(n: std.json.DocNode, key: str, fallback: str) -> str fails { FlowError } {
+    if n.get(key) is .Some(field) { return field.as_str() ?? fail bad_flow(key) }
+    if !n.is_object() { fail bad_flow(key) }
+    fallback.clone()
+}
+
+priv fn flow_required(n: std.json.DocNode, key: str) -> str fails { FlowError } {
+    let field = n.get(key) ?? fail bad_flow(key)
+    field.as_str() ?? fail bad_flow(key)
+}
+
+priv fn flow_optional(n: std.json.DocNode, key: str) -> Option<str> fails { FlowError } {
+    if n.get(key) is .Some(field) {
+        if !field.is_null() { return .Some(field.as_str() ?? fail bad_flow(key)) }
+    }
+    .None
+}
+
+priv fn flow_flag(n: std.json.DocNode, key: str, fallback: bool) -> bool fails { FlowError } {
+    if n.get(key) is .Some(field) { return field.as_bool() ?? fail bad_flow(key) }
+    fallback
+}
+
+priv fn flow_number(n: std.json.DocNode, key: str) -> u64 fails { FlowError } {
+    let field = n.get(key) ?? fail bad_flow(key)
+    field.as_u64() ?? fail bad_flow(key)
+}
+
+priv fn read_span(n: std.json.DocNode) -> SourceSpan fails { FlowError } {
+    if n.get("span") is .Some(span) {
+        return SourceSpan { start: flow_number(span, "start")?, end: flow_number(span, "end")? }
+    }
+    SourceSpan { start: 0, end: 0 }
+}
+
+priv fn read_timing(n: std.json.DocNode, key: str) -> ExecutionTiming fails { FlowError } {
+    match flow_string(n, key, "unknown")? {
+        "synchronous" => .Synchronous,
+        "deferred" => .Deferred,
+        "unknown" => .Unknown,
+        _ => fail bad_flow(key),
+    }
+}
+
+priv fn read_invocation(n: std.json.DocNode) -> InvocationFacts fails { FlowError } {
+    if n.get("invocation") is .Some(facts) {
+        let fields = facts.fields()
+        while fields.next(facts) is .Some(field) {
+            if !field.key_eq("timing") && !field.key_eq("dispatch") && !field.key_eq("isolated_ordered") {
+                fail bad_flow("invocation")
+            }
+        }
+        let dispatch: InvocationDispatch = match flow_string(facts, "dispatch", "unknown")? {
+            "direct" => .Direct, "virtual" => .Virtual, "candidate" => .Candidate, "unknown" => .Unknown,
+            _ => fail bad_flow("dispatch"),
+        }
+        return InvocationFacts { timing: read_timing(facts, "timing")?, dispatch,
+            isolated_ordered: flow_flag(facts, "isolated_ordered", false)? }
+    }
+    InvocationFacts {}
+}
+
+priv fn read_target(n: std.json.DocNode) -> CallTarget fails { FlowError } {
+    let kind = flow_string(n, "kind", "call")?
+    if kind != "call" && kind != "navigation" && kind != "http" {
+        fail FlowError { message: "Unsupported flow target kind" }
+    }
+    CallTarget { symbol: flow_string(n, "symbol", "")?, certainty: parse_certainty(flow_string(n, "certainty", "")?),
+        provenance: flow_string(n, "provenance", "")?, kind }
+}
+
+priv fn read_call(n: std.json.DocNode) -> CallSite fails { FlowError } {
+    CallSite { span: read_span(n)?, label: flow_string(n, "label", "")?, invocation: read_invocation(n)?,
+        targets: read_targets(n, "targets")?, diagnostic: flow_optional(n, "diagnostic")? }
+}
+
+priv fn read_function(n: std.json.DocNode) -> FunctionFlowIR fails { FlowError } {
+    FunctionFlowIR {
+        symbol: flow_string(n, "symbol", "")?, file: flow_string(n, "file", "")?,
+        language: flow_string(n, "language", "")?, build: flow_string(n, "build", "")?,
+        project: flow_string(n, "project", "")?, span: read_span(n)?, execution: read_timing(n, "execution")?,
+        diagnostics: read_strings(n, "diagnostics")?, body: read_statements(n, "body")?
+    }
+}
+
+pub fn decode_flow_inventory(n: std.json.DocNode) -> FlowInventory fails { FlowError } {
+    let version = flow_number(n, "version")?
+    if version > 4294967295 { fail bad_flow("version") }
+    if n.get("functions").is_none() { fail bad_flow("functions") }
+    FlowInventory { version: version.to_u32(), functions: read_functions(n, "functions")? }
+}

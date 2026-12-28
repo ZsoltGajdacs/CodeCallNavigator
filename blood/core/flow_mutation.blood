@@ -1,0 +1,149 @@
+namespace ccn_core
+
+pub fn retain_flow_symbols(mut inventory: FlowInventory, symbols: Set<str>) {
+    inventory.functions.retain { function => symbols.contains(function.symbol) }
+    for function in mut inventory.functions {
+        visit_flow_calls(mut function) { site =>
+            let previous = site.targets.len()
+            site.targets.retain { target => symbols.contains(target.symbol) }
+            if previous != site.targets.len() {
+                site.diagnostic = .Some("Some call targets are excluded from the indexed graph")
+            }
+        }
+    }
+}
+
+pub fn replace_flow_calls(mut function: FunctionFlowIR, calls: [CallSite]) fails { FlowError } {
+    let count: u64 = 0
+    visit_flow_calls(mut function) { site => count += 1 }
+    if count != calls.len() { fail FlowError { message: "Flow call replacement count does not match" } }
+    let index: u64 = 0
+    visit_flow_calls(mut function) { site =>
+        site = calls[index].clone()
+        index += 1
+    }
+}
+
+// Enum payloads are read-only under ordinary pattern matching. Move each
+// variant out, visit its owned children, then put the same variant back.
+pub fn visit_flow_calls(mut function: FunctionFlowIR, visit: (mut CallSite) -> ()) {
+    rewrite_body(mut function.body, visit)
+}
+
+priv fn rewrite_body(mut body: [Statement], visit: (mut CallSite) -> ()) {
+    for statement in mut body { rewrite_statement(mut statement.kind, visit) }
+}
+
+priv fn rewrite_statement(mut kind: StatementKind, visit: (mut CallSite) -> ()) {
+    match move kind {
+        .Action { text, calls } => {
+            for site in mut calls { visit(mut site) }
+            kind = .Action { text, calls }
+        },
+        .Evaluate(value) => {
+            rewrite_expression(mut value, visit)
+            kind = .Evaluate(value)
+        },
+        .Throw(value) => {
+            rewrite_expression(mut value, visit)
+            kind = .Throw(value)
+        },
+        .Return(value) => {
+            rewrite_optional(mut value, visit)
+            kind = .Return(value)
+        },
+        .Yield(value) => {
+            rewrite_optional(mut value, visit)
+            kind = .Yield(value)
+        },
+        .If { condition, then_branch, else_branch } => {
+            rewrite_expression(mut condition, visit)
+            rewrite_body(mut then_branch, visit)
+            rewrite_body(mut else_branch, visit)
+            kind = .If { condition, then_branch, else_branch }
+        },
+        .Loop { label, condition, body, update, test_first } => {
+            rewrite_optional(mut condition, visit)
+            rewrite_body(mut body, visit)
+            rewrite_body(mut update, visit)
+            kind = .Loop { label, condition, body, update, test_first }
+        },
+        .Switch { label, subject, cases } => {
+            rewrite_expression(mut subject, visit)
+            rewrite_cases(mut cases, visit)
+            kind = .Switch { label, subject, cases }
+        },
+        .Try { resources, body, catches, r#finally, cleanup } => {
+            rewrite_body(mut resources, visit)
+            rewrite_body(mut body, visit)
+            for clause in mut catches { rewrite_body(mut clause.body, visit) }
+            rewrite_body(mut r#finally, visit)
+            rewrite_body(mut cleanup, visit)
+            kind = .Try { resources, body, catches, r#finally, cleanup }
+        },
+        .Block { label, body } => {
+            rewrite_body(mut body, visit)
+            kind = .Block { label, body }
+        },
+        .Region { label, deferred, body } => {
+            rewrite_body(mut body, visit)
+            kind = .Region { label, deferred, body }
+        },
+        other => { kind = other },
+    }
+}
+
+priv fn rewrite_optional(mut value: Option<Expression>, visit: (mut CallSite) -> ()) {
+    if value.take() is .Some(inner) {
+        rewrite_expression(mut inner, visit)
+        value = .Some(inner)
+    }
+}
+
+priv fn rewrite_cases(mut cases: [SwitchCase], visit: (mut CallSite) -> ()) {
+    for arm in mut cases {
+        rewrite_optional(mut arm.r#test, visit)
+        rewrite_body(mut arm.body, visit)
+    }
+}
+
+priv fn rewrite_box(mut child: Box<Expression>, visit: (mut CallSite) -> ()) {
+    let inner = child.view_of_mut()
+    rewrite_expression(mut inner[0], visit)
+}
+
+priv fn rewrite_expression(mut expr: Expression, visit: (mut CallSite) -> ()) {
+    let kind = std.mem.replace(mut expr.kind, .Sequence([]))
+    match move kind {
+        .Value { text, calls, regions } => {
+            for site in mut calls { visit(mut site) }
+            rewrite_body(mut regions, visit)
+            expr.kind = .Value { text, calls, regions }
+        },
+        .Sequence(items) => {
+            for item in mut items { rewrite_expression(mut item, visit) }
+            expr.kind = .Sequence(items)
+        },
+        .Switch { subject, cases } => {
+            rewrite_box(mut subject, visit)
+            rewrite_cases(mut cases, visit)
+            expr.kind = .Switch { subject, cases }
+        },
+        .And { left, right } => {
+            rewrite_box(mut left, visit)
+            rewrite_box(mut right, visit)
+            expr.kind = .And { left, right }
+        },
+        .Or { left, right } => {
+            rewrite_box(mut left, visit)
+            rewrite_box(mut right, visit)
+            expr.kind = .Or { left, right }
+        },
+        .Conditional { condition, when_true, when_false } => {
+            rewrite_box(mut condition, visit)
+            rewrite_box(mut when_true, visit)
+            rewrite_box(mut when_false, visit)
+            expr.kind = .Conditional { condition, when_true, when_false }
+        },
+    }
+}

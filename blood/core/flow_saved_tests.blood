@@ -1,0 +1,73 @@
+namespace ccn_core
+
+priv fn owned_graph() -> GraphData {
+    let caller = Node { id: "a", file: "Main.java", language: "java", project: "app" }
+    let file = FileFacts { file: "Main.java", project: "app", content: "return f();" }
+    let site = CallSite { label: "a", targets: [
+        CallTarget { symbol: "b", certainty: .Possible, provenance: "compiler" },
+        CallTarget { symbol: "a", certainty: .Possible, provenance: "compiler" }
+    ] }
+    let body = Statement { kind: .Action { text: "f()", calls: [site] } }
+    let ir = FunctionFlowIR { symbol: "a", language: "java", project: "app", file: "Main.java",
+        span: SourceSpan { start: 0, end: 11 }, body: [body] }
+    GraphData { nodes: [caller, Node { id: "b" }], architecture: .Some(ArchitectureFacts { files: [file] }),
+        flow_inventory: .Some(FlowInventory { functions: [ir] }) }
+}
+
+test "saved selection resolves target owners independently of method order" {
+    let graph = owned_graph()
+    graph.nodes.reverse()
+    let prepared = prepare_flow(flow_index(graph.clone())?, "a")?
+    assert prepared.node == 1
+    assert prepared.targets.len() == 2 && prepared.targets[0] == "a" && prepared.targets[1] == "b"
+    assert prepared.chart.symbol == "a"
+    graph.nodes.push(Node { id: "b" })
+    assert (try prepare_flow(flow_index(graph.clone())?, "a")).is_err()
+    graph.nodes.retain { node => node.id == "a" }
+    assert (try prepare_flow(flow_index(graph.clone())?, "a")).is_err()
+}
+
+test "saved flow rejects duplicate bodies and missing or ambiguous analyzed source" {
+    let graph = owned_graph()
+    let ir = lookup_flow(graph, "a")?
+    graph.flow_inventory = .Some(FlowInventory { functions: [ir.clone(), ir.clone()] })
+    assert (try prepare_flow(flow_index(graph.clone())?, "a")).is_err()
+    graph.flow_inventory = .Some(FlowInventory { functions: [ir] })
+    let file = FileFacts { file: "Main.java", project: "app", content: "return f();" }
+    graph.architecture = .Some(ArchitectureFacts { files: [file.clone(), file] })
+    assert (try prepare_flow(flow_index(graph.clone())?, "a")).is_err()
+    graph.architecture = .None
+    assert (try prepare_flow(flow_index(graph.clone())?, "a")).is_err()
+    graph.nodes[0].build = "other"
+    assert (try prepare_flow(flow_index(graph.clone())?, "a")).is_err()
+}
+
+test "flow identity export rewrites nested targets but preserves labels certainty and provenance" {
+    let graph = owned_graph()
+    let table = symbol_table(GraphData { nodes: [example_symbol("a"), example_symbol("b")] }, example_owners()?)?
+    let inventory = FlowInventory { functions: [lookup_flow(graph, "a")?] }
+    let mapped = export_flow_symbols(inventory.clone(), table)?
+    let calls = flow_calls(mapped.functions[0])
+    assert mapped.functions[0].symbol == export_symbol(table, "a")?
+    assert calls[0].label == "a" && calls[0].targets[0].symbol == export_symbol(table, "b")?
+    assert calls[0].targets[0].certainty == .Possible && calls[0].targets[0].provenance == "compiler"
+    let partial = symbol_table(GraphData { nodes: [example_symbol("a")] }, example_owners()?)?
+    assert (try export_flow_symbols(inventory, partial)).is_err()
+}
+
+test "flow wire rejects unsupported kinds unknown activation facts and ill typed children" {
+    for bad in [r#"{"targets":[{"kind":"future"}]}"#, r#"{"invocation":{"isolated":true}}"#, r#"{"span":{"start":0}}"#] {
+        let doc = std.json.Doc.parse(bad)?
+        assert (try read_call(doc.root())).is_err()
+    }
+    let doc = std.json.Doc.parse(r#"{"version":1,"functions":[{"body":null}]}"#)?
+    assert (try decode_flow_inventory(doc.root())).is_err()
+}
+
+test "navigation validates the inventory version then releases the function bodies" {
+    let graph = owned_graph()
+    let navigation = graph_index(graph.clone())?
+    assert navigation.data.flow_inventory.is_none()
+    graph.flow_inventory = .Some(FlowInventory { version: 2 })
+    assert (try graph_index(graph)).is_err()
+}

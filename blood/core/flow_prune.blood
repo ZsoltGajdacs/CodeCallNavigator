@@ -1,0 +1,50 @@
+namespace ccn_core
+
+// Deferred regions are independent entry points, not eager caller links.
+priv fn visible_steps(chart: FlowChart) -> Vec<bool> {
+    let outgoing = Vec.new<Vec<u64>>()
+    for i in 0..chart.steps.len() { outgoing.push([]) }
+    for link in chart.links { outgoing[link.from].push(link.to) }
+    let seen = Vec.filled<bool>(chart.steps.len(), false)
+    let queue: Vec<u64> = [chart.entry]
+    for area in chart.regions { queue.push(area.entry) }
+    let head = 0u64
+    while head < queue.len() {
+        let index = queue[head]
+        head += 1
+        if seen[index] { continue }
+        seen[index] = true
+        for target in outgoing[index] { queue.push(target) }
+    }
+    seen
+}
+
+// A single remap applies to steps, directed links, region membership and
+// later expansion records. A deleted anchor never aliases a surviving ID.
+priv fn prune_flow(mut chart: FlowChart) -> Vec<Option<u64>> fails { FlowError } {
+    let seen = visible_steps(chart)
+    let positions = Vec.filled<Option<u64>>(seen.len(), .None)
+    chart.steps.retain { step => seen[step.id] }
+    for i in 0..chart.steps.len() {
+        positions[chart.steps[i].id] = .Some(i)
+        chart.steps[i].id = i
+    }
+    chart.links.retain { link => seen[link.from] && seen[link.to] }
+    for i in 0..chart.links.len() {
+        let source = chart.links[i].from
+        let target = chart.links[i].to
+        chart.links[i].from = positions[source] ?? fail FlowError { message: "Missing reachable flow step" }
+        chart.links[i].to = positions[target] ?? fail FlowError { message: "Missing reachable flow step" }
+    }
+    for i in 0..chart.regions.len() {
+        let entry = chart.regions[i].entry
+        chart.regions[i].entry = positions[entry] ?? fail FlowError { message: "Missing reachable flow step" }
+        chart.regions[i].steps.retain { step => seen[step] }
+        for j in 0..chart.regions[i].steps.len() {
+            let previous = chart.regions[i].steps[j]
+            chart.regions[i].steps[j] = positions[previous] ?? fail FlowError { message: "Missing reachable flow step" }
+        }
+    }
+    chart.entry = positions[chart.entry] ?? fail FlowError { message: "Missing reachable flow step" }
+    positions
+}

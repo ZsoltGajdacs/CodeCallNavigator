@@ -24,13 +24,27 @@ priv fn resolution_graph() -> GraphData {
         nodes: [Node { id: "send" }, Node { id: "handle" }],
         edges: [Edge { source: 0, target: 1, count: 1, certainty: .Direct, provenance: "compiler" }],
         diagnostics: ["compiler note"],
+        flow_inventory: .Some(FlowInventory { functions: [request_function(request_call())] }),
         boundaries: .Some(BoundaryInventory { routes: [route], uses: [request_fact(8)] })
     }
 }
 
-priv fn request_call() -> FlowCall {
-    FlowCall {
-        symbol: "send", file: "web.ts", span: SourceSpan { start: 5, end: 9 },
+priv fn request_function(move site: CallSite) -> FunctionFlowIR {
+    let value = Expression { kind: .Value { text: "fetch", calls: [site], regions: [] } }
+    FunctionFlowIR { symbol: "send", file: "web.ts", body: [Statement { kind: .Evaluate(value) }] }
+}
+
+priv fn request_calls(graph: GraphData) -> Vec<CallSite> {
+    let calls = Vec.new<CallSite>()
+    if graph.flow_inventory is .Some(flows) {
+        for function in flows.functions { calls.append_move(flow_calls(function)) }
+    }
+    calls
+}
+
+priv fn request_call() -> CallSite {
+    CallSite {
+        span: SourceSpan { start: 5, end: 9 },
         targets: [CallTarget { symbol: "send", certainty: .Direct, provenance: "compiler" }],
         diagnostic: .Some("compiler note")
     }
@@ -38,9 +52,8 @@ priv fn request_call() -> FlowCall {
 
 test "resolved boundaries share graph evidence and exact flow targets across reruns" {
     let graph = resolution_graph()
-    let calls: Vec<FlowCall> = [request_call()]
     for _ in 0..2 {
-        resolve_boundaries(mut graph, resolution_config(), mut calls)?
+        resolve_boundaries(mut graph, resolution_config())?
         assert graph.edges.len() == 2 && graph.diagnostics == ["compiler note"]
         let edge = graph.edges[1]
         assert edge.source == 0 && edge.target == 1 && edge.kind == "http"
@@ -52,29 +65,38 @@ test "resolved boundaries share graph evidence and exact flow targets across rer
         assert fact.qualifiers.lookup("boundary.framework") == .Some("spring")
         assert fact.invocation == request_fact(8).site
         assert fact.registration == .Some(SourceSite { file: "Controller.java", line: 12 })
+        let calls = request_calls(graph)
         assert calls[0].targets.len() == 2 && calls[0].targets[0] == CallTarget {
             symbol: "handle", certainty: .Possible, provenance: edge.provenance.clone(), kind: edge.kind.clone()
         }
         assert calls[0].diagnostic == .Some("compiler note\nPossible http boundary; runtime dispatch is not proven")
     }
-    resolve_boundaries(mut graph, BoundaryConfiguration {}, mut calls)?
+    resolve_boundaries(mut graph, BoundaryConfiguration {})?
     assert graph.edges.len() == 1 && graph.edges[0].provenance == "compiler"
     assert graph.diagnostics[1].starts_with("http boundary unresolved at web.ts:8: ")
+    let calls = request_calls(graph)
     assert calls[0].targets == request_call().targets && calls[0].diagnostic == .Some("compiler note")
     graph.boundaries = .None
-    resolve_boundaries(mut graph, resolution_config(), mut calls)?
+    resolve_boundaries(mut graph, resolution_config())?
     assert graph.diagnostics == ["compiler note"]
 }
 
 test "flow attachment requires the same caller file and exact span before inferring edges" {
     let graph = resolution_graph()
-    let calls: Vec<FlowCall> = [request_call(), request_call(), request_call()]
-    calls[0].symbol = "handle"
-    calls[1].file = "other.ts"
-    calls[2].span.end = 10
-    resolve_boundaries(mut graph, resolution_config(), mut calls)?
+    let wrong = request_call()
+    wrong.span.end = 10
+    let caller = request_function(request_call())
+    caller.symbol = "handle"
+    let file = request_function(request_call())
+    file.file = "other.ts"
+    graph.flow_inventory = .Some(FlowInventory { functions: [
+        caller, file, request_function(wrong), request_function(request_call())
+    ] })
+    resolve_boundaries(mut graph, resolution_config())?
     assert graph.edges.len() == 1
     assert graph.diagnostics[1] == "http boundary unresolved at web.ts:8: exact flow call site unavailable"
+    let calls = request_calls(graph)
+    assert calls.len() == 4
     for call in calls { assert call.targets.len() == 1 && call.diagnostic == .Some("compiler note") }
 }
 
@@ -94,12 +116,20 @@ test "non-flow navigation groups distinct evidence without inventing calls" {
     let earlier = usage.clone()
     earlier.site.line = 3
     graph.boundaries = .Some(BoundaryInventory { routes: [route], uses: [usage.clone(), earlier, usage] })
-    let calls: Vec<FlowCall> = [request_call()]
-    resolve_boundaries(mut graph, BoundaryConfiguration {}, mut calls)?
+    resolve_boundaries(mut graph, BoundaryConfiguration {})?
     assert graph.edges.len() == 2 && graph.edges[1].kind == "navigation"
     let edge = graph.edges[1]
     assert edge.count == 2 && edge.evidence.len() == 2
     assert edge.evidence[0].invocation.line == 3 && edge.evidence[1].invocation.line == 9
     assert edge.evidence[0].channel == .Some("NAVIGATE /items?q=1")
+    let calls = request_calls(graph)
     assert calls[0].targets == request_call().targets && calls[0].diagnostic == .Some("compiler note")
+}
+
+test "resolution without flow inventory reports the missing site without inventing a function" {
+    let graph = resolution_graph()
+    graph.flow_inventory = .None
+    resolve_boundaries(mut graph, resolution_config())?
+    assert graph.edges.len() == 1 && graph.flow_inventory.is_none()
+    assert graph.diagnostics[1] == "http boundary unresolved at web.ts:8: exact flow call site unavailable"
 }

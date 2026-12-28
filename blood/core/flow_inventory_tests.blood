@@ -1,0 +1,100 @@
+namespace ccn_core
+
+priv fn saved_action(name: str) -> Statement {
+    let site = CallSite { label: name.clone(), invocation: InvocationFacts { dispatch: .Virtual },
+        targets: [CallTarget { symbol: "a", certainty: .Possible, provenance: "compiler" },
+                  CallTarget { symbol: "b", certainty: .Direct, provenance: "resolver", kind: "http" }] }
+    Statement { kind: .Action { text: name.clone(), calls: [site] } }
+}
+
+priv fn saved_value(name: str) -> Expression {
+    Expression { kind: .Value { text: "v", calls: [], regions: [saved_action(name)] } }
+}
+
+test "inventory mutation visits all branches including boxed switches catches and cleanup in source order" {
+    let subject = Expression { kind: .And { left: Box.new(saved_value("left")), right: Box.new(saved_value("right")) } }
+    let choice = Expression { kind: .Switch { subject: Box.new(subject),
+        cases: [SwitchCase { r#test: .Some(saved_value("test")), body: [saved_action("case")] }] } }
+    let guarded = Statement { kind: .Try {
+        resources: [saved_action("open")], body: [Statement { kind: .Return(.Some(choice)) }],
+        catches: [CatchClause { body: [saved_action("catch")] }],
+        r#finally: [saved_action("finally")], cleanup: [saved_action("cleanup")]
+    } }
+    let ir = FunctionFlowIR { symbol: "a", body: [guarded] }
+    let calls = flow_calls(ir)
+    let labels: Vec<str> = ["open", "left", "right", "test", "case", "catch", "finally", "cleanup"]
+    assert calls.len() == labels.len()
+    for i in 0..calls.len() {
+        assert calls[i].label == labels[i]
+        calls[i].diagnostic = .Some(labels[i].clone())
+    }
+    assert (try replace_flow_calls(mut ir, [])).is_err()
+    replace_flow_calls(mut ir, calls)?
+    assert flow_calls(ir) == calls
+    let inventory = FlowInventory { functions: [ir, FunctionFlowIR { symbol: "b" }] }
+    let symbols = Set.new<str>()
+    let inserted = symbols.insert("a")
+    assert inserted
+    retain_flow_symbols(mut inventory, symbols)
+    assert inventory.functions.len() == 1
+    let retained = flow_calls(inventory.functions[0])
+    assert retained.len() == labels.len()
+    for site in retained {
+        assert site.targets.len() == 1 && site.targets[0].symbol == "a"
+        assert site.targets[0].certainty == .Possible && site.targets[0].provenance == "compiler"
+        assert site.invocation.dispatch == .Virtual
+        assert site.diagnostic == .Some("Some call targets are excluded from the indexed graph")
+    }
+}
+
+test "inventory merge handles missing equal conflicting and unsupported exports" {
+    let target: Option<FlowInventory> = .None
+    merge_flow_inventory(mut target, .None)?
+    assert target.is_none()
+    let a = FunctionFlowIR { symbol: "a", body: [saved_action("a")] }
+    merge_flow_inventory(mut target, .Some(FlowInventory { functions: [a.clone()] }))?
+    merge_flow_inventory(mut target, .Some(FlowInventory { functions: [a.clone(), FunctionFlowIR { symbol: "b" }] }))?
+    assert target is .Some(merged) && merged.functions.len() == 2
+    a.execution = .Deferred
+    assert (try merge_flow_inventory(mut target, .Some(FlowInventory { functions: [a] }))).is_err()
+    assert (try merge_flow_inventory(mut target, .Some(FlowInventory { version: 2 }))).is_err()
+}
+
+test "legacy flow lookup requires supported body inventory and symbol" {
+    let graph = GraphData { nodes: [Node { id: "a", language: "rust" }] }
+    assert (try lookup_flow(graph, "a")).is_err()
+    graph.flow_inventory = .Some(FlowInventory { functions: [FunctionFlowIR { symbol: "a" }] })
+    assert (lookup_flow(graph, "a")?).symbol == "a"
+    assert (try lookup_flow(graph, "missing")).is_err()
+    graph.nodes[0].body_unavailable = true
+    assert (try lookup_flow(graph, "a")).is_err()
+    graph.nodes[0].language = "python"
+    graph.nodes[0].body_unavailable = false
+    assert (try lookup_flow(graph, "a")).is_err()
+    graph.nodes[0].language = "csharp"
+    graph.flow_inventory = .Some(FlowInventory { version: 9, functions: [FunctionFlowIR { symbol: "a" }] })
+    assert (try lookup_flow(graph, "a")).is_err()
+    graph.flow_inventory = .Some(FlowInventory {})
+    assert (try lookup_flow(graph, "a")).is_err()
+}
+
+test "pruning binds flows to actual graph symbols even when the exclusion list is empty" {
+    let inventory = FlowInventory { functions: [
+        FunctionFlowIR { symbol: "a", body: [saved_action("invoke")] }, FunctionFlowIR { symbol: "b" }
+    ] }
+    for explicitly_excluded in [true, false] {
+        let graph = GraphData { nodes: [Node { id: "a" }], flow_inventory: .Some(inventory.clone()) }
+        let excluded = Set.new<str>()
+        if explicitly_excluded {
+            graph.nodes.push(Node { id: "b" })
+            let inserted = excluded.insert("b")
+            assert inserted
+        }
+        let retained = prune_graph(move graph, excluded)?
+        let flows = retained.flow_inventory.get()?
+        assert flows.functions.len() == 1
+        let calls = flow_calls(flows.functions[0])
+        assert calls.len() == 1 && calls[0].targets.len() == 1 && calls[0].targets[0].symbol == "a"
+        assert calls[0].diagnostic == .Some("Some call targets are excluded from the indexed graph")
+    }
+}

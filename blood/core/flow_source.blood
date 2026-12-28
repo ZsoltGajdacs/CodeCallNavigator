@@ -1,0 +1,73 @@
+namespace ccn_core
+
+pub const MAX_SOURCE_BYTES: u64 = 16777216
+
+priv fn valid_flow_span(span: SourceSpan, content: str) -> bool {
+    span.start <= span.end && span.end <= content.len() &&
+        std.text.is_char_boundary(content, span.start) && std.text.is_char_boundary(content, span.end)
+}
+
+pub fn validate_source(function: FunctionFlowIR, content: str) fails { FlowError } {
+    if function.span.start >= function.span.end {
+        fail FlowError { message: "Function has no meaningful analyzed source range" }
+    }
+    if !valid_flow_span(function.span, content) {
+        fail FlowError { message: "Function range does not match its analyzed UTF-8 source" }
+    }
+    let scan = FlowScan { scope: .Some(function.span) }
+    scan_statements(mut scan, content, function.body)
+    if scan.problem is .Some(message) { fail FlowError { message: message.clone() } }
+}
+
+pub fn validate_flow_metadata(function: FunctionFlowIR) fails { FlowError } {
+    let scan = FlowScan {}
+    scan_statements(mut scan, "", function.body)
+    if scan.problem is .Some(message) { fail FlowError { message: message.clone() } }
+}
+
+pub fn checked_chart(function: FunctionFlowIR, content: str) -> FlowChart fails { FlowError } {
+    validate_source(function, content)?
+    if content.len() > MAX_SOURCE_BYTES {
+        fail FlowError { message: "The analyzed source exceeds the 16 MiB flow source limit" }
+    }
+    build_flow(function)?
+}
+
+priv fn scan_range(mut scan: FlowScan, content: str, span: SourceSpan) {
+    // The v1 sentinel is valid only on nested parts. A deferred region can
+    // reference source earlier than its immediate parent in the same function.
+    if scan.problem.is_some() || (span.start == 0 && span.end == 0) { return }
+    if scan.scope is .Some(scope) {
+        if span.start < scope.start || span.end > scope.end {
+            scan.problem = .Some("Flow range is outside its callable's analyzed source")
+        } else if !valid_flow_span(span, content) {
+            scan.problem = .Some("Flow range does not match its analyzed UTF-8 source")
+        }
+    }
+}
+
+priv fn invocation_problem(site: CallSite, owner: Option<SourceSpan>, isolated: bool) -> Option<str> {
+    if site.invocation.isolated_ordered {
+        if site.invocation.timing != .Synchronous {
+            return .Some("Isolated invocation requires synchronous activation")
+        }
+        let .Some(span) = owner else {
+            return .Some("Isolated invocation must belong to a Value expression")
+        }
+        if !isolated { return .Some("Isolated invocation requires one own call and no expression regions") }
+        if span.start >= span.end || span != site.span {
+            return .Some("Isolated invocation requires meaningful equal call/value spans")
+        }
+    }
+    if site.invocation.dispatch == .Direct {
+        let first = site.targets.len()
+        for i in 0..site.targets.len() {
+            if site.targets[i].kind != "call" { continue }
+            if first == site.targets.len() { first = i }
+            else if site.targets[i].symbol != site.targets[first].symbol {
+                return .Some("Direct invocation has multiple distinct native call targets")
+            }
+        }
+    }
+    .None
+}

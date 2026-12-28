@@ -1,0 +1,31 @@
+namespace ccn_core
+
+test "chart encoding omits geometry and preserves legacy empty call metadata" {
+    let chart = FlowChart {
+        symbol: "a", file: "a.java", steps: [FlowStep { calls: [CallSite {}] }],
+        links: [FlowLink { from: 0, to: 0 }], regions: [FlowRegion { label: "later", steps: [0] }]
+    }
+    let wire = r#"{"symbol":"a","file":"a.java","span":{"start":0,"end":0},"entry":0,"steps":[{"id":0,"kind":"","label":"","span":{"start":0,"end":0},"calls":[{"span":{"start":0,"end":0},"label":"","targets":[],"diagnostic":null}]}],"links":[{"from":0,"to":0,"label":"","kind":""}],"regions":[{"label":"later","deferred":false,"entry":0,"steps":[0]}],"diagnostics":[],"partial":false}"#
+    assert encode_flow_chart(chart) == wire
+}
+
+test "inventory encoding retains tagged completion values and positive call facts only" {
+    let site = CallSite {
+        invocation: InvocationFacts { timing: .Synchronous, dispatch: .Direct, isolated_ordered: true },
+        targets: [
+            CallTarget { symbol: "a", certainty: .Direct, provenance: "compiler" },
+            CallTarget { symbol: "b", certainty: .Possible, provenance: "web", kind: "http" }
+        ]
+    }
+    let value = Expression { kind: .Value { text: "f()", calls: [site], regions: [] } }
+    let ir = FunctionFlowIR {
+        execution: .Deferred,
+        body: [Statement { kind: .Return { value: .Some(value) } }, Statement { kind: .Continue { label: .None } }]
+    }
+    let encoded = encode_flow_inventory(FlowInventory { functions: [ir] })
+    assert encoded.starts_with(r#"{"version":1,"functions":[{"execution":"deferred","symbol":""#)
+    assert encoded.contains(r#""kind":"return","value":{"kind":"value","text":"f()","span":{"start":0,"end":0}"#)
+    assert encoded.contains(r#""invocation":{"timing":"synchronous","dispatch":"direct","isolated_ordered":true}"#)
+    assert encoded.contains(r#""targets":[{"symbol":"a","certainty":"direct","provenance":"compiler"},{"kind":"http","symbol":"b","certainty":"possible","provenance":"web"}]"#)
+    assert encoded.ends_with(r#""kind":"continue","label":null}],"diagnostics":[]}]}"#)
+}
