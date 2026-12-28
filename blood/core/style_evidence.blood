@@ -1,0 +1,252 @@
+namespace ccn_core
+
+priv struct Evidence {
+    classes: Map<ClassIdentity, ClassFacts> = Map.new()
+    connections: Map<Link, Attribution> = Map.new()
+    gaps: Vec<str> = []
+    methods: Map<DeclarationKey, Vec<ResolvedMethod>> = Map.new()
+}
+
+priv struct ClassFacts {
+    name: str = ""
+    path: Vec<str> = []
+    r#namespace: Vec<str> = []
+    module: Option<Vec<str>> = .None
+    module_open: Option<bool> = .None
+    exposed_module_api: bool = false
+    named_interface: bool = false
+    entry: bool = false
+    visibility: Option<Visibility> = .None
+    declaration_visibility: Option<Visibility> = .None
+    exported: Option<bool> = .None
+    interface: bool = false
+    annotations: Vec<str> = []
+}
+
+@derive(Eq, Hash)
+priv struct DeclarationKey { owner: ClassIdentity, file: str }
+
+priv struct ResolvedMethod {
+    name: str
+    symbol: Option<str>
+    referenced_types: Vec<ClassIdentity>
+    called_types: Vec<ClassIdentity>
+    parameter_types: Vec<ClassIdentity>
+    parameter_signature: Option<str> = .None
+    return_type: Option<ClassIdentity> = .None
+    called_symbols: Vec<str>
+    effect: Option<MethodEffect>
+}
+
+@derive(Eq, Hash)
+priv struct Link { from: ClassIdentity, to: ClassIdentity, kind: ConnectionKind }
+
+priv struct Attribution {
+    provenance: Vec<str> = []
+    resolutions: Vec<TargetResolution> = []
+}
+
+priv fn connection(attribution: Attribution, link: Link, assessment: Assessment, reason: str) -> Connection {
+    Connection {
+        from: link.from.clone(), to: link.to.clone(), kind: link.kind, assessment, reason: reason.clone(),
+        provenance: attribution.provenance.clone(), resolutions: attribution.resolutions.clone()
+    }
+}
+
+priv fn sorted_classes(facts: Evidence) -> Vec<ClassIdentity> {
+    let keys = facts.classes.keys()
+    keys.sort_by { a, b => compare_class(a, b) }
+    keys
+}
+
+priv fn link_kind_order(kind: ConnectionKind) -> u8 {
+    match kind { .Call => 0, .Implementation => 1, .TypeDependency => 2 }
+}
+
+priv fn compare_link(a: Link, b: Link) -> Ordering {
+    let source = compare_class(a.from, b.from)
+    if source != .Equal { return source }
+    let target = compare_class(a.to, b.to)
+    if target != .Equal { return target }
+    link_kind_order(a.kind).cmp(link_kind_order(b.kind))
+}
+
+priv fn sorted_links(facts: Evidence) -> Vec<Link> {
+    let keys = facts.connections.keys()
+    keys.sort_by { a, b => compare_link(a, b) }
+    keys
+}
+
+priv fn in_path(facts: ClassFacts, tokens: [str]) -> bool {
+    for token in tokens {
+        if facts.path.contains(token) { return true }
+    }
+    false
+}
+
+priv fn named_like(facts: ClassFacts, suffixes: [str]) -> bool {
+    for suffix in suffixes {
+        if facts.name.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn simple_name(name: str) -> str {
+    let start = 0u64
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '/' || c == '\\' { start = i + 1 }
+    }
+    let end = name.len()
+    for extension in [".tsx", ".ts", ".jsx", ".js"] {
+        if name.ends_with(extension) {
+            end -= extension.len()
+            break
+        }
+    }
+    for i in start..end {
+        let c = name.byte(i)
+        if c == '.' || c == '$' || c == '+' || c == ':' { start = i + 1 }
+    }
+    name[start..end].clone()
+}
+
+priv fn namespace_path(name: str) -> Vec<str> {
+    let parts = name.replace("/", ".").replace("\\", ".").replace(":", ".").split(".")
+    parts.retain { part => !part.is_empty() }
+    parts
+}
+
+priv fn package_path(parts: [str]) -> Vec<str> {
+    let path = Vec.new<str>()
+    for part in parts { path.push(std.text.ascii_lower_str(part)) }
+    path
+}
+
+priv fn collect_metadata(mut metadata: ClassFacts, node: Node, entry: bool) {
+    let name = std.text.ascii_lower_str(simple_name(node.container))
+    let parts = namespace_path(node.r#namespace)
+    let order = compare_owner(parts, metadata.r#namespace)
+    if metadata.name.is_empty() || order == .Less || (order == .Equal && name.cmp(metadata.name) == .Less) {
+        metadata.name = name
+        metadata.path = package_path(parts)
+        metadata.r#namespace = parts
+    }
+    metadata.entry = metadata.entry || entry
+    if metadata.visibility.is_none() || node.container_visibility == .Some(.Public) {
+        metadata.visibility = node.container_visibility
+    }
+}
+
+priv fn style_entries(data: GraphData) -> Set<str> {
+    let entries = Set.new<str>()
+    if data.entry_points is .Some(points) {
+        for name in points.application_starts { let _ = entries.insert(name.clone()) }
+        for name in points.framework_entries { let _ = entries.insert(name.clone()) }
+    }
+    let routes = route_names(data)
+    for symbol in routes.keys_view() { let _ = entries.insert(symbol.clone()) }
+    entries
+}
+
+priv fn style_visible(node: Node, filter: Filter) -> bool {
+    !node.container.is_empty() && accepts_node(node, filter)
+}
+
+priv fn collect_classes(data: GraphData, filter: Filter, mut facts: Evidence) -> Map<str, Vec<ClassIdentity>> {
+    let entries = style_entries(data)
+    let files = Map.new<str, Vec<ClassIdentity>>()
+    for node in data.nodes {
+        if !style_visible(node, filter) { continue }
+        let owner = class_identity(node)
+        let key = file_key(node.build, node.project, node.file)
+        let row = files.ensure(key, [])
+        files.with_value_mut(row) { mut classes =>
+            if !classes.contains(owner) { classes.push(owner.clone()) }
+        }
+        let slot = facts.classes.ensure(owner, ClassFacts {})
+        facts.classes.with_value_mut(slot) { mut metadata => collect_metadata(mut metadata, node, entries.contains(node.id)) }
+    }
+    files
+}
+
+priv fn mark_interface(mut facts: Evidence, owner: ClassIdentity) {
+    let _ = facts.classes.modify(owner) { mut metadata => metadata.interface = true }
+}
+
+priv fn resolution_rank(resolution: TargetResolution) -> u8 {
+    match resolution { .Direct => 0, .VirtualDispatch => 1, .Possible => 2, .Other => 3 }
+}
+
+priv fn record_connection(mut facts: Evidence, move link: Link, provenance: str, resolution: Option<TargetResolution>) {
+    if link.kind == .Implementation { mark_interface(mut facts, link.to) }
+    let index = facts.connections.ensure(move link, Attribution {})
+    facts.connections.with_value_mut(index) { mut attribution =>
+        if !provenance.is_empty() && !attribution.provenance.contains(provenance) {
+            attribution.provenance.push(provenance.clone())
+            attribution.provenance.sort()
+        }
+        if resolution is .Some(value) && !attribution.resolutions.contains(value) {
+            attribution.resolutions.push(value)
+            attribution.resolutions.sort_by { a, b => resolution_rank(a).cmp(resolution_rank(b)) }
+        }
+    }
+}
+
+priv fn collect_style_edges(data: GraphData, filter: Filter, mut facts: Evidence) {
+    for edge in data.edges {
+        if edge.source.to_u64() >= data.nodes.len() || edge.target.to_u64() >= data.nodes.len() { continue }
+        let source = data.nodes[edge.source.to_u64()]
+        let target = data.nodes[edge.target.to_u64()]
+        if !style_visible(source, filter) || !style_visible(target, filter) { continue }
+        let relation = classification(edge)
+        let kind: ConnectionKind = match relation.kind {
+            .Call => .Call,
+            .Other if edge.kind == "implements" => .Implementation,
+            _ => continue,
+        }
+        let from = class_identity(source)
+        let to = class_identity(target)
+        if from == to { continue }
+        record_connection(mut facts, Link { from, to, kind }, edge.provenance, .Some(relation.resolution))
+    }
+}
+
+priv fn style_evidence(data: GraphData) -> Evidence {
+    let facts = Evidence {}
+    let production = Filter { include_unavailable: true }
+    let owners = collect_classes(data, production, mut facts)
+    collect_style_edges(data, production, mut facts)
+    if data.architecture is .Some(saved) && saved.version == 1 {
+        collect_declarations(saved.files, owners, true, mut facts)
+        collect_package_annotations(saved.files, mut facts)
+    } else {
+        facts.gaps.push("No saved compiler declaration inventory. Refresh to collect the evidence supported by the analyzer.")
+    }
+    facts
+}
+
+priv fn build_evidence(data: GraphData, f: Filter) -> Evidence {
+    let facts = Evidence {}
+    let _ = collect_classes(data, f, mut facts)
+    collect_style_edges(data, f, mut facts)
+    if data.architecture is .Some(saved) && saved.version == 1 {
+        // Resolve against all production declarations first. A hidden class
+        // must never turn an ambiguous compiler target into a unique one.
+        let declarations = Evidence {}
+        let owners = collect_classes(data, Filter { include_unavailable: true }, mut declarations)
+        collect_declarations(saved.files, owners, false, mut declarations)
+        for link in declarations.connections.keys_view() {
+            if !facts.classes.contains(link.from) || !facts.classes.contains(link.to) { continue }
+            let index = facts.connections.ensure(link.clone(), Attribution {})
+            if declarations.connections.get_view(link) is .Some(source) {
+                facts.connections.with_value_mut(index) { mut attribution =>
+                    for name in source.provenance { attribution.provenance.push(name.clone()) }
+                    attribution.provenance.sort()
+                    attribution.provenance.dedup()
+                }
+            }
+        }
+    }
+    facts
+}

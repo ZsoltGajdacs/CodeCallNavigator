@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-28T10:42:08Z'
+updated_date: '2026-12-28T11:05:09Z'
 ---
 ## TASK-151 workspace
 
@@ -11,7 +11,7 @@ Use the Rust reference in doc-37 and the planning commit on develop. Keep the tw
 
 ### Apple Silicon build
 
-Use the official arm64 Blood 0.0.25 distribution with bundled standard store e480e909 and Clang 16 or newer. The reference compiler SHA-256 is 50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6 and the bundled std-store/sysroot.k2 SHA-256 is ec7992c5dc738493bd6a5e23d82da63645cf621a8634bfd6c4d57615edd0e84c. The workspace pins the compiler and package.lock records zero external packages initially. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
+Use the official arm64 Blood 0.0.25 distribution with bundled standard store e480e909 and Clang 16 or newer. The reference compiler SHA-256 is 50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6 and the bundled std-store/sysroot.k2 SHA-256 is ec7992c5dc738493bd6a5e23d82da63645cf621a8634bfd6c4d57615edd0e84c. The workspace pins the compiler. Core uses the first-party regex and yaml packages from the v0.0.25 release with no capabilities or FFI. The lock pins the source commit and hashes. While online run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)` to populate and verify the external cache. Set BLOOD_PKG_CACHE before fetching if using a nondefault cache. The selector defaults to $HOME/.cache/blood/v1/pkgs and isolates compiler stores per run. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
 
 For a manual development build use a new directory per run. Substitute any of core, engine, desktop, mcp or ui for the member. The selector performs independent frozen builds in owned category scratch directories.
 
@@ -19,6 +19,7 @@ For a manual development build use a new directory per run. Substitute any of co
 cd blood
 member=core
 out=$(mktemp -d)
+export BLOOD_PKG_CACHE="${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}"
 export XDG_CACHE_HOME="$out/cache" BLOOD_DB="$out/store"
 unset BLOOD_DAEMON
 blood --version

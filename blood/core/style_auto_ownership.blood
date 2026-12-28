@@ -1,0 +1,79 @@
+namespace ccn_core
+
+priv fn module_step(facts: Evidence, ops: Operations, places: Map<ClassIdentity, Placement>,
+                    api: Placement, id: u32) -> PatternStep {
+    let .Some(op) = ops.operations.get_view(id) else { return .Skip }
+    let .Some(place) = places.get_view(op.owner) else { return .Skip }
+    if place.owner != api.owner { return .Skip }
+    let .Some(c) = facts.classes.get_view(op.owner) else { return .Skip }
+    if c.exposed_module_api { .Continue } else { .Match }
+}
+
+priv fn observe_module(facts: Evidence, ops: Operations, places: Map<ClassIdentity, Placement>, id: u32,
+                       source: Placement, start: bool, mut shape: Shape) {
+    let .Some(op) = ops.operations.get_view(id) else { return }
+    let .Some(c) = facts.classes.get_view(op.owner) else { return }
+    if c.module_open.is_none() { return }
+    let .Some(calls) = ops.calls.get_view(id) else { return }
+    for target in calls {
+        let .Some(method) = ops.operations.get_view(target) else { continue }
+        let .Some(api) = places.get_view(method.owner) else { continue }
+        let .Some(owner) = facts.classes.get_view(method.owner) else { continue }
+        if source.owner == api.owner || !owner.exposed_module_api || owner.module_open.is_none() { continue }
+        let member = reachable_pattern(ops, target) { child => module_step(facts, ops, places, api, child) }
+        if member is .Some(end) {
+            let root = if start { id } else { target }
+            observe_shape(mut shape, root, "${method_label(ops, id)} crosses to ${method_label(ops, target)} → ${method_label(ops, end)}")
+            return
+        }
+    }
+}
+
+priv fn exposed_contract(facts: Evidence, key: ClassIdentity) -> bool {
+    let .Some(c) = facts.classes.get_view(key) else { return false }
+    if c.exported == .Some(true) || c.exposed_module_api { return true }
+    if c.declaration_visibility is .Some(level) { return level == .Public }
+    c.visibility == .Some(.Public)
+}
+
+priv fn calls_contract(facts: Evidence, ops: Operations, places: Map<ClassIdentity, Placement>, id: u32,
+                       remote: Placement, contract: ClassIdentity) -> bool {
+    let .Some(op) = ops.operations.get_view(id) else { return false }
+    if op.called_types.contains(contract) { return true }
+    let .Some(calls) = ops.calls.get_view(id) else { return false }
+    for target in calls {
+        let .Some(method) = ops.operations.get_view(target) else { continue }
+        if method.owner == contract { return true }
+        let .Some(api) = places.get_view(method.owner) else { continue }
+        if api.owner == remote.owner && api.role == .Some("Public API") && exposed_contract(facts, method.owner) &&
+            (method.return_type == .Some(contract.clone()) || method.parameter_types.contains(contract)) { return true }
+    }
+    false
+}
+
+priv fn typed_bridge(facts: Evidence, ops: Operations, places: Map<ClassIdentity, Placement>, id: u32,
+                     source: Placement, local: ClassIdentity, contract: ClassIdentity) -> Option<str> {
+    let .Some(model) = places.get_view(local) else { return .None }
+    let .Some(remote) = places.get_view(contract) else { return .None }
+    if model.owner != source.owner || model.role != .Some("Domain model") { return .None }
+    if remote.owner == source.owner || remote.role != .Some("Public API") || !exposed_contract(facts, contract) { return .None }
+    if !calls_contract(facts, ops, places, id, remote, contract) { return .None }
+    for place in places.values_view() {
+        if place.owner == remote.owner && place.role == .Some("Domain model") {
+            return .Some("${method_label(ops, id)} connects model ${local.container} to exposed contract ${contract.container}")
+        }
+    }
+    .None
+}
+
+priv fn bridge_path(facts: Evidence, ops: Operations, places: Map<ClassIdentity, Placement>, id: u32,
+                    source: Placement, op: Operation) -> Option<str> {
+    let .Some(result) = op.return_type else { return .None }
+    for parameter in op.parameter_types {
+        let forward = typed_bridge(facts, ops, places, id, source, parameter, result)
+        if forward.is_some() { return forward }
+        let reverse = typed_bridge(facts, ops, places, id, source, result, parameter)
+        if reverse.is_some() { return reverse }
+    }
+    .None
+}

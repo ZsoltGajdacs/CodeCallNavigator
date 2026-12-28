@@ -1,0 +1,132 @@
+namespace ccn_core
+
+pub fn style_tag(style: Style) -> str {
+    match style {
+        .Hexagonal => "hexagonal",
+        .CleanOnion => "clean_onion",
+        .Layered => "layered",
+        .VerticalSlice => "vertical_slice",
+        .BoundedContext => "bounded_context",
+        .ModularMonolith => "modular_monolith",
+        .BuildModules => "build_modules",
+        .FunctionalCoreImperativeShell => "functional_core_imperative_shell",
+    }
+}
+
+pub fn style_label(style: Style) -> str {
+    match style {
+        .Hexagonal => "Hexagonal / Ports and Adapters",
+        .CleanOnion => "Clean / Onion",
+        .Layered => "Layered",
+        .VerticalSlice => "Vertical Slice",
+        .BoundedContext => "DDD Bounded Context",
+        .ModularMonolith => "Modular Monolith",
+        .BuildModules => "Build Modules",
+        .FunctionalCoreImperativeShell => "Functional Core / Imperative Shell",
+    }
+}
+
+priv fn crossing_targets(facts: Evidence, placements: Map<ClassIdentity, Placement>) -> Set<ClassIdentity> {
+    let targets = Set.new<ClassIdentity>()
+    for link in facts.connections.keys_view() {
+        if link.kind != .Call { continue }
+        if placements.get_view(link.to) is .Some(target) {
+            if placements.get_view(link.from) is .Some(source) {
+                if source.owner == target.owner { continue }
+            }
+            let _ = targets.insert(link.to.clone())
+        }
+    }
+    targets
+}
+
+priv fn compare_owner(left: [str], right: [str]) -> Ordering {
+    for i in 0..std.num.min(left.len(), right.len()) {
+        if left[i] != right[i] { return left[i].cmp(right[i]) }
+    }
+    left.len().cmp(right.len())
+}
+
+priv struct AssignedClass { identity: ClassIdentity, assignment: Placement }
+
+priv fn collect_groups(style: Style, facts: Evidence, placements: Map<ClassIdentity, Placement>) -> Vec<Group> {
+    let targets = crossing_targets(facts, placements)
+    let rows = Vec.new<AssignedClass>()
+    for identity in placements.keys_view() {
+        if placements.get_view(identity) is .Some(p) {
+            rows.push(AssignedClass { identity: identity.clone(), assignment: p.to_owned() })
+        }
+    }
+    rows.sort_by { a, b =>
+        compare_owner(a.assignment.owner, b.assignment.owner).then(compare_class(a.identity, b.identity))
+    }
+    let groups = Vec.new<Group>()
+    for i in 0..rows.len() {
+        let p = rows[i].assignment
+        if i == 0 || rows[i - 1].assignment.owner != p.owner {
+            let id = "[${std.json.encode(style_tag(style))},${std.json.encode(p.owner)}]"
+            groups.push(Group { id, label: p.label.clone() })
+        }
+        let current = groups.len() - 1
+        let key = rows[i].identity
+        groups[current].members.push(key.clone())
+        if p.role is .Some(role) {
+            groups[current].roles.push(MemberRole { class: key.clone(), role: role.clone() })
+        }
+        if facts.classes.get_view(key) is .Some(info) && (info.entry || targets.contains(key)) {
+            groups[current].entries.push(key.clone())
+        }
+    }
+    groups
+}
+
+// Multiple build owners make modules a useful fallback. A single recorded
+// owner remains available for explicit inspection.
+priv fn module_candidate(data: GraphData) -> Candidate {
+    let candidate = Candidate { style: .BuildModules }
+    let first: Option<u64> = .None
+    for i in 0..data.nodes.len() {
+        let n = data.nodes[i]
+        if n.is_test || n.is_generated || n.container.is_empty() || n.project.is_empty() || n.build.is_empty() { continue }
+        if first is .Some(index) {
+            let other = data.nodes[index]
+            if n.build != other.build || n.project != other.project {
+                candidate.distinguishing_evidence = true
+                break
+            }
+        } else { first = .Some(i) }
+    }
+    candidate
+}
+
+priv fn module_placements(facts: Evidence) -> Map<ClassIdentity, Placement> {
+    let builds = Map.new<str, str>()
+    let shared = Set.new<str>()
+    for key in facts.classes.keys_view() {
+        if key.build.is_empty() || key.project.is_empty() { continue }
+        if builds.get_view(key.project) is .Some(first) {
+            if first != key.build { let _ = shared.insert(key.project.clone()) }
+        } else { builds.insert(key.project.clone(), key.build.clone()) }
+    }
+    let result = Map.new<ClassIdentity, Placement>()
+    for key in facts.classes.keys_view() {
+        if key.build.is_empty() || key.project.is_empty() { continue }
+        let label = if shared.contains(key.project) { "${key.project} (${key.build})" } else { key.project.clone() }
+        result.insert(key.clone(), Placement { owner: [key.build.clone(), key.project.clone()], label })
+    }
+    result
+}
+
+priv fn describe_modules(mut report: Report, data: GraphData, f: Filter) {
+    let facts = build_evidence(data, f)
+    report.selected = .Some(.BuildModules)
+    report.groups = collect_groups(.BuildModules, facts, module_placements(facts))
+    for link in sorted_links(facts) {
+        if facts.connections.get_view(link) is .Some(a) {
+            report.evidence.push(connection(a, link, .Unclassified, "Recorded class connection."))
+        }
+    }
+    report.message = if report.groups.is_empty() {
+        "Build Modules has no visible classes with recorded module ownership."
+    } else { "Grouping classes by recorded build module." }
+}

@@ -1,17 +1,16 @@
 """Run native Blood unit cases without a UI host or a shared verdict cache."""
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
+from verification.blood_build import blood_environment
+
 
 class BloodUnits(unittest.TestCase):
     def run_member(self, member):
         with tempfile.TemporaryDirectory() as cache:
-            env = dict(os.environ, XDG_CACHE_HOME=cache, BLOOD_DB=str(Path(cache) / 'store'),
-                       BLOOD_NO_VERDICT_CACHE='1')
-            env.pop('BLOOD_DAEMON', None)
+            env = blood_environment(Path(cache))
             subprocess.run(['blood', 'test', 'ccn_' + member, '--frozen'],
                            cwd=Path(__file__).resolve().parents[1] / 'blood', env=env, check=True)
 

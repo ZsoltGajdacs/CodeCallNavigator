@@ -1,0 +1,93 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+priv enum PatternStep { Skip, Continue, Match }
+
+// Match connected operations, never a path spliced from unrelated methods
+// in the same class. Caller-defined boundaries limit each search.
+priv fn reachable_pattern(ops: Operations, start: u32, step: u32 -> PatternStep) -> Option<u32> {
+    let seen = Set.new<u32>()
+    let _ = seen.insert(start)
+    let pending: Vec<u32> = [start]
+    while (try pending.pop()).ok() is .Some(id) {
+        let .Some(calls) = ops.calls.get_view(id) else { continue }
+        for target in calls {
+            let action = step(target)
+            if action == .Match { return .Some(target) }
+            if action == .Continue && seen.insert(target) { pending.push(target) }
+        }
+    }
+    .None
+}
+
+priv fn op_role(ops: Operations, places: Map<ClassIdentity, Placement>, id: u32) -> str {
+    if ops.operations.get_view(id) is .Some(op) { return placed_role(places, op.owner) }
+    ""
+}
+
+priv fn layered_path(ops: Operations, places: Map<ClassIdentity, Placement>, id: u32) -> Option<str> {
+    let .Some(calls) = ops.calls.get_view(id) else { return .None }
+    for service in calls {
+        if op_role(ops, places, service) != "Business" { continue }
+        let target = reachable_pattern(ops, service) { child =>
+            match op_role(ops, places, child) {
+                "Business" => .Continue,
+                "Persistence" => .Match,
+                _ => .Skip,
+            }
+        }
+        if target is .Some(end) {
+            return .Some("${method_label(ops, id)} → ${method_label(ops, service)} → ${method_label(ops, end)}")
+        }
+    }
+    .None
+}
+
+priv fn slice_path(ops: Operations, places: Map<ClassIdentity, Placement>, id: u32, source: Placement) -> Option<str> {
+    let .Some(calls) = ops.calls.get_view(id) else { return .None }
+    for handler in calls {
+        let .Some(op) = ops.operations.get_view(handler) else { continue }
+        let .Some(place) = places.get_view(op.owner) else { continue }
+        if place.owner == source.owner && place.role == .Some("Feature handler") && op.has_body {
+            return .Some("${method_label(ops, id)} → ${method_label(ops, handler)} in ${source.label}")
+        }
+    }
+    .None
+}
+
+priv fn qualifying_shape(style: Style, facts: Evidence, ops: Operations, places: Map<ClassIdentity, Placement>) -> Shape {
+    let shape = Shape {}
+    let features = Set.new<Vec<str>>()
+    let bindings = compiler_implementations(facts)
+    for id in ops.order {
+        let .Some(op) = ops.operations.get_view(id) else { continue }
+        let .Some(source) = places.get_view(op.owner) else { continue }
+        let start = !ops.entries.is_empty() || op.public
+        if style == .ModularMonolith {
+            observe_module(facts, ops, places, id, source, start, mut shape)
+            continue
+        }
+        if !start { continue }
+        let role = source.role ?? ""
+        let observation: Option<str> = match style {
+            .Layered if role == "Presentation" && (ops.entries.is_empty() || ops.entries.contains(id)) =>
+                layered_path(ops, places, id),
+            .VerticalSlice if role == "Feature entry" => slice_path(ops, places, id, source),
+            .CleanOnion if role == "Application" => clean_path(ops, places, bindings, id, op),
+            .Hexagonal if role == "Inbound adapter" => hex_path(ops, places, bindings, id),
+            .BoundedContext if role == "Context translator" => bridge_path(facts, ops, places, id, source, op),
+            _ => .None,
+        }
+        if observation is .Some(text) {
+            if style == .VerticalSlice { let _ = features.insert(source.owner.clone()) }
+            observe_shape(mut shape, id, text.clone())
+        }
+    }
+    let complete = match style {
+        .VerticalSlice => features.len() >= 2,
+        .Layered => shape.starts.len() >= 2,
+        _ => shape.starts.len() > 0,
+    }
+    if !complete { shape.missing.push(required_shape(style)) }
+    shape
+}

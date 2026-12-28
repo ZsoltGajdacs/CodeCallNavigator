@@ -1,0 +1,102 @@
+namespace ccn_core
+
+priv fn rule_inventory(data: GraphData) -> ArchitectureFacts {
+    let inventory = ArchitectureFacts {}
+    for node in data.nodes {
+        let declaration = TypeDeclaration { name: node.container.clone(), visibility: .Some(.Public) }
+        inventory.files.push(FileFacts {
+            file: node.file.clone(), build: node.build.clone(), project: node.project.clone(), language: node.language.clone(),
+            namespaces: [node.r#namespace.clone()], type_declarations: [declaration]
+        })
+    }
+    inventory
+}
+
+test "clean requires one operation bound to a domain type and an inverted output contract" {
+    let data = rule_graph(["web.OrdersController","application.PlaceOrder","domain.Order",
+        "application.PlaceOrderOutput","adapters.JsonPresenter"], [[0, 1],[1, 2],[1, 3]])
+    let inventory = rule_inventory(data)
+    inventory.files[4].type_declarations[0].implemented_types.push("application.PlaceOrderOutput")
+    data.architecture = .Some(inventory)
+    let candidate = style_evaluate(.CleanOnion, style_evidence(data)).candidate
+    assert candidate.distinguishing_evidence && candidate.supporting == 3
+    assert assessed(data, .CleanOnion).signature_complete
+    data.edges[2].source = 0
+    assert !assessed(data, .CleanOnion).signature_complete
+    data.edges[2].source = 1
+    data.edges.push(Edge { source: 2, target: 4, certainty: .Direct, count: 1 })
+    assert assessed(data, .CleanOnion).violations.len() == 1
+}
+
+test "hexagonal needs resolved ingress and a connected implemented outbound port" {
+    let data = rule_graph(["adapters.in.OrderController","application.ports.in.PlaceOrder",
+        "application.PlaceOrderService","application.ports.out.OrderStore","adapters.out.PostgresOrderStore"],
+        [[0, 1],[2, 3]])
+    let inventory = rule_inventory(data)
+    inventory.files[1].type_declarations[0].kind = .Some("interface")
+    inventory.files[3].type_declarations[0].kind = .Some("interface")
+    inventory.files[2].type_declarations[0].implemented_types.push("application.ports.in.PlaceOrder")
+    inventory.files[4].type_declarations[0].implemented_types.push("application.ports.out.OrderStore")
+    data.architecture = .Some(inventory)
+    let explicit = style_evaluate(.Hexagonal, style_evidence(data))
+    assert explicit.candidate.distinguishing_evidence && explicit.candidate.supporting == 4
+    assert !assessed(data, .Hexagonal).signature_complete
+    data.edges[0].target = 2
+    let concrete = assessed(data, .Hexagonal)
+    assert concrete.signature_complete && concrete.violations.is_empty()
+    data.edges.push(Edge { source: 2, target: 4, certainty: .Direct, count: 1 })
+    assert assessed(data, .Hexagonal).violations.len() == 1
+}
+
+test "context translation requires model ownership, exposed API and a typed bridge" {
+    let data = rule_graph(["sales.domain.SalesOrder","sales.api.OrderSnapshotApi","billing.domain.Invoice",
+        "billing.application.InvoiceService","billing.translation.SalesOrderTranslator"],
+        [[1, 0],[3, 2],[3, 4],[4, 1]])
+    assert style_evaluate(.BoundedContext, style_evidence(data)).candidate.distinguishing_evidence
+    assert !assessed(data, .BoundedContext).signature_complete
+    let inventory = rule_inventory(data)
+    inventory.files[4].type_declarations[0].methods.push(MethodDeclaration {
+        name: data.nodes[4].label.clone(), parameter_types: ["billing.domain.Invoice"],
+        return_type: .Some("sales.api.OrderSnapshotApi")
+    })
+    data.architecture = .Some(inventory)
+    let bridged = assessed(data, .BoundedContext)
+    assert bridged.signature_complete && bridged.qualification == .Some("Domain intent unverified")
+    data.edges.push(Edge { source: 3, target: 0, certainty: .Direct, count: 1 })
+    assert assessed(data, .BoundedContext).violations.len() == 1
+}
+
+test "module auto needs declared exposure and flags direct access to closed implementation" {
+    let data = rule_graph(["checkout.application.CheckoutService","inventory.api.StockApi","inventory.internal.StockRepository"],
+        [[0, 1],[1, 2]])
+    assert style_evaluate(.ModularMonolith, style_evidence(data)).candidate.distinguishing_evidence
+    assert !assessed(data, .ModularMonolith).signature_complete
+    let inventory = rule_inventory(data)
+    for name in ["checkout","inventory"] {
+        inventory.files.push(FileFacts {
+            build: "shop", project: "orders", file: "$name/package-info.java", language: "java",
+            namespaces: [name.clone()], package_annotations: ["org.springframework.modulith.ApplicationModule"],
+            application_module_open: .Some(false)
+        })
+    }
+    inventory.files[1].package_annotations.push("org.springframework.modulith.NamedInterface")
+    data.architecture = .Some(inventory)
+    let exposed = assessed(data, .ModularMonolith)
+    assert exposed.signature_complete && exposed.qualification == .Some("Shared deployment unverified")
+    data.edges.push(Edge { source: 0, target: 2, certainty: .Direct, count: 1 })
+    assert assessed(data, .ModularMonolith).violations.len() == 1
+}
+
+test "credible competing signatures veto auto selection independently of coverage" {
+    let data = rule_graph(["web.AController","web.BController","services.OrderService","persistence.Store",
+        "features.place.PlaceEndpoint","features.place.PlaceHandler","features.get.GetEndpoint",
+        "features.get.GetHandler","other.Entry"], [[0, 2],[1, 2],[2, 3],[4, 5],[6, 7]])
+    data.entry_points = .Some(EntryPoints { application_starts: ["web.AController", "web.BController", "other.Entry"] })
+    let layered = assessed(data, .Layered)
+    let slices = assessed(data, .VerticalSlice)
+    assert layered.signature_complete && layered.covered_entries == 2 && layered.total_entries == 3
+    assert slices.signature_complete && slices.covered_entries == 0 && !slices.missing.is_empty()
+    let g = graph_index(move data)?
+    let result = evaluate_style(g, .Auto, .Some(1))
+    assert result.selected.is_none() && result.message.starts_with("Multiple architecture styles")
+}

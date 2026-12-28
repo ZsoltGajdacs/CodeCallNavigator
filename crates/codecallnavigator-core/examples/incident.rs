@@ -1,8 +1,12 @@
 //! Headless differential probe for core graph and search operations.
+#[path = "incident/layers.rs"]
+mod layers;
 #[path = "incident/regions.rs"]
 mod regions;
 #[path = "incident/routes.rs"]
 mod routes;
+#[path = "incident/styles.rs"]
+mod styles;
 use anyhow::{Context, Result, bail};
 use codecallnavigator_core::{
     graph::{Direction, Filter, GraphIndex},
@@ -106,6 +110,14 @@ fn symbol_ids(input: &str) -> Result<String> {
 fn run() -> Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
+    if let Some(data) = input.strip_prefix("layers:") {
+        print!("{}", layers::evaluate(data)?);
+        return Ok(());
+    }
+    if let Some(data) = input.strip_prefix("styles:") {
+        print!("{}", styles::evaluate(data)?);
+        return Ok(());
+    }
     if let Some(data) = input.strip_prefix("routes:") {
         print!("{}", routes::evaluate(data)?);
         return Ok(());

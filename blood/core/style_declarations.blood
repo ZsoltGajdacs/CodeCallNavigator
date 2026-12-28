@@ -1,0 +1,206 @@
+namespace ccn_core
+
+// Compiler type references do not carry the target's build identity. A
+// missing owner or a second qualified owner makes that target ambiguous.
+priv struct TypeIndex {
+    owners: Map<str, ClassIdentity> = Map.new()
+    unavailable: Set<str> = Set.new()
+}
+
+priv struct AttributedType { file: u64, declaration: u64, owner: ClassIdentity }
+
+priv fn normalized_type(name: str) -> str {
+    if name.starts_with("global::") { return name[8..].clone() }
+    name.clone()
+}
+
+priv fn typescript_key(name: str) -> Option<Vec<str>> {
+    if !name.trim_start().starts_with("[") { return .None }
+    let parts: Option<Vec<str>> = try std.json.decode<Vec<str>>(name)
+    if parts is .Some(pair) && pair.len() == 2 { return parts }
+    .None
+}
+
+priv fn declaration_owner(file: FileFacts, classes: [ClassIdentity], declaration: TypeDeclaration) -> Option<ClassIdentity> {
+    let qualified = normalized_type(declaration.name)
+    let container = qualified.clone()
+    if file.language == "typescript" {
+        if file.type_declarations.len() != 1 { return .None }
+        if classes.len() == 1 { return .Some(classes[0].clone()) }
+        if typescript_key(qualified) is .Some(pair) { container = pair[0].clone() } else { return .None }
+    } else if qualified.is_empty() || (file.language != "java" && file.language != "csharp" && file.language != "rust") {
+        return .None
+    }
+    let known: Option<u64> = .None
+    for i in 0..classes.len() {
+        if normalized_type(classes[i].container) != qualified { continue }
+        if known.is_some() {
+            known = .None
+            break
+        }
+        known = .Some(i)
+    }
+    if known is .Some(i) { return .Some(classes[i].clone()) }
+    .Some(ClassIdentity { build: file.build.clone(), project: file.project.clone(), container })
+}
+
+priv fn declaration_metadata(file: FileFacts, declaration: TypeDeclaration) -> ClassFacts {
+    let name = declaration.name.clone()
+    let prefix = ""
+    if typescript_key(declaration.name) is .Some(pair) {
+        name = pair[1].clone()
+        let split: Option<u64> = try pair[0].rfind("/")
+        if split is .Some(i) { prefix = pair[0][0..i].clone() }
+    } else if file.namespaces.len() == 1 {
+        prefix = file.namespaces[0].clone()
+    } else {
+        let split: Option<u64> = try name.rfind(".")
+        if split is .Some(i) { prefix = name[0..i].clone() }
+    }
+    let parts = namespace_path(prefix)
+    let path = package_path(parts)
+    ClassFacts { name: std.text.ascii_lower_str(simple_name(name)), path, r#namespace: parts }
+}
+
+priv fn record_type(mut index: TypeIndex, name: str, owner: ClassIdentity) {
+    if index.owners.get_view(name) is .Some(old) {
+        if old != owner { let _ = index.unavailable.insert(name.clone()) }
+    } else {
+        index.owners.insert(name.clone(), owner.clone())
+    }
+}
+
+priv fn attribute_declaration(file: FileFacts, declaration: TypeDeclaration, owner: ClassIdentity, mut facts: Evidence) {
+    let pos = facts.classes.ensure(owner.clone(), declaration_metadata(file, declaration))
+    facts.classes.with_value_mut(pos) { mut metadata =>
+        if declaration.kind == .Some("interface") { metadata.interface = true }
+        if metadata.declaration_visibility.is_none() { metadata.declaration_visibility = declaration.visibility }
+        if metadata.exported.is_none() { metadata.exported = declaration.exported }
+    }
+}
+
+priv fn file_annotations(file: FileFacts, owner: ClassIdentity, mut facts: Evidence) {
+    let _ = facts.classes.modify(owner) { mut metadata =>
+        if file.is_interface { metadata.interface = true }
+        for annotation in file.annotations {
+            metadata.annotations.push(std.text.ascii_lower_str(simple_name(annotation)))
+        }
+        metadata.annotations.sort()
+        metadata.annotations.dedup()
+    }
+}
+
+priv fn attribute_file(file: FileFacts, position: u64, classes: [ClassIdentity], mut facts: Evidence,
+                       mut index: TypeIndex, mut attributed: Vec<AttributedType>) -> bool {
+    let start = attributed.len()
+    for i in 0..file.type_declarations.len() {
+        let declaration = file.type_declarations[i]
+        let name = normalized_type(declaration.name)
+        if declaration_owner(file, classes, declaration) is .Some(owner) {
+            attribute_declaration(file, declaration, owner, mut facts)
+            record_type(mut index, name, owner)
+            attributed.push(AttributedType { file: position, declaration: i, owner: owner.clone() })
+        } else {
+            let _ = index.unavailable.insert(name)
+        }
+    }
+    let count = attributed.len() - start
+    if count == 1 && file.type_declarations.len() == 1 {
+        file_annotations(file, attributed[start].owner, mut facts)
+    } else if count == 0 && file.names.len() == 1 && classes.len() == 1 && classes[0].container == file.names[0] {
+        file_annotations(file, classes[0], mut facts)
+    }
+    count == file.type_declarations.len() && (count > 0 || classes.is_empty())
+}
+
+priv fn resolve_type(index: TypeIndex, name: str) -> Option<ClassIdentity> {
+    let key = normalized_type(name)
+    if index.unavailable.contains(key) { return .None }
+    index.owners.lookup(key)
+}
+
+priv fn resolve_types(index: TypeIndex, names: [str]) -> Vec<ClassIdentity> {
+    let resolved = Vec.new<ClassIdentity>()
+    for name in names {
+        if resolve_type(index, name) is .Some(owner) { resolved.push(owner.clone()) }
+    }
+    resolved.sort_by { a, b => compare_class(a, b) }
+    resolved.dedup()
+    resolved
+}
+
+priv fn parameter_signature(language: str, symbol: str) -> Option<str> {
+    let start: Option<u64> = try symbol.find("(")
+    let end: Option<u64> = try symbol.rfind(")")
+    if start is .Some(i) && end is .Some(j) && i < j {
+        let suffix = symbol[j + 1..]
+        if (language == "java" && suffix.starts_with("|")) || (language == "csharp" && suffix.is_empty()) {
+            return .Some(symbol[i + 1..j].clone())
+        }
+    }
+    .None
+}
+
+priv fn resolve_method(index: TypeIndex, language: str, method: MethodDeclaration) -> ResolvedMethod {
+    let result = ResolvedMethod {
+        name: method.name.clone(), symbol: method.symbol.clone(),
+        referenced_types: resolve_types(index, method.referenced_types),
+        called_types: resolve_types(index, method.called_types),
+        parameter_types: resolve_types(index, method.parameter_types),
+        called_symbols: method.called_symbols.clone(), effect: method.effect.clone()
+    }
+    if method.symbol is .Some(symbol) { result.parameter_signature = parameter_signature(language, symbol) }
+    if method.return_type is .Some(name) { result.return_type = resolve_type(index, name) }
+    result
+}
+
+priv fn connect_types(index: TypeIndex, owner: ClassIdentity, names: [str], kind: ConnectionKind,
+                      language: str, mut facts: Evidence) -> bool {
+    let unresolved = false
+    for name in names {
+        let key = normalized_type(name)
+        if index.unavailable.contains(key) {
+            unresolved = true
+        } else if index.owners.get_view(key) is .Some(target) && target != owner {
+            let link = Link { from: owner.clone(), to: target.to_owned(), kind }
+            record_connection(mut facts, move link, "$language compiler declaration", .None)
+        }
+    }
+    unresolved
+}
+
+priv fn collect_declarations(files: [FileFacts], owners: Map<str, Vec<ClassIdentity>>, with_methods: bool, mut facts: Evidence) {
+    let index = TypeIndex {}
+    let attributed = Vec.new<AttributedType>()
+    let missing = Vec.new<str>()
+    for i in 0..files.len() {
+        let file = files[i]
+        if file.is_test { continue }
+        let classes = owners.lookup(file_key(file.build, file.project, file.file)) ?? Vec.new<ClassIdentity>()
+        if !attribute_file(file, i, classes, mut facts, mut index, mut attributed) && !missing.contains(file.language) {
+            missing.push(file.language.clone())
+        }
+    }
+    missing.sort()
+    for language in missing {
+        facts.gaps.push("Qualified declaration or type dependency evidence is incomplete for $language.")
+    }
+    let unresolved = false
+    for item in attributed {
+        let file = files[item.file]
+        let declaration = file.type_declarations[item.declaration]
+        if connect_types(index, item.owner, declaration.implemented_types, .Implementation, file.language, mut facts) {
+            unresolved = true
+        }
+        if connect_types(index, item.owner, declaration.referenced_types, .TypeDependency, file.language, mut facts) {
+            unresolved = true
+        }
+        if with_methods {
+            for method in declaration.methods {
+                let key = DeclarationKey { owner: item.owner.clone(), file: file.file.clone() }
+                facts.methods.push_entry(key, resolve_method(index, file.language, method))
+            }
+        }
+    }
+    if unresolved { facts.gaps.push("Some declared dependencies have ambiguous or unrepresented type targets.") }
+}

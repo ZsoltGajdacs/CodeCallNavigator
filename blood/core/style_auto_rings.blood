@@ -1,0 +1,96 @@
+namespace ccn_core
+
+priv fn compiler_implementations(facts: Evidence) -> Map<ClassIdentity, Vec<ClassIdentity>> {
+    let implementations = Map.new<ClassIdentity, Vec<ClassIdentity>>()
+    for link in sorted_links(facts) {
+        if link.kind != .Implementation { continue }
+        let .Some(attr) = facts.connections.get_view(link) else { continue }
+        for source in attr.provenance {
+            if source.ends_with(" compiler declaration") {
+                implementations.push_entry(link.to.clone(), link.from.clone())
+                break
+            }
+        }
+    }
+    implementations
+}
+
+priv fn clean_path(ops: Operations, places: Map<ClassIdentity, Placement>,
+                   bindings: Map<ClassIdentity, Vec<ClassIdentity>>, id: u32, op: Operation) -> Option<str> {
+    let dependencies = operation_dependencies(ops, id, op)
+    let domain: Option<str> = .None
+    for target in dependencies {
+        if placed_role(places, target) == "Domain" {
+            domain = .Some(target.container.clone())
+            break
+        }
+    }
+    let .Some(name) = domain else { return .None }
+    for contract in dependencies {
+        let role = placed_role(places, contract)
+        if role != "Application" && role != "Domain" { continue }
+        let .Some(adapters) = bindings.get_view(contract) else { continue }
+        for adapter in adapters {
+            let outer = placed_role(places, adapter)
+            if outer == "Interface adapters" || outer == "Infrastructure" {
+                return .Some("${method_label(ops, id)} uses $name and ${contract.container}, implemented by ${adapter.container}")
+            }
+        }
+    }
+    .None
+}
+
+// An inbound interface needs one compiler-bound operation with the same
+// parameter signature. A concrete public core destination is already known.
+priv fn inbound_operation(ops: Operations, places: Map<ClassIdentity, Placement>,
+                          bindings: Map<ClassIdentity, Vec<ClassIdentity>>, id: u32) -> Option<u32> {
+    let .Some(target) = ops.operations.get_view(id) else { return .None }
+    let role = placed_role(places, target.owner)
+    if role == "Core" && target.public { return .Some(id) }
+    if role != "Inbound port" || target.parameter_signature.is_none() { return .None }
+    let .Some(owners) = bindings.get_view(target.owner) else { return .None }
+    let found: Option<u32> = .None
+    for candidate in ops.order {
+        let .Some(op) = ops.operations.get_view(candidate) else { continue }
+        if op.name == target.name && op.parameter_signature == target.parameter_signature &&
+           owners.contains(op.owner) && placed_role(places, op.owner) == "Core" {
+            if found.is_some() { return .None }
+            found = .Some(candidate)
+        }
+    }
+    found
+}
+
+priv fn matching_port(ops: Operations, places: Map<ClassIdentity, Placement>,
+                      bindings: Map<ClassIdentity, Vec<ClassIdentity>>, id: u32) -> Option<str> {
+    let .Some(op) = ops.operations.get_view(id) else { return .None }
+    for port in operation_dependencies(ops, id, op) {
+        if placed_role(places, port) != "Outbound port" { continue }
+        let .Some(adapters) = bindings.get_view(port) else { continue }
+        for adapter in adapters {
+            if placed_role(places, adapter) == "Outbound adapter" { return .Some(port.container.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn hex_path(ops: Operations, places: Map<ClassIdentity, Placement>,
+                 bindings: Map<ClassIdentity, Vec<ClassIdentity>>, id: u32) -> Option<str> {
+    let .Some(calls) = ops.calls.get_view(id) else { return .None }
+    for destination in calls {
+        let .Some(core) = inbound_operation(ops, places, bindings, destination) else { continue }
+        let port = matching_port(ops, places, bindings, core)
+        if port.is_none() {
+            let endpoint = reachable_pattern(ops, core) { child =>
+                if op_role(ops, places, child) != "Core" { .Skip }
+                else if matching_port(ops, places, bindings, child).is_some() { .Match }
+                else { .Continue }
+            }
+            if endpoint is .Some(target) { port = matching_port(ops, places, bindings, target) }
+        }
+        if port is .Some(name) {
+            return .Some("${method_label(ops, id)} → ${method_label(ops, core)} → $name (implemented outbound port)")
+        }
+    }
+    .None
+}

@@ -1,0 +1,70 @@
+namespace ccn_core
+
+priv fn role_graph() -> GraphData {
+    GraphData {
+        nodes: [
+            Node { id: "entry", container: "Entry", file: "/repo/shell/Entry.java", language: "java" },
+            Node { id: "decision", container: "Decision", file: "/repo/./core//Decision.java", language: "java" },
+            Node { id: "maybe", container: "PossibleEntry", file: "/repo/shell/Possible.java", language: "java" },
+            Node { id: "one", container: "Mixed", file: "/repo/core/Mixed.java", language: "java" },
+            Node { id: "two", container: "Mixed", file: "/repo/shell/Mixed.java", language: "java" }
+        ],
+        edges: [
+            Edge { source: 0, target: 1, count: 1, certainty: .Direct },
+            Edge { source: 1, target: 0, count: 1, certainty: .Direct },
+            Edge { source: 2, target: 1, count: 1, certainty: .Possible }
+        ]
+    }
+}
+
+priv fn saved_roles(g: GraphIndex, text: str) -> Report {
+    let saved = SavedAnalysis { selected_sources: .Some(1), functional_core: .Some(parse_roles(text)), root: "/repo" }
+    evaluate_saved(g, .Explicit { style: .FunctionalCoreImperativeShell }, Filter {}, saved)
+}
+
+test "declared FCIS roles preserve confidence, omit split ownership and report overlapping prefixes" {
+    let g = graph_index(role_graph())?
+    let report = saved_roles(g, "version: 1\ncore: [core, unused, unused]\nshell: [shell, core/overlap]")
+    assert report.selected == .Some(.FunctionalCoreImperativeShell)
+    assert report.message == "Declared roles · purity unverified"
+    assert report.groups.len() == 2 && report.groups[0].label == "Functional Core"
+    assert report.groups[0].members.len() == 1 && report.groups[0].members[0].container == "Decision"
+    assert report.groups[1].members.len() == 2 && report.groups[1].label == "Imperative Shell"
+    assert report.evidence.len() == 3
+    assert report.evidence[0].assessment == .Conflicting
+    assert report.evidence[1].assessment == .Supporting
+    assert report.evidence[2].assessment == .Unclassified
+    assert report.gaps[0] == "Role prefix unused matches no production source."
+    assert report.gaps.contains("Core prefix core overlaps shell prefix core/overlap.")
+    assert report.gaps.contains("Mixed spans multiple or undeclared roles.")
+    assert report.candidates[0].auto_assessment.is_none()
+}
+
+test "role directories use path components and require at least one production class per side" {
+    let data = role_graph()
+    data.nodes[1].file = "/repo/core-extra/Decision.java"
+    data.nodes.push(Node { id: "test", container: "Test", file: "/repo/core/T.java", is_test: true })
+    data.nodes.push(Node { id: "foreign", container: "Other", file: "/repo2/core/Other.java" })
+    let g = graph_index(move data)?
+    let report = saved_roles(g, "version: 1\ncore: [core]\nshell: [shell]")
+    assert report.selected.is_none() && report.groups.is_empty()
+    assert report.message == "Both core and shell need unambiguous production members. Showing call boundaries."
+    assert !report.candidates[0].distinguishing_evidence
+    let overlap = saved_roles(g, "version: 1\ncore: [shell]\nshell: [shell]")
+    assert overlap.selected.is_none()
+    assert overlap.gaps.contains("Core prefix shell overlaps shell prefix shell.")
+    assert overlap.gaps.contains("Entry spans multiple or undeclared roles.")
+}
+
+test "missing and invalid saved role declarations explain distinct call boundary fallbacks" {
+    let g = graph_index(role_graph())?
+    let absent = evaluate_style(g, .Explicit { style: .FunctionalCoreImperativeShell }, .Some(1))
+    assert absent.selected.is_none() && absent.candidates.is_empty()
+    assert absent.message.starts_with("No saved functional-core.yml.")
+    for core in ["[../core]", "[/core]", "[core//nested]", "[core/]", "[C:/core]", "[]", "core"] {
+        let report = saved_roles(g, "version: 1\ncore: $core\nshell: [shell]")
+        assert report.selected.is_none() && report.message.starts_with("Invalid functional-core.yml.")
+    }
+    let unknown = saved_roles(g, "version: 1\ncore: [core]\nshell: [shell]\nother: []")
+    assert unknown.selected.is_none() && unknown.message.starts_with("Invalid functional-core.yml.")
+}

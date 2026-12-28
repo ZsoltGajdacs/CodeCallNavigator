@@ -1,0 +1,76 @@
+namespace ccn_core
+
+@derive(Copy, Eq, Hash)
+pub enum Style {
+    Hexagonal, CleanOnion, Layered, VerticalSlice, BoundedContext,
+    ModularMonolith, BuildModules, FunctionalCoreImperativeShell
+}
+
+@derive(Copy, Eq)
+pub enum Mode { Auto, Calls, Explicit { style: Style } }
+
+@derive(Copy, Eq, Hash)
+pub enum ConnectionKind { Call, Implementation, TypeDependency }
+
+@derive(Copy, Eq)
+pub enum Assessment { Supporting, Conflicting, Unclassified }
+
+priv struct Placement {
+    owner: Vec<str>
+    label: str
+    role: Option<str> = .None
+}
+
+pub struct Report {
+    ruleset_version: u32 = 4
+    selected: Option<Style> = .None
+    candidates: Vec<Candidate> = []
+    groups: Vec<Group> = []
+    evidence: Vec<Connection> = []
+    gaps: Vec<str> = []
+    message: str = ""
+    auto_available: bool = false
+}
+
+pub struct Candidate {
+    style: Style
+    score: i32 = 0
+    supporting: u64 = 0
+    conflicting: u64 = 0
+    unclassified: u64 = 0
+    distinguishing_evidence: bool = false
+    auto_assessment: Option<AutoAssessment> = .None
+}
+
+pub struct AutoAssessment {
+    signature_complete: bool = false
+    covered_entries: u64 = 0
+    total_entries: u64 = 0
+    violations: Vec<str> = []
+    missing: Vec<str> = []
+    observations: Vec<str> = []
+    qualification: Option<str> = .None
+}
+
+pub struct Group {
+    id: str = ""
+    label: str = ""
+    members: Vec<ClassIdentity> = []
+    entries: Vec<ClassIdentity> = []
+    roles: Vec<MemberRole> = []
+}
+
+pub struct MemberRole {
+    class: ClassIdentity
+    role: str = ""
+}
+
+pub struct Connection {
+    from: ClassIdentity
+    to: ClassIdentity
+    kind: ConnectionKind
+    assessment: Assessment
+    reason: str = ""
+    provenance: Vec<str> = []
+    resolutions: Vec<TargetResolution> = []
+}

@@ -1,0 +1,143 @@
+namespace ccn_core
+
+pub struct LoadedLayers {
+    root: str
+    origin: str
+    priv languages: Map<str, LanguageRules> = Map.new()
+    priv patterns: LayerPatterns = LayerPatterns {}
+    priv definitions: Vec<LayerDefinition> = []
+}
+
+priv fn native_languages(doc: yaml.Doc, id: yaml.NodeId) -> Map<str, LanguageRules> fails { LayerError } {
+    let fields = yaml_map(doc, id, ["version", "languages"])?
+    let version = fields.lookup("version") ?? fail LayerError { message: "Missing layer configuration version" }
+    if doc.as_u64(version) != .Some(1) { fail LayerError { message: "Unsupported layer configuration version" } }
+    let rules = Map.new<str, LanguageRules>()
+    if fields.lookup("languages") is .Some(section) {
+        let languages = yaml_map(doc, section, ["java", "csharp", "typescript"])?
+        for name in languages.keys_view() {
+            if languages.lookup(name) is .Some(language) { rules.insert(name.clone(), language_rules(doc, language, false)?) }
+        }
+    }
+    rules
+}
+
+priv fn layer_parent(file: str) -> str {
+    if std.bytes.rfind_byte(file, '/') is .Some(i) {
+        if i == 0 { return "/" }
+        return file[0..i].clone()
+    }
+    ""
+}
+
+priv fn layer_path(directory: str, file: str) -> str {
+    if file.starts_with("/") { return std.path.normalize(file) }
+    std.path.normalize("${directory_prefix(directory)}$file")
+}
+
+priv fn inherit_languages(mut target: Map<str, LanguageRules>, parent: LoadedLayers) {
+    for name in parent.languages.keys_view() {
+        if parent.languages.lookup(name) is .Some(language) { target.insert(name.clone(), language) }
+    }
+}
+
+priv fn review_languages(doc: yaml.Doc, id: yaml.NodeId, origin: str, sources: Map<str, str>,
+                         mut stack: Vec<str>) -> Map<str, LanguageRules> fails { LayerError } {
+    let fields = yaml_map(doc, id, ["extends", "repositories", "java", "ts", "coverage"])?
+    if fields.lookup("coverage") is .Some(value) && !doc.is_null(value) {
+        fail LayerError { message: "Review coverage configuration is not supported by layer import" }
+    }
+    let _repositories = string_values(doc, fields.lookup("repositories"), false)?
+    let rules = Map.new<str, LanguageRules>()
+    for parent in string_values(doc, fields.lookup("extends"), false)? {
+        let path = match parent {
+            "spring" => "Spring preset",
+            "react" => "React preset",
+            _ => layer_path(layer_parent(origin), parent),
+        }
+        let inherited = load_layer_source("", path, true, sources, mut stack)?
+        inherit_languages(mut rules, inherited)
+    }
+    for key in ["java", "ts"] {
+        if fields.lookup(key) is .Some(section) && !doc.is_null(section) {
+            let name = if key == "ts" { "typescript" } else { "java" }
+            rules.insert(name, language_rules(doc, section, true)?)
+        }
+    }
+    rules
+}
+
+priv fn add_definition(mut definitions: Vec<LayerDefinition>, layer: LayerDefinition) fails { LayerError } {
+    for other in definitions {
+        if other.name != layer.name { continue }
+        if layer.tab != other.tab || layer.flow != other.flow || layer.support != other.support || layer.beside != other.beside {
+            fail LayerError { message: "Conflicting layout for layer ${layer.name} across languages" }
+        }
+        return
+    }
+    definitions.push(layer.clone())
+}
+
+priv fn sorted_languages(config: LoadedLayers) -> Vec<str> {
+    let names = config.languages.keys()
+    names.sort()
+    names
+}
+
+priv fn prepare_layers(move config: LoadedLayers) -> LoadedLayers fails { LayerError } {
+    for name in sorted_languages(config) {
+        if config.languages.get_view(name) is .Some(rules) {
+            compile_matchers(mut config.patterns, rules.tests)?
+            compile_matchers(mut config.patterns, rules.other)?
+            for layer in rules.layers {
+                add_definition(mut config.definitions, layer)?
+                compile_matchers(mut config.patterns, layer.matchers)?
+            }
+        }
+    }
+    config.definitions.push(LayerDefinition { name: "Tests" })
+    config.definitions.push(LayerDefinition { name: "Other" })
+    config
+}
+
+priv fn load_layer_source(root: str, origin: str, review: bool, sources: Map<str, str>,
+                          mut stack: Vec<str>) -> LoadedLayers fails { LayerError } {
+    if stack.contains(origin) { fail LayerError { message: "Layer configuration inheritance cycle at $origin" } }
+    let text = match origin {
+        "Spring preset" => SPRING_LAYERS,
+        "React preset" => REACT_LAYERS,
+        _ => sources.lookup(origin) ?? fail LayerError { message: "Cannot read layer configuration $origin" },
+    }
+    let doc = yaml_document(text)?
+    let id = doc.root_id() ?? fail LayerError { message: "Empty layer configuration: $origin" }
+    stack.push(origin.clone())
+    let languages = if review { review_languages(doc, id, origin, sources, mut stack)? } else { native_languages(doc, id)? }
+    stack.truncate(stack.len() - 1)
+    prepare_layers(LoadedLayers { root: root.clone(), origin: origin.clone(), languages })?
+}
+
+priv fn native_location(root: str) -> str { layer_path(root, ".codecallnavigator/layers.yml") }
+priv fn review_location(root: str) -> str { layer_path(root, ".interactive-review/layers.yml") }
+
+/// The caller supplies canonical absolute paths and immutable file contents.
+/// Review conversion is in memory only. An invalid native file always fails.
+pub fn load_layers(root: str, selection: LayerSelection, sources: Map<str, str>) -> LoadedLayers fails { LayerError } {
+    let directory = std.path.normalize(root)
+    let stack = Vec.new<str>()
+    match selection {
+        .None => prepare_layers(LoadedLayers {
+            root: directory, origin: "None · choose a preset or add .codecallnavigator/layers.yml"
+        })?,
+        .Spring => load_layer_source(directory, "Spring preset", true, sources, mut stack)?,
+        .React => load_layer_source(directory, "React preset", true, sources, mut stack)?,
+        .Repository => {
+            let native = native_location(directory)
+            let review = review_location(directory)
+            if sources.contains(native) { return load_layer_source(directory, native, false, sources, mut stack)? }
+            if !sources.contains(review) {
+                fail LayerError { message: "Add .codecallnavigator/layers.yml or select Spring or React to configure layers" }
+            }
+            load_layer_source(directory, review, true, sources, mut stack)?
+        },
+    }
+}

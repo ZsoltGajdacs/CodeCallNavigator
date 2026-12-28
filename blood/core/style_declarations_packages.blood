@@ -1,0 +1,51 @@
+namespace ccn_core
+
+priv struct PackageAnnotations {
+    modules: Map<str, Vec<bool>> = Map.new()
+    interfaces: Set<str> = Set.new()
+}
+
+priv fn package_annotations(files: [FileFacts]) -> PackageAnnotations {
+    let annotations = PackageAnnotations {}
+    for file in files {
+        if file.is_test || file.namespaces.len() != 1 { continue }
+        let parts = namespace_path(file.namespaces[0])
+        let key = file_key(file.build, file.project, std.text.join(parts, "."))
+        if file.package_annotations.contains("org.springframework.modulith.ApplicationModule") {
+            let slot = annotations.modules.ensure(key.clone(), [])
+            if file.application_module_open is .Some(open) {
+                annotations.modules.with_value_mut(slot) { mut modes =>
+                    if !modes.contains(open) { modes.push(open) }
+                }
+            }
+        }
+        if file.package_annotations.contains("org.springframework.modulith.NamedInterface") {
+            let _ = annotations.interfaces.insert(key)
+        }
+    }
+    annotations
+}
+
+priv fn apply_package(annotations: PackageAnnotations, owner: ClassIdentity, mut metadata: ClassFacts) {
+    let parts = metadata.r#namespace.clone()
+    let full = file_key(owner.build, owner.project, std.text.join(parts, "."))
+    metadata.named_interface = annotations.interfaces.contains(full)
+    while !parts.is_empty() {
+        let key = file_key(owner.build, owner.project, std.text.join(parts, "."))
+        if annotations.modules.get_view(key) is .Some(modes) {
+            if modes.len() == 1 { metadata.module_open = .Some(modes[0]) }
+            metadata.exposed_module_api = metadata.declaration_visibility == .Some(.Public) &&
+                (metadata.named_interface || key == full)
+            metadata.module = .Some(parts)
+            break
+        }
+        let shorter = parts.len() - 1
+        parts.truncate(shorter)
+    }
+}
+
+priv fn collect_package_annotations(files: [FileFacts], mut facts: Evidence) {
+    let annotations = package_annotations(files)
+    if annotations.modules.is_empty() && annotations.interfaces.len() == 0 { return }
+    facts.classes.for_each_mut { owner, mut metadata => apply_package(annotations, owner, mut metadata) }
+}

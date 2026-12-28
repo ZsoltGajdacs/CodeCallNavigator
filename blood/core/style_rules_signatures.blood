@@ -1,0 +1,81 @@
+namespace ccn_core
+
+// Explicit fit reports class-level observations, even where operation
+// bindings are too weak to support automatic recognition.
+priv fn rule_signature(style: Style, places: Map<ClassIdentity, Placement>, links: [Link]) -> bool {
+    if style == .Hexagonal { return hex_signature(places, links) }
+    if style == .Layered || style == .CleanOnion {
+        let entered = Set.new<ClassIdentity>()
+        let persisted = Set.new<ClassIdentity>()
+        let domain = false
+        let inversion = false
+        for link in links {
+            let a = placed_role(places, link.from)
+            let b = placed_role(places, link.to)
+            if a == "Presentation" && b == "Business" { let _ = entered.insert(link.to.clone()) }
+            if a == "Business" && b == "Persistence" { let _ = persisted.insert(link.from.clone()) }
+            if a == "Application" && b == "Domain" { domain = true }
+            if link.kind == .Implementation && (a == "Interface adapters" || a == "Infrastructure") &&
+                (b == "Application" || b == "Domain") { inversion = true }
+        }
+        if style == .CleanOnion { return domain && inversion }
+        let count = 0u64
+        for key in entered.items_view() { if persisted.contains(key) { count += 1 } }
+        return count >= 2
+    }
+    let models = Set.new<Vec<str>>()
+    for place in places.values_view() {
+        if place.role == .Some("Domain model") { let _ = models.insert(place.owner.clone()) }
+    }
+    let entered = Set.new<Vec<str>>()
+    let implemented = Set.new<Vec<str>>()
+    for link in links {
+        let .Some(a) = places.get_view(link.from) else { continue }
+        let .Some(b) = places.get_view(link.to) else { continue }
+        let local = a.owner == b.owner
+        if style == .VerticalSlice && local && link.kind == .Call {
+            if a.role == .Some("Feature entry") && b.role == .Some("Feature handler") {
+                let _ = entered.insert(a.owner.clone())
+            }
+            if a.role == .Some("Feature handler") { let _ = implemented.insert(a.owner.clone()) }
+        }
+        if style == .BoundedContext && !local && a.role == .Some("Context translator") && b.role == .Some("Public API") &&
+            models.contains(a.owner) && models.contains(b.owner) { return true }
+        if style == .ModularMonolith {
+            if local && a.role == .Some("Public API") && b.role == .Some("Internal member") {
+                let _ = implemented.insert(a.owner.clone())
+            }
+            if !local && b.role == .Some("Public API") { let _ = entered.insert(b.owner.clone()) }
+        }
+    }
+    let count = 0u64
+    for key in entered.items_view() { if implemented.contains(key) { count += 1 } }
+    if style == .VerticalSlice { count >= 2 } else { count > 0 }
+}
+
+priv fn hex_signature(places: Map<ClassIdentity, Placement>, links: [Link]) -> bool {
+    let calls = Set.new<ClassIdentity>()
+    let inbound = Set.new<ClassIdentity>()
+    let outbound = Set.new<ClassIdentity>()
+    let used = Set.new<ClassIdentity>()
+    for link in links {
+        let a = placed_role(places, link.from)
+        let b = placed_role(places, link.to)
+        if a == "Inbound adapter" && (b == "Inbound port" || b == "Core") && link.kind == .Call {
+            let _ = calls.insert(link.to.clone())
+        }
+        if a == "Core" && b == "Inbound port" && link.kind == .Implementation {
+            let _ = inbound.insert(link.from.clone())
+            let _ = inbound.insert(link.to.clone())
+        }
+        if a == "Outbound adapter" && b == "Outbound port" && link.kind == .Implementation {
+            let _ = outbound.insert(link.to.clone())
+        }
+        if a == "Core" && b == "Outbound port" && link.kind != .Implementation { let _ = used.insert(link.to.clone()) }
+    }
+    let reached = false
+    for key in calls.items_view() { if inbound.contains(key) { reached = true } }
+    if !reached { return false }
+    for key in used.items_view() { if outbound.contains(key) { return true } }
+    false
+}

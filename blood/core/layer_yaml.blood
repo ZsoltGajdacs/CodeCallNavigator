@@ -1,0 +1,65 @@
+namespace ccn_core
+
+pub struct LayerError { message: str }
+
+priv fn yaml_document(text: str) -> yaml.Doc fails { LayerError } {
+    let opts = yaml.Options { allow_duplicate_keys: false, validate_aliases: true }
+    let parsed: Option<yaml.Doc> = try yaml.parse_with(text, opts)
+    parsed ?? fail LayerError { message: "Invalid YAML, duplicate key or unresolved alias" }
+}
+
+priv fn yaml_resolve(doc: yaml.Doc, id: yaml.NodeId) -> yaml.NodeId fails { LayerError } {
+    doc.resolve(id) ?? fail LayerError { message: "Invalid YAML reference" }
+}
+
+priv fn yaml_string(doc: yaml.Doc, id: yaml.NodeId) -> str fails { LayerError } {
+    doc.as_str(id) ?? fail LayerError { message: "Expected YAML scalar" }
+}
+
+priv fn yaml_items(doc: yaml.Doc, id: yaml.NodeId) -> Vec<yaml.NodeId> fails { LayerError } {
+    if doc.kind(id) != .Seq { fail LayerError { message: "Expected YAML list" } }
+    let items = Vec.new<yaml.NodeId>()
+    let next = doc.first_child(id)
+    while next is .Some(item) {
+        items.push(yaml_resolve(doc, item)?)
+        next = doc.next_child(id, item)
+    }
+    items
+}
+
+priv fn yaml_map(doc: yaml.Doc, id: yaml.NodeId, allowed: [str]) -> Map<str, yaml.NodeId> fails { LayerError } {
+    if doc.kind(id) != .Map { fail LayerError { message: "Expected YAML mapping" } }
+    let fields = Map.new<str, yaml.NodeId>()
+    let next = doc.first_child(id)
+    while next is .Some(key) {
+        let name = yaml_string(doc, yaml_resolve(doc, key)?)?
+        let known = false
+        for field in allowed { if field == name { known = true } }
+        if !known { fail LayerError { message: "Unsupported configuration field: $name" } }
+        let value = doc.next_child(id, key) ?? fail LayerError { message: "Missing value for $name" }
+        fields.insert(name, yaml_resolve(doc, value)?)
+        next = doc.next_child(id, value)
+    }
+    fields
+}
+
+priv fn optional_text(doc: yaml.Doc, field: Option<yaml.NodeId>) -> Option<str> fails { LayerError } {
+    if field is .Some(id) && !doc.is_null(id) { return .Some(yaml_string(doc, id)?) }
+    .None
+}
+
+priv fn bool_field(doc: yaml.Doc, id: yaml.NodeId) -> bool fails { LayerError } {
+    doc.as_bool(id) ?? fail LayerError { message: "Expected boolean layer field" }
+}
+
+priv fn string_values(doc: yaml.Doc, field: Option<yaml.NodeId>, scalar: bool) -> Vec<str> fails { LayerError } {
+    let values = Vec.new<str>()
+    if field is .Some(id) {
+        if scalar && doc.kind(id) == .Scalar && !doc.is_null(id) { return [yaml_string(doc, id)?] }
+        for item in yaml_items(doc, id)? {
+            if doc.is_null(item) { fail LayerError { message: "Empty layer matcher value" } }
+            values.push(yaml_string(doc, item)?)
+        }
+    }
+    values
+}

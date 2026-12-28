@@ -15,3 +15,7 @@ COPY --from=rust:1.100.0-slim-trixie /usr/local/cargo /usr/local/cargo
 COPY --from=rust:1.100.0-slim-trixie /usr/local/rustup /usr/local/rustup
 COPY Cargo.lock crates/codecallnavigator-core/Cargo.toml /tmp/reference/
 RUN cd /tmp/reference && mkdir src && touch src/lib.rs && cargo fetch && rm -rf /tmp/reference
+
+# Populate the verified package cache before running with --network none.
+COPY blood/ /tmp/blood-deps/
+RUN cd /tmp/blood-deps && blood pkg fetch && blood pkg fetch --frozen

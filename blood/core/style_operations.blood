@@ -1,0 +1,225 @@
+namespace ccn_core
+
+priv struct Operations {
+    operations: Map<u32, Operation> = Map.new()
+    entries: Vec<u32> = []
+    calls: Map<u32, Vec<u32>> = Map.new()
+    order: Vec<u32> = []
+}
+
+priv struct Operation {
+    owner: ClassIdentity
+    effects: Option<Effects> = .None
+    name: str
+    public: bool
+    has_body: bool
+    parameter_signature: Option<str> = .None
+    referenced_types: Vec<ClassIdentity> = []
+    called_types: Vec<ClassIdentity> = []
+    parameter_types: Vec<ClassIdentity> = []
+    return_type: Option<ClassIdentity> = .None
+}
+
+priv struct Effects {
+    known: Vec<EffectSite>
+    unknown: Vec<EffectSite>
+    calls: Vec<u32> = []
+    unresolved_call: bool = false
+    submitted: Vec<u32> = []
+}
+
+priv fn effects_complete(effects: Effects) -> bool {
+    effects.unknown.is_empty() && !effects.unresolved_call
+}
+
+priv fn operation_node(node: Node) -> bool {
+    !node.is_test && !node.is_generated && !node.container.is_empty() &&
+        !(node.language == "rust" && (node.kind == "module" || node.kind == "type"))
+}
+
+priv fn operation_name(node: Node) -> str {
+    let split: Option<u64> = try node.label.find("(")
+    if split is .Some(i) { return node.label[0..i].clone() }
+    node.label.clone()
+}
+
+priv fn native_signature(node: Node) -> str {
+    if node.language == "java" {
+        let split: Option<std.text.Pair> = try node.signature.split_once(" -> ")
+        if split is .Some(parts) { return "${parts.before}|${parts.after}" }
+    }
+    if node.language == "typescript" {
+        let decoded: Option<Vec<str>> = try std.json.decode<Vec<str>>(node.id)
+        if decoded is .Some(parts) && parts.len() == 4 && parts[0] == node.language {
+            let identity: Vec<str> = [node.container.clone(), parts[3].clone()]
+            return std.json.encode(identity)
+        }
+    }
+    node.signature.clone()
+}
+
+@derive(Eq, Hash)
+priv struct OperationName { owner: ClassIdentity, name: str }
+
+priv fn operation_key(node: Node) -> OperationName {
+    OperationName { owner: class_identity(node), name: operation_name(node) }
+}
+
+// Overloads and duplicate compiler declarations must not be resolved by
+// display order. A name match is sufficient only when unique on both sides.
+priv fn select_method(methods: [ResolvedMethod], node: Node, unique: bool) -> Option<ResolvedMethod> {
+    let signature = native_signature(node)
+    let name = operation_name(node)
+    let exact: Option<u64> = .None
+    let named: Option<u64> = .None
+    let multiple = false
+    for i in 0..methods.len() {
+        let method = methods[i]
+        if method.symbol is .Some(symbol) && (symbol == node.id || symbol == signature) {
+            if exact.is_some() { return .None }
+            exact = .Some(i)
+        }
+        if method.name == name {
+            multiple = named.is_some()
+            named = .Some(i)
+        }
+    }
+    if exact is .Some(i) { return .Some(methods[i].clone()) }
+    if unique && !multiple && named is .Some(i) { return .Some(methods[i].clone()) }
+    .None
+}
+
+priv fn bind_methods(data: GraphData, facts: Evidence, ids: [u32]) -> Map<u32, ResolvedMethod> {
+    let methods = Map.new<u32, ResolvedMethod>()
+    let names = Set.new<OperationName>()
+    let overloaded = Set.new<OperationName>()
+    for id in ids {
+        let node = data.nodes[id.to_u64()]
+        if !names.insert(operation_key(node)) { let _ = overloaded.insert(operation_key(node)) }
+    }
+    for id in ids {
+        let node = data.nodes[id.to_u64()]
+        let file = DeclarationKey { owner: class_identity(node), file: node.file.clone() }
+        if facts.methods.get_view(file) is .Some(declarations) {
+            let unique = !overloaded.contains(operation_key(node))
+            if select_method(declarations[0..], node, unique) is .Some(method) { methods.insert(id, method.clone()) }
+        }
+    }
+    methods
+}
+
+@derive(Eq, Hash)
+priv struct CompilerSymbol { build: str, language: str, symbol: str }
+
+priv fn compiler_symbol(node: Node, symbol: str) -> CompilerSymbol {
+    CompilerSymbol { build: node.build.clone(), language: node.language.clone(), symbol: symbol.clone() }
+}
+
+// Graph validation limits node count to u32.MAX, leaving that value free
+// for ambiguous aliases shared across projects within the same build.
+priv fn register_symbol(mut symbols: Map<CompilerSymbol, u32>, node: Node, alias: str, id: u32) {
+    let slot = symbols.ensure(compiler_symbol(node, alias), id)
+    symbols.with_value_mut(slot) { mut owner =>
+        if owner != id { owner = std.u32.MAX }
+    }
+}
+
+priv fn operation_symbols(data: GraphData, ids: [u32], methods: Map<u32, ResolvedMethod>) -> Map<CompilerSymbol, u32> {
+    let symbols = Map.new<CompilerSymbol, u32>()
+    for id in ids {
+        let node = data.nodes[id.to_u64()]
+        register_symbol(mut symbols, node, node.id, id)
+        if (node.language == "java" || node.language == "csharp") && !node.signature.is_empty() {
+            register_symbol(mut symbols, node, native_signature(node), id)
+        }
+        if methods.get_view(id) is .Some(method) && method.symbol is .Some(symbol) {
+            register_symbol(mut symbols, node, symbol.clone(), id)
+        }
+    }
+    symbols
+}
+
+priv fn resolve_symbols(node: Node, targets: [str], symbols: Map<CompilerSymbol, u32>) -> Vec<u32> {
+    let ids = Vec.new<u32>()
+    for target in targets {
+        if symbols.lookup(compiler_symbol(node, target)) is .Some(id) && id != std.u32.MAX { ids.push(id) }
+    }
+    ids
+}
+
+priv fn bind_effects(node: Node, method: ResolvedMethod, symbols: Map<CompilerSymbol, u32>) -> Option<Effects> {
+    if node.language != "csharp" || node.body_unavailable || method.symbol != .Some(node.signature.clone()) { return .None }
+    if method.effect is .Some(effect) {
+        let calls = resolve_symbols(node, effect.project_symbols, symbols)
+        let submitted = resolve_symbols(node, effect.submitted_symbols, symbols)
+        submitted.retain { target => calls.contains(target) }
+        let unresolved_call = calls.len() != effect.project_symbols.len()
+        return .Some(Effects {
+            known: effect.known_effects.clone(), unknown: effect.unknowns.clone(), calls, submitted, unresolved_call
+        })
+    }
+    .None
+}
+
+priv fn public_operation(node: Node, owner: ClassIdentity, facts: Evidence) -> bool {
+    if node.body_unavailable || node.visibility != .Some(.Public) { return false }
+    if facts.classes.get_view(owner) is .Some(metadata) {
+        if metadata.exported == .Some(true) { return true }
+        if metadata.declaration_visibility is .Some(access) { return access == .Public }
+    }
+    node.container_visibility == .Some(.Public)
+}
+
+priv fn collect_operation(node: Node, facts: Evidence, method: Option<ResolvedMethod>,
+                          symbols: Map<CompilerSymbol, u32>) -> Operation {
+    let owner = class_identity(node)
+    let public = public_operation(node, owner, facts)
+    let operation = Operation { owner, name: operation_name(node), public, has_body: !node.body_unavailable }
+    if method is .Some(declaration) {
+        operation.effects = bind_effects(node, declaration, symbols)
+        operation.parameter_signature = declaration.parameter_signature.clone()
+        operation.referenced_types = declaration.referenced_types.clone()
+        operation.called_types = declaration.called_types.clone()
+        operation.parameter_types = declaration.parameter_types.clone()
+        operation.return_type = declaration.return_type.clone()
+    }
+    operation
+}
+
+priv fn collect_direct_calls(data: GraphData, mut operations: Operations) {
+    for edge in data.edges {
+        if !operations.operations.contains(edge.source) || !operations.operations.contains(edge.target) { continue }
+        let relation = classification(edge)
+        if relation.kind == .Call && relation.resolution == .Direct {
+            operations.calls.push_entry(edge.source, edge.target)
+        }
+    }
+    operations.calls.for_each_mut { source, mut targets =>
+        targets.sort_by { a, b => data.nodes[a.to_u64()].id.cmp(data.nodes[b.to_u64()].id) }
+        targets.dedup()
+    }
+}
+
+priv fn style_operations(data: GraphData, facts: Evidence) -> Operations {
+    let operations = Operations {}
+    let entries = style_entries(data)
+    for i in 0..data.nodes.len() {
+        let node = data.nodes[i]
+        if !operation_node(node) { continue }
+        operations.order.push(i.to_u32())
+        if entries.contains(node.id) { operations.entries.push(i.to_u32()) }
+    }
+    let methods = bind_methods(data, facts, operations.order)
+    let symbols = operation_symbols(data, operations.order, methods)
+    for id in operations.order {
+        let node = data.nodes[id.to_u64()]
+        let method = methods.remove(id)
+        if method is .Some(bound) {
+            operations.calls.insert(id, resolve_symbols(node, bound.called_symbols, symbols))
+        }
+        operations.operations.insert(id, collect_operation(node, facts, method, symbols))
+    }
+    operations.order.sort_by { a, b => data.nodes[a.to_u64()].id.cmp(data.nodes[b.to_u64()].id) }
+    collect_direct_calls(data, mut operations)
+    operations
+}

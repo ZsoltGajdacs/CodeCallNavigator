@@ -1,0 +1,164 @@
+namespace ccn_core
+
+priv fn layer_graph(move files: Vec<FileFacts>) -> GraphData {
+    GraphData { architecture: .Some(ArchitectureFacts { files }) }
+}
+
+priv fn assignment_for(assigned: LayerAssignments, file: FileFacts) -> Assignment fails { LayerError } {
+    let key = file_key(file.build, file.project, file.file)
+    assigned.files.lookup(key) ?? fail LayerError { message: "No assignment for $key" }
+}
+
+test "layer resolution defaults to None and requires current facts only for active selections" {
+    let sources = Map.new<str, str>()
+    let empty = resolve_layers(GraphData {}, "/repo", .None, sources)?
+    assert empty.selection == .None && empty.signature == "None" && empty.assignments.is_none()
+    assert (try resolve_layers(GraphData {}, "/repo", .Some(.Spring), sources)).is_err()
+    let old = GraphData { architecture: .Some(ArchitectureFacts { version: 0 }) }
+    assert (try resolve_layers(old, "/repo", .Some(.React), sources)).is_err()
+    assert (try load_layers("/repo", .Repository, sources)).is_err()
+}
+
+test "native semantic rules combine all fields before choosing the first matcher" {
+    let text = r#"version: 1
+languages:
+  csharp:
+    layers:
+      - name: Controller
+        matchers:
+          - path: '**/src/**'
+            namespace: 'Billing.*'
+            annotation: Controller
+            method_annotation: Get
+            base_type: IService
+            annotated_interface: Endpoint
+            interface: false
+            kind: class
+            content: 'invoice\s+needle'
+      - name: Service
+        matchers: [{suffix: Service}]
+"#
+    let file = FileFacts {
+        language: "csharp", file: "/repo/src/Invoice.cs", build: "/repo/app.csproj", project: "app",
+        names: ["InvoiceService"], namespaces: ["Billing.Services"], annotations: ["global::Web.ControllerAttribute"],
+        method_annotations: ["Web.GetAttribute"], base_types: ["Core.IService"], kinds: ["class"],
+        annotated_interfaces: ["Api.EndpointAttribute"], content: "invoice needle"
+    }
+    let sources = Map.new<str, str>()
+    sources.insert("/repo/.codecallnavigator/layers.yml", text)
+    let config = load_layers("/repo", .Repository, sources)?
+    let graph = layer_graph([file.clone()])
+    let assigned = classify_layers(graph, config)?
+    assert assignment_for(assigned, file)?.rule == "Controller, matcher 1"
+    let near = file.clone()
+    near.content = "invoice missing"
+    let fallback = classify_layers(layer_graph([near]), config)?
+    assert assignment_for(fallback, file)?.layer == "Service"
+    assert assigned.layers[2].name == "Tests" && assigned.layers[3].name == "Other"
+}
+
+test "review inheritance uses build-relative paths and replaces whole languages without writing" {
+    let sources = Map.new<str, str>()
+    sources.insert("/repo/.interactive-review/layers.yml", "extends: [../base.yml]\nts:\n  layers:\n    - name: Widget\n      match: [{path: 'src/components/**'}]\n")
+    sources.insert("/repo/base.yml", "extends: [spring, react]\n")
+    let view = FileFacts { language: "typescript", build: "/repo/app/tsconfig.json", file: "/repo/app/src/components/A.tsx" }
+    let file = FileFacts { language: "java", build: "/repo/a.b", file: "/repo/a.b/User.java", namespaces: ["a.domain"] }
+    let assigned = classify_layers(layer_graph([view.clone(), file.clone()]), load_layers("/repo", .Repository, sources)?)?
+    assert assignment_for(assigned, view)?.layer == "Widget"
+    assert assignment_for(assigned, file)?.layer == "Entities"
+    assert assigned.origin == "/repo/.interactive-review/layers.yml" && sources.len() == 2
+    assert assigned.layers[3].tab == .Some("Database")
+}
+
+test "React glob alternatives support nested and root files with test and other precedence" {
+    let files = Vec.new<FileFacts>()
+    for path in ["WidgetPage.tsx", "components/X.jsx", "ui/components/sub/X.tsx", "lib/useMap.ts",
+                 "views/X.test.tsx", "components/A.scss", "usemap.ts", "api/x.ts"] {
+        files.push(FileFacts { language: "typescript", build: "/repo/tsconfig.json", file: "/repo/$path" })
+    }
+    files[7].is_test = true
+    let expected = ["View", "Component", "Component", "Action", "Tests", "Other", "Other", "Tests"]
+    let assigned = classify_layers(layer_graph(files.clone()), load_layers("/repo", .React, Map.new())?)?
+    for i in 0..files.len() { assert assignment_for(assigned, files[i])?.layer == expected[i] }
+}
+
+test "native precedence and canonical signatures include root and semantic changes" {
+    let sources = Map.new<str, str>()
+    let graph = layer_graph([])
+    sources.insert("/repo/.interactive-review/layers.yml", "invalid: true")
+    sources.insert("/repo/.codecallnavigator/layers.yml", "version: 1")
+    let initial = resolve_layers(graph, "/repo", .None, sources)?
+    assert initial.selection == .Repository && initial.assignments.is_some()
+    assert initial.signature == r#"["Repository",{"version":1,"languages":{}},"/repo/.codecallnavigator/layers.yml","/repo"]"#
+    sources.insert("/repo/.codecallnavigator/layers.yml", "version: 1 # comment\nlanguages: {}")
+    assert resolve_layers(graph, "/repo", .None, sources)?.signature == initial.signature
+    sources.insert("/repo/.codecallnavigator/layers.yml", "version: 1\nlanguages: {java: {}}")
+    assert resolve_layers(graph, "/repo", .None, sources)?.signature != initial.signature
+    assert resolve_layers(graph, "/else", .None, sources)?.selection == .None
+    assert resolve_layers(graph, "/repo", .Some(.React), sources)?.signature != resolve_layers(graph, "/else", .Some(.React), sources)?.signature
+}
+
+test "bad imports and malformed native rules fail without fallback or mutation" {
+    let sources = Map.new<str, str>()
+    let review = "/repo/.interactive-review/layers.yml"
+    for text in ["extends: [./layers.yml]", "extends: [missing.yml]", "coverage: {}", "java: {other: [{typo: x}]}"] {
+        sources.insert(review.clone(), text.clone())
+        assert (try load_layers("/repo", .Repository, sources)).is_err()
+        assert sources.len() == 1
+    }
+    sources.insert(review, "extends: [spring]")
+    for text in ["version: 2", "version: 1\nversion: 1", "unknown: true", "version: 1\nlanguages: {cpp: {}}",
+                 "version: 1\nlanguages: {java: {tests: [{unknown: x}]}}"] {
+        sources.insert("/repo/.codecallnavigator/layers.yml", text.clone())
+        assert (try load_layers("/repo", .Repository, sources)).is_err()
+    }
+    for fields in ["name: Tests, matchers: [{}]", "name: Empty", "name: A, matchers: [{content: '['}]",
+                   "name: A, matchers: [{content: '(?!x)'}]", "name: A, matchers: [{path: '[bad'}]",
+                   "name: A, beside: Other, matchers: [{}]", "name: A, support: true, flow: x, matchers: [{}]"] {
+        sources.insert("/repo/.codecallnavigator/layers.yml", "version: 1\nlanguages:\n  java:\n    layers: [{$fields}]")
+        assert (try load_layers("/repo", .Repository, sources)).is_err()
+    }
+}
+
+test "layer layouts reject duplicate lanes conflicting tabs and beside chains" {
+    let sources = Map.new<str, str>()
+    let path = "/repo/.codecallnavigator/layers.yml"
+    for extra in ["name: API", "name: B, support: true, beside: A", "name: B, support: true, beside: Unknown",
+                  "name: B, support: true, tab: T, beside: API"] {
+        let text = "version: 1\nlanguages:\n  java:\n    layers:\n      - {name: API, matchers: [{}]}\n      - {name: A, support: true, beside: API, matchers: [{}]}\n      - {$extra, matchers: [{}]}"
+        sources.insert(path.clone(), text)
+        assert (try load_layers("/repo", .Repository, sources)).is_err()
+    }
+    sources.insert(path, "version: 1\nlanguages:\n  java: {layers: [{name: A, matchers: [{}]}]}\n  typescript: {layers: [{name: A, support: true, matchers: [{}]}]}")
+    assert (try load_layers("/repo", .Repository, sources)).is_err()
+}
+
+test "imported declaration names retain Java build ownership and qualified semantics" {
+    let sources = Map.new<str, str>()
+    sources.insert("/repo/.interactive-review/layers.yml", r#"java:
+  layers:
+    - name: Handler
+      match:
+        - path: 'src/**'
+          methodAnnotation: Request
+          implements: api.Action
+          implementsAnnotated: Checked
+          interface: true
+"#)
+    let loaded = load_layers("/repo", .Repository, sources)?
+    let handler = FileFacts {
+        project: "P", language: "java", file: "/repo/app.v1/src/Action.java", build: "/repo/app.v1",
+        method_annotations: ["org.Outer$$Request"], base_types: ["api.Action"], annotated_interfaces: ["org.Checked"],
+        is_interface: true
+    }
+    let other = handler.clone()
+    other.project = "Q"
+    other.base_types = ["different.Action"]
+    let assigned = classify_layers(layer_graph([handler.clone(), other.clone()]), loaded)?
+    assert assigned.files.len() == 2
+    assert assignment_for(assigned, handler)?.layer == "Handler"
+    assert assignment_for(assigned, other)?.layer == "Other"
+    let signature = layer_signature(.Repository, loaded)
+    assert signature.contains(r#""path_base":"build","path":["src/**"],"namespace":[],"suffix":[]"#)
+    assert signature.contains(r#""interface":true,"kind":[],"base_type":["api.Action"],"annotated_interface":["Checked"],"content":null"#)
+}

@@ -72,9 +72,17 @@ def probe_workspace(build):
     return workspace
 
 
-def build_entry(workspace, entry, binary, cache):
-    env = dict(os.environ, XDG_CACHE_HOME=str(cache), BLOOD_DB=str(cache / 'store'))
+def blood_environment(cache):
+    # Isolate compiler stores and verdicts while retaining frozen package inputs.
+    env = dict(os.environ, XDG_CACHE_HOME=str(cache), BLOOD_DB=str(cache / 'store'),
+               BLOOD_NO_VERDICT_CACHE='1')
+    env.setdefault('BLOOD_PKG_CACHE', str(Path.home() / '.cache/blood/v1/pkgs'))
     env.pop('BLOOD_DAEMON', None)
+    return env
+
+
+def build_entry(workspace, entry, binary, cache):
+    env = blood_environment(cache)
     subprocess.run(['blood', 'build', entry, '--frozen', '-o', binary],
                    cwd=workspace, env=env, check=True)
 

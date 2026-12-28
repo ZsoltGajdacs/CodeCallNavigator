@@ -10,6 +10,8 @@ from verification.blood_boundaries import check_manifest, check_source, check_wo
 
 def manifest(member, dependency='', extra=''):
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
+    if member == 'core' and not dependency:
+        dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }'
     return f'''Package {{
         name: "ccn_{member}"
         entry: "ccn_{member}.main"
@@ -25,6 +27,12 @@ class BloodBoundary(unittest.TestCase):
                                     ('mcp', ''), ('ui', 'desktop')]:
             with self.subTest(member=member):
                 check_manifest(member, manifest(member, dependency))
+
+        core = manifest('core')
+        for change in (core.replace('regex', 'http'), core.replace('.Blood', '.Path'),
+                       core.replace('source: .Blood', 'source: .Blood, allow_ffi: true')):
+            with self.assertRaises(ValueError):
+                check_manifest('core', change)
 
     def test_core_and_mcp_cannot_depend_on_consumers_even_in_tests(self):
         for member in ('core', 'mcp'):

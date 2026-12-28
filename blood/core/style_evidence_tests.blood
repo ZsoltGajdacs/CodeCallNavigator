@@ -1,0 +1,140 @@
+namespace ccn_core
+
+priv fn evidence_node(id: str, container: str) -> Node {
+    Node { id: id.clone(), container: container.clone(), language: "java", file: "Shared.java",
+           project: "P", build: "B", r#namespace: "App.Sales", label: id.clone() }
+}
+
+priv fn evidence_file() -> FileFacts {
+    FileFacts { file: "Shared.java", project: "P", build: "B", language: "java", namespaces: ["App.Sales"] }
+}
+
+test "class evidence deduplicates calls while preserving resolutions, entry identities and exclusions" {
+    let hidden = evidence_node("hidden", "App.Hidden")
+    hidden.is_generated = true
+    let data = GraphData {
+        nodes: [evidence_node("x", "App.X"), evidence_node("y", "App.Y"), hidden],
+        edges: [
+            Edge { source: 0, target: 1, count: 10, certainty: .Possible, provenance: "z" },
+            Edge { source: 0, target: 1, count: 1, certainty: .Direct, provenance: "a" },
+            Edge { source: 0, target: 1, count: 1, certainty: .Direct, provenance: "a" },
+            Edge { source: 1, target: 0, count: 1, certainty: .Direct, kind: "reference" },
+            Edge { source: 0, target: 0, count: 1, certainty: .Direct },
+            Edge { source: 0, target: 2, count: 1, certainty: .Direct }
+        ],
+        entry_points: .Some(EntryPoints { candidates: ["y"], application_starts: ["x"] })
+    }
+    let facts = style_evidence(data)
+    let classes = sorted_classes(facts)
+    assert classes.len() == 2 && facts.gaps.len() == 1
+    assert facts.classes.get(classes[0])?.entry && !facts.classes.get(classes[1])?.entry
+    assert facts.classes.get(classes[0])?.path == ["app", "sales"]
+    let links = sorted_links(facts)
+    assert links.len() == 1 && links[0].kind == .Call
+    let evidence = facts.connections.get(links[0])?
+    assert evidence.provenance == ["a", "z"]
+    assert evidence.resolutions.len() == 2 && evidence.resolutions.contains(.Direct) && evidence.resolutions.contains(.Possible)
+    assert build_evidence(data, Filter { include_generated: true }).classes.len() == 3
+}
+
+test "per-type declarations own distinct dependencies in a shared file without inheriting file annotations" {
+    let file = evidence_file()
+    file.annotations = ["org.Service"]
+    file.type_declarations = [
+        TypeDeclaration { name: "App.X", implemented_types: ["App.Port"] },
+        TypeDeclaration { name: "App.Y", referenced_types: ["App.X"] },
+        TypeDeclaration { name: "App.Port", kind: .Some("interface") }
+    ]
+    let data = GraphData {
+        nodes: [evidence_node("x", "App.X"), evidence_node("y", "App.Y")],
+        architecture: .Some(ArchitectureFacts { version: 1, files: [file] })
+    }
+    let facts = style_evidence(data)
+    assert facts.classes.len() == 3 && facts.gaps.is_empty()
+    let links = sorted_links(facts)
+    assert links.len() == 2
+    assert links[0].from.container == "App.X" && links[0].to.container == "App.Port"
+    assert links[0].kind == .Implementation && facts.classes.get(links[0].to)?.interface
+    assert facts.connections.get(links[0])?.provenance == ["java compiler declaration"]
+    assert links[1].from.container == "App.Y" && links[1].to.container == "App.X"
+    assert links[1].kind == .TypeDependency && facts.classes.get(links[1].from)?.annotations.is_empty()
+    let modules = build_evidence(data, Filter {})
+    assert modules.classes.len() == 2 && sorted_links(modules).len() == 1
+}
+
+test "an ambiguous type remains unresolved when only one owner is visible" {
+    let file = evidence_file()
+    file.type_declarations = [
+        TypeDeclaration { name: "App.X", referenced_types: ["App.Y"] },
+        TypeDeclaration { name: "App.Y" }
+    ]
+    let duplicate = evidence_file()
+    duplicate.project = "Elsewhere"
+    duplicate.type_declarations = [TypeDeclaration { name: "App.Y" }]
+    let data = GraphData {
+        nodes: [evidence_node("x", "App.X"), evidence_node("y", "App.Y")],
+        architecture: .Some(ArchitectureFacts { version: 1, files: [file, duplicate] })
+    }
+    let facts = style_evidence(data)
+    assert facts.connections.is_empty()
+    assert facts.gaps == ["Some declared dependencies have ambiguous or unrepresented type targets."]
+    assert build_evidence(data, Filter {}).connections.is_empty()
+}
+
+test "Spring module exposure follows the nearest qualified package and public declaration" {
+    let file = evidence_file()
+    file.package_annotations = ["org.springframework.modulith.NamedInterface"]
+    file.type_declarations = [TypeDeclaration { name: "App.X", visibility: .Some(.Public) }]
+    let module = evidence_file()
+    module.file = "package-info.java"
+    module.namespaces = ["App"]
+    module.package_annotations = ["org.springframework.modulith.ApplicationModule"]
+    module.application_module_open = .Some(false)
+    let data = GraphData {
+        nodes: [evidence_node("x", "App.X")],
+        architecture: .Some(ArchitectureFacts { version: 1, files: [module, file] })
+    }
+    let facts = style_evidence(data)
+    let metadata = facts.classes.get(class_identity(data.nodes[0]))?
+    assert metadata.module == .Some(["App"]) && metadata.module_open == .Some(false)
+    assert metadata.named_interface && metadata.exposed_module_api
+}
+
+test "partial class evidence chooses the earliest namespace and strongest visibility in either order" {
+    let a = evidence_node("first", "App.X")
+    a.r#namespace = "Z.Services"
+    a.container_visibility = .Some(.Private)
+    let b = evidence_node("second", "App.X")
+    b.r#namespace = "App::Sales/Checkout"
+    b.container_visibility = .Some(.Public)
+    let data = GraphData { nodes: [a, b] }
+    for i in 0..2 {
+        let facts = style_evidence(data)
+        let metadata = facts.classes.get(class_identity(data.nodes[0]))?
+        assert metadata.r#namespace == ["App", "Sales", "Checkout"]
+        assert metadata.path == ["app", "sales", "checkout"]
+        assert metadata.visibility == .Some(.Public)
+        data.nodes.reverse()
+    }
+    assert simple_name("pkg/outer.Inner.tsx") == "Inner"
+    assert simple_name("pkg.Outer$$Inner") == "Inner"
+}
+
+test "unrepresented multi-type TypeScript files never supply guessed interface ownership" {
+    let file = evidence_file()
+    file.language = "typescript"
+    file.type_declarations = [
+        TypeDeclaration { name: r#"["lib.ts","One"]"# },
+        TypeDeclaration { name: r#"["lib.ts","Two"]"# }
+    ]
+    let adapter = evidence_file()
+    adapter.file = "adapter.java"
+    adapter.type_declarations = [TypeDeclaration { name: "Adapter", implemented_types: [r#"["lib.ts","One"]"#] }]
+    let data = GraphData { architecture: .Some(ArchitectureFacts { files: [file, adapter] }) }
+    let facts = style_evidence(data)
+    assert facts.classes.len() == 1 && facts.connections.is_empty()
+    assert facts.gaps == [
+        "Qualified declaration or type dependency evidence is incomplete for typescript.",
+        "Some declared dependencies have ambiguous or unrepresented type targets."
+    ]
+}

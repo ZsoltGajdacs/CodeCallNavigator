@@ -6,6 +6,8 @@ import subprocess
 import sys
 import unittest
 
+from verification.blood_build import blood_environment
+
 from verification.blood_parity import Observation, compare
 
 
@@ -63,9 +65,7 @@ class GraphParity(unittest.TestCase):
 
     def test_probe_transport(self):
         build = Path(os.environ['TMPDIR'])
-        env = dict(os.environ, XDG_CACHE_HOME=str(build / 'transport-cache'),
-                   BLOOD_DB=str(build / 'transport-cache/store'), BLOOD_NO_VERDICT_CACHE='1')
-        env.pop('BLOOD_DAEMON', None)
+        env = blood_environment(build / 'transport-cache')
         subprocess.run(['blood', 'test', 'differential', '--frozen'],
                        cwd=build / 'probe-workspace', env=env, check=True)
 
@@ -230,10 +230,7 @@ class SearchParity(unittest.TestCase):
         self.assertFalse(self.compare_search('entry', 'Store', links=[[0, 2]] * 2049)[2])
 
 
-class RegionParity(unittest.TestCase):
-    ids = ['web', 'jobs', 'gateway', 'store', 'mapper', 'shared', 'isolated']
-    links = [[0, 2], [1, 2], [2, 3], [2, 4], [3, 5], [0, 5], [2, 2], [2, 2], [0, 2]]
-
+class PairedQueries(unittest.TestCase):
     def paired(self, prefix, payload, status=0):
         # Object field order is immaterial. Array order and multiplicity are contractual.
         data = prefix + json.dumps(payload, separators=(',', ':')).encode()
@@ -247,6 +244,11 @@ class RegionParity(unittest.TestCase):
         reference = json.loads(rust.output)
         self.assertEqual(json.loads(blood.output), reference)
         return reference
+
+
+class RegionParity(PairedQueries):
+    ids = ['web', 'jobs', 'gateway', 'store', 'mapper', 'shared', 'isolated']
+    links = [[0, 2], [1, 2], [2, 3], [2, 4], [3, 5], [0, 5], [2, 2], [2, 2], [0, 2]]
 
     def query(self, op, status=0, **options):
         request_data = dict(op=op, ids=self.ids, links=self.links,
@@ -293,3 +295,83 @@ class RegionParity(unittest.TestCase):
                           templates=['/orders'], method=None, mapped=False)
         self.paired(b'routes:', navigation)
         self.paired(b'routes:', dict(navigation, path='/orders/%2f'))
+
+
+class ArchitectureParity(PairedQueries):
+    def test_architecture_layer_signatures_and_assignments(self):
+        # The real read-only Rust loader owns filesystem discovery. Comparing the complete
+        # wire tuple catches signature drift invisible in standalone matcher tests.
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            native = root / '.codecallnavigator/layers.yml'
+            review = root / '.interactive-review/layers.yml'
+
+            def source(language, build, path, **facts):
+                row = dict(language=language, build=str(root / build), project='app',
+                           file=str(root / path), annotations=[], namespaces=[],
+                           content='', is_test=False)
+                row.update(facts)
+                return row
+
+            files = [
+                source('java', 'billing.service', 'billing.service/src/Invoice.java',
+                       annotations=['org.springframework.stereotype.Service']),
+                source('java', 'billing.service', 'billing.service/src/Receipt.java',
+                       namespaces=['billing.domain']),
+                source('typescript', 'ui/tsconfig.json', 'ui/src/components/Card.tsx'),
+                source('typescript', 'ui/tsconfig.json', 'ui/src/pages/Card.test.tsx'),
+                source('csharp', 'app.csproj', 'src/Job.cs',
+                       annotations=['global::Jobs.WorkerAttribute'], content='run task'),
+                source('csharp', 'tests.csproj', 'src/Job.cs', is_test=True),
+            ]
+
+            def resolve(selection, status=0):
+                sources = {str(p): p.read_text() for p in (native, review) if p.is_file()}
+                payload = dict(root=str(root), selection=selection, sources=sources, files=files)
+                value = self.paired(b'layers:', payload, status)
+                self.assertEqual({str(p): p.read_text() for p in (native, review) if p.is_file()}, sources)
+                if status:
+                    return None
+                signature, assignments = value
+                self.assertEqual(json.loads(signature)[0], selection)
+                self.assertEqual(len(assignments['files']), len(files))
+                return sorted(item['layer'] for item in assignments['files'].values())
+
+            self.assertIn('Service', resolve('Spring'))
+            self.assertIn('Component', resolve('React'))
+            review.parent.mkdir()
+            review.write_text('extends: [spring, react]\n')
+            self.assertEqual(resolve('Repository'), ['Component', 'Entities', 'Other', 'Service', 'Tests', 'Tests'])
+            native.parent.mkdir()
+            native.write_text("""version: 1
+languages:
+  csharp:
+    layers:
+      - name: Jobs
+        matchers:
+          - path: 'src/*.cs'
+            annotation: Worker
+            content: 'run (job|task)'
+  java:
+    other: [{namespace: 'billing.*'}]
+""")
+            self.assertIn('Jobs', resolve('Repository'))
+            native.write_text('version: 1\nlanguages: {java: {tests: [{content: "(?!x)"}]}}\n')
+            resolve('Repository', status=2)
+
+    def test_explicit_and_automatic_architecture(self):
+        names = ['web.OrderController', 'services.OrderService', 'persistence.OrderRepository',
+                 'web.CustomerController', 'services.CustomerService', 'persistence.CustomerRepository']
+        values = dict(classes=names, links=[[0, 1], [1, 2], [3, 4], [4, 5]],
+                      possible=False, sources=1, split=False, language='java')
+        for mode in ('auto', 'calls', 'hexagonal', 'clean_onion', 'layered', 'vertical_slice',
+                     'bounded_context', 'modular_monolith', 'build_modules',
+                     'functional_core_imperative_shell'):
+            with self.subTest(mode=mode):
+                self.paired(b'styles:', dict(values, mode=mode))
+        for change in (dict(possible=True), dict(sources=2), dict(language='csharp'),
+                       dict(split=True, possible=True), dict(links=[*values['links'], [2, 0]])):
+            with self.subTest(options=change):
+                self.paired(b'styles:', dict(values, mode='auto', **change))

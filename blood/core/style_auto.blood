@@ -1,0 +1,150 @@
+namespace ccn_core
+
+priv struct Shape {
+    starts: Set<u32> = Set.new()
+    observations: Vec<str> = []
+    missing: Vec<str> = []
+}
+
+priv fn observe_shape(mut shape: Shape, start: u32, move observation: str) {
+    if shape.starts.insert(start) && shape.observations.len() < 12 { shape.observations.push(observation) }
+}
+
+priv fn required_shape(style: Style) -> str {
+    match style {
+        .Layered => "Requires two distinct entry operations reaching business code and then persistence.",
+        .CleanOnion => "Requires one application operation using both a domain type and an inner-owned contract implemented by an outer adapter.",
+        .Hexagonal => "Requires a connected inbound operation and a core-owned outbound contract with a resolved outer implementation.",
+        .VerticalSlice => "Requires exact entry-to-handler bindings in two feature groups.",
+        .BoundedContext => "Requires distinct context models and a typed bridge operation using the other context's exposed contract.",
+        .ModularMonolith => "Requires two declared modules and an exposed API operation connected to its own internals.",
+        _ => "",
+    }
+}
+
+priv fn method_label(ops: Operations, id: u32) -> str {
+    if ops.operations.get_view(id) is .Some(op) { return "${op.owner.container}.${op.name}" }
+    ""
+}
+
+priv fn operation_dependencies(ops: Operations, id: u32, op: Operation) -> Vec<ClassIdentity> {
+    let targets = op.called_types.clone()
+    targets.append_cloned(op.referenced_types)
+    targets.append_cloned(op.parameter_types)
+    if op.return_type is .Some(target) { targets.push(target.clone()) }
+    if ops.calls.get_view(id) is .Some(calls) {
+        for target in calls {
+            if ops.operations.get_view(target) is .Some(method) { targets.push(method.owner.clone()) }
+        }
+    }
+    targets.sort_by { a, b => compare_class(a, b) }
+    targets.dedup()
+    targets
+}
+
+priv fn resolved_dependencies(facts: Evidence, operations: Operations) -> Vec<Link> {
+    let resolved = Set.new<Link>()
+    for link in facts.connections.keys_view() {
+        if facts.connections.get_view(link) is .Some(attr) && is_resolved(link, attr) {
+            let _ = resolved.insert(link.clone())
+        }
+    }
+    for id in operations.order {
+        let .Some(op) = operations.operations.get_view(id) else { continue }
+        for target in operation_dependencies(operations, id, op) {
+            if target != op.owner {
+                let _ = resolved.insert(Link { from: op.owner.clone(), to: target.clone(), kind: .TypeDependency })
+            }
+        }
+    }
+    let links = resolved.items()
+    links.sort_by { a, b => compare_link(a, b) }
+    links
+}
+
+priv fn assess_shape(move shape: Shape, ops: Operations, qualification: Option<str>) -> AutoAssessment {
+    let incoming = Map.new<u32, Vec<u32>>()
+    for source in ops.calls.keys_view() {
+        if ops.calls.get_view(source) is .Some(outgoing) {
+            for target in outgoing { incoming.push_entry(target, source) }
+        }
+    }
+    let pending = shape.starts.items()
+    let head = 0u64
+    while head < pending.len() {
+        if incoming.get_view(pending[head]) is .Some(callers) {
+            for caller in callers {
+                if shape.starts.insert(caller) { pending.push(caller) }
+            }
+        }
+        head += 1
+    }
+    let total = Set.new<ClassIdentity>()
+    let covered = Set.new<ClassIdentity>()
+    for id in ops.entries {
+        if ops.operations.get_view(id) is .Some(op) {
+            let _ = total.insert(op.owner.clone())
+            if shape.starts.contains(id) { let _ = covered.insert(op.owner.clone()) }
+        }
+    }
+    // A plausible but weakly covered alternative can still force abstention.
+    let complete = shape.missing.is_empty()
+    if covered.len() < (total.len() + 1) / 2 {
+        shape.missing.push("Fewer than half of the recognized entry classes reach the qualifying pattern.")
+    }
+    AutoAssessment {
+        signature_complete: complete, covered_entries: covered.len(), total_entries: total.len(),
+        missing: shape.missing, observations: shape.observations, qualification: qualification.clone()
+    }
+}
+
+priv fn auto_conflict(style: Style, facts: Evidence, places: Map<ClassIdentity, Placement>, link: Link, item: Verdict) -> bool {
+    if style == .Layered { return upward(placed_role(places, link.from), placed_role(places, link.to)) }
+    if style != .ModularMonolith { return item.assessment == .Conflicting }
+    let .Some(a) = places.get_view(link.from) else { return false }
+    let .Some(b) = places.get_view(link.to) else { return false }
+    let .Some(source) = facts.classes.get_view(link.from) else { return false }
+    let .Some(target) = facts.classes.get_view(link.to) else { return false }
+    a.owner != b.owner && source.module_open.is_some() && target.module_open == .Some(false) &&
+        target.declaration_visibility.is_some() && !target.exposed_module_api
+}
+
+priv fn auto_verdict(item: Verdict, resolved: bool, conflict: bool) -> Verdict {
+    if !resolved {
+        return judgement(.Unclassified, "A possible runtime target cannot establish this architecture dependency.")
+    }
+    if conflict && item.assessment != .Conflicting {
+        return judgement(.Conflicting, "The resolved dependency violates the style's boundary rule.")
+    }
+    if !conflict && item.assessment == .Conflicting {
+        return judgement(.Unclassified, "This dependency is permitted by the automatic recognition rule.")
+    }
+    item.clone()
+}
+
+priv fn style_evaluate_auto(style: Style, facts: Evidence, operations: Operations, resolved: [Link]) -> Evaluation {
+    let result = style_evaluate(style, facts)
+    let shape = qualifying_shape(style, facts, operations, result.placements)
+    let assessment = assess_shape(move shape, operations, result.gap)
+    let violations = Set.new<str>()
+    for link in resolved {
+        let item = judge_rule(style, result.placements, link)
+        if auto_conflict(style, facts, result.placements, link, item) {
+            let _ = violations.insert("${link.from.container} → ${link.to.container}")
+        }
+    }
+    assessment.violations = violations.items()
+    assessment.violations.sort()
+    assessment.violations.truncate(12)
+    let links = sorted_links(facts)
+    for i in 0..links.len() {
+        let link = links[i]
+        let .Some(attr) = facts.connections.get_view(link) else { continue }
+        let conflict = auto_conflict(style, facts, result.placements, link, result.verdicts[i])
+        let updated = auto_verdict(result.verdicts[i], is_resolved(link, attr), conflict)
+        result.verdicts[i] = updated
+    }
+    result.candidate.distinguishing_evidence = assessment.signature_complete
+    result.candidate.auto_assessment = .Some(assessment)
+    result
+}

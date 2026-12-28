@@ -1,0 +1,122 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum LayerSelection { None, Spring, React, Repository }
+
+@derive(std.Json)
+pub struct LayerMatcher {
+    path_base: str = "repository"
+    path: Vec<str> = []
+    r#namespace: Vec<str> = []
+    suffix: Vec<str> = []
+    annotation: Vec<str> = []
+    method_annotation: Vec<str> = []
+    r#interface: Option<bool> = .None
+    kind: Vec<str> = []
+    base_type: Vec<str> = []
+    annotated_interface: Vec<str> = []
+    content: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct LayerDefinition {
+    name: str
+    tab: Option<str> = .None
+    flow: Option<str> = .None
+    support: bool = false
+    beside: Option<str> = .None
+    matchers: Vec<LayerMatcher> = []
+}
+
+@derive(std.Json)
+pub struct LanguageRules {
+    tests: Vec<LayerMatcher> = []
+    other: Vec<LayerMatcher> = []
+    layers: Vec<LayerDefinition> = []
+}
+
+priv fn layer_matcher(doc: yaml.Doc, id: yaml.NodeId, review: bool) -> LayerMatcher fails { LayerError } {
+    let fields = if review {
+        yaml_map(doc, id, ["package", "methodAnnotation", "implements", "implementsAnnotated",
+                          "path", "suffix", "annotation", "interface", "kind", "content"])?
+    } else {
+        yaml_map(doc, id, ["namespace", "method_annotation", "base_type", "annotated_interface", "path_base",
+                          "path", "suffix", "annotation", "interface", "kind", "content"])?
+    }
+    let m = LayerMatcher {
+        path: string_values(doc, fields.lookup("path"), true)?,
+        r#namespace: string_values(doc, fields.lookup(if review { "package" } else { "namespace" }), true)?,
+        suffix: string_values(doc, fields.lookup("suffix"), true)?,
+        annotation: string_values(doc, fields.lookup("annotation"), true)?,
+        method_annotation: string_values(doc, fields.lookup(if review { "methodAnnotation" } else { "method_annotation" }), true)?,
+        kind: string_values(doc, fields.lookup("kind"), true)?,
+        base_type: string_values(doc, fields.lookup(if review { "implements" } else { "base_type" }), true)?,
+        annotated_interface: string_values(doc, fields.lookup(if review { "implementsAnnotated" } else { "annotated_interface" }), true)?,
+        content: optional_text(doc, fields.lookup("content"))?
+    }
+    if fields.lookup("interface") is .Some(flag) && !doc.is_null(flag) { m.r#interface = .Some(bool_field(doc, flag)?) }
+    if review && !m.path.is_empty() { m.path_base = "build" }
+    if fields.lookup("path_base") is .Some(base) {
+        m.path_base = yaml_string(doc, base)?
+        if m.path_base != "repository" && m.path_base != "build" { fail LayerError { message: "Unknown path_base" } }
+    }
+    m
+}
+
+priv fn layer_matchers(doc: yaml.Doc, field: Option<yaml.NodeId>, review: bool) -> Vec<LayerMatcher> fails { LayerError } {
+    let rules = Vec.new<LayerMatcher>()
+    if field is .Some(id) {
+        for item in yaml_items(doc, id)? { rules.push(layer_matcher(doc, item, review)?) }
+    }
+    rules
+}
+
+priv fn layer_definition(doc: yaml.Doc, id: yaml.NodeId, review: bool) -> LayerDefinition fails { LayerError } {
+    let key = if review { "match" } else { "matchers" }
+    let fields = yaml_map(doc, id, ["name", "tab", "flow", "support", "beside", key.clone()])?
+    let layer = LayerDefinition {
+        name: optional_text(doc, fields.lookup("name"))? ?? "",
+        tab: optional_text(doc, fields.lookup("tab"))?,
+        flow: optional_text(doc, fields.lookup("flow"))?,
+        beside: optional_text(doc, fields.lookup("beside"))?,
+        matchers: layer_matchers(doc, fields.lookup(key), review)?
+    }
+    if fields.lookup("support") is .Some(flag) { layer.support = bool_field(doc, flag)? }
+    if is_blank(layer.name) { fail LayerError { message: "A layer has an empty name" } }
+    if layer.name == "Tests" || layer.name == "Other" { fail LayerError { message: "Reserved layer name: ${layer.name}" } }
+    if layer.matchers.is_empty() { fail LayerError { message: "Layer ${layer.name} has no matchers" } }
+    if layer.support && layer.flow.is_some() { fail LayerError { message: "Support layer ${layer.name} cannot define a flow" } }
+    layer
+}
+
+priv fn check_beside(layer: LayerDefinition, layers: [LayerDefinition]) fails { LayerError } {
+    if layer.beside is .Some(name) {
+        if !layer.support { fail LayerError { message: "Only support layers can define beside" } }
+        if name == "Tests" || name == "Other" { return }
+        for target in layers {
+            if target.name != name { continue }
+            if target.tab != layer.tab { fail LayerError { message: "Beside layers must be in the same tab" } }
+            if target.beside.is_some() { fail LayerError { message: "Beside targets cannot themselves have a beside target" } }
+            return
+        }
+        fail LayerError { message: "Unknown beside lane: $name" }
+    }
+}
+
+priv fn language_rules(doc: yaml.Doc, id: yaml.NodeId, review: bool) -> LanguageRules fails { LayerError } {
+    let fields = yaml_map(doc, id, ["tests", "other", "layers"])?
+    let rules = LanguageRules {
+        tests: layer_matchers(doc, fields.lookup("tests"), review)?,
+        other: layer_matchers(doc, fields.lookup("other"), review)?
+    }
+    let seen = Set.new<str>()
+    if fields.lookup("layers") is .Some(items) {
+        for item in yaml_items(doc, items)? {
+            let layer = layer_definition(doc, item, review)?
+            if !seen.insert(layer.name.clone()) { fail LayerError { message: "Duplicate layer: ${layer.name}" } }
+            rules.layers.push(layer)
+        }
+    }
+    for layer in rules.layers { check_beside(layer, rules.layers)? }
+    rules
+}

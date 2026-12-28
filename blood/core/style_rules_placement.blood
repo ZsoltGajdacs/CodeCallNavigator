@@ -1,0 +1,152 @@
+namespace ccn_core
+
+priv fn ring_placement(role: str) -> Placement {
+    let label = if role == "Inbound port" || role == "Outbound port" { "Core" } else { role.clone() }
+    Placement { owner: [label.clone()], label, role: .Some(role.clone()) }
+}
+
+priv fn ring_role(style: Style, c: ClassFacts) -> str {
+    let presentation = c.entry || in_path(c, ["web","presentation","controllers","endpoints","ui","cli","rest"]) ||
+        named_like(c, ["controller","endpoint","presenter"])
+    let infrastructure = in_path(c, ["data","persistence","repository","repositories","dal","storage","infrastructure","integrations"]) ||
+        named_like(c, ["repository","dao","sqlclient"])
+    let application = in_path(c, ["application","usecase","usecases","use-cases","interactors"])
+    let domain = in_path(c, ["domain","core","entities"])
+    let adapter = in_path(c, ["adapter","adapters"])
+    if style == .Layered {
+        if presentation { return "Presentation" }
+        if infrastructure { return "Persistence" }
+        if application || domain || in_path(c, ["service","services","business"]) { return "Business" }
+        return ""
+    }
+    if style == .CleanOnion {
+        if domain { return "Domain" }
+        if application { return "Application" }
+        if infrastructure { return "Infrastructure" }
+        if presentation || adapter { return "Interface adapters" }
+        return ""
+    }
+    let inbound = in_path(c, ["in","inbound","primary","driving"])
+    let outbound = in_path(c, ["out","outbound","secondary","driven"])
+    if c.interface && in_path(c, ["port","ports"]) {
+        if inbound { return "Inbound port" }
+        if outbound { return "Outbound port" }
+        return "Core"
+    }
+    if adapter {
+        if inbound { return "Inbound adapter" }
+        if outbound { return "Outbound adapter" }
+    } else if application || domain { return "Core" }
+    if presentation { return "Inbound adapter" }
+    if infrastructure { return "Outbound adapter" }
+    if adapter { return "Adapter" }
+    ""
+}
+
+priv fn placed_role(places: Map<ClassIdentity, Placement>, key: ClassIdentity) -> str {
+    if places.get_view(key) is .Some(place) && place.role is .Some(role) { return role.clone() }
+    ""
+}
+
+// Resolve all implementation hints against the same snapshot. Conflicting
+// hints leave the interface in the core without guessing its port direction.
+priv fn infer_ports(facts: Evidence, mut places: Map<ClassIdentity, Placement>) {
+    let inbound = Set.new<ClassIdentity>()
+    let outbound = Set.new<ClassIdentity>()
+    let adapters = Set.new<ClassIdentity>()
+    for link in facts.connections.keys_view() {
+        if link.kind != .Implementation { continue }
+        let source = placed_role(places, link.from)
+        let target = placed_role(places, link.to)
+        if source == "Adapter" && (target == "Core" || target == "Outbound port") {
+            let _ = adapters.insert(link.from.clone())
+        }
+        if target != "Core" { continue }
+        if facts.classes.get_view(link.to) is .Some(c) && c.interface {
+            if source == "Core" { let _ = inbound.insert(link.to.clone()) }
+            if source == "Outbound adapter" || source == "Adapter" { let _ = outbound.insert(link.to.clone()) }
+        }
+    }
+    for key in inbound.items_view() {
+        if !outbound.contains(key) { places.insert(key.clone(), ring_placement("Inbound port")) }
+    }
+    for key in outbound.items_view() {
+        if !inbound.contains(key) { places.insert(key.clone(), ring_placement("Outbound port")) }
+    }
+    for key in adapters.items_view() { places.insert(key.clone(), ring_placement("Outbound adapter")) }
+}
+
+priv fn owner_prefix(style: Style, path: Vec<str>) -> u64 {
+    let technical: Vec<str> = ["api","internal","application","domain","model","models","services","service",
+        "persistence","repository","repositories","adapters","adapter","ports","port","infrastructure","controllers",
+        "endpoints","presentation","web","handlers","entities","usecase","usecases","integration","translation",
+        "anticorruption","contract","contracts"]
+    let markers: Vec<str> = match style {
+        .VerticalSlice => ["features","slices"],
+        .BoundedContext => ["contexts","boundedcontexts"],
+        _ => ["modules"],
+    }
+    let end = path.len()
+    let named = 0u64
+    for i in 0..path.len() {
+        if markers.contains(path[i]) { named = i + 2 }
+        if end == path.len() && technical.contains(path[i]) { end = i }
+    }
+    if named > 0 && named <= path.len() { named } else { end }
+}
+
+priv fn owner_role(style: Style, c: ClassFacts) -> str {
+    if style == .VerticalSlice {
+        if c.entry || named_like(c, ["endpoint","controller"]) { return "Feature entry" }
+        if in_path(c, ["handlers","usecases"]) || named_like(c, ["handler"]) { return "Feature handler" }
+        return "Member"
+    }
+    let api = c.named_interface || in_path(c, ["api","public","contracts","contract"]) ||
+        named_like(c, ["api","facade"]) || c.annotations.contains("namedinterface")
+    if style == .BoundedContext {
+        if in_path(c, ["translation","anticorruption"]) || named_like(c, ["translator","anticorruptionlayer"]) {
+            return "Context translator"
+        }
+        if api { return "Public API" }
+        if in_path(c, ["domain","model","models","entities"]) { return "Domain model" }
+        return "Member"
+    }
+    if api || (c.visibility == .Some(.Public) && c.module == .Some(c.r#namespace.clone())) { return "Public API" }
+    if in_path(c, ["internal","persistence","domain","model"]) || named_like(c, ["repository"]) ||
+        (c.visibility.is_some() && c.visibility != .Some(.Public) && named_like(c, ["service"])) {
+        return "Internal member"
+    }
+    "Member"
+}
+
+priv fn owner_placement(style: Style, key: ClassIdentity, c: ClassFacts) -> Option<Placement> {
+    let owner: Vec<str> = [key.build.clone(), key.project.clone()]
+    if style == .ModularMonolith && c.module is .Some(parts) {
+        if parts.is_empty() { return .None }
+        owner.append_cloned(parts)
+        return .Some(Placement { owner, label: parts[parts.len() - 1].clone(), role: .Some(owner_role(style, c)) })
+    }
+    if in_path(c, ["shared","common","platform"]) { return .None }
+    let end = owner_prefix(style, c.path)
+    let broad: Vec<str> = ["com","org","net","io","java","kotlin","ts","src","main","app","features","modules","contexts","boundedcontexts"]
+    let label = if end > 0 { c.path[end - 1].clone() } else { key.project.clone() }
+    if end == 0 && (style != .ModularMonolith || label.is_empty()) { return .None }
+    if end > 0 && broad.contains(label) { return .None }
+    for i in 0..end { owner.push(c.r#namespace[i].clone()) }
+    .Some(Placement { owner, label, role: .Some(owner_role(style, c)) })
+}
+
+priv fn rule_places(style: Style, facts: Evidence) -> Map<ClassIdentity, Placement> {
+    let places = Map.new<ClassIdentity, Placement>()
+    for key in facts.classes.keys_view() {
+        let .Some(c) = facts.classes.get_view(key) else { continue }
+        if style == .VerticalSlice || style == .BoundedContext || style == .ModularMonolith {
+            if owner_placement(style, key, c) is .Some(place) { places.insert(key.clone(), place) }
+        } else {
+            let role = ring_role(style, c)
+            if !role.is_empty() { places.insert(key.clone(), ring_placement(role)) }
+        }
+    }
+    if style == .Hexagonal { infer_ports(facts, mut places) }
+    places
+}

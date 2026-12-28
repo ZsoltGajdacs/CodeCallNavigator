@@ -1,0 +1,65 @@
+namespace ccn_core
+
+pub struct ArchitectureFacts {
+    version: u32 = 1
+    files: Vec<FileFacts> = []
+}
+
+pub struct FileFacts {
+    build: str = ""
+    project: str = ""
+    file: str = ""
+    language: str = ""
+    namespaces: Vec<str> = []
+    names: Vec<str> = []
+    kinds: Vec<str> = []
+    annotations: Vec<str> = []
+    method_annotations: Vec<str> = []
+    base_types: Vec<str> = []
+    annotated_interfaces: Vec<str> = []
+    package_annotations: Vec<str> = []
+    application_module_open: Option<bool> = .None
+    type_declarations: Vec<TypeDeclaration> = []
+    is_interface: bool = false
+    content: str = ""
+    is_test: bool = false
+}
+
+pub struct TypeDeclaration {
+    name: str = ""
+    implemented_types: Vec<str> = []
+    referenced_types: Vec<str> = []
+    kind: Option<str> = .None
+    visibility: Option<Visibility> = .None
+    exported: Option<bool> = .None
+    methods: Vec<MethodDeclaration> = []
+}
+
+pub struct MethodDeclaration {
+    name: str = ""
+    symbol: Option<str> = .None
+    parameter_types: Vec<str> = []
+    return_type: Option<str> = .None
+    referenced_types: Vec<str> = []
+    called_types: Vec<str> = []
+    called_symbols: Vec<str> = []
+    effect: Option<MethodEffect> = .None
+}
+
+pub struct MethodEffect {
+    known_effects: Vec<EffectSite> = []
+    unknowns: Vec<EffectSite> = []
+    project_symbols: Vec<str> = []
+    submitted_symbols: Vec<str> = []
+}
+
+pub struct EffectSite {
+    reason: str = ""
+    line: u32 = 0
+    column: u32 = 0
+}
+
+pub fn file_key(build: str, project: str, file: str) -> str {
+    let parts: Vec<str> = [build.clone(), project.clone(), file.clone()]
+    std.json.encode(parts)
+}

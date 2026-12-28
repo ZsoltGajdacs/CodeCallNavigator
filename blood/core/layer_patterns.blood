@@ -1,0 +1,112 @@
+namespace ccn_core
+
+// globset uses byte semantics. Keep path separators literal for path rules,
+// but let '*' span every character of a package or namespace.
+priv fn glob_literal(mut out: str, c: u8) {
+    if std.text.is_ascii_alnum(c) || c == '_' || c == '/' || c == '-' {
+        std.text.push_char(mut out, std.text.Char(c.to_u32()))
+    } else {
+        let hex = "0123456789abcdef"
+        out.push("\\x")
+        std.text.push_char(mut out, std.text.Char(hex.byte(c.to_u64() / 16).to_u32()))
+        std.text.push_char(mut out, std.text.Char(hex.byte(c.to_u64() % 16).to_u32()))
+    }
+}
+
+priv fn glob_class(mut out: str, text: str, start: u64, paths: bool) -> u64 fails { LayerError } {
+    let i = start
+    out.push("[")
+    if i < text.len() && (text.byte(i) == '!' || text.byte(i) == '^') {
+        out.push(if paths { "^/" } else { "^" })
+        i += 1
+    }
+    let first = i
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == ']' && i > first {
+            out.push("]")
+            return i + 1
+        }
+        if c == ']' { out.push("\\]") } else { glob_literal(mut out, c) }
+        i += 1
+    }
+    fail LayerError { message: "Unclosed character class in glob: $text" }
+}
+
+priv fn glob_star(mut out: str, text: str, start: u64, paths: bool) -> u64 {
+    let next = start + 1
+    if next < text.len() && text.byte(next) == '*' && (start == 0 || text.byte(start - 1) == '/') {
+        if next + 1 == text.len() {
+            out.push(".*")
+            return next + 1
+        }
+        if text.byte(next + 1) == '/' {
+            out.push("(?:.*/)?")
+            return next + 2
+        }
+    }
+    out.push(if paths { "[^/]*" } else { ".*" })
+    next
+}
+
+priv fn layer_glob(text: str, paths: bool) -> str fails { LayerError } {
+    let out = "(?-u)(?s)^"
+    let i = 0u64
+    let depth = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        i += 1
+        if c == '*' { i = glob_star(mut out, text, i - 1, paths) }
+        else if c == '?' { out.push(if paths { "[^/]" } else { "." }) }
+        else if c == '[' { i = glob_class(mut out, text, i, paths)? }
+        else if c == '{' {
+            out.push("(?:")
+            depth += 1
+        } else if c == '}' {
+            if depth == 0 { fail LayerError { message: "Unmatched brace in glob: $text" } }
+            depth -= 1
+            out.push(")")
+        } else if c == ',' && depth > 0 { out.push("|") }
+        else if c == '\\' {
+            if i == text.len() { fail LayerError { message: "Unfinished escape in glob: $text" } }
+            glob_literal(mut out, text.byte(i))
+            i += 1
+        } else { glob_literal(mut out, c) }
+    }
+    if depth > 0 { fail LayerError { message: "Unclosed alternatives in glob: $text" } }
+    out.push("$$")
+    out
+}
+
+priv fn compile_layer_pattern(pattern: str) -> regex.Matcher fails { LayerError } {
+    let parsed: Option<regex.Parsed> = try regex.parse_runtime(pattern)
+    if parsed is .Some(tree) && !tree.info().has_lookaround {
+        let compiled: Option<regex.Matcher> = try regex.Matcher.from_parsed(tree, regex.CompileOptions { budget: .Runtime })
+        if compiled is .Some(matcher) { return matcher }
+    }
+    fail LayerError { message: "Invalid or unsupported layer expression: $pattern" }
+}
+
+priv struct LayerPatterns {
+    paths: Map<str, regex.Matcher> = Map.new()
+    namespaces: Map<str, regex.Matcher> = Map.new()
+    content: Map<str, regex.Matcher> = Map.new()
+}
+
+priv fn compile_matchers(mut patterns: LayerPatterns, rules: [LayerMatcher]) fails { LayerError } {
+    for rule in rules {
+        for path in rule.path {
+            if !patterns.paths.contains(path) {
+                patterns.paths.insert(path.clone(), compile_layer_pattern(layer_glob(path, true)?)?)
+            }
+        }
+        for ns in rule.r#namespace {
+            if !patterns.namespaces.contains(ns) {
+                patterns.namespaces.insert(ns.clone(), compile_layer_pattern(layer_glob(ns, false)?)?)
+            }
+        }
+        if rule.content is .Some(text) && !patterns.content.contains(text) {
+            patterns.content.insert(text.clone(), compile_layer_pattern(text)?)
+        }
+    }
+}

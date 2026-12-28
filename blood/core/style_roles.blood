@@ -1,0 +1,200 @@
+namespace ccn_core
+
+pub enum RoleDeclaration { Invalid, Declared { core: Vec<str>, shell: Vec<str> } }
+
+@derive(Copy, Eq)
+priv enum FunctionalRole { Core, Shell, Unknown, Mixed }
+
+priv fn role_prefixes(doc: yaml.Doc, id: Option<yaml.NodeId>) -> Vec<str> fails { LayerError } {
+    let prefixes = string_values(doc, id, false)?
+    let invalid = LayerError { message: "Invalid role directory" }
+    if prefixes.is_empty() { fail invalid }
+    for prefix in prefixes {
+        if prefix.contains("\\") || prefix.contains(":") { fail invalid }
+        for part in prefix.split("/") {
+            if part.is_empty() || part == "." || part == ".." { fail invalid }
+        }
+    }
+    prefixes.sort()
+    prefixes.dedup()
+    prefixes
+}
+
+priv fn role_manifest(text: str) -> RoleDeclaration fails { LayerError } {
+    let doc = yaml_document(text)?
+    let invalid = LayerError { message: "Invalid role manifest" }
+    let root = doc.root_id() ?? fail invalid
+    let fields = yaml_map(doc, root, ["version", "core", "shell"])?
+    let version = fields.lookup("version") ?? fail invalid
+    if doc.as_u64(version) != .Some(1) { fail invalid }
+    .Declared { core: role_prefixes(doc, fields.lookup("core"))?, shell: role_prefixes(doc, fields.lookup("shell"))? }
+}
+
+pub fn parse_roles(text: str) -> RoleDeclaration {
+    let result: Option<RoleDeclaration> = try role_manifest(text)
+    result ?? .Invalid
+}
+
+priv fn functional_verdict(roles: Map<ClassIdentity, FunctionalRole>, link: Link, resolved: bool) -> Verdict {
+    if !resolved {
+        return Verdict { assessment: .Unclassified, reason: "The possible runtime target leaves the boundary dependency unresolved." }
+    }
+    let source = roles.lookup(link.from)
+    let target = roles.lookup(link.to)
+    if source == .Some(.Shell) && target == .Some(.Core) && link.kind == .Call {
+        return Verdict { assessment: .Supporting, reason: "The imperative shell calls the functional core." }
+    }
+    if source == .Some(.Core) && target == .Some(.Shell) {
+        return Verdict { assessment: .Conflicting, reason: "The declared functional core depends on the imperative shell." }
+    }
+    Verdict { assessment: .Unclassified, reason: "This relationship does not establish a core and shell crossing." }
+}
+
+priv fn functional_evaluation(facts: Evidence, roles: Map<ClassIdentity, FunctionalRole>, signature: bool) -> Evaluation {
+    let placements = Map.new<ClassIdentity, Placement>()
+    for key in roles.keys_view() {
+        let role = roles.lookup(key)
+        if role != .Some(.Core) && role != .Some(.Shell) { continue }
+        let core = role == .Some(.Core)
+        let label = if core { "Functional Core" } else { "Imperative Shell" }
+        let owner = if core { "functional_core" } else { "imperative_shell" }
+        placements.insert(key.clone(), Placement { owner: [owner], label: label.clone(), role: .Some(label) })
+    }
+    let verdicts = Vec.new<Verdict>()
+    for link in sorted_links(facts) {
+        if facts.connections.get_view(link) is .Some(attribution) {
+            verdicts.push(functional_verdict(roles, link, is_resolved(link, attribution)))
+        }
+    }
+    from_verdicts(.FunctionalCoreImperativeShell, move placements, move verdicts, signature)
+}
+
+priv struct DirectoryRole {
+    prefix: str
+    role: FunctionalRole
+    matched: bool = false
+}
+
+priv struct DeclaredOwners {
+    directories: Vec<DirectoryRole> = []
+    roles: Map<ClassIdentity, FunctionalRole> = Map.new()
+}
+
+priv fn beneath(path: str, prefix: str) -> bool {
+    path == prefix || (path.starts_with(prefix) && path.len() > prefix.len() && path.byte(prefix.len()) == '/')
+}
+
+// Rust Path components ignore repeated separators and interior dots.
+// Keep parent components lexical so an untrusted ".." cannot acquire a role.
+priv fn role_path(path: str) -> str {
+    let parts = path.split("/")
+    parts.retain { part => !part.is_empty() && part != "." }
+    let body = std.text.join(parts, "/")
+    if path.starts_with("/") { "/$body" } else { body }
+}
+
+priv fn assign_file(mut owners: DeclaredOwners, facts: Evidence, root: str, key: ClassIdentity, source: str) {
+    if !facts.classes.contains(key) { return }
+    let role: FunctionalRole = .Unknown
+    let clean = role_path(source)
+    if clean.starts_with(root) {
+        let path = clean[root.len()..]
+        for i in 0..owners.directories.len() {
+            if !beneath(path, owners.directories[i].prefix) { continue }
+            owners.directories[i].matched = true
+            let found = owners.directories[i].role
+            if role == .Unknown { role = found } else if role != found { role = .Mixed }
+        }
+    }
+    if owners.roles.lookup(key) is .Some(prior) && prior != role { role = .Mixed }
+    owners.roles.insert(key.clone(), role)
+}
+
+priv fn declared_owners(data: GraphData, facts: Evidence, base: str, core: [str], shell: [str]) -> DeclaredOwners {
+    let owners = DeclaredOwners {}
+    for prefix in core { owners.directories.push(DirectoryRole { prefix: prefix.clone(), role: .Core }) }
+    for prefix in shell { owners.directories.push(DirectoryRole { prefix: prefix.clone(), role: .Shell }) }
+    let clean = role_path(base)
+    let root = if clean.is_empty() { "" } else { directory_prefix(clean) }
+    for n in data.nodes {
+        if !n.is_test && !n.is_generated { assign_file(mut owners, facts, root, class_identity(n), n.file) }
+    }
+    if data.architecture is .Some(arch) {
+        for file in arch.files {
+            if file.is_test { continue }
+            for decl in file.type_declarations {
+                if declaration_owner(file, [], decl) is .Some(owner) {
+                    assign_file(mut owners, facts, root, owner, file.file)
+                }
+            }
+        }
+    }
+    owners
+}
+
+priv fn role_gaps(mut report: Report, owners: DeclaredOwners, core: [str], shell: [str]) -> bool {
+    for d in owners.directories {
+        if !d.matched { report.gaps.push("Role prefix ${d.prefix} matches no production source.") }
+    }
+    for c in core {
+        for s in shell {
+            if beneath(c, s) || beneath(s, c) { report.gaps.push("Core prefix $c overlaps shell prefix $s.") }
+        }
+    }
+    let has_core = false
+    let has_shell = false
+    let keys = owners.roles.keys()
+    keys.sort_by { a, b => compare_class(a, b) }
+    for key in keys {
+        match owners.roles.lookup(key) ?? .Unknown {
+            .Core => { has_core = true },
+            .Shell => { has_shell = true },
+            .Mixed => { report.gaps.push("${key.container} spans multiple or undeclared roles.") },
+            .Unknown => {},
+        }
+    }
+    has_core && has_shell
+}
+
+priv fn describe_declared(mut report: Report, data: GraphData, root: str, core: [str], shell: [str]) {
+    let facts = style_evidence(data)
+    let owners = declared_owners(data, facts, root, core, shell)
+    let complete = role_gaps(mut report, owners, core, shell)
+    let evaluation = functional_evaluation(facts, owners.roles, complete)
+    report.candidates.push(evaluation.candidate.clone())
+    if !complete {
+        report.message = "Both core and shell need unambiguous production members. Showing call boundaries."
+        report.gaps.push(report.message.clone())
+        return
+    }
+    report.selected = .Some(.FunctionalCoreImperativeShell)
+    report.groups = collect_groups(.FunctionalCoreImperativeShell, facts, evaluation.placements)
+    report.evidence = style_explain(evaluation, facts)
+    for gap in facts.gaps { report.gaps.push(gap.clone()) }
+    report.message = "Declared roles · purity unverified"
+}
+
+priv fn describe_functional(mut report: Report, data: GraphData, mode: Mode, saved: SavedAnalysis) {
+    if saved.functional_core is .Some(.Declared { core, shell }) {
+        describe_declared(mut report, data, saved.root, core, shell)
+        return
+    }
+    if saved.functional_core.is_none() && effects_applicable(data) {
+        let facts = style_evidence(data)
+        let evaluation = infer_effects(facts, style_operations(data, facts))
+        report.candidates.push(evaluation.candidate.clone())
+        if evaluation.candidate.auto_assessment is .Some(a) && !a.signature_complete {
+            report.gaps = a.missing.clone()
+            report.message = "C# effect evidence is incomplete. Showing call boundaries."
+            return
+        }
+        describe_style(mut report, facts, mode, evaluation)
+        report.message = "Inferred roles · inspect C# effect evidence"
+        return
+    }
+    let message = if saved.functional_core.is_some() {
+        "Invalid functional-core.yml. Expected version 1 and repository-relative core and shell directory prefixes."
+    } else { "No saved functional-core.yml. Add core and shell declarations and refresh analysis." }
+    report.gaps.push(message.clone())
+    report.message = "$message Showing call boundaries."
+}

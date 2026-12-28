@@ -1,0 +1,167 @@
+namespace ccn_core
+
+@derive(std.Json)
+pub struct Assignment { layer: str, rule: str }
+
+@derive(std.Json)
+pub struct LayerAssignments {
+    files: Map<str, Assignment> = Map.new()
+    layers: Vec<LayerDefinition>
+    origin: str
+}
+
+pub struct ResolvedLayers {
+    selection: LayerSelection
+    signature: str
+    assignments: Option<LayerAssignments> = .None
+}
+
+priv fn layer_relative(file: FileFacts, base: str, root: str) -> str {
+    let directory = if base == "repository" { root.clone() }
+        else if file.language == "java" { file.build.clone() }
+        else { layer_parent(file.build) }
+    if directory == file.file { return "" }
+    let prefix = directory_prefix(directory)
+    if !directory.is_empty() && file.file.starts_with(prefix) { return file.file[prefix.len()..].clone() }
+    file.file.clone()
+}
+
+priv fn layer_location(rule: LayerMatcher, file: FileFacts, loaded: LoadedLayers) -> bool {
+    if !rule.path.is_empty() {
+        let path = layer_relative(file, rule.path_base, loaded.root)
+        let found = false
+        for pattern in rule.path {
+            if loaded.patterns.paths.get_view(pattern) is .Some(m) && m.matches(path) { found = true }
+        }
+        if !found { return false }
+    }
+    if rule.r#namespace.is_empty() { return true }
+    for pattern in rule.r#namespace {
+        if loaded.patterns.namespaces.get_view(pattern) is .Some(m) {
+            for name in file.namespaces {
+                if m.matches(name) || m.matches("$name.") { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn layer_name(value: str, language: str) -> str {
+    let start = 0u64
+    while value[start..].starts_with("global::") { start += 8 }
+    let end = value.len()
+    if language == "csharp" && value.ends_with("Attribute") { end -= 9 }
+    value[start..end].clone()
+}
+
+priv fn any_declaration(patterns: [str], names: [str], language: str) -> bool {
+    if patterns.is_empty() { return true }
+    for pattern in patterns {
+        let expected = layer_name(pattern, language)
+        for name in names {
+            let actual = layer_name(name, language)
+            if actual == expected { return true }
+            if expected.contains(".") { continue }
+            let start = 0u64
+            for i in 0..actual.len() {
+                if actual.byte(i) == '.' || actual.byte(i) == '$' { start = i + 1 }
+            }
+            if actual[start..] == expected { return true }
+        }
+    }
+    false
+}
+
+priv fn has_layer_suffix(file: FileFacts, suffixes: [str]) -> bool {
+    if suffixes.is_empty() { return true }
+    let path = file.file
+    let start = 0u64
+    if std.bytes.rfind_byte(path, '/') is .Some(i) { start = i + 1 }
+    let end = path.len()
+    if std.bytes.rfind_byte(path, '.') is .Some(i) && i > start { end = i }
+    for suffix in suffixes {
+        if path[start..end].ends_with(suffix) { return true }
+        for name in file.names { if name.ends_with(suffix) { return true } }
+    }
+    false
+}
+
+priv fn layer_matches(m: LayerMatcher, file: FileFacts, loaded: LoadedLayers) -> bool {
+    if m.r#interface is .Some(value) && file.is_interface != value { return false }
+    if !layer_location(m, file, loaded) || !has_layer_suffix(file, m.suffix) { return false }
+    if !any_declaration(m.annotation, file.annotations, file.language) ||
+       !any_declaration(m.method_annotation, file.method_annotations, file.language) ||
+       !any_declaration(m.kind, file.kinds, file.language) ||
+       !any_declaration(m.base_type, file.base_types, file.language) ||
+       !any_declaration(m.annotated_interface, file.annotated_interfaces, file.language) { return false }
+    if m.content is .Some(pattern) {
+        if loaded.patterns.content.get_view(pattern) is .Some(matcher) { return regex.is_match(matcher, file.content) }
+        return false
+    }
+    true
+}
+
+priv fn assign_layer(file: FileFacts, loaded: LoadedLayers) -> Assignment {
+    if loaded.languages.get_view(file.language) is .Some(rules) {
+        let tests = Assignment { layer: "Tests", rule: "Test source or tests rule" }
+        if file.is_test { return tests }
+        for rule in rules.tests { if layer_matches(rule, file, loaded) { return tests } }
+        for rule in rules.other {
+            if layer_matches(rule, file, loaded) { return Assignment { layer: "Other", rule: "Other rule" } }
+        }
+        for layer in rules.layers {
+            for i in 0..layer.matchers.len() {
+                if layer_matches(layer.matchers[i], file, loaded) {
+                    return Assignment { layer: layer.name.clone(), rule: "${layer.name}, matcher ${i + 1}" }
+                }
+            }
+        }
+        return Assignment { layer: "Other", rule: "No matching layer rule" }
+    }
+    Assignment { layer: if file.is_test { "Tests" } else { "Other" }, rule: "No language rules" }
+}
+
+pub fn classify_layers(graph: GraphData, loaded: LoadedLayers) -> LayerAssignments fails { LayerError } {
+    if graph.architecture is .Some(facts) {
+        if facts.version != 1 { fail LayerError { message: "Refresh the graph to update architectural layer facts" } }
+        let result = LayerAssignments { layers: loaded.definitions.clone(), origin: loaded.origin.clone() }
+        for file in facts.files {
+            result.files.insert(file_key(file.build, file.project, file.file), assign_layer(file, loaded))
+        }
+        return result
+    }
+    fail LayerError { message: "Refresh the graph to collect architectural layer facts" }
+}
+
+// Preserve the engine's serialized tuple and BTreeMap order. The signature
+// depends on resolved rules and ownership, never whitespace or import spelling.
+pub fn layer_signature(selection: LayerSelection, loaded: LoadedLayers) -> str {
+    let name = match selection {
+        .None => return "None",
+        .Spring => "Spring",
+        .React => "React",
+        .Repository => "Repository",
+    }
+    let sections = Vec.new<str>()
+    for language in sorted_languages(loaded) {
+        if loaded.languages.get_view(language) is .Some(rules) {
+            sections.push("${std.json.encode(language)}:${std.json.encode(rules)}")
+        }
+    }
+    let body = std.text.join(sections, ",")
+    let config = "{\"version\":1,\"languages\":{$body}}"
+    "[\"$name\",$config,${std.json.encode(loaded.origin)},${std.json.encode(loaded.root)}]"
+}
+
+pub fn resolve_layers(graph: GraphData, root: str, selection: Option<LayerSelection>,
+                      sources: Map<str, str>) -> ResolvedLayers fails { LayerError } {
+    let found = sources.contains(native_location(root)) || sources.contains(review_location(root))
+    let automatic: LayerSelection = if found { .Repository } else { .None }
+    let chosen = selection ?? automatic
+    if chosen == .None { return ResolvedLayers { selection: chosen, signature: "None" } }
+    let loaded = load_layers(root, chosen, sources)?
+    ResolvedLayers {
+        selection: chosen, signature: layer_signature(chosen, loaded),
+        assignments: .Some(classify_layers(graph, loaded)?)
+    }
+}

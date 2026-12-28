@@ -1,0 +1,64 @@
+namespace ccn_core
+
+pub struct ArchitectureBoundaryDetail {
+    group: Option<Group> = .None
+    evidence: Vec<Connection> = []
+    total_members: u64 = 0
+    total_evidence: u64 = 0
+    more: bool = false
+}
+
+pub struct ArchitectureOverview { report: Report, total_evidence: u64 }
+
+/// The full generation stays with its owner for subsequent detail requests.
+pub fn architecture_overview(report: Report) -> ArchitectureOverview {
+    let count = report.evidence.len()
+    let overview = Report {
+        ruleset_version: report.ruleset_version, selected: report.selected,
+        candidates: report.candidates.clone(), groups: report.groups.clone(),
+        gaps: report.gaps.clone(), message: report.message.clone(), auto_available: report.auto_available
+    }
+    for i in 0..std.num.min(count, 50u64) { overview.evidence.push(report.evidence[i].clone()) }
+    ArchitectureOverview { report: overview, total_evidence: count }
+}
+
+priv fn limited_group(group: Group, offset: u64, limit: u64) -> Group {
+    let page = Group { id: group.id.clone(), label: group.label.clone(), entries: group.entries.clone() }
+    let start = std.num.min(offset, group.members.len())
+    let count = std.num.min(group.members.len() - start, limit)
+    let visible = Set.new<ClassIdentity>()
+    for i in start..(start + count) {
+        page.members.push(group.members[i].clone())
+        let _ = visible.insert(group.members[i].clone())
+    }
+    for role in group.roles {
+        if visible.contains(role.class) { page.roles.push(role.clone()) }
+    }
+    page
+}
+
+/// Without a group this returns a page of global evidence. With a group,
+/// paginate members and touching evidence independently, retaining all entries.
+pub fn architecture_detail(report: Report, id: Option<str>, offset: u64, limit: u64) -> ArchitectureBoundaryDetail fails { QueryError } {
+    if limit == 0 || limit > 200 { fail QueryError { code: "invalid_request" } }
+    let result = ArchitectureBoundaryDetail {}
+    let members = Set.new<ClassIdentity>()
+    if id is .Some(key) {
+        for group in report.groups {
+            if group.id != key { continue }
+            result.total_members = group.members.len()
+            for item in group.members { let _ = members.insert(item.clone()) }
+            result.group = .Some(limited_group(group, offset, limit))
+            break
+        }
+        if result.group.is_none() { return result }
+    }
+    for link in report.evidence {
+        if id.is_some() && !members.contains(link.from) && !members.contains(link.to) { continue }
+        if result.total_evidence >= offset && result.evidence.len() < limit { result.evidence.push(link.clone()) }
+        result.total_evidence += 1
+    }
+    let total = std.num.max(result.total_members, result.total_evidence)
+    result.more = offset < total && total - offset > limit
+    result
+}

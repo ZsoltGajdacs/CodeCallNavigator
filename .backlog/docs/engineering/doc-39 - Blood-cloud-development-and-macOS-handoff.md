@@ -3,7 +3,7 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-28T06:22:09Z'
+updated_date: '2026-12-28T11:05:09Z'
 ---
 ## Start from develop
 
@@ -27,10 +27,13 @@ base=$(git rev-parse HEAD)
 ```
 
 The bind mount is writable. Use a disposable clone, without credentials or
-private data. The image includes tools and the reference dependency cache. For a hosted shell without Docker,
+private data. The image includes tools, the reference dependency cache and the frozen Blood regex and yaml packages. For a hosted shell without Docker,
 use the packages in tools/cloud/Dockerfile, Python 3.13 and a virtual environment.
 Run `python -m pip install --require-hashes -r requirements-verification.txt`,
 then `bash tools/setup-blood-environment.sh` and apply its printed PATH export.
+Before going offline, run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)`.
+Keep BLOOD_PKG_CACHE outside the checkout and set it explicitly if using a nondefault package cache.
+Rebuild the container after manifest or lock changes.
 The installer verifies Linux arm64 or x86_64 Blood 0.0.25 and Backlog 1.55.3
 downloads. Keep the SDK and std-store together. Use a fresh BLOOD_INSTALL_DIR
 to reinstall. Network is needed for setup and Git synchronization.

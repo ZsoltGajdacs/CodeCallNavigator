@@ -1,0 +1,69 @@
+namespace ccn_core
+
+// Review-format inputs mirroring architecture/presets. Use the same importer
+// for standalone presets and inherited repository rules.
+priv const SPRING_LAYERS: str = r#"# Spring Boot + JPA backends.
+java:
+  tests:
+    - path: ["**/src/test/**", "**/src/it/**", "**/src/integrationTest/**"]
+  layers:
+    - name: Controller
+      match:
+        - annotation: [RestController, Controller, ControllerAdvice]
+    - name: Service
+      match:
+        - annotation: [Service, Component]
+        - suffix: [Service, ServiceImpl]
+    - name: Repository
+      match:
+        - annotation: Repository
+        - implements: [JpaRepository, CrudRepository, PagingAndSortingRepository, JpaSpecificationExecutor]
+        - suffix: [Repository, Dao, DAO]
+    - name: Migration
+      tab: Database
+      match:
+        - path: "**/db/migration/**"
+        - content: "<databaseChangeLog|databaseChangeLog:"
+    - name: Entities
+      support: true
+      match:
+        - annotation: [Entity, Embeddable, MappedSuperclass, Table]
+        - package: ["*.dto.*", "*.model.*", "*.models.*", "*.entity.*", "*.entities.*", "*.domain.*"]
+        - suffix: [Dto, DTO, Request, Response, Entity]
+        - kind: record
+    - name: Utilities
+      support: true
+      match:
+        - suffix: [Exception, Util, Utils, Helper, Helpers, Constants, Factory]
+        - package: ["*.util.*", "*.utils.*", "*.helper.*", "*.helpers.*", "*.common.*", "*.validation.*", "*.exception.*", "*.exceptions.*"]
+        - kind: [enum, annotation]
+"#
+
+priv const REACT_LAYERS: str = r#"# React frontends: View/Page -> Component -> Action/state -> Endpoint/API client.
+ts:
+  tests:
+    - path: ["**/*.{test,spec}.{ts,tsx,js,jsx}", "**/__tests__/**", "**/playwright/**", "**/e2e/**", "**/cypress/**"]
+  other:
+    - path: "**/*.{css,scss,less}"
+  layers:
+    - name: View
+      match:
+        - path: ["**/pages/**", "**/views/**", "**/routes/**", "**/*{View,Page}.{tsx,jsx}"]
+    - name: Component
+      match:
+        - path: "**/components/**/*.{tsx,jsx}"
+    - name: Action
+      match:
+        - path: ["**/actions/**", "**/store/**", "**/reducers/**", "**/hooks/**", "**/use[A-Z]*.{ts,tsx}"]
+    - name: Endpoint
+      match:
+        - path: ["**/api/**", "**/urls.{ts,js}", "**/endpoints.{ts,js}"]
+    - name: Entities
+      support: true
+      match:
+        - path: ["**/types/**", "**/models/**", "**/*.types.ts"]
+    - name: Utilities
+      support: true
+      match:
+        - path: ["**/utils/**", "**/helpers/**", "**/lib/**", "**/constants/**"]
+"#

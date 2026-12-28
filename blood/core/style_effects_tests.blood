@@ -1,0 +1,113 @@
+namespace ccn_core
+
+priv fn effect_graph(move leaf: MethodEffect) -> GraphData {
+    let data = GraphData { entry_points: .Some(EntryPoints { application_starts: ["Program"] }) }
+    let files = Vec.new<FileFacts>()
+    for name in ["Program", "Pricing", "Arithmetic", "OtherEntry", "MoreEntry"] {
+        let effect = MethodEffect {}
+        if name == "Program" {
+            effect.known_effects = [EffectSite { reason: "Console output", line: 2, column: 3 }]
+            effect.project_symbols = ["Pricing"]
+            effect.submitted_symbols = ["Pricing"]
+        } else if name == "Pricing" {
+            effect.project_symbols = ["Arithmetic"]
+        } else if name == "Arithmetic" { effect = leaf.clone() }
+        data.nodes.push(Node {
+            id: name.clone(), language: "csharp", file: "$name.cs", container: name.clone(),
+            label: "Run", signature: name.clone(), build: "app.sln", project: "shop"
+        })
+        let method = MethodDeclaration { name: "Run", symbol: .Some(name.clone()), effect: .Some(effect) }
+        files.push(FileFacts {
+            file: "$name.cs", language: "csharp", project: "shop", build: "app.sln",
+            type_declarations: [TypeDeclaration { name: name.clone(), methods: [method] }]
+        })
+    }
+    data.architecture = .Some(ArchitectureFacts { files })
+    data
+}
+
+priv fn effect_assessment(report: Report) -> AutoAssessment fails { std.NotFound } {
+    let found: Option<AutoAssessment> = .None
+    for candidate in report.candidates {
+        if candidate.style == .FunctionalCoreImperativeShell { found = candidate.auto_assessment.clone() }
+    }
+    found.get()?
+}
+
+test "C# inference follows a submitted result to deterministic leaves and reports the sink location" {
+    let g = graph_index(effect_graph(MethodEffect {}))?
+    let report = evaluate_style(g, .Auto, .Some(1))
+    assert report.selected == .Some(.FunctionalCoreImperativeShell)
+    let assessment = effect_assessment(report)?
+    assert assessment.signature_complete && assessment.covered_entries == 1 && assessment.total_entries == 1
+    assert assessment.qualification == .Some("Verified within the supported C# analysis")
+    assert assessment.observations.len() == 1
+    assert assessment.observations[0] == "Program.Run passes the result of Pricing.Run to a known effect sink. Observed effects in the shell operation: Console output (2:3)"
+    assert report.groups[0].members.len() == 2 && report.groups[0].members[0].container == "Arithmetic"
+    assert report.groups[1].members[0].container == "Program"
+    let explicit = evaluate_style(g, .Explicit { style: .FunctionalCoreImperativeShell }, .Some(1))
+    assert explicit.message == "Inferred roles · inspect C# effect evidence"
+    let invalid = evaluate_saved(g, .Explicit { style: .FunctionalCoreImperativeShell }, Filter {},
+                                 SavedAnalysis { functional_core: .Some(.Invalid) })
+    assert invalid.selected.is_none() && invalid.message.starts_with("Invalid functional-core.yml.")
+}
+
+test "C# inference needs entry coverage even when an effect signature is credible" {
+    let data = effect_graph(MethodEffect {})
+    data.entry_points = .Some(EntryPoints { application_starts: ["Program", "MoreEntry", "OtherEntry"] })
+    let report = evaluate_style(graph_index(move data)?, .Auto, .Some(1))
+    let assessment = effect_assessment(report)?
+    assert report.selected.is_none() && assessment.signature_complete
+    assert assessment.covered_entries == 1 && assessment.total_entries == 3
+    assert assessment.qualification.is_none()
+    assert assessment.missing.contains("Fewer than half of the recognized entry classes reach the qualifying pattern.")
+    assert report.message == "Architecture evidence covers fewer than half of the recognized entry classes. Showing call boundaries."
+}
+
+test "C# inference does not treat recursion, unresolved calls or unknown effects as deterministic" {
+    let recursive = graph_index(effect_graph(MethodEffect { project_symbols: ["Pricing"] }))?
+    let cycle = evaluate_style(recursive, .Auto, .Some(1))
+    assert cycle.selected.is_none() && !effect_assessment(cycle)?.signature_complete
+    let missing = graph_index(effect_graph(MethodEffect { project_symbols: ["missing"] }))?
+    let unresolved = evaluate_style(missing, .Auto, .Some(1))
+    let gaps = effect_assessment(unresolved)?.missing
+    assert gaps.contains("Arithmetic.Run has a project call with no unique saved target.")
+    let unknown = MethodEffect { unknowns: [EffectSite { reason: "Unknown receiver", line: 4, column: 7 }] }
+    let g = graph_index(effect_graph(move unknown))?
+    let explicit = evaluate_style(g, .Explicit { style: .FunctionalCoreImperativeShell }, .Some(1))
+    assert explicit.selected.is_none() && explicit.gaps.contains("Arithmetic.Run 4:7: Unknown receiver")
+    assert explicit.message == "C# effect evidence is incomplete. Showing call boundaries."
+}
+
+test "C# Auto distinguishes possible reverse dependencies from confirmed core to shell violations" {
+    let data = effect_graph(MethodEffect {})
+    data.edges.push(Edge { source: 1, target: 0, count: 3, certainty: .Possible })
+    let possible = evaluate_style(graph_index(data.clone())?, .Auto, .Some(1))
+    assert possible.selected == .Some(.FunctionalCoreImperativeShell)
+    assert possible.evidence[0].assessment == .Unclassified
+    data.edges[0].certainty = .Direct
+    let g = graph_index(move data)?
+    let conflict = evaluate_style(g, .Auto, .Some(1))
+    let assessment = effect_assessment(conflict)?
+    assert conflict.selected.is_none() && assessment.signature_complete
+    assert assessment.violations == ["Pricing → Program"] && assessment.qualification.is_none()
+    let explicit = evaluate_style(g, .Explicit { style: .FunctionalCoreImperativeShell }, .Some(1))
+    assert explicit.selected == .Some(.FunctionalCoreImperativeShell)
+    assert explicit.evidence[0].assessment == .Conflicting
+}
+
+test "C# inference requires saved effect facts, bound submissions and exclusively C# production nodes" {
+    let data = effect_graph(MethodEffect {})
+    let arch = data.architecture.take().get()?
+    let no_facts = evaluate_style(graph_index(data.clone())?, .Auto, .Some(1))
+    assert effect_assessment(no_facts)?.missing.contains("No saved C# effect facts. Refresh analysis with a compatible C# analyzer.")
+    let sink = arch.files[0].type_declarations[0].methods[0].effect.take().get()?
+    sink.submitted_symbols = []
+    arch.files[0].type_declarations[0].methods[0].effect = .Some(sink)
+    data.architecture = .Some(arch)
+    let no_submission = evaluate_style(graph_index(data.clone())?, .Auto, .Some(1))
+    assert !effect_assessment(no_submission)?.signature_complete
+    data.nodes[3].language = "java"
+    let mixed = evaluate_style(graph_index(move data)?, .Auto, .Some(1))
+    assert (try effect_assessment(mixed)).is_err()
+}

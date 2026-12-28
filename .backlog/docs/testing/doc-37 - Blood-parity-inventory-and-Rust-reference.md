@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T10:55:56Z'
+updated_date: '2026-12-28T11:42:07Z'
 ---
 ## TASK-150 reference and restore
 
@@ -353,3 +353,7 @@ Blood 0.0.25 simple lowercase needs an adapter for dotted I and final sigma. Con
 RegionParity compares compiled Rust and Blood route resolution across five frameworks, unsupported competitors, provenance, gateway membership, crossing order, paging, depth and empty graphs. Rust cd964c4 returned regions and snapshot_edges. TASK-146 at 335988f additionally sends standalone classes and outside-only edges even when empty. Current readers were tested with both formats by removing the additive field from the real response. No historical binary was executed. No observed differences. Mac 19/19 and offline Linux 11/11 stages passed from 8063515.
 
 The pinned graph package lacks immediate dominators. Replace the iterative class dominator implementation only when the source-cycle, external-root, nested membership and RegionParity cases still agree. Configuration consumes selected build identities. Discovery owns selector normalization. TASK-158 will integrate the exact call records into the chart model.
+
+## TASK-157 Architecture classification and layers
+
+ArchitectureParity compares Rust configuration signatures, imported layer rules, presets, failures and style reports. Blood tests cover doc-35 evidence, ambiguity and abstention across Auto and eight explicit styles. Inputs are read-only snapshots with a canonical root supplied by discovery. Replace the glob translation and embedded preset adapters when standard facilities preserve these cases. See doc-38. Mac headless passed 65/68 with three window checks deferred. Offline Linux passed 11/11.

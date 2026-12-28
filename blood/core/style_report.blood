@@ -1,0 +1,118 @@
+namespace ccn_core
+
+pub struct SavedAnalysis {
+    selected_sources: Option<u64> = .None
+    functional_core: Option<RoleDeclaration> = .None
+    root: str = ""
+}
+
+priv fn describe_style(mut report: Report, facts: Evidence, mode: Mode, evaluation: Evaluation) {
+    let style = evaluation.candidate.style
+    let label = style_label(style)
+    report.selected = .Some(style)
+    report.gaps = facts.gaps.clone()
+    report.groups = collect_groups(style, facts, evaluation.placements)
+    report.evidence = style_explain(evaluation, facts)
+    if mode != .Auto && !evaluation.candidate.distinguishing_evidence {
+        report.gaps.push("$label has insufficient distinguishing evidence.")
+    }
+    if evaluation.gap is .Some(message) { report.gaps.push(message.clone()) }
+    if report.groups.is_empty() {
+        report.message = "$label: no groups could be inferred."
+    } else if mode == .Auto {
+        report.message = "Best fit: $label."
+        if evaluation.candidate.auto_assessment is .Some(auto) && auto.qualification is .Some(text) {
+            report.message = "Structural match: $label. $text."
+        }
+    } else { report.message = "Evaluating $label." }
+}
+
+// A second credible signature vetoes automatic selection even when only
+// one has enough coverage. Descriptive fit scores do not break this tie.
+priv fn signature_rank(candidate: Candidate) -> u8 {
+    if candidate.auto_assessment is .Some(a) && a.signature_complete && a.violations.is_empty() {
+        if a.covered_entries >= (a.total_entries + 1) / 2 { return 0 }
+        return 1
+    }
+    2
+}
+
+priv struct StyleChoice {
+    winner: Option<Evaluation> = .None
+    credible: u64 = 0
+}
+
+priv fn consider_style(mut choice: StyleChoice, mut report: Report, move evaluation: Evaluation) {
+    let ranking = signature_rank(evaluation.candidate)
+    report.candidates.push(evaluation.candidate.clone())
+    if ranking < 2 { choice.credible += 1 }
+    if ranking == 0 && choice.credible == 1 { choice.winner = .Some(move evaluation) }
+}
+
+priv fn describe_auto(mut report: Report, data: GraphData, f: Filter) {
+    let facts = style_evidence(data)
+    let ops = style_operations(data, facts)
+    let resolved = resolved_dependencies(facts, ops)
+    let styles: Vec<Style> = [.Hexagonal, .CleanOnion, .Layered, .VerticalSlice, .BoundedContext, .ModularMonolith]
+    let choice = StyleChoice {}
+    for style in styles {
+        consider_style(mut choice, mut report, style_evaluate_auto(style, facts, ops, resolved))
+    }
+    if effects_applicable(data) { consider_style(mut choice, mut report, infer_effects(facts, ops)) }
+    // Preserve declaration order within each rank, including C# effects last.
+    let ordered = Vec.new<Candidate>()
+    for rank in 0..3 {
+        for c in report.candidates {
+            if signature_rank(c).to_u64() == rank { ordered.push(c.clone()) }
+        }
+    }
+    report.candidates = move ordered
+    let modules = module_candidate(data)
+    let available = modules.distinguishing_evidence
+    report.candidates.push(move modules)
+    if choice.credible == 1 && choice.winner is .Some(winner) {
+        describe_style(mut report, facts, .Auto, winner)
+        return
+    }
+    let reason = if choice.credible == 0 {
+        "No architecture style has a complete, contradiction-free signature."
+    } else if choice.credible > 1 {
+        "Multiple architecture styles have a credible signature."
+    } else { "Architecture evidence covers fewer than half of the recognized entry classes." }
+    if available {
+        describe_modules(mut report, data, f)
+        report.message = if report.groups.is_empty() { "$reason ${report.message}" } else { "$reason Showing Build Modules." }
+    } else {
+        report.gaps = facts.gaps
+        report.message = "$reason Showing call boundaries."
+    }
+}
+
+pub fn evaluate_saved(g: GraphIndex, mode: Mode, f: Filter, saved: SavedAnalysis) -> Report {
+    let report = Report { auto_available: saved.selected_sources == .Some(1) }
+    match mode {
+        .Calls => {},
+        .Auto => {
+            if report.auto_available { describe_auto(mut report, g.data, f) }
+            else { report.message = "Auto requires a saved analysis of exactly one selected build source." }
+        },
+        .Explicit { style } => {
+            if style == .BuildModules {
+                report.candidates.push(module_candidate(g.data))
+                describe_modules(mut report, g.data, f)
+            } else if style == .FunctionalCoreImperativeShell {
+                describe_functional(mut report, g.data, mode, saved)
+            } else {
+                let facts = style_evidence(g.data)
+                let evaluation = style_evaluate(style, facts)
+                report.candidates.push(evaluation.candidate.clone())
+                describe_style(mut report, facts, mode, evaluation)
+            }
+        },
+    }
+    report
+}
+
+pub fn evaluate_style(g: GraphIndex, mode: Mode, selected_sources: Option<u64>) -> Report {
+    evaluate_saved(g, mode, Filter {}, SavedAnalysis { selected_sources })
+}

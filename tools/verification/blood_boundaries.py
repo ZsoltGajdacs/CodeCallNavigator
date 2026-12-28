@@ -25,6 +25,8 @@ def _package_spec(member):
     dependency = DEPENDENCY[member]
     fields = f'name: "{name}" entry: "{name}.main" caps: []'
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
+    if member == 'core' and not dependency:
+        dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }'
     return f'Package {{ {fields} deps: [{dep}] }}'
 
 

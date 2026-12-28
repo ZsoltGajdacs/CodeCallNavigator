@@ -1,0 +1,65 @@
+namespace ccn_core
+
+priv fn rule_graph(names: [str], pairs: [Vec<u32>]) -> GraphData {
+    let graph = GraphData {}
+    for name in names {
+        let end = name.rfind(".") ?? 0
+        graph.nodes.push(Node {
+            id: name.clone(), label: name.clone(), container: name.clone(), language: "java",
+            file: "$name.java", build: "shop", project: "orders", r#namespace: name[..end].clone(),
+            visibility: .Some(.Public), container_visibility: .Some(.Public)
+        })
+    }
+    for pair in pairs {
+        graph.edges.push(Edge { source: pair[0], target: pair[1], certainty: .Direct, count: 1, provenance: "compiler" })
+    }
+    graph
+}
+
+priv fn assessed(data: GraphData, style: Style) -> AutoAssessment {
+    let facts = style_evidence(data)
+    let ops = style_operations(data, facts)
+    let result = style_evaluate_auto(style, facts, ops, resolved_dependencies(facts, ops))
+    assert result.candidate.auto_assessment.is_some()
+    result.candidate.auto_assessment ?? AutoAssessment {}
+}
+
+test "layered classification uses distinct entry operations and ignores possible contradictions" {
+    let data = rule_graph(["web.OrderController", "services.OrderService", "persistence.OrderRepository",
+        "web.CustomerController", "services.CustomerService", "persistence.CustomerRepository"],
+        [[0, 1], [1, 2], [3, 4], [4, 5]])
+    let fit = style_evaluate(.Layered, style_evidence(data))
+    assert fit.candidate.score == 10000 && fit.candidate.distinguishing_evidence
+    let before = assessed(data, .Layered)
+    assert before.signature_complete && before.violations.is_empty()
+    data.edges.reverse()
+    data.edges.push(data.edges[0].clone())
+    assert assessed(data, .Layered).observations == before.observations
+    data.edges.push(Edge { source: 2, target: 0, certainty: .Possible, count: 2 })
+    assert assessed(data, .Layered).violations.is_empty()
+    data.edges[5].certainty = .Direct
+    assert assessed(data, .Layered).violations == ["persistence.OrderRepository → web.OrderController"]
+    for i in 0..data.edges.len() { data.edges[i].certainty = .Possible }
+    assert !assessed(data, .Layered).signature_complete
+}
+
+test "vertical slices need two bindings and never claim shared infrastructure" {
+    let data = rule_graph(["features.place.PlaceEndpoint", "features.place.PlaceHandler",
+        "features.get.GetEndpoint", "features.get.GetHandler", "shared.OrdersDb"],
+        [[0, 1], [2, 3], [3, 4]])
+    assert assessed(data, .VerticalSlice).signature_complete
+    let fit = style_evaluate(.VerticalSlice, style_evidence(data))
+    assert !fit.candidate.distinguishing_evidence && fit.placements.len() == 4
+    data.edges.push(Edge { source: 1, target: 3, certainty: .Direct, count: 1 })
+    assert assessed(data, .VerticalSlice).violations.len() == 1
+    data.edges[0].certainty = .Possible
+    assert !assessed(data, .VerticalSlice).signature_complete
+}
+
+test "missing evidence leaves all six inferred signatures unresolved" {
+    for style in [Style.Hexagonal, Style.CleanOnion, Style.Layered, Style.VerticalSlice, Style.BoundedContext, Style.ModularMonolith] {
+        let fit = style_evaluate(style, style_evidence(GraphData {}))
+        assert fit.candidate.score == 0 && !fit.candidate.distinguishing_evidence
+        assert !assessed(GraphData {}, style).signature_complete
+    }
+}

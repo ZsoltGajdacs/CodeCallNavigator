@@ -1,0 +1,102 @@
+namespace ccn_core
+
+test "operation paths combine uniquely bound compiler and direct calls without possible-only shortcuts" {
+    let file = evidence_file()
+    file.type_declarations = [TypeDeclaration {
+        name: "App.X", methods: [
+            MethodDeclaration { name: "run", symbol: .Some("run(int)|void"), called_symbols: ["end"] },
+            MethodDeclaration { name: "run", symbol: .Some("run(bool)|void"), called_symbols: ["maybe"] }
+        ]
+    }]
+    let start = evidence_node("start", "App.X")
+    start.signature = "run(int) -> void"
+    start.label = "run(int)"
+    let data = GraphData {
+        nodes: [start, evidence_node("end", "App.X"), evidence_node("maybe", "App.X"), evidence_node("a", "App.X")],
+        edges: [
+            Edge { source: 0, target: 2, count: 1, certainty: .Possible },
+            Edge { source: 0, target: 3, count: 1, certainty: .Direct },
+            Edge { source: 0, target: 3, count: 2, certainty: .Direct }
+        ],
+        entry_points: .Some(EntryPoints { framework_entries: ["start"] }),
+        architecture: .Some(ArchitectureFacts { version: 1, files: [file] })
+    }
+    let ops = style_operations(data, style_evidence(data))
+    assert ops.order == [3u32, 1u32, 2u32, 0u32] && ops.entries == [0u32]
+    assert ops.operations.get(0)?.parameter_signature == .Some("int")
+    assert ops.calls.get(0)? == [3u32, 1u32]
+}
+
+test "effect evidence requires exact C# binding and retains only submitted project calls" {
+    let file = evidence_file()
+    file.language = "csharp"
+    file.type_declarations = [TypeDeclaration {
+        name: "global::App.X", visibility: .Some(.Public), methods: [
+            MethodDeclaration { name: "send", symbol: .Some("send()"), effect: .Some(MethodEffect {
+                project_symbols: ["end", "unknown"], submitted_symbols: ["end", "other"]
+            }) }
+        ]
+    }]
+    let send = evidence_node("send", "App.X")
+    send.language = "csharp"
+    send.visibility = .Some(.Public)
+    send.signature = "send()"
+    let end = evidence_node("end", "App.X")
+    end.language = "csharp"
+    let data = GraphData {
+        nodes: [send, end], architecture: .Some(ArchitectureFacts { version: 1, files: [file] })
+    }
+    let ops = style_operations(data, style_evidence(data))
+    let operation = ops.operations.get(0)?
+    assert operation.public && operation.has_body
+    let effects = operation.effects.clone().get()?
+    assert effects.calls == [1u32] && effects.submitted == [1u32]
+    assert effects.unresolved_call && !effects_complete(effects)
+    data.nodes[0].signature = "changed()"
+    let stale = style_operations(data, style_evidence(data))
+    assert stale.operations.get(0)?.effects.is_none()
+}
+
+test "ambiguous aliases, overloaded names and declarations in a different build cannot supply operation paths" {
+    let file = evidence_file()
+    file.type_declarations = [TypeDeclaration { name: "App.X", methods: [
+        MethodDeclaration { name: "invoke", called_symbols: ["end()|void", "remote"] },
+        MethodDeclaration { name: "run", called_symbols: ["first"] }
+    ] }]
+    let data = GraphData {
+        nodes: [
+            evidence_node("invoke", "App.X"), evidence_node("first", "App.X"), evidence_node("second", "App.X"),
+            evidence_node("overload1", "App.X"), evidence_node("overload2", "App.X"), evidence_node("remote", "App.X")
+        ],
+        architecture: .Some(ArchitectureFacts { files: [file] })
+    }
+    data.nodes[1].signature = "end() -> void"
+    data.nodes[2].signature = "end() -> void"
+    data.nodes[3].label = "run(int)"
+    data.nodes[4].label = "run(bool)"
+    data.nodes[5].build = "another"
+    let ops = style_operations(data, style_evidence(data))
+    assert ops.calls.get(0)?.is_empty()
+    assert !ops.calls.contains(3) && !ops.calls.contains(4)
+}
+
+test "TypeScript method symbols bind by semantic ownership and retain exported type visibility" {
+    let file = evidence_file()
+    file.language = "typescript"
+    file.file = "lib.ts"
+    file.type_declarations = [TypeDeclaration {
+        name: r#"["lib.ts","Container"]"#, exported: .Some(true),
+        methods: [MethodDeclaration { name: "other", symbol: .Some(r#"["lib.ts","semantic"]"#), called_symbols: ["target"] }]
+    }]
+    let caller = evidence_node(r#"["typescript","B","lib.ts","semantic"]"#, "lib.ts")
+    caller.language = "typescript"
+    caller.file = "lib.ts"
+    caller.visibility = .Some(.Public)
+    let target = evidence_node("target", "lib.ts")
+    target.language = "typescript"
+    target.file = "lib.ts"
+    let data = GraphData { nodes: [caller, target], architecture: .Some(ArchitectureFacts { files: [file] }) }
+    let ops = style_operations(data, style_evidence(data))
+    assert ops.operations.get(0)?.public
+    assert ops.calls.get(0)? == [1u32]
+}

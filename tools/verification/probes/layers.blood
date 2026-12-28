@@ -1,0 +1,41 @@
+namespace differential
+
+@derive(std.Json)
+priv struct LayerSource {
+    language: str
+    build: str
+    project: str
+    file: str
+    annotations: Vec<str>
+    namespaces: Vec<str>
+    content: str
+    is_test: bool
+}
+
+@derive(std.Json)
+priv struct LayerFixture {
+    root: str
+    selection: str
+    sources: Map<str, str>
+    files: Vec<LayerSource>
+}
+
+priv fn layer_probe(input: str) -> str fails { std.json.Bad, ccn_core.LayerError, std.Malformed } {
+    let request = std.json.decode<LayerFixture>(input)?
+    let selected: ccn_core.LayerSelection = match request.selection {
+        "Repository" => .Repository,
+        "Spring" => .Spring,
+        "React" => .React,
+        _ => fail std.Malformed { at: 0 },
+    }
+    let facts = ccn_core.ArchitectureFacts {}
+    for file in move request.files {
+        facts.files.push(ccn_core.FileFacts {
+            language: file.language, build: file.build, project: file.project, file: file.file,
+            annotations: file.annotations, namespaces: file.namespaces, content: file.content, is_test: file.is_test
+        })
+    }
+    let graph = ccn_core.GraphData { architecture: .Some(facts) }
+    let resolved = ccn_core.resolve_layers(graph, request.root, .Some(selected), request.sources)?
+    "[${std.json.encode(resolved.signature)},${std.json.encode(resolved.assignments)}]"
+}

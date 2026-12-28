@@ -1,0 +1,62 @@
+namespace ccn_core
+
+priv fn module_graph() -> GraphIndex fails { InvalidGraph } {
+    let graph = GraphData {
+        nodes: [
+            Node { id: "a", build: "shop", project: "app", container: "Api" },
+            Node { id: "b", build: "shop", project: "app", container: "Book" },
+            Node { id: "c", build: "storage", project: "app", container: "Catalog" },
+            Node { id: "d", build: "tests", project: "testing", container: "Test", is_test: true }
+        ],
+        entry_points: .Some(EntryPoints { application_starts: ["a"] }),
+        edges: [traversal_edge(0, 1), traversal_edge(1, 2), traversal_edge(3, 0)]
+    }
+    graph_index(move graph)?
+}
+
+test "Auto requires one saved source before falling back to qualified build modules" {
+    let graph = module_graph()?
+    for count in [0u64, 2u64] {
+        let missing = evaluate_style(graph, .Auto, .Some(count))
+        assert !missing.auto_available && missing.selected.is_none() && missing.candidates.is_empty()
+    }
+    let report = evaluate_style(graph, .Auto, .Some(1))
+    assert report.selected == .Some(.BuildModules)
+    assert report.groups.len() == 2 && report.evidence.len() == 2
+    assert report.groups[0].label == "app (shop)"
+    assert report.groups[0].members.len() == 2 && report.groups[0].entries.len() == 1
+    assert report.groups[1].entries[0].container == "Catalog"
+    assert report.groups[0].id == "[\"build_modules\",[\"shop\",\"app\"]]"
+    assert report.message.ends_with("Showing Build Modules.")
+    let all = evaluate_saved(graph, .Explicit { style: .BuildModules }, Filter { include_tests: true }, SavedAnalysis {})
+    assert all.groups.len() == 3 && all.evidence.len() == 3
+}
+
+test "group detail pages members and incident evidence independently without dropping entries" {
+    let report = evaluate_style(module_graph()?, .Explicit { style: .BuildModules }, .None)
+    let id = report.groups[0].id.clone()
+    let page = architecture_detail(report, .Some(id.clone()), 1, 1)?
+    assert !page.more && page.total_members == 2 && page.total_evidence == 2
+    if page.group is .Some(group) {
+        assert group.members.len() == 1 && group.members[0].container == "Book"
+        assert group.entries.len() == 1 && group.entries[0].container == "Api"
+    } else { assert false }
+    assert page.evidence.len() == 1
+    let stale = architecture_detail(report, .Some("missing"), 0, 10)?
+    assert stale.group.is_none() && stale.total_members == 0 && !stale.more
+    let beyond = architecture_detail(report, .Some(id), std.u64.MAX, 200)?
+    assert beyond.evidence.is_empty() && !beyond.more
+}
+
+test "architecture overview caps only the preview and detail rejects invalid limits" {
+    let report = evaluate_style(module_graph()?, .Explicit { style: .BuildModules }, .None)
+    for i in 0..50 { report.evidence.push(report.evidence[0].clone()) }
+    let overview = architecture_overview(report)
+    assert overview.total_evidence == 52 && overview.report.evidence.len() == 50
+    let tail = architecture_detail(report, .None, 50, 1)?
+    assert tail.more && tail.evidence.len() == 1
+    for limit in [0u64, 201u64] {
+        let bad: Option<ArchitectureBoundaryDetail> = try architecture_detail(report, .None, 0, limit)
+        assert bad.is_none()
+    }
+}

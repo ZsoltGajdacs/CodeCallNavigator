@@ -79,7 +79,10 @@ pub fn node_index(g: GraphIndex, id: str) -> Option<u32> {
 
 pub fn visible(g: GraphIndex, node: u32, f: Filter) -> bool {
     if node.to_u64() >= g.data.nodes.len() { return false }
-    let item = g.data.nodes[node.to_u64()]
+    accepts_node(g.data.nodes[node.to_u64()], f)
+}
+
+priv fn accepts_node(item: Node, f: Filter) -> bool {
     (f.include_tests || !item.is_test) &&
         (f.include_generated || !item.is_generated) &&
         (f.include_unavailable || !item.body_unavailable)

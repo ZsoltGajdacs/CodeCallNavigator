@@ -1,0 +1,132 @@
+namespace ccn_core
+
+priv struct Verdict { assessment: Assessment, reason: str }
+priv struct Evaluation {
+    placements: Map<ClassIdentity, Placement>
+    candidate: Candidate
+    verdicts: Vec<Verdict>
+    gap: Option<str> = .None
+}
+
+priv fn from_verdicts(style: Style, move placements: Map<ClassIdentity, Placement>,
+                      move verdicts: Vec<Verdict>, distinguishing_evidence: bool) -> Evaluation {
+    let candidate = Candidate { style, distinguishing_evidence }
+    for item in verdicts {
+        match item.assessment {
+            .Supporting => { candidate.supporting += 1 },
+            .Conflicting => { candidate.conflicting += 1 },
+            .Unclassified => { candidate.unclassified += 1 },
+        }
+    }
+    if !verdicts.is_empty() {
+        let delta = candidate.supporting.to_i64() - candidate.conflicting.to_i64()
+        candidate.score = (delta * 10000 / verdicts.len().to_i64()).to_i32()
+    }
+    Evaluation { placements, verdicts, candidate }
+}
+
+priv fn is_resolved(link: Link, attribution: Attribution) -> bool {
+    link.kind != .Call || attribution.resolutions.contains(.Direct)
+}
+
+priv fn style_explain(evaluation: Evaluation, facts: Evidence) -> Vec<Connection> {
+    let result = Vec.new<Connection>()
+    let links = sorted_links(facts)
+    for assessment in [Assessment.Conflicting, Assessment.Supporting, Assessment.Unclassified] {
+        for i in 0..links.len() {
+            let item = evaluation.verdicts[i]
+            if item.assessment != assessment { continue }
+            if facts.connections.get_view(links[i]) is .Some(attr) {
+                result.push(connection(attr, links[i], assessment, item.reason))
+            }
+        }
+    }
+    result
+}
+
+priv fn judgement(assessment: Assessment, reason: str) -> Verdict {
+    Verdict { assessment, reason: reason.clone() }
+}
+
+priv fn ring_judge(style: Style, a: str, b: str, kind: ConnectionKind) -> Verdict {
+    if style == .Layered {
+        if (a == "Presentation" && b == "Business") || (a == "Business" && b == "Persistence") {
+            return judgement(.Supporting, "Dependency proceeds to the next technical layer.")
+        }
+        if a == "Presentation" && b == "Persistence" {
+            return judgement(.Conflicting, "Presentation accesses persistence across the business layer.")
+        }
+        if upward(a, b) { return judgement(.Conflicting, "Dependency points back toward an outer technical layer.") }
+    } else if style == .CleanOnion {
+        let outer = a == "Interface adapters" || a == "Infrastructure"
+        let inner = b == "Domain" || b == "Application"
+        if (outer && inner) || (a == "Application" && b == "Domain") {
+            return judgement(.Supporting, "Dependency points inward toward application or domain code.")
+        }
+        if (!outer && !inner) || (a == "Domain" && b == "Application") {
+            return judgement(.Conflicting, "Dependency points outward from the application or domain.")
+        }
+    } else {
+        if (a == "Inbound adapter" && b == "Inbound port") || (a == "Core" && b == "Outbound port") {
+            return judgement(.Supporting, "Dependency goes through a core-owned port.")
+        }
+        if kind == .Implementation && ((a == "Core" && b == "Inbound port") ||
+            (a == "Outbound adapter" && b == "Outbound port")) {
+            return judgement(.Supporting, "Implementation depends on the core-owned port contract.")
+        }
+        if a == "Core" && b == "Outbound adapter" {
+            return judgement(.Conflicting, "Core has a dependency on an outbound adapter.")
+        }
+        if a == "Inbound adapter" && b == "Core" {
+            return judgement(.Unclassified, "The invocation reaches the core; its port binding is unresolved.")
+        }
+    }
+    judgement(.Unclassified, "This connection does not establish a dependency direction for the style.")
+}
+
+priv fn upward(a: str, b: str) -> bool {
+    (b == "Presentation" && (a == "Business" || a == "Persistence")) || (a == "Persistence" && b == "Business")
+}
+
+priv fn judge_rule(style: Style, places: Map<ClassIdentity, Placement>, link: Link) -> Verdict {
+    let unknown = "One or both class roles are unresolved."
+    let .Some(source) = places.get_view(link.from) else { return judgement(.Unclassified, unknown) }
+    let .Some(target) = places.get_view(link.to) else { return judgement(.Unclassified, unknown) }
+    let a = source.role ?? ""
+    let b = target.role ?? ""
+    if style == .Layered || style == .CleanOnion || style == .Hexagonal { return ring_judge(style, a, b, link.kind) }
+    if source.owner == target.owner { return judgement(.Supporting, "Connection stays within the inferred group.") }
+    if style == .VerticalSlice {
+        if link.kind != .Implementation && (b == "Feature handler" || b == "Member") {
+            return judgement(.Conflicting, "Connection reaches implementation code in another feature.")
+        }
+    } else if style == .BoundedContext {
+        if a == "Context translator" && b == "Public API" {
+            return judgement(.Supporting, "Context crossing goes through a translator and API.")
+        }
+        if b == "Domain model" {
+            return judgement(.Conflicting, "Context crossing directly targets a different domain model.")
+        }
+    } else {
+        if b == "Public API" { return judgement(.Supporting, "Module crossing targets a public API.") }
+        if b == "Internal member" { return judgement(.Conflicting, "Module crossing targets an internal class.") }
+    }
+    judgement(.Unclassified, "The crossing does not establish an architectural contract.")
+}
+
+priv fn style_evaluate(style: Style, facts: Evidence) -> Evaluation {
+    let places = rule_places(style, facts)
+    let links = sorted_links(facts)
+    let decisive = rule_signature(style, places, links)
+    let verdicts = Vec.new<Verdict>()
+    for link in links {
+        let item = judge_rule(style, places, link)
+        if item.assessment == .Conflicting && facts.connections.get_view(link) is .Some(attr) && !is_resolved(link, attr) {
+            verdicts.push(judgement(.Unclassified, "A possible runtime target alone does not establish this source dependency."))
+        } else { verdicts.push(item) }
+    }
+    let result = from_verdicts(style, move places, move verdicts, decisive)
+    if style == .BoundedContext { result.gap = .Some("Domain intent unverified") }
+    if style == .ModularMonolith { result.gap = .Some("Shared deployment unverified") }
+    result
+}

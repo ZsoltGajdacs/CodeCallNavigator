@@ -1,0 +1,180 @@
+namespace ccn_core
+
+priv fn effects_applicable(data: GraphData) -> bool {
+    let found = false
+    for node in data.nodes {
+        if node.is_test || node.is_generated { continue }
+        if node.language != "csharp" { return false }
+        found = true
+    }
+    found
+}
+
+priv struct EffectIndex {
+    callers: Map<u32, Vec<u32>> = Map.new()
+    unsafe_classes: Set<ClassIdentity> = Set.new()
+}
+
+// Establish leaves first. Unknown effects, missing targets and recursive
+// components never become deterministic merely because no sink was recorded.
+priv fn effect_index(ops: Operations) -> EffectIndex {
+    let result = EffectIndex {}
+    let pending = Map.new<u32, u64>()
+    let ready = Vec.new<u32>()
+    for id in ops.order {
+        if ops.operations.get_view(id) is .Some(op) && op.effects is .Some(e) {
+            for target in e.calls { result.callers.push_entry(target, id) }
+            if !effects_complete(e) || !e.known.is_empty() { continue }
+            pending.insert(id, e.calls.len())
+            if e.calls.is_empty() { ready.push(id) }
+        }
+    }
+    while ready.try_pop() is .Some(id) {
+        if result.callers.get_view(id) is .Some(callers) {
+            for caller in callers {
+                if pending.lookup(caller) is .Some(n) && n > 0 {
+                    pending.insert(caller, n - 1)
+                    if n == 1 { ready.push(caller) }
+                }
+            }
+        }
+    }
+    for id in ops.order {
+        if pending.lookup(id) != .Some(0) && ops.operations.get_view(id) is .Some(op) {
+            let _ = result.unsafe_classes.insert(op.owner.clone())
+        }
+    }
+    result
+}
+
+priv fn effect_ancestors(ops: Operations, index: EffectIndex, start: u32) -> Set<u32> {
+    let seen = Set.new<u32>()
+    let pending: Vec<u32> = [start]
+    while pending.try_pop() is .Some(id) {
+        if !seen.insert(id) { continue }
+        if index.callers.get_view(id) is .Some(callers) {
+            for caller in callers {
+                if ops.operations.get_view(caller) is .Some(op) && op.effects is .Some(e) && effects_complete(e) {
+                    pending.push(caller)
+                }
+            }
+        }
+    }
+    seen
+}
+
+priv struct EffectWitnesses {
+    decisions: Vec<u32> = []
+    ancestors: Set<u32> = Set.new()
+    assessment: AutoAssessment = AutoAssessment {}
+}
+
+priv fn operation_label(op: Operation) -> str {
+    "${op.owner.container}.${op.name}"
+}
+
+priv fn record_effect(mut result: EffectWitnesses, ops: Operations, index: EffectIndex, id: u32, op: Operation, e: Effects) {
+    if !effects_complete(e) || e.known.is_empty() { return }
+    let candidates = Vec.new<u32>()
+    for target in e.submitted {
+        if ops.operations.get_view(target) is .Some(other) && other.owner != op.owner && !index.unsafe_classes.contains(other.owner) {
+            candidates.push(target)
+        }
+    }
+    if candidates.is_empty() { return }
+    let ancestors = effect_ancestors(ops, index, id)
+    let covered = false
+    for entry in ops.entries { if ancestors.contains(entry) { covered = true; break } }
+    if !covered { return }
+    for caller in ancestors.items_view() { let _ = result.ancestors.insert(caller) }
+    for target in candidates {
+        result.decisions.push(target)
+        if result.assessment.observations.len() >= 12 { continue }
+        if ops.operations.get_view(target) is .Some(core) {
+            let sites = Vec.new<str>()
+            for site in e.known { sites.push("${site.reason} (${site.line}:${site.column})") }
+            let details = std.text.join(sites, " ")
+            result.assessment.observations.push("${operation_label(op)} passes the result of ${operation_label(core)} to a known effect sink. Observed effects in the shell operation: $details")
+        }
+    }
+}
+
+priv fn effect_witnesses(ops: Operations, index: EffectIndex) -> EffectWitnesses {
+    let result = EffectWitnesses {}
+    let gaps = Vec.new<str>()
+    let saved = false
+    for id in ops.order {
+        if ops.operations.get_view(id) is .Some(op) && op.effects is .Some(e) {
+            saved = true
+            record_effect(mut result, ops, index, id, op, e)
+            if gaps.len() == 12 { continue }
+            if !e.unknown.is_empty() {
+                let site = e.unknown[0]
+                gaps.push("${operation_label(op)} ${site.line}:${site.column}: ${site.reason}")
+            } else if e.unresolved_call {
+                gaps.push("${operation_label(op)} has a project call with no unique saved target.")
+            }
+        }
+    }
+    if !saved { gaps.push("No saved C# effect facts. Refresh analysis with a compatible C# analyzer.") }
+    result.assessment.signature_complete = !result.decisions.is_empty()
+    if !result.assessment.signature_complete {
+        result.assessment.missing.push("A recognized entry must reach a shell operation that submits a deterministic core result to a known effect.")
+    }
+    result.assessment.missing.append_move(move gaps)
+    let total = Set.new<ClassIdentity>()
+    let covered = Set.new<ClassIdentity>()
+    for id in ops.entries {
+        if ops.operations.get_view(id) is .Some(op) {
+            let _ = total.insert(op.owner.clone())
+            if result.ancestors.contains(id) { let _ = covered.insert(op.owner.clone()) }
+        }
+    }
+    result.assessment.covered_entries = covered.len()
+    result.assessment.total_entries = total.len()
+    if covered.len() < (total.len() + 1) / 2 {
+        result.assessment.missing.push("Fewer than half of the recognized entry classes reach the qualifying pattern.")
+    }
+    result
+}
+
+priv fn effect_roles(ops: Operations, index: EffectIndex, witnesses: EffectWitnesses) -> Map<ClassIdentity, FunctionalRole> {
+    let roles = Map.new<ClassIdentity, FunctionalRole>()
+    let pending = witnesses.decisions.clone()
+    let seen = Set.new<u32>()
+    while pending.try_pop() is .Some(id) {
+        if !seen.insert(id) { continue }
+        if ops.operations.get_view(id) is .Some(op) {
+            if !index.unsafe_classes.contains(op.owner) { roles.insert(op.owner.clone(), .Core) }
+            if op.effects is .Some(e) {
+                for callee in e.calls { pending.push(callee) }
+            }
+        }
+    }
+    for id in witnesses.ancestors.items_view() {
+        if ops.operations.get_view(id) is .Some(op) { roles.insert(op.owner.clone(), .Shell) }
+    }
+    roles
+}
+
+priv fn infer_effects(facts: Evidence, ops: Operations) -> Evaluation {
+    let index = effect_index(ops)
+    let witnesses = effect_witnesses(ops, index)
+    let roles = effect_roles(ops, index, witnesses)
+    let assessment = witnesses.assessment
+    for link in resolved_dependencies(facts, ops) {
+        if roles.lookup(link.from) == .Some(.Core) && roles.lookup(link.to) == .Some(.Shell) {
+            assessment.violations.push("${link.from.container} → ${link.to.container}")
+        }
+    }
+    assessment.violations.sort()
+    assessment.violations.dedup()
+    assessment.violations.truncate(12)
+    let result = functional_evaluation(facts, roles, assessment.signature_complete)
+    if assessment.signature_complete && assessment.violations.is_empty() &&
+        assessment.covered_entries >= (assessment.total_entries + 1) / 2 {
+        assessment.qualification = .Some("Verified within the supported C# analysis")
+    }
+    result.candidate.auto_assessment = .Some(move assessment)
+    result
+}

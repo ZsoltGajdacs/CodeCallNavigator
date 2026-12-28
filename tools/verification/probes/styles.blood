@@ -1,0 +1,75 @@
+namespace differential
+
+@derive(std.Json)
+priv struct StyleFixture {
+    mode: str
+    classes: Vec<str>
+    links: Vec<Vec<u32>>
+    possible: bool
+    split: bool
+    sources: u64
+    language: str
+}
+
+priv fn architecture_graph(q: StyleFixture) -> ccn_core.GraphIndex fails { std.Malformed, ccn_core.InvalidGraph } {
+    let data = ccn_core.GraphData {}
+    for i in 0..q.classes.len() {
+        let name = q.classes[i]
+        let end = name.rfind(".") ?? 0
+        data.nodes.push(ccn_core.Node {
+            id: name.clone(), label: name.clone(), container: name.clone(), language: q.language.clone(),
+            build: if q.split && i % 2 == 1 { "alt" } else { "shop" }, project: "orders",
+            file: "$name.java", r#namespace: name[..end].clone(),
+            visibility: .Some(.Public), container_visibility: .Some(.Public)
+        })
+    }
+    for pair in q.links {
+        if pair.len() != 2 { fail std.Malformed { at: 0 } }
+        data.edges.push(ccn_core.Edge {
+            source: pair[0], target: pair[1], count: 1, provenance: "compiler",
+            certainty: if q.possible { .Possible } else { .Direct }
+        })
+    }
+    ccn_core.graph_index(move data)?
+}
+
+priv fn style_mode(name: str) -> ccn_core.Mode fails { std.Malformed } {
+    if name == "auto" { return .Auto }
+    if name == "calls" { return .Calls }
+    let styles: Vec<ccn_core.Style> = [
+        .Hexagonal, .CleanOnion, .Layered, .VerticalSlice, .BoundedContext,
+        .ModularMonolith, .BuildModules, .FunctionalCoreImperativeShell
+    ]
+    for style in styles { if ccn_core.style_tag(style) == name { return .Explicit { style } } }
+    fail std.Malformed { at: 0 }
+}
+
+priv fn candidate_json(c: ccn_core.Candidate) -> str {
+    let signature = if c.auto_assessment is .Some(a) {
+        "[${a.signature_complete},${a.covered_entries},${a.total_entries},${std.json.encode(a.violations)},${std.json.encode(a.missing)}]"
+    } else { "null" }
+    let fit = "${c.score},${c.supporting},${c.conflicting},${c.unclassified},${c.distinguishing_evidence}"
+    "[${std.json.encode(ccn_core.style_tag(c.style))},$fit,$signature]"
+}
+
+priv fn style_probe(input: str) -> str fails { std.json.Bad, std.Malformed, ccn_core.InvalidGraph } {
+    let q = std.json.decode<StyleFixture>(input)?
+    let graph = architecture_graph(q)?
+    let report = ccn_core.evaluate_style(graph, style_mode(q.mode)?, .Some(q.sources))
+    let selected = if report.selected is .Some(style) { std.json.encode(ccn_core.style_tag(style)) } else { "null" }
+    let candidates = Vec.new<str>()
+    for c in report.candidates { candidates.push(candidate_json(c)) }
+    let groups = Vec.new<str>()
+    for g in report.groups {
+        groups.push("[${std.json.encode(g.id)},${std.json.encode(g.label)},${std.json.encode(g.members)},${std.json.encode(g.entries)}]")
+    }
+    let links = Vec.new<str>()
+    for e in report.evidence {
+        let tag = match e.assessment {
+            .Supporting => "supporting", .Conflicting => "conflicting", .Unclassified => "unclassified",
+        }
+        links.push("[${std.json.encode(e.from)},${std.json.encode(e.to)},${std.json.encode(tag)},${std.json.encode(e.reason)}]")
+    }
+    let details = "${std.json.encode(report.gaps)},${std.json.encode(report.message)},${report.auto_available}"
+    "[$selected,${array(candidates)},${array(groups)},${array(links)},$details]"
+}
