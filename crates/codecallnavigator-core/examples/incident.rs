@@ -214,7 +214,7 @@ struct Request {
 }
 
 impl Request {
-    fn graph(&self) -> Result<GraphIndex> {
+    fn data(&self) -> Arc<GraphData> {
         let nodes = self
             .ids
             .iter()
@@ -240,11 +240,11 @@ impl Request {
                 evidence: Vec::new(),
             })
             .collect();
-        GraphIndex::new(Arc::new(GraphData {
+        Arc::new(GraphData {
             nodes,
             edges,
             ..GraphData::default()
-        }))
+        })
     }
 
     fn kind(&self) -> Result<SelectionKind> {
@@ -273,7 +273,25 @@ impl Request {
     }
 
     fn evaluate(&self) -> Result<Value> {
-        let graph = self.graph()?;
+        let data = self.data();
+        let start = std::time::Instant::now();
+        let graph = GraphIndex::new(data)?;
+        if self.op == "benchmark" {
+            let indexing = start.elapsed().as_nanos();
+            let start = std::time::Instant::now();
+            let mut digest = 0;
+            for i in 0..30 {
+                let part =
+                    graph.multi_neighborhood(&codecallnavigator_core::graph::MultiNeighborhood {
+                        roots: &[i],
+                        direction: Direction::Both,
+                        depth: 2,
+                        filter: &Filter::default(),
+                    });
+                digest += part.nodes.len() + part.edges.len();
+            }
+            return Ok(json!([indexing, start.elapsed().as_nanos(), digest]));
+        }
         let filter = Filter::default();
         if self.op == "cycles" {
             let summary = graph.filter_summary(&filter);

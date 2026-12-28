@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T13:55:41Z'
+updated_date: '2026-12-28T14:33:50Z'
 ---
 ## TASK-150 reference and restore
 
@@ -381,3 +381,30 @@ StorageParity opens real Rust and Blood SQLite generations, working graphs and r
 ## TASK-163 Revision changes and impact
 
 ComparisonParity cross-checks saved comparisons, full differences, ordered rows, caller impact and diffy line hunks. Native tests cover bound continuation, byte exhaustion, missing or ambiguous owners, captured Git content, repeated lines, asymmetric edits and manual flow selection without implicit renames. Git capture and response envelope sizing for the CLI remain engine responsibilities. Replace the pure Myers implementation when a standard package can reproduce the paired hunk cases without adding native capabilities to core. Mac 15/15 and Linux 11/11.
+
+## TASK-164 Standalone core qualification
+
+Phase base `649bb7d`. The two final selectors tested the same source tree `aa523761ad9f4621b2a339db63dc593721a0cc2f0ae51112224f7919ea7fc809` before recording results. The local offline Linux snapshot was `91fbf4f`. The Mac used `36606c6` plus the qualification changes. Reproduce from the delivered development branch with the phase base. Use the root selector with `--phase cloud --headless --run` on Linux and `--headless --run` on macOS, adding `--base 649bb7d` to each.
+
+The Apple Silicon Mac passed 92 of 95 stages with zero failures. Exit 3 preserves the three unperformed desktop journeys for C#, saved flow comparison and expansion. Offline ARM64 Linux passed all 11 portable stages. The Mac ran all 252 Blood core cases without refusals or skips. Frozen builds and negative dependency cases keep core independent of the UI, engine process, MCP and analyzers. The parity cases above cover both publication directions, historical readers, corrupt objects, interrupted transactions, exact changes and conservative attribution. No unexplained mismatch remained in this corpus. See doc-38 for the adapter review and the specific cases to rerun when replacing each adapter.
+
+### Repeated measurements
+
+SelectionParity and CoreQualification alternate five fresh processes per implementation on each input. Values are medians. Indexing excludes graph construction. Traversal covers 30 two-hop searches in both directions. The read and encode cases use the same graph.semantic.json fixture and check digests. Measurements include native codec work and validation. Peak RSS covers the whole probe, including input handling. Linux child-process accounting can include the launcher memory floor. Compare within each platform only.
+
+| Platform | Workload | Rust ms | Blood ms | Rust peak bytes | Blood peak bytes |
+|---|---|---:|---:|---:|---:|
+| macOS | 300 nodes and 300 edges, index then walks | 0.0275 / 0.0382 | 0.0299 / 0.0179 | 3637248 | 3325952 |
+| macOS | 300 nodes and 6000 edges, index then walks | 0.0786 / 1.8585 | 0.1261 / 1.5304 | 5013504 | 4669440 |
+| macOS | Encode | 9.1634 | 4.6711 | 24117248 | 20905984 |
+| macOS | Read | 5.3341 | 3.7360 | 13205504 | 8863744 |
+| Linux | 300 nodes and 300 edges, index then walks | 0.0266 / 0.0330 | 0.0344 / 0.0153 | 10792960 | 10792960 |
+| Linux | 300 nodes and 6000 edges, index then walks | 0.0773 / 1.4973 | 0.1161 / 1.4411 | 10928128 | 10846208 |
+| Linux | Encode | 8.8385 | 4.3469 | 23515136 | 19947520 |
+| Linux | Read | 4.8816 | 3.4809 | 12177408 | 10924032 |
+
+The Blood dense index took about 47 microseconds longer on the Mac. Repeated traversal and codec work took less time on these inputs. Check larger project distributions before prioritizing indexing changes. These measurements do not establish renderer latency, frame rate or desktop memory.
+
+### Outstanding acceptance
+
+Keep TASK-151, TASK-216 and TASK-164 open. On an accessible Mac, run the ordinary final selector with the same base and verify the three live cases, including the restricted-PATH Worktree comparison. Do not infer native sign-off from the portable checks.

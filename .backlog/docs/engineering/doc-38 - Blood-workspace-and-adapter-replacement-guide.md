@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-28T13:08:31Z'
+updated_date: '2026-12-28T13:56:18Z'
 ---
 ## TASK-151 workspace
 
@@ -68,3 +68,9 @@ The engine exposes two Zstandard symbols. Core owns the canonical split, BLAKE3,
 The engine owns native SQLite, descriptor-relative file operations and locks. The isolated build extracts the checksum-pinned SQLite amalgamation from libsqlite3-sys 0.39.1 and embeds the three public schema companions. No application database is opened by the tests. SQLite is public domain. The product manifest lists each allowed symbol and links the math library required by FTS5. Extension loading stays disabled.
 
 Keep schema, ownership, retention and recovery decisions in Blood. Update the version in engine/cache.blood when changing matching, evidence or routing semantics. A mismatched implementation must recompute decisions. Replace the SQLite and filesystem adapters when StorageParity passes with the same Rust libraries, including FTS, typed binds, read-only generations, lazy capture, cancellation, stale handles, sidecars, link rejection and process death during publication. Confirm that shared readers still see a consistent generation across eviction. The filesystem adapter targets macOS and Linux.
+
+### TASK-164 Headless substitution review
+
+Core builds with the frozen first-party XML, regex and YAML packages and the standard JSON, compression reader and BLAKE3 facilities. No UI, database, analyzer, MCP or process capability is required by core. Keep the glob translator, static discovery adapters and source diff until direct replacements pass layer rules, InputParity and ComparisonParity, including repeated-line alignment. The pure diff keeps native link permissions out of core. Keep the flow decoder loops and typed occurrence paths until the regression cases in doc-37 can use compiler-supported replacements.
+
+For this pin, the native verification builder targets macOS 15.0 to match the arm64 Blood linker. This does not certify execution on an older OS. The pinned encoder, SQLite and file adapters above still require byte identity, actual crash recovery and descriptor lifetime evidence before substitution. Process, Graphviz, Metal and UI decisions remain with their corresponding later milestones.

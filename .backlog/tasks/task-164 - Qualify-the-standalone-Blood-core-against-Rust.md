@@ -1,10 +1,11 @@
 ---
 id: TASK-164
 title: Qualify the standalone Blood core against Rust
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-12-27T19:02:32Z'
-updated_date: '2026-12-28T04:54:10Z'
+updated_date: '2026-12-28T14:33:51Z'
 labels:
   - blood
   - 01-core
@@ -23,6 +24,8 @@ references:
   - tools/check_graph_contract.py
 documentation:
   - doc-39
+  - doc-37
+  - doc-38
 ordinal: 184000
 ---
 
@@ -34,12 +37,24 @@ The outer components need stable semantics before they can replace Rust consumer
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Run the parity inventory in both directions on redistributable fixtures, old generations and deliberate corruption. Report every mismatch with a regression case and resolve unexplained differences.
-- [ ] #2 Demonstrate the core builds without UI, MCP or analyzer runtimes and semantic decisions have a single owner. Publish portable verification notes through Backlog.
-- [ ] #3 Compare memory, codec cost and query time on identical data. Recheck standard package substitutions and document each retained exception before engine work.
+- [x] #1 Run the parity inventory in both directions on redistributable fixtures, old generations and deliberate corruption. Report every mismatch with a regression case and resolve unexplained differences.
+- [x] #2 Demonstrate the core builds without UI, MCP or analyzer runtimes and semantic decisions have a single owner. Publish portable verification notes through Backlog.
+- [x] #3 Compare memory, codec cost and query time on identical data. Recheck standard package substitutions and document each retained exception before engine work.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+- [x] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Prepare the independent headless qualification while live acceptance remains open on TASK-151 and TASK-216. Compare release-mode Rust and native Blood on the same sparse and dense traversal fixtures and the same graph manifest inputs. Record per-process peak RSS, index, walk, encode and read timing separately from builds. Check the dependency boundaries and review adapter substitutions in doc-38. Use the original phase base for a full headless run, leaving all window-bound sign-off and phase advancement open.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Headless qualification complete from 649bb7d, identical tested tree aa523761ad9f4621b2a339db63dc593721a0cc2f0ae51112224f7919ea7fc809. See doc-37 for paired release Rust and native Blood results and doc-38 for adapter review. Mac development passed. Final Mac 92 passed, 3 window checks deferred, setup 8.4s, compilation 563.2s, tests 816.4s, cleanup 49.2s, other 464.5s. Linux snapshot 91fbf4f passed 11/11 offline with setup 5.7s, compilation 58.4s, tests 44.8s and cleanup 0.3s. Both Mac builds linked without deployment-target mismatch warnings. Blocked on native completion of TASK-151 and TASK-216. Repeat ./verify-changes.sh --base 649bb7d --run on an accessible Mac before closing the phase.
+<!-- SECTION:NOTES:END -->

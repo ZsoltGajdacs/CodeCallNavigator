@@ -55,10 +55,14 @@ def build_reference():
         subprocess.run(['cargo', 'tree', '--offline', '--depth', '0'], cwd=root / crate, check=True)
         if not packages(lock) <= packages(ROOT / 'Cargo.lock'):
             raise RuntimeError('Reference dependencies differ from the workspace lock')
-        subprocess.run(['cargo', 'build', '--frozen', '--example', 'incident'], cwd=root / crate, check=True)
+        subprocess.run(['cargo', 'build', '--release', '--frozen', '--example', 'incident'], cwd=root / crate, check=True)
 
 
 def stage_engine(engine):
+    # The pinned arm64 Blood linker targets macOS 15, independent of host SDK.
+    # This process builds only the disposable verification workspace.
+    if sys.platform == "darwin":
+        os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
     stage_native(engine)
     stage_sqlite(engine)
     stage_storage(engine)

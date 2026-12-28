@@ -4,6 +4,19 @@ namespace differential
 priv struct ArtifactBundle { manifest: str, structure: Vec<u8>, flows: Vec<u8> }
 
 priv fn artifact_probe(input: str) -> str needs { ccn_engine.Codec } fails { ccn_core.ArtifactError, std.json.Bad, std.NotFound } {
+    if input.starts_with("time-encode:") {
+        let text = input.strip_prefix("time-encode:")?
+        let start = std.perf.now_ns()
+        let bundle = ccn_engine.encode_artifact(text)?
+        return "[${std.perf.now_ns() - start},${std.json.encode(ccn_core.generation_id(bundle))}]"
+    }
+    if input.starts_with("time-read:") {
+        let bundle = std.json.decode<ArtifactBundle>(input.strip_prefix("time-read:")?)?
+        let start = std.perf.now_ns()
+        let text = ccn_core.read_saved_graph(bundle.manifest, bundle.structure, bundle.flows)?
+        let duration = std.perf.now_ns() - start
+        return "[${duration},${std.json.encode(ccn_core.graph_digest(text))}]"
+    }
     if input.starts_with("read:") {
         let bundle = std.json.decode<ArtifactBundle>(input.strip_prefix("read:")?)?
         return ccn_core.read_saved_graph(bundle.manifest, bundle.structure, bundle.flows)?

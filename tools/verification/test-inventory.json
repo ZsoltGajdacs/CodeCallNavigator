@@ -25245,6 +25245,20 @@
         "rust-reference"
       ],
       "purpose": "Compare revision differences, rows, impact and hunk output with the Rust reference"
+    },
+    {
+      "id": "tests/test_blood_parity.py::CoreQualification.test_graph_codec_cost",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.CoreQualification.test_graph_codec_cost",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare compiled graph codec timings and peak memory for identical bytes in fresh processes"
     }
   ],
   "gates": [

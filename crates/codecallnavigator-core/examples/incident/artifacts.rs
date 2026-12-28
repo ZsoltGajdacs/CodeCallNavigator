@@ -14,8 +14,18 @@ struct Bundle {
 }
 
 pub(super) fn evaluate(input: &str) -> Result<String> {
-    if let Some(data) = input.strip_prefix("read:") {
+    if let Some(data) = input.strip_prefix("time-encode:") {
+        let start = std::time::Instant::now();
+        let encoded = Artifact::from_bytes(data.as_bytes())?.encode()?;
+        return Ok(serde_json::to_string(&(
+            start.elapsed().as_nanos(),
+            blake3::hash(encoded.as_ref()).to_hex().to_string(),
+        ))?);
+    }
+    let timed = input.strip_prefix("time-");
+    if let Some(data) = timed.unwrap_or(input).strip_prefix("read:") {
         let bundle: Bundle = serde_json::from_str(data)?;
+        let start = std::time::Instant::now();
         let manifest = Manifest::from_bytes(bundle.manifest.as_bytes())?;
         let artifact = manifest.complete_with(|path| {
             if path == manifest.structure.path("structure") {
@@ -27,7 +37,14 @@ pub(super) fn evaluate(input: &str) -> Result<String> {
             );
             Ok(bundle.flows.clone())
         })?;
-        return Ok(String::from_utf8(artifact.bytes()?)?);
+        let bytes = artifact.bytes()?;
+        if timed.is_some() {
+            return Ok(serde_json::to_string(&(
+                start.elapsed().as_nanos(),
+                blake3::hash(&bytes).to_hex().to_string(),
+            ))?);
+        }
+        return Ok(String::from_utf8(bytes)?);
     }
     let artifact = Artifact::from_bytes(input.as_bytes())?;
     let encoded = artifact.encode()?;

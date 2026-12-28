@@ -1,6 +1,7 @@
 """Only the two real executables can prove ordered graph results and exit behavior."""
 import json
 import os
+from statistics import median
 from pathlib import Path
 import subprocess
 import sys
@@ -46,7 +47,7 @@ def observe(executable, data):
 class GraphParity(unittest.TestCase):
     def compare_graph(self, data, expected=None):
         build = Path(os.environ['CARGO_TARGET_DIR'])
-        rust = observe(build / 'debug/examples/incident', data)
+        rust = observe(build / 'release/examples/incident', data)
         if expected is not None:
             self.assertEqual(expected, rust)
         for temperature in ('cold', 'warm'):
@@ -126,7 +127,7 @@ def request(op, ids, links, **options):
 class SelectionParity(unittest.TestCase):
     def assert_selection(self, data, status=0):
         build = Path(os.environ['CARGO_TARGET_DIR'])
-        rust = observe(build / 'debug/examples/incident', data)
+        rust = observe(build / 'release/examples/incident', data)
         self.assertEqual(rust.status, status)
         self.assertTrue(rust.output or status)
         compare(rust, observe(build / 'warm/probe', data))
@@ -159,17 +160,30 @@ class SelectionParity(unittest.TestCase):
     def test_sparse_and_dense_traversal(self):
         # Whole-process peak memory and compiled traversal timings require the real binary.
         names = [str(i) for i in range(300)]
-        probe = Path(os.environ['CARGO_TARGET_DIR']) / 'warm/probe'
         for degree in (1, 20):
             links = [[i, (i + j + 1) % 300] for i in range(300) for j in range(degree)]
             result = self.assert_selection(request('walk', names, links, start='0'))
             expected = 30 * (len(result[0]) + len(result[1]))
             data = request('benchmark', names, links)
-            index_ns, walk_ns, digest, peak = measure(probe, data)
-            self.assertEqual(digest, expected)  # Every rotation has the same neighborhood.
-            self.assertGreater(peak, 0)
-            print(f'Blood nodes=300 edges={len(links)} index_ns={index_ns} '
-                  f'walks=30 total_ns={walk_ns} peak_bytes={peak}', flush=True)
+            for name, samples in paired_samples(data):
+                for _, _, digest, peak in samples:
+                    self.assertEqual(digest, expected)  # Every rotation has the same neighborhood.
+                    self.assertGreater(peak, 0)
+                index_ns, walk_ns, _, peak = map(median, zip(*samples))
+                print(f'{name} nodes=300 edges={len(links)} index_ns={index_ns} '
+                      f'walks=30 total_ns={walk_ns} peak_bytes={peak}', flush=True)
+
+
+def paired_samples(data):
+    # Alternate which executable runs first. No samples share a child process.
+    root = Path(os.environ['CARGO_TARGET_DIR'])
+    binaries = [('Rust', root / 'release/examples/incident'), ('Blood', root / 'warm/probe')]
+    samples = {name: [] for name, _ in binaries}
+    for _ in range(5):
+        for name, executable in binaries:
+            samples[name].append(measure(executable, data))
+        binaries.reverse()
+    return samples.items()
 
 
 def measure(probe, data):
@@ -203,7 +217,7 @@ class SearchParity(unittest.TestCase):
     def compare_search(self, op, text='', **options):
         data = search_fixture(op, text, **options)
         build = Path(os.environ['CARGO_TARGET_DIR'])
-        rust = observe(build / 'debug/examples/incident', data)
+        rust = observe(build / 'release/examples/incident', data)
         self.assertEqual(rust.status, 0)
         compare(rust, observe(build / 'warm/probe', data))
         return json.loads(rust.output)
@@ -235,7 +249,7 @@ class PairedQueries(unittest.TestCase):
         # Object field order is immaterial. Array order and multiplicity are contractual.
         data = prefix + json.dumps(payload, separators=(',', ':')).encode()
         build = Path(os.environ['CARGO_TARGET_DIR'])
-        rust = observe(build / 'debug/examples/incident', data)
+        rust = observe(build / 'release/examples/incident', data)
         blood = observe(build / 'warm/probe', data)
         self.assertEqual((rust.status, blood.status), (status, status))
         if status:
@@ -724,7 +738,7 @@ class StorageParity(unittest.TestCase):
         self.root = Path(folder.name).resolve()
         build = Path(os.environ['CARGO_TARGET_DIR'])
         self.blood = build / 'warm/probe'
-        self.rust = build / 'debug/examples/incident'
+        self.rust = build / 'release/examples/incident'
         self.library = self.root / 'library'
         self.artifact = (ArtifactParity.fixture() / 'graph.semantic.json').read_text()
         self.small = json.dumps(dict(schema='codecallnavigator.graph.v2',
@@ -915,3 +929,23 @@ class ComparisonParity(PairedQueries):
                 self.comparison('hunks', before, after)
         hunks = self.comparison('hunks', f'old\n{middle}end\n', f'new\n{middle}done\n')
         self.assertEqual(len(hunks), 2)
+
+
+
+class CoreQualification(unittest.TestCase):
+    def test_graph_codec_cost(self):
+        # A fresh process in each sample isolates peak memory and allocator state.
+        root = Path(os.environ['CARGO_TARGET_DIR'])
+        reference = root / 'release/examples/incident'
+        text = (ArtifactParity.fixture() / 'graph.semantic.json').read_bytes()
+        manifest, _, structure, flows = json.loads(observe(reference, b'artifact:' + text).output)
+        bundle = json.dumps(dict(manifest=manifest, structure=structure, flows=flows)).encode()
+        for op, value in ((b'encode:', text), (b'read:', bundle)):
+            data = b'artifact:time-' + op + value
+            digests = set()
+            for name, results in paired_samples(data):
+                digests.update(row[1] for row in results)
+                self.assertTrue(all(row[2] > 0 for row in results))
+                print(name, op.decode().rstrip(':'), 'median ns', median(row[0] for row in results),
+                      'median peak bytes', median(row[2] for row in results), flush=True)
+            self.assertEqual(len(digests), 1)
