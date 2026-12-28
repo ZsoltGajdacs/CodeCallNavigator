@@ -1,0 +1,84 @@
+namespace ccn_core
+
+priv fn indexed_example() -> GraphIndex fails { InvalidGraph } {
+    graph_index(GraphData {
+        nodes: [
+            Node { id: "z" }, Node { id: "a" }, Node { id: "b" },
+            Node { id: "test", is_test: true },
+            Node { id: "generated", is_generated: true },
+            Node { id: "missing", body_unavailable: true },
+            Node { id: "all", is_test: true, is_generated: true, body_unavailable: true }
+        ],
+        edges: [
+            Edge { source: 2, target: 0, count: 2, certainty: .Direct },
+            Edge { source: 0, target: 1, count: 1, certainty: .VirtualDispatch },
+            Edge { source: 0, target: 0, count: 1, certainty: .ProvenDirect },
+            Edge { source: 0, target: 1, count: 1, certainty: .Possible, kind: "reference" },
+            Edge { source: 1, target: 0, count: 1, certainty: .Direct, kind: "callback" },
+            Edge { source: 0, target: 3, count: 1, certainty: .Direct },
+            Edge { source: 4, target: 0, count: 1, certainty: .Direct },
+            Edge { source: 0, target: 5, count: 1, certainty: .Direct },
+            Edge { source: 6, target: 0, count: 1, certainty: .Direct }
+        ]
+    })?
+}
+
+test "index binds native IDs to original positions and keeps edge order in both directions" {
+    let g = indexed_example()?
+    assert node_index(g, "z") == .Some(0)
+    assert node_index(g, "a") == .Some(1)
+    assert node_index(g, "missing") == .Some(5)
+    assert node_index(g, "unresolved") == .None
+    let f = Filter {}
+    assert incident(g, 0, .Incoming, f) == [0u32, 2u32, 4u32]
+    assert incident(g, 0, .Outgoing, f) == [1u32, 2u32, 3u32]
+    assert incident(g, 0, .Both, f) == [0u32, 1u32, 2u32, 3u32, 4u32]
+    assert neighbors(g, 0, .Incoming, f) == [0u32, 1u32, 2u32]
+    assert neighbors(g, 0, .Outgoing, f) == [0u32, 1u32]
+    assert neighbors(g, 0, .Both, f) == [0u32, 1u32, 2u32]
+}
+
+test "independent code flags hide both ends of a relationship" {
+    let g = indexed_example()?
+    let f = Filter {}
+    for i in 3..7 {
+        assert !visible(g, i.to_u32(), f)
+        assert incident(g, i.to_u32(), .Both, f).is_empty()
+    }
+    f.include_tests = true
+    assert accepts_edge(g, 5, f)
+    assert !accepts_edge(g, 6, f)
+    f.include_generated = true
+    assert accepts_edge(g, 6, f)
+    assert !accepts_edge(g, 7, f)
+    assert !accepts_edge(g, 8, f)
+    f.include_unavailable = true
+    assert incident(g, 0, .Both, f).len() == 9
+    assert neighbors(g, 6, .Outgoing, f) == [0u32]
+    assert neighbors(g, 6, .Incoming, f).is_empty()
+}
+
+test "classification dimensions intersect and empty selections retain visible nodes" {
+    let g = indexed_example()?
+    let f = Filter { relationship_kinds: [.FunctionReference] }
+    assert incident(g, 0, .Both, f) == [3u32, 4u32]
+    f.target_resolutions = [.Direct]
+    assert incident(g, 0, .Both, f) == [4u32]
+    f.relationship_kinds = [.Call]
+    assert incident(g, 0, .Both, f) == [0u32, 2u32]
+    f.target_resolutions = []
+    assert visible(g, 0, f)
+    assert neighbors(g, 0, .Both, f).is_empty()
+    assert incident(g, 0, .Both, Filter { relationship_kinds: [] }).is_empty()
+}
+
+test "empty and missing lookups are safe and invalid endpoints fail before indexing" {
+    let g = graph_index(GraphData {})?
+    assert node_index(g, "") == .None
+    assert !visible(g, 0, Filter {})
+    assert !accepts_edge(g, 0, Filter {})
+    assert neighbors(g, 0, .Both, Filter {}).is_empty()
+    let broken = GraphData { edges: [Edge { source: 0, target: 0, count: 1, certainty: .Direct }] }
+    let rejected = try graph_index(move broken)
+    assert rejected.is_err()
+}

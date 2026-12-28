@@ -1,0 +1,86 @@
+namespace ccn_core
+
+pub struct FilterSummary {
+    cycles: Vec<Vec<u32>> = []
+    cyclic: Vec<bool>
+    hidden_nodes: u64 = 0
+    hidden_edges: u64 = 0
+}
+
+@derive(Copy)
+priv struct Visit {
+    node: u32
+    cursor: u64 = 0
+}
+
+// Each active DFS vertex holds one cursor. Resume its row only after the
+// child finishes, keeping the stack bounded by vertex count even on dense DAGs.
+priv fn finishing_order(g: GraphIndex, f: Filter) -> Vec<u32> {
+    let order = Vec.new<u32>()
+    let seen = Vec.filled<bool>(g.data.nodes.len(), false)
+    let stack = Vec.new<Visit>()
+    for root in 0..seen.len() {
+        if seen[root] || !visible(g, root.to_u32(), f) { continue }
+        seen[root] = true
+        stack.push(Visit { node: root.to_u32() })
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let step = stack[top]
+            let row = adjacency_row(g.outgoing, step.node)
+            if step.cursor == row.len() {
+                order.push(step.node)
+                stack.truncate(top)
+                continue
+            }
+            let id = row[step.cursor]
+            stack[top].cursor += 1
+            let next = g.data.edges[id.to_u64()].target
+            if seen[next.to_u64()] || !accepts_edge(g, id, f) { continue }
+            seen[next.to_u64()] = true
+            stack.push(Visit { node: next })
+        }
+    }
+    order
+}
+
+priv fn reverse_component(g: GraphIndex, root: u32, f: Filter, mut seen: Vec<bool>) -> Vec<u32> {
+    let members: Vec<u32> = [root]
+    seen[root.to_u64()] = true
+    let head = 0u64
+    while head < members.len() {
+        for id in adjacency_row(g.incoming, members[head]) {
+            let next = g.data.edges[id.to_u64()].source
+            if !seen[next.to_u64()] && accepts_edge(g, id, f) {
+                seen[next.to_u64()] = true
+                members.push(next)
+            }
+        }
+        head += 1
+    }
+    members
+}
+
+pub fn filter_summary(g: GraphIndex, f: Filter) -> FilterSummary {
+    let summary = FilterSummary { cyclic: Vec.filled<bool>(g.data.nodes.len(), false) }
+    for i in 0..g.data.edges.len() {
+        if !accepts_edge(g, i.to_u32(), f) {
+            summary.hidden_edges += 1
+        } else if g.data.edges[i].source == g.data.edges[i].target {
+            summary.cyclic[g.data.edges[i].source.to_u64()] = true
+        }
+    }
+    let order = finishing_order(g, f)
+    summary.hidden_nodes = g.data.nodes.len() - order.len()
+    order.reverse()
+    let seen = Vec.filled<bool>(g.data.nodes.len(), false)
+    for root in order {
+        if seen[root.to_u64()] { continue }
+        let members = reverse_component(g, root, f, mut seen)
+        if members.len() == 1 && !summary.cyclic[root.to_u64()] { continue }
+        members.sort()
+        for node in members { summary.cyclic[node.to_u64()] = true }
+        summary.cycles.push(move members)
+    }
+    summary.cycles.sort_by { a, b => a[0].cmp(b[0]) }
+    summary
+}

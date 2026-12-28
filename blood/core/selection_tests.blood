@@ -1,0 +1,123 @@
+namespace ccn_core
+
+priv fn selection_example() -> GraphIndex fails { InvalidGraph } {
+    let data = GraphData {
+        nodes: [
+            Node { id: "z", file: "Main", project: "P", build: "B", container: "C" },
+            Node { id: "a", file: "Main", project: "P", build: "B", container: "C" },
+            Node { id: "b", file: "Main", project: "P", build: "D", container: "C" },
+            Node { id: "hidden", file: "Main", is_test: true }
+        ],
+        edges: [
+            Edge { source: 0, target: 1, count: 1, certainty: .Possible },
+            Edge { source: 1, target: 2, count: 1, certainty: .Direct },
+            Edge { source: 0, target: 1, count: 1, certainty: .Direct },
+            Edge { source: 1, target: 1, count: 1, certainty: .Direct },
+            Edge { source: 2, target: 0, count: 1, certainty: .Direct },
+            Edge { source: 0, target: 3, count: 1, certainty: .Direct },
+            Edge { source: 0, target: 1, count: 2, certainty: .Direct }
+        ]
+    }
+    graph_index(move data)?
+}
+
+test "render keeps snapshot edge order and exact file and class membership" {
+    let g = selection_example()?
+    let all = select_render(g, .Overview, Filter {})?
+    assert all.nodes == [1u32, 2u32, 0u32]
+    assert all.edges == [0u32, 1u32, 2u32, 3u32, 4u32, 6u32]
+    assert all.roots.is_empty()
+    let file = select_render(g, .File { file: "Main" }, Filter { include_tests: true })?
+    assert file.nodes == [1u32, 2u32, 3u32, 0u32]
+    let cls = select_render(g, .Class { project: "P", build: "B", container: "C" }, Filter {})?
+    assert cls.nodes == [1u32, 0u32]
+    assert cls.edges == [0u32, 2u32, 3u32, 6u32]
+}
+
+test "bounded membership removes dangling edges before stable semantic ordering" {
+    let g = selection_example()?
+    let ordered = select(g, .Overview, Filter {}, Limits {})?
+    assert ordered.edges == [3u32, 1u32, 4u32, 2u32, 6u32, 0u32]
+    let small = select(g, .Overview, Filter {}, Limits { nodes: 2, edges: 1 })?
+    assert small.nodes == [1u32, 2u32]
+    assert small.edges == [3u32]
+    assert small.omitted_nodes == 1 && small.omitted_edges == 5
+}
+
+test "path keeps directed parallel edges only and preserves start priority" {
+    let g = selection_example()?
+    let path = select_render(g, .Path { from: "z", to: "b" }, Filter {})?
+    assert path.nodes == [0u32, 1u32, 2u32]
+    assert path.edges == [0u32, 1u32, 2u32, 6u32]
+    assert path.roots == [0u32]
+    let same = select_render(g, .Path { from: "a", to: "a" }, Filter {})?
+    assert same.nodes == [1u32] && same.edges.is_empty()
+    let hidden = select_render(g, .Path { from: "z", to: "hidden" }, Filter {})?
+    assert hidden.nodes.is_empty() && hidden.roots.is_empty()
+}
+
+test "multi-root selection deduplicates visible roots before traversal and truncation" {
+    let g = selection_example()?
+    let kind: SelectionKind = .Neighborhood { symbols: ["z", "a", "z", "hidden"], direction: .Incoming, depth: 0 }
+    let full = select_render(g, kind, Filter {})?
+    assert full.roots == [1u32, 0u32] && full.nodes == full.roots
+    let small = select(g, kind, Filter {}, Limits { nodes: 1 })?
+    assert small.roots == [1u32] && small.edges == [3u32]
+    assert small.omitted_nodes == 1 && small.omitted_edges == 3
+}
+
+test "empty membership and invalid limits have distinct query results" {
+    let g = graph_index(GraphData {})?
+    assert select(g, .Overview, Filter {}, Limits {})?.nodes.is_empty()
+    for limits in [Limits { nodes: 0 }, Limits { edges: 0 }, Limits { nodes: 1501 }, Limits { edges: 6001 }] {
+        let invalid = try select(g, .Overview, Filter {}, limits)
+        assert invalid.is_err()
+    }
+    let missing = try inspect(g, "missing", Filter {})
+    assert missing.is_err()
+    let deep = try select_render(g, .Neighborhood { symbols: [], direction: .Both, depth: 65 }, Filter {})
+    assert deep.is_err()
+    let ok = select_render(g, .Neighborhood { symbols: [], direction: .Both, depth: 64 }, Filter {})?
+    assert ok.nodes.is_empty()
+}
+
+test "entry metadata overrides fallback even when empty" {
+    let data = GraphData { nodes: [Node { id: "normal" }, Node { id: "init", kind: "initializer" }] }
+    let kind: SelectionKind = .EntryPoints { direction: .Outgoing, depth: 0 }
+    let fallback = graph_index(data.clone())?
+    assert select_render(fallback, kind, Filter {})?.roots == [0u32]
+    data.entry_points = .Some(EntryPoints {})
+    let empty = graph_index(data.clone())?
+    assert select_render(empty, kind, Filter {})?.roots.is_empty()
+    data.entry_points = .Some(EntryPoints { framework_entries: ["init"], candidates: ["init"] })
+    let explicit = graph_index(move data)?
+    assert select_render(explicit, kind, Filter {})?.roots == [1u32]
+}
+
+test "inspection uses numeric order and neighbors use bounded both-direction membership" {
+    let g = selection_example()?
+    let details = inspect(g, "a", Filter {})?
+    assert details.incoming == [0u32, 1u32]
+    assert details.outgoing == [1u32, 2u32]
+    assert details.edges == [0u32, 1u32, 2u32, 3u32, 6u32]
+    assert inspect(g, "hidden", Filter {})?.edges.is_empty()
+    let near = query_neighbors(g, "a", Filter {}, Limits { nodes: 2 })?
+    assert near.nodes == [1u32, 2u32] && near.roots == [1u32]
+    assert near.edges == [3u32, 1u32]
+    assert near.omitted_nodes == 1 && near.omitted_edges == 4
+}
+
+test "render grouping sees every member while bounded neighbors accumulate traversal omissions" {
+    let data = GraphData { nodes: [Node { id: "root" }] }
+    for i in 1..1502 {
+        data.nodes.push(Node { id: "member$i" })
+        data.edges.push(Edge { source: 0, target: i.to_u32(), count: 1, certainty: .Direct })
+    }
+    let g = graph_index(move data)?
+    let rendered = select_render(g, .Overview, Filter {})?
+    assert rendered.nodes.len() == 1502 && rendered.edges.len() == 1501
+    assert rendered.omitted_nodes == 0 && rendered.omitted_edges == 0
+    let bounded = query_neighbors(g, "root", Filter {}, Limits { nodes: 3, edges: 1 })?
+    assert bounded.nodes.len() == 3 && bounded.edges.len() == 1
+    assert bounded.omitted_nodes == 1499 && bounded.omitted_edges == 1500
+}

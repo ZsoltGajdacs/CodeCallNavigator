@@ -24797,6 +24797,48 @@
         "rust-reference"
       ],
       "purpose": "Compare real Rust canonical artifact IDs to Blood across relocations and invalid symbol ownership"
+    },
+    {
+      "id": "tests/test_blood_parity.py::SelectionParity.test_graph_queries_match_rust",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.SelectionParity.test_graph_queries_match_rust",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare ordered selections, errors and pre-grouping render membership on real Rust and Blood indexes"
+    },
+    {
+      "id": "tests/test_blood_parity.py::SelectionParity.test_complete_render_and_intrinsic_neighborhood_bounds",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.SelectionParity.test_complete_render_and_intrinsic_neighborhood_bounds",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare ordered selections, errors and pre-grouping render membership on real Rust and Blood indexes"
+    },
+    {
+      "id": "tests/test_blood_parity.py::SelectionParity.test_sparse_and_dense_traversal",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.SelectionParity.test_sparse_and_dense_traversal",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Measure index and repeated traversal time and peak process RSS for real compiled graphs"
     }
   ],
   "gates": [

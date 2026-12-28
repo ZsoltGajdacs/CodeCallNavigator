@@ -1,0 +1,142 @@
+namespace ccn_core
+
+pub struct GraphSlice {
+    nodes: Vec<u32> = []
+    edges: Vec<u32> = []
+    omitted_nodes: u64 = 0
+    omitted_edges: u64 = 0
+}
+
+priv struct RankedSlice {
+    slice: GraphSlice = GraphSlice {}
+    depths: Vec<u32> = []
+}
+
+priv struct NeighborhoodWitness {
+    nodes: Vec<u32> = []
+    edges: Vec<u32> = []
+}
+
+priv const WALK_NODE_LIMIT: u64 = 1500
+priv const WALK_EDGE_LIMIT: u64 = 6000
+
+// With at most u32.MAX nodes, both a node index and a shortest distance
+// are strictly smaller than this sentinel.
+priv const UNREACHED: u32 = std.u32.MAX
+
+priv fn reconstruct_path(previous: [u32], start: u32, target: u32) -> Vec<u32> {
+    let path = Vec.new<u32>()
+    let current = target
+    while current != start {
+        path.push(current)
+        current = previous[current.to_u64()]
+    }
+    path.push(start)
+    path.reverse()
+    path
+}
+
+/// Unlike neighborhood display order, shortest path ties follow numeric node order.
+pub fn shortest_path(g: GraphIndex, start: u32, target: u32, f: Filter) -> Option<Vec<u32>> {
+    if !visible(g, start, f) || !visible(g, target, f) { return .None }
+    let previous = Vec.filled<u32>(g.data.nodes.len(), UNREACHED)
+    previous[start.to_u64()] = start
+    let queue: Vec<u32> = [start]
+    let head = 0u64
+    while previous[target.to_u64()] == UNREACHED {
+        if head == queue.len() { return .None }
+        let current = queue[head]
+        for next in neighbors(g, current, .Outgoing, f) {
+            if previous[next.to_u64()] == UNREACHED {
+                previous[next.to_u64()] = current
+                queue.push(next)
+            }
+        }
+        head += 1
+    }
+    .Some(reconstruct_path(previous, start, target))
+}
+
+priv struct Reachable {
+    members: Vec<u32> = []
+    distance: Vec<u32>
+}
+
+priv fn enqueue_by_identity(g: GraphIndex, mut reached: Reachable, move batch: Vec<u32>, depth: u32) {
+    batch.sort_by { a, b => g.data.nodes[a.to_u64()].id.cmp(g.data.nodes[b.to_u64()].id) }
+    for node in batch {
+        if reached.distance[node.to_u64()] == UNREACHED {
+            reached.distance[node.to_u64()] = depth
+            reached.members.push(node)
+        }
+    }
+}
+
+priv fn walk(g: GraphIndex, starts: [u32], direction: Direction, depth: u32, f: Filter) -> Reachable {
+    let reached = Reachable { distance: Vec.filled<u32>(g.data.nodes.len(), UNREACHED) }
+    let roots = Vec.new<u32>()
+    for root in starts {
+        if visible(g, root, f) { roots.push(root) }
+    }
+    enqueue_by_identity(g, mut reached, move roots, 0)
+    let head = 0u64
+    while head < reached.members.len() {
+        let current = reached.members[head]
+        let distance = reached.distance[current.to_u64()]
+        if distance >= depth { break }
+        let adjacent = neighbors(g, current, direction, f)
+        enqueue_by_identity(g, mut reached, move adjacent, distance + 1)
+        head += 1
+    }
+    reached
+}
+
+priv fn append_members(mut ranked: RankedSlice, mut shown: Vec<bool>, reached: Reachable, members: [u32]) {
+    for node in members {
+        if ranked.slice.nodes.len() >= WALK_NODE_LIMIT { break }
+        let index = node.to_u64()
+        if !shown[index] {
+            shown[index] = true
+            ranked.slice.nodes.push(node)
+            ranked.depths.push(reached.distance[index])
+        }
+    }
+}
+
+priv fn induced_edges(g: GraphIndex, f: Filter, reached: Reachable, shown: [bool],
+                      pinned: Vec<u32>, mut slice: GraphSlice) {
+    slice.edges = pinned.clone()
+    let total = 0u64
+    for i in 0..g.data.edges.len() {
+        let a = g.data.edges[i].source.to_u64()
+        let b = g.data.edges[i].target.to_u64()
+        if reached.distance[a] == UNREACHED || reached.distance[b] == UNREACHED { continue }
+        if !accepts_edge(g, i.to_u32(), f) { continue }
+        total += 1
+        if slice.edges.len() < WALK_EDGE_LIMIT && shown[a] && shown[b] && !pinned.contains(i.to_u32()) {
+            slice.edges.push(i.to_u32())
+        }
+    }
+    slice.omitted_edges = total - slice.edges.len()
+}
+
+/// Only entry-point queries supply a witness. They validate its edges and
+/// enlarge the traversal depth to cover the complete path before calling.
+priv fn ranked_neighborhood(g: GraphIndex, starts: [u32], direction: Direction, depth: u32,
+                            f: Filter, witness: NeighborhoodWitness) -> RankedSlice {
+    let reached = walk(g, starts, direction, depth, f)
+    let shown = Vec.filled<bool>(g.data.nodes.len(), false)
+    let ranked = RankedSlice {}
+    if reached.members.len() > WALK_NODE_LIMIT {
+        append_members(mut ranked, mut shown, reached, witness.nodes)
+    }
+    append_members(mut ranked, mut shown, reached, reached.members)
+    ranked.slice.omitted_nodes = reached.members.len() - ranked.slice.nodes.len()
+    induced_edges(g, f, reached, shown, witness.edges, mut ranked.slice)
+    ranked
+}
+
+pub fn multi_neighborhood(g: GraphIndex, starts: [u32], direction: Direction, depth: u32, f: Filter) -> GraphSlice {
+    let ranked = ranked_neighborhood(g, starts, direction, depth, f, NeighborhoodWitness {})
+    ranked.slice
+}

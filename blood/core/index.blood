@@ -1,0 +1,94 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum Direction { Incoming, Outgoing, Both }
+
+pub struct Filter {
+    include_tests: bool = false
+    include_generated: bool = false
+    include_unavailable: bool = false
+    relationship_kinds: Vec<RelationshipKind> = [.Call, .FunctionReference, .FrameworkLifecycle, .HttpNavigation, .Other]
+    target_resolutions: Vec<TargetResolution> = [.Direct, .VirtualDispatch, .Possible, .Other]
+}
+
+pub struct Adjacency {
+    offsets: Vec<u32>
+    edges: Vec<u32>
+}
+
+/// All cached positions belong to this immutable generation.
+pub struct GraphIndex {
+    data: GraphData
+    priv identities: Vec<u32>
+    incoming: Adjacency
+    outgoing: Adjacency
+    classifications: Vec<RelationshipClassification>
+}
+
+priv fn owner_index(edge: Edge, incoming: bool) -> u64 {
+    if incoming { edge.target.to_u64() } else { edge.source.to_u64() }
+}
+
+priv fn adjacency(data: GraphData, incoming: bool) -> Adjacency {
+    let offsets = Vec.filled<u32>(data.nodes.len() + 1, 0)
+    for edge in data.edges {
+        offsets[owner_index(edge, incoming)] += 1
+    }
+    for i in 1..offsets.len() {
+        let previous = offsets[i - 1]
+        offsets[i] += previous
+    }
+    // Prefix sums are initially exclusive ends. Filling backwards converts
+    // them into starts in place and preserves input order within every row.
+    let edges = Vec.filled<u32>(data.edges.len(), 0)
+    let id = data.edges.len()
+    while id > 0 {
+        id -= 1
+        let owner = owner_index(data.edges[id], incoming)
+        offsets[owner] -= 1
+        edges[offsets[owner].to_u64()] = id.to_u32()
+    }
+    Adjacency { offsets, edges }
+}
+
+priv fn identity_order(nodes: [Node]) -> Vec<u32> {
+    let indices = Vec.with_capacity<u32>(nodes.len())
+    for i in 0..nodes.len() { indices.push(i.to_u32()) }
+    indices.sort_by { a, b => nodes[a.to_u64()].id.cmp(nodes[b.to_u64()].id) }
+    indices
+}
+
+pub fn graph_index(move data: GraphData) -> GraphIndex fails { InvalidGraph } {
+    let _ = validate_graph(data)?
+    let identities = identity_order(data.nodes)
+    let incoming = adjacency(data, true)
+    let outgoing = adjacency(data, false)
+    let classifications = Vec.with_capacity<RelationshipClassification>(data.edges.len())
+    for edge in data.edges { classifications.push(classification(edge)) }
+    GraphIndex { data, identities, incoming, outgoing, classifications }
+}
+
+/// Binary search retains just the sorted offsets, never a second copy of native IDs.
+pub fn node_index(g: GraphIndex, id: str) -> Option<u32> {
+    let found: Option<u64> = try std.slice.binary_search_by(g.identities) { index =>
+        g.data.nodes[index.to_u64()].id.cmp(id)
+    }
+    if found is .Some(i) { return .Some(g.identities[i]) }
+    .None
+}
+
+pub fn visible(g: GraphIndex, node: u32, f: Filter) -> bool {
+    if node.to_u64() >= g.data.nodes.len() { return false }
+    let item = g.data.nodes[node.to_u64()]
+    (f.include_tests || !item.is_test) &&
+        (f.include_generated || !item.is_generated) &&
+        (f.include_unavailable || !item.body_unavailable)
+}
+
+pub fn accepts_edge(g: GraphIndex, id: u32, f: Filter) -> bool {
+    if id.to_u64() >= g.data.edges.len() { return false }
+    let fact = g.classifications[id.to_u64()]
+    let edge = g.data.edges[id.to_u64()]
+    f.relationship_kinds.contains(fact.kind) && f.target_resolutions.contains(fact.resolution) &&
+        visible(g, edge.source, f) && visible(g, edge.target, f)
+}

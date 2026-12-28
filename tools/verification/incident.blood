@@ -25,15 +25,17 @@ priv fn probe_edge(line: str) -> ccn_core.Edge fails { std.Malformed, std.Overfl
     }
 }
 
-priv fn probe_result(input: str) -> str fails { std.Malformed, std.Overflow, ccn_core.InvalidEdge } {
+priv fn probe_result(input: str) -> str fails { std.Malformed, std.Overflow, ccn_core.InvalidGraph } {
     let lines = input.lines()
     if lines.is_empty() { fail std.Malformed { at: 0 } }
     let count = unsigned_field(lines[0])?
-    let edges = Vec.new<ccn_core.Edge>()
-    for i in 1..lines.len() { edges.push(probe_edge(lines[i])?) }
+    let graph = ccn_core.GraphData {}
+    for i in 0..count.to_u64() { graph.nodes.push(ccn_core.Node { id: "$i" }) }
+    for i in 1..lines.len() { graph.edges.push(probe_edge(lines[i])?) }
+    let g = ccn_core.graph_index(move graph)?
     let output = ""
-    for index in ccn_core.incident_edges(count, edges, 0)? {
-        let edge = edges[index]
+    for index in ccn_core.incident(g, 0, .Both, ccn_core.Filter {}) {
+        let edge = g.data.edges[index.to_u64()]
         output.push("$index ${edge.source} ${edge.target} ${edge.count} ${ccn_core.certainty_tag(edge.certainty)}\n")
     }
     output
@@ -61,16 +63,109 @@ priv fn symbol_ids(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_c
     std.json.encode(result)
 }
 
+@derive(std.Json)
+priv struct Request {
+    op: str
+    ids: Vec<str>
+    links: Vec<Vec<u32>>
+    start: str
+    target: str
+    direction: str
+    depth: u32
+    node_limit: u64
+    edge_limit: u64
+    render: bool
+}
+
+priv fn fixture(q: Request) -> ccn_core.GraphData fails { std.Malformed } {
+    let graph = ccn_core.GraphData {}
+    for i in 0..q.ids.len() {
+        graph.nodes.push(ccn_core.Node {
+            id: q.ids[i].clone(), is_test: q.ids[i] == "test",
+            file: "f${i % 2}", container: "C${i % 3}"
+        })
+    }
+    for pair in q.links {
+        if pair.len() != 2 { fail std.Malformed { at: 0 } }
+        graph.edges.push(ccn_core.Edge {
+            source: pair[0], target: pair[1], kind: "call", count: 1, certainty: .Direct
+        })
+    }
+    graph
+}
+
+priv fn selection_kind(q: Request) -> ccn_core.SelectionKind fails { std.Malformed } {
+    let d: ccn_core.Direction = match q.direction {
+        "Incoming" => .Incoming,
+        "Outgoing" => .Outgoing,
+        "Both" => .Both,
+        _ => fail std.Malformed { at: 0 },
+    }
+    match q.op {
+        "overview" => .Overview,
+        "file" => .File { file: "f0" },
+        "class" => .Class { build: "", project: "", container: "C0" },
+        "path" => .Path { from: q.start.clone(), to: q.target.clone() },
+        "entries" => .EntryPoints { direction: d, depth: q.depth },
+        "walk" => .Neighborhood { symbols: [q.start.clone()], direction: d, depth: q.depth },
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+priv fn ids(g: ccn_core.GraphIndex, indices: [u32]) -> str {
+    let result = Vec.new<str>()
+    for i in indices { result.push(g.data.nodes[i.to_u64()].id.clone()) }
+    std.json.encode(result)
+}
+
+priv fn benchmark(g: ccn_core.GraphIndex, index_ns: u64) -> str fails { std.Malformed } {
+    if g.data.nodes.len() < 30 { fail std.Malformed { at: 0 } }
+    let digest: u64 = 0
+    let before = std.perf.now_ns()
+    for i in 0..30 {
+        let part = ccn_core.multi_neighborhood(g, [i.to_u32()], .Both, 2, ccn_core.Filter {})
+        digest += part.nodes.len() + part.edges.len()
+    }
+    let elapsed = std.perf.now_ns() - before
+    "[$index_ns,$elapsed,$digest]"
+}
+
+priv fn evaluate(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_core.InvalidGraph, ccn_core.QueryError } {
+    let q = std.json.decode<Request>(input)?
+    let graph = fixture(q)?
+    let before = std.perf.now_ns()
+    let g = ccn_core.graph_index(move graph)?
+    if q.op == "benchmark" { return benchmark(g, std.perf.now_ns() - before)? }
+    let f = ccn_core.Filter {}
+    if q.op == "cycles" {
+        let summary = ccn_core.filter_summary(g, f)
+        return "[${std.json.encode(summary.cycles)},${summary.hidden_nodes},${summary.hidden_edges}]"
+    }
+    if q.op == "inspect" {
+        let v = ccn_core.inspect(g, q.start, f)?
+        return "[${ids(g, v.incoming)},${ids(g, v.outgoing)},${std.json.encode(v.edges)}]"
+    }
+    let limits = ccn_core.Limits { nodes: q.node_limit, edges: q.edge_limit }
+    let s = if q.op == "neighbors" {
+        ccn_core.query_neighbors(g, q.start, f, limits)?
+    } else if q.render {
+        ccn_core.select_render(g, selection_kind(q)?, f)?
+    } else {
+        ccn_core.select(g, selection_kind(q)?, f, limits)?
+    }
+    "[${std.json.encode(s.nodes)},${std.json.encode(s.edges)},${std.json.encode(s.roots)},${s.omitted_nodes},${s.omitted_edges}]"
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
         let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-        let output = if input.starts_with("[") { symbol_ids(input)? } else { probe_result(input)? }
+        let output = if input.starts_with("[") { symbol_ids(input)? } else if input.starts_with("{") { evaluate(input)? } else { probe_result(input)? }
         std.sys.Stdio.write_out(output)?
         0
     } catch {
         std.sys.IoError { .. } => 1,
         std.json.Bad { .. } | ccn_core.InvalidPath { .. } | ccn_core.InvalidGraph { .. } => 2,
-        std.Malformed { .. } | std.Overflow { .. } | ccn_core.InvalidEdge { .. } => 2,
+        std.Malformed { .. } | std.Overflow { .. } | ccn_core.QueryError { .. } => 2,
     }
 }
 

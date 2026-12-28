@@ -1,0 +1,61 @@
+namespace ccn_core
+
+test "cycle membership uses filtered directed components and accepts singleton loops" {
+    let data = GraphData {
+        nodes: [
+            Node { id: "A" }, Node { id: "B" }, Node { id: "C" },
+            Node { id: "D" }, Node { id: "E", is_generated: true }
+        ],
+        edges: [
+            Edge { source: 3, target: 3, count: 2, certainty: .Direct },
+            Edge { source: 2, target: 0, count: 1, certainty: .Possible },
+            Edge { source: 0, target: 2, count: 1, certainty: .Direct },
+            Edge { source: 0, target: 2, count: 5, certainty: .Direct },
+            Edge { source: 1, target: 3, count: 1, certainty: .Direct },
+            Edge { source: 1, target: 4, count: 1, certainty: .Direct },
+            Edge { source: 4, target: 1, count: 1, certainty: .Direct }
+        ]
+    }
+    let g = graph_index(move data)?
+    let summary = filter_summary(g, Filter {})
+    assert summary.cycles == [[0u32, 2u32], [3u32]]
+    assert summary.cyclic == [true, false, true, true, false]
+    assert summary.hidden_nodes == 1 && summary.hidden_edges == 2
+    let all = filter_summary(g, Filter { include_generated: true })
+    assert all.cycles == [[0u32, 2u32], [1u32, 4u32], [3u32]]
+    assert all.hidden_nodes == 0 && all.hidden_edges == 0
+}
+
+test "empty graph and long acyclic chains have no cyclic symbols" {
+    let empty = graph_index(GraphData {})?
+    assert filter_summary(empty, Filter {}).cycles.is_empty()
+    let data = GraphData {}
+    for i in 0..4096 {
+        data.nodes.push(Node { id: "chain-$i" })
+        if i > 0 {
+            data.edges.push(Edge { source: (i - 1).to_u32(), target: i.to_u32(), count: 1, certainty: .Direct })
+        }
+    }
+    let g = graph_index(move data)?
+    let summary = filter_summary(g, Filter {})
+    assert summary.cycles.is_empty()
+    assert summary.cyclic.len() == 4096 && !summary.cyclic.contains(true)
+}
+
+test "filtering return edges restores acyclic traversal across siblings" {
+    let data = GraphData {
+        nodes: [Node { id: "A" }, Node { id: "B" }, Node { id: "C" }],
+        edges: [
+            Edge { source: 0, target: 1, count: 1, certainty: .Direct },
+            Edge { source: 0, target: 2, count: 1, certainty: .Direct },
+            Edge { source: 2, target: 1, count: 1, certainty: .Direct },
+            Edge { source: 1, target: 2, count: 8, certainty: .Possible },
+            Edge { source: 0, target: 0, count: 2, certainty: .Possible }
+        ]
+    }
+    let g = graph_index(move data)?
+    let summary = filter_summary(g, Filter { target_resolutions: [.Direct] })
+    assert summary.cycles.is_empty()
+    assert summary.cyclic == [false, false, false]
+    assert summary.hidden_nodes == 0 && summary.hidden_edges == 2
+}

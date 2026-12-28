@@ -1,0 +1,158 @@
+namespace ccn_core
+
+pub enum SelectionKind {
+    Overview,
+    File { file: str },
+    Class { build: str, project: str, container: str },
+    Path { from: str, to: str },
+    Neighborhood { symbols: Vec<str>, direction: Direction, depth: u32 },
+    EntryPoints { direction: Direction, depth: u32 }
+}
+
+pub struct Selection {
+    nodes: Vec<u32> = []
+    edges: Vec<u32> = []
+    roots: Vec<u32> = []
+    omitted_nodes: u64 = 0
+    omitted_edges: u64 = 0
+}
+
+pub struct Limits { nodes: u64 = 1500, edges: u64 = 6000 }
+pub struct QueryError { code: str }
+
+priv fn require_node(g: GraphIndex, symbol: str) -> u32 fails { QueryError } {
+    if node_index(g, symbol) is .Some(index) { return index }
+    fail QueryError { code: "symbol_missing" }
+}
+
+priv fn matches_scope(node: Node, kind: SelectionKind) -> bool {
+    match kind {
+        .Overview => true,
+        .File { file } => node.file == file,
+        .Class { build, project, container } =>
+            node.build == build && node.project == project && node.container == container,
+        _ => false,
+    }
+}
+
+priv fn scope_selection(g: GraphIndex, kind: SelectionKind, f: Filter) -> Selection {
+    let result = Selection {}
+    let included = Set.new<u32>()
+    for i in 0..g.data.nodes.len() {
+        if visible(g, i.to_u32(), f) && matches_scope(g.data.nodes[i], kind) {
+            result.nodes.push(i.to_u32())
+            let _ = included.insert(i.to_u32())
+        }
+    }
+    result.nodes.sort_by { a, b => g.data.nodes[a.to_u64()].id.cmp(g.data.nodes[b.to_u64()].id) }
+    for i in 0..g.data.edges.len() {
+        let edge = g.data.edges[i]
+        if included.contains(edge.source) && included.contains(edge.target) && accepts_edge(g, i.to_u32(), f) {
+            result.edges.push(i.to_u32())
+        }
+    }
+    result
+}
+
+priv fn path_selection(g: GraphIndex, start: u32, target: u32, f: Filter) -> Selection {
+    let nodes = shortest_path(g, start, target, f) ?? Vec.new<u32>()
+    if nodes.is_empty() { return Selection {} }
+    // A shortest path is simple. Keep every accepted parallel relationship
+    // between successive nodes, in the snapshot's original order.
+    let next = Map.new<u32, u32>()
+    for i in 1..nodes.len() { next.insert(nodes[i - 1], nodes[i]) }
+    let edges = Vec.new<u32>()
+    for i in 0..g.data.edges.len() {
+        let edge = g.data.edges[i]
+        if next.lookup(edge.source) == .Some(edge.target) && accepts_edge(g, i.to_u32(), f) {
+            edges.push(i.to_u32())
+        }
+    }
+    Selection { nodes, edges, roots: [start] }
+}
+
+priv fn entry_candidate(node: Node) -> bool {
+    if node.body_unavailable { return false }
+    match node.kind {
+        "field" | "fieldinit" | "toplevel" | "initializer" | "inherited-reference" => false,
+        _ => true,
+    }
+}
+
+priv fn resolve_roots(g: GraphIndex, symbols: [str]) -> Vec<u32> fails { QueryError } {
+    let indices = Vec.new<u32>()
+    for symbol in symbols { indices.push(require_node(g, symbol)?) }
+    indices
+}
+
+priv fn entry_roots(g: GraphIndex) -> Vec<u32> fails { QueryError } {
+    if g.data.entry_points is .Some(entries) {
+        let indices = resolve_roots(g, entries.candidates)?
+        for id in entries.application_starts { indices.push(require_node(g, id)?) }
+        for id in entries.framework_entries { indices.push(require_node(g, id)?) }
+        return indices
+    }
+    // In a legacy graph even a filtered incoming edge disqualifies a root.
+    let called = Set.new<u32>()
+    for edge in g.data.edges { let _ = called.insert(edge.target) }
+    let indices = Vec.new<u32>()
+    for i in 0..g.data.nodes.len() {
+        if !called.contains(i.to_u32()) && entry_candidate(g.data.nodes[i]) { indices.push(i.to_u32()) }
+    }
+    indices
+}
+
+priv fn walk_selection(g: GraphIndex, move starts: Vec<u32>, direction: Direction, depth: u32, f: Filter) -> Selection fails { QueryError } {
+    if depth > 64 { fail QueryError { code: "invalid_request" } }
+    starts.retain { id => visible(g, id, f) }
+    starts.sort_by { a, b => g.data.nodes[a.to_u64()].id.cmp(g.data.nodes[b.to_u64()].id) }
+    starts.dedup()
+    let slice = multi_neighborhood(g, starts, direction, depth, f)
+    Selection { nodes: slice.nodes, edges: slice.edges, roots: starts,
+                omitted_nodes: slice.omitted_nodes, omitted_edges: slice.omitted_edges }
+}
+
+/// Render membership precedes grouping and pagination. Only traversal has
+/// intrinsic safety bounds. Every producer returns unique node indices.
+pub fn select_render(g: GraphIndex, kind: SelectionKind, f: Filter) -> Selection fails { QueryError } {
+    match kind {
+        .Path { from, to } => path_selection(g, require_node(g, from)?, require_node(g, to)?, f),
+        .Neighborhood { symbols, direction, depth } => walk_selection(g, resolve_roots(g, symbols)?, direction, depth, f)?,
+        .EntryPoints { direction, depth } => walk_selection(g, entry_roots(g)?, direction, depth, f)?,
+        _ => scope_selection(g, kind, f),
+    }
+}
+
+priv fn compare_edges(g: GraphIndex, a: Edge, b: Edge) -> Ordering {
+    let source = g.data.nodes[a.source.to_u64()].id.cmp(g.data.nodes[b.source.to_u64()].id)
+    if source != .Equal { return source }
+    let target = g.data.nodes[a.target.to_u64()].id.cmp(g.data.nodes[b.target.to_u64()].id)
+    if target != .Equal { return target }
+    let kind = a.kind.cmp(b.kind)
+    if kind != .Equal { return kind }
+    let certainty = certainty_tag(a.certainty).cmp(certainty_tag(b.certainty))
+    if certainty != .Equal { return certainty }
+    a.provenance.cmp(b.provenance)
+}
+
+pub fn select(g: GraphIndex, kind: SelectionKind, f: Filter, limits: Limits) -> Selection fails { QueryError } {
+    if limits.nodes == 0 || limits.nodes > 1500 || limits.edges == 0 || limits.edges > 6000 {
+        fail QueryError { code: "invalid_request" }
+    }
+    let result = select_render(g, kind, f)?
+    let before_nodes = result.nodes.len()
+    let before_edges = result.edges.len()
+    result.nodes.truncate(limits.nodes)
+    let retained = Set.new<u32>()
+    for id in result.nodes { let _ = retained.insert(id) }
+    result.roots.retain { id => retained.contains(id) }
+    result.edges.retain { id =>
+        let edge = g.data.edges[id.to_u64()]
+        retained.contains(edge.source) && retained.contains(edge.target)
+    }
+    result.edges.sort_by { a, b => compare_edges(g, g.data.edges[a.to_u64()], g.data.edges[b.to_u64()]) }
+    result.edges.truncate(limits.edges)
+    result.omitted_nodes += before_nodes - result.nodes.len()
+    result.omitted_edges += before_edges - result.edges.len()
+    result
+}

@@ -1,0 +1,79 @@
+namespace ccn_core
+
+priv fn traversal_edge(source: u32, target: u32) -> Edge {
+    Edge { source, target, count: 1, certainty: .Direct }
+}
+
+priv fn diamond_graph() -> GraphIndex fails { InvalidGraph } {
+    let data = GraphData {
+        nodes: [
+            Node { id: "root" }, Node { id: "z" }, Node { id: "a" },
+            Node { id: "end" }, Node { id: "hidden", is_test: true }
+        ],
+        edges: [
+            traversal_edge(0, 2), traversal_edge(0, 1), traversal_edge(2, 3),
+            traversal_edge(1, 3), traversal_edge(0, 1), traversal_edge(0, 4)
+        ]
+    }
+    graph_index(move data)?
+}
+
+test "shortest paths use numeric neighbor order and respect visibility and direction" {
+    let g = diamond_graph()?
+    let f = Filter {}
+    assert shortest_path(g, 0, 3, f) == .Some([0u32, 1u32, 3u32])
+    assert shortest_path(g, 2, 2, f) == .Some([2u32])
+    assert shortest_path(g, 3, 0, f).is_none()
+    assert shortest_path(g, 0, 4, f).is_none()
+    assert shortest_path(g, 4, 4, f).is_none()
+    assert shortest_path(g, 0, 99, f).is_none()
+    assert shortest_path(g, 0, 4, Filter { include_tests: true }) == .Some([0u32, 4u32])
+}
+
+test "neighborhood orders roots and siblings by identity and keeps induced parallel edges" {
+    let g = diamond_graph()?
+    let f = Filter {}
+    let roots = multi_neighborhood(g, [1, 2, 1, 4], .Both, 0, f)
+    assert roots.nodes == [2u32, 1u32]
+    assert roots.edges.is_empty()
+    let down = multi_neighborhood(g, [0], .Outgoing, 1, f)
+    assert down.nodes == [0u32, 2u32, 1u32]
+    assert down.edges == [0u32, 1u32, 4u32]
+    let up = multi_neighborhood(g, [3], .Incoming, 1, f)
+    assert up.nodes == [3u32, 2u32, 1u32]
+    assert up.edges == [2u32, 3u32]
+    let both = multi_neighborhood(g, [3, 0], .Both, 1, f)
+    assert both.nodes == [3u32, 0u32, 2u32, 1u32]
+    assert both.edges == [0u32, 1u32, 2u32, 3u32, 4u32]
+    assert both.omitted_nodes == 0 && both.omitted_edges == 0
+}
+
+test "the safety cap preserves a late path witness and counts all induced edges" {
+    let data = GraphData { nodes: [Node { id: "root" }] }
+    for i in 1..1501 {
+        data.nodes.push(Node { id: "n$i" })
+        data.edges.push(traversal_edge(0, i.to_u32()))
+    }
+    data.nodes.push(Node { id: "z" })
+    data.edges.push(traversal_edge(0, 1501))
+    let g = graph_index(move data)?
+    let normal = multi_neighborhood(g, [0], .Outgoing, 1, Filter {})
+    assert normal.nodes.len() == 1500 && normal.omitted_nodes == 2
+    assert normal.edges.len() == 1499 && normal.omitted_edges == 2
+    assert !normal.nodes.contains(1501)
+    let witness = NeighborhoodWitness { nodes: [0, 1501], edges: [1500] }
+    let pinned = ranked_neighborhood(g, [0], .Outgoing, 1, Filter {}, witness)
+    assert pinned.slice.nodes[0] == 0 && pinned.slice.nodes[1] == 1501
+    assert pinned.depths[0] == 0 && pinned.depths[1] == 1
+    assert pinned.slice.edges[0] == 1500 && pinned.slice.omitted_edges == 2
+}
+
+test "bounded induced links retain a late witness even when every node fits" {
+    let data = GraphData { nodes: [Node { id: "a" }, Node { id: "b" }] }
+    for i in 0..6001 { data.edges.push(traversal_edge(0, 1)) }
+    let g = graph_index(move data)?
+    let witness = NeighborhoodWitness { nodes: [0, 1], edges: [6000] }
+    let pinned = ranked_neighborhood(g, [0], .Outgoing, 1, Filter {}, witness)
+    assert pinned.slice.edges.len() == 6000 && pinned.slice.omitted_edges == 1
+    assert pinned.slice.edges[0] == 6000 && pinned.slice.edges[5999] == 5998
+}

@@ -1,0 +1,22 @@
+namespace ccn_core
+
+pub struct Inspection {
+    incoming: Vec<u32> = []
+    outgoing: Vec<u32> = []
+    edges: Vec<u32> = []
+}
+
+/// Direct incidence retains snapshot index order, including each parallel
+/// relationship and a single occurrence of each self-loop.
+pub fn inspect(g: GraphIndex, symbol: str, f: Filter) -> Inspection fails { QueryError } {
+    let root = require_node(g, symbol)?
+    Inspection {
+        incoming: neighbors(g, root, .Incoming, f),
+        outgoing: neighbors(g, root, .Outgoing, f),
+        edges: incident(g, root, .Both, f)
+    }
+}
+
+pub fn query_neighbors(g: GraphIndex, symbol: str, f: Filter, limits: Limits) -> Selection fails { QueryError } {
+    select(g, .Neighborhood { symbols: [symbol.clone()], direction: .Both, depth: 1 }, f, limits)?
+}

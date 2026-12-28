@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 from verification.blood_parity import Observation, compare
@@ -113,3 +114,71 @@ def symbols(root):
         ['typescript', 'source:21', root + '/tsconfig.json', root + '/app.ts',
          'App', 'method', '<callback:2>', '() => void', 'owner:handler#2'],
     ]
+
+
+def request(op, ids, links, **options):
+    payload = dict(op=op, ids=ids, links=links, depth=2, node_limit=1500, edge_limit=6000,
+                   render=False, direction='Both', start='z', target='c')
+    payload.update(options)
+    return json.dumps(payload, separators=(',', ':')).encode()
+
+
+class SelectionParity(unittest.TestCase):
+    def assert_selection(self, data, status=0):
+        build = Path(os.environ['CARGO_TARGET_DIR'])
+        rust = observe(build / 'debug/examples/incident', data)
+        self.assertEqual(rust.status, status)
+        self.assertTrue(rust.output or status)
+        compare(rust, observe(build / 'warm/probe', data))
+        return json.loads(rust.output) if not status else None
+
+    def test_graph_queries_match_rust(self):
+        names = ['z', 'b', 'a', 'c', 'test', 'isolated']
+        edges = [[0, 1], [1, 3], [0, 2], [2, 3], [2, 0], [3, 3], [0, 1], [1, 4], [1, 2]]
+        for op in ('overview', 'file', 'class', 'path', 'neighbors', 'inspect', 'cycles', 'walk', 'entries'):
+            with self.subTest(op=op):
+                self.assert_selection(request(op, names, edges))
+        for direction in ('Incoming', 'Outgoing', 'Both'):
+            for depth in (0, 1, 3):
+                with self.subTest(direction=direction, depth=depth):
+                    self.assert_selection(request('walk', names, edges, direction=direction,
+                                                  depth=depth, node_limit=3, edge_limit=2))
+        self.assert_selection(request('overview', [], []))
+        self.assert_selection(request('walk', names, edges, depth=65), 2)
+        self.assert_selection(request('path', names, edges, start='missing'), 2)
+        self.assert_selection(request('overview', names, edges, node_limit=0), 2)
+
+    def test_complete_render_and_intrinsic_neighborhood_bounds(self):
+        names = ['z'] + [f'n{i:04}' for i in range(1502)]
+        edges = [[0, i] for i in range(1, len(names))] + [[0, 1]] * 6010
+        complete = self.assert_selection(request('overview', names, edges, render=True))
+        self.assertEqual((len(complete[0]), len(complete[1])), (1503, 7512))
+        self.assert_selection(request('walk', names, edges, render=True))
+        self.assert_selection(request('overview', names, edges, node_limit=15, edge_limit=10))
+
+    def test_sparse_and_dense_traversal(self):
+        # Whole-process peak memory and compiled traversal timings require the real binary.
+        names = [str(i) for i in range(300)]
+        probe = Path(os.environ['CARGO_TARGET_DIR']) / 'warm/probe'
+        for degree in (1, 20):
+            links = [[i, (i + j + 1) % 300] for i in range(300) for j in range(degree)]
+            result = self.assert_selection(request('walk', names, links, start='0'))
+            expected = 30 * (len(result[0]) + len(result[1]))
+            data = request('benchmark', names, links)
+            index_ns, walk_ns, digest, peak = measure(probe, data)
+            self.assertEqual(digest, expected)  # Every rotation has the same neighborhood.
+            self.assertGreater(peak, 0)
+            print(f'Blood nodes=300 edges={len(links)} index_ns={index_ns} '
+                  f'walks=30 total_ns={walk_ns} peak_bytes={peak}', flush=True)
+
+
+def measure(probe, data):
+    # A fresh parent isolates RUSAGE_CHILDREN from previously completed probes.
+    worker = """
+import json, resource, subprocess, sys
+p = subprocess.run([sys.argv[1]], input=sys.stdin.buffer.read(), capture_output=True,
+                   timeout=30, check=True)
+rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(json.dumps([*json.loads(p.stdout), rss if sys.platform == 'darwin' else rss * 1024]))
+"""
+    return json.loads(subprocess.check_output([sys.executable, '-c', worker, probe], input=data))

@@ -1,15 +1,20 @@
 namespace ccn_core
 
+priv fn three_nodes() -> Vec<Node> {
+    [Node { id: "A" }, Node { id: "B" }, Node { id: "C" }]
+}
+
 test "incident edges preserve order, loops and parallel identities" {
-    let edges = [
+    let edges: Vec<Edge> = [
         Edge { source: 2, target: 1, count: 1, certainty: .Possible },
         Edge { source: 0, target: 2, count: 1, certainty: .Direct },
         Edge { source: 1, target: 1, count: 2, certainty: .Direct },
         Edge { source: 1, target: 2, count: 3, certainty: .VirtualDispatch },
         Edge { source: 2, target: 1, count: 1, certainty: .Direct }
     ]
-    assert incident_edges(3, edges, 1)? == [0u64, 2u64, 3u64, 4u64]
-    assert incident_edges(3, edges, 3)?.is_empty()
+    let g = graph_index(GraphData { nodes: three_nodes(), edges })?
+    assert incident(g, 1, .Both, Filter {}) == [0u32, 2u32, 3u32, 4u32]
+    assert incident(g, 3, .Both, Filter {}).is_empty()
 }
 
 test "an unrelated edge must still have valid endpoints and positive count" {
@@ -19,7 +24,7 @@ test "an unrelated edge must still have valid endpoints and positive count" {
         Edge { source: 1, target: 2, count: 0, certainty: .Direct }
     ]
     for edge in move invalid {
-        let result = try incident_edges(3, [move edge], 0)
+        let result = try graph_index(GraphData { nodes: three_nodes(), edges: [move edge] })
         assert result.is_err()
     }
 }

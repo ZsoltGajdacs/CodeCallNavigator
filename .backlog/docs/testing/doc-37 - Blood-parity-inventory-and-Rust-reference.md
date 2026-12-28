@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T10:27:53Z'
+updated_date: '2026-12-28T10:35:01Z'
 ---
 ## TASK-150 reference and restore
 
@@ -333,3 +333,11 @@ relative roots before entering the pure core. Revisit binding and reference
 rewrites when boundary, architecture and flow inventories land in TASK-156
 through TASK-158 and verify wire hydration in TASK-161. Preserve compact Rust
 JSON identity bytes when replacing path or JSON operations.
+
+## TASK-154 Indexed traversal and graph selections
+
+SelectionParity and GraphParity compare the compiled Rust GraphIndex and Blood for directed walks, path, incidence, inspection, class, file, entry, overview, cycles, errors, parallel edges, ordering and complete render membership before grouping. Core units cover classification intersections and multi-root witnesses. Mac final 15/15 and offline Linux 11/11 passed from 52d98f7. No observed output differences. Filter summaries are recomputed, with caching deferred until a caller owns a generation lifetime.
+
+Blood 0.0.25 CsrDiGraph lacks filtered endpoint and classification predicates and bounded witness ordering. Replace the paired offset and original edge-ID arrays when standard traversal preserves parallel identity, snapshot order, omissions, and the same SelectionParity cases without per-query rebuilding.
+
+Blood probe single sample on Mac, 300 nodes with 300 / 6000 edges respectively. Index 23.6 / 127.6 µs, 30 rotating two-hop walks 14.4 / 1510.6 µs total, whole process peak 2.52 / 3.77 MiB including parsing. No UI, rendering or speedup inference.

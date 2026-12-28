@@ -102,6 +102,10 @@ fn symbol_ids(input: &str) -> Result<String> {
 fn run() -> Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
+    if input.starts_with('{') {
+        print!("{}", serde_json::from_str::<Request>(&input)?.evaluate()?);
+        return Ok(());
+    }
     if input.starts_with('[') {
         print!("{}", symbol_ids(&input)?);
         return Ok(());
@@ -124,5 +128,121 @@ fn main() -> ExitCode {
             eprintln!("{error:#}");
             ExitCode::from(2)
         }
+    }
+}
+
+use codecallnavigator_core::query::{self, Limits, Query, SelectionKind};
+use serde_json::{Value, json};
+
+#[derive(serde::Deserialize)]
+struct Request {
+    op: String,
+    ids: Vec<String>,
+    links: Vec<(u32, u32)>,
+    start: String,
+    target: String,
+    depth: u32,
+    direction: Direction,
+    node_limit: usize,
+    edge_limit: usize,
+    render: bool,
+}
+
+impl Request {
+    fn graph(&self) -> Result<GraphIndex> {
+        let nodes = self
+            .ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| Node {
+                id: id.clone(),
+                is_test: id == "test",
+                file: format!("f{}", i % 2),
+                container: format!("C{}", i % 3),
+                ..Node::default()
+            })
+            .collect();
+        let edges = self
+            .links
+            .iter()
+            .map(|&(from, to)| Edge {
+                from,
+                to,
+                kind: "call".into(),
+                count: 1,
+                certainty: "direct".into(),
+                provenance: String::new(),
+                evidence: Vec::new(),
+            })
+            .collect();
+        GraphIndex::new(Arc::new(GraphData {
+            nodes,
+            edges,
+            ..GraphData::default()
+        }))
+    }
+
+    fn kind(&self) -> Result<SelectionKind> {
+        let direction = self.direction;
+        let depth = self.depth;
+        Ok(match self.op.as_str() {
+            "overview" => SelectionKind::Overview,
+            "file" => SelectionKind::File { file: "f0".into() },
+            "class" => SelectionKind::Class {
+                build: String::new(),
+                project: String::new(),
+                container: "C0".into(),
+            },
+            "path" => SelectionKind::Path {
+                from: self.start.clone(),
+                to: self.target.clone(),
+            },
+            "entries" => SelectionKind::EntryPoints { direction, depth },
+            "walk" | "neighbors" => SelectionKind::Neighborhood {
+                symbols: vec![self.start.clone()],
+                direction,
+                depth: if self.op == "neighbors" { 1 } else { depth },
+            },
+            _ => bail!("Unknown operation"),
+        })
+    }
+
+    fn evaluate(&self) -> Result<Value> {
+        let graph = self.graph()?;
+        let filter = Filter::default();
+        if self.op == "cycles" {
+            let summary = graph.filter_summary(&filter);
+            return Ok(json!([
+                graph.cycles(&filter),
+                summary.hidden_nodes,
+                summary.hidden_edges
+            ]));
+        }
+        if self.op == "inspect" {
+            let query = Query::Inspect {
+                symbol: self.start.clone(),
+                filter,
+            };
+            let v = query::execute(&graph, &query).map_err(|e| anyhow::anyhow!(e.code))?;
+            return Ok(json!([v["incoming"], v["outgoing"], v["snapshot_edges"]]));
+        }
+        let kind = self.kind()?;
+        let limits = Limits {
+            nodes: self.node_limit,
+            edges: self.edge_limit,
+        };
+        let s = if self.render {
+            query::select_render(&graph, &kind, &filter)
+        } else {
+            query::select(&graph, &kind, &filter, limits)
+        }
+        .map_err(|e| anyhow::anyhow!(e.code))?;
+        Ok(json!([
+            s.nodes,
+            s.edges,
+            s.roots,
+            s.omitted_nodes,
+            s.omitted_edges
+        ]))
     }
 }
