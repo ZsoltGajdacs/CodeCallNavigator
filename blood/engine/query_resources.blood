@@ -1,0 +1,73 @@
+namespace ccn_engine
+
+priv struct FlowResources {
+    data: ccn_core.ResidentFlows
+    milliseconds: f64
+}
+
+priv fn flow_status(loaded: QueryGeneration) -> str {
+    if loaded.flows is .Some(resident) {
+        let data = resident.data
+        return "{\"loaded\":true,\"functions\":${data.functions},\"retained_bytes\":${data.retained_bytes},\"load_milliseconds\":${resident.milliseconds}}"
+    }
+    "{\"loaded\":false,\"functions\":0,\"retained_bytes\":0,\"load_milliseconds\":0.0}"
+}
+
+priv fn release_flows(mut loaded: QueryGeneration) -> QueryReply {
+    loaded.flows = .None
+    query_result(std.json.encode(loaded.digest), loaded.freshness, flow_status(loaded))
+}
+
+// Unload addresses the session's current owner even if the working graph
+// has disappeared or moved on. Do not fetch a new generation to release it.
+priv fn release_owned(mut session: QuerySession, mapping: str, expected: Option<str>) -> Option<QueryReply> {
+    let digest = expected ?? return .None
+    let loaded = session.loaded.take() ?? return .None
+    let reply: Option<QueryReply> = if loaded.digest == digest && loaded.mapping == mapping {
+        .Some(release_flows(mut loaded))
+    } else { .None }
+    session.loaded = .Some(move loaded)
+    reply
+}
+
+priv fn check_flow_cancel() needs { Processes } fails { QueryReply } {
+    if engine_cancelled() { fail query_error("cancelled", "Flow loading cancelled") }
+}
+
+priv fn read_flow_part(fd: u64, part: ccn_core.GraphPart) -> str needs { Processes, Storage } fails { QueryReply } {
+    check_flow_cancel()?
+    let bytes = store_read(fd, part.compressed_bytes) ?? fail query_error("flows_unavailable", "Cannot read flow generation object")
+    check_flow_cancel()?
+    match try ccn_core.read_graph_part(part, bytes) {
+        .Ok(text) => text,
+        .Err(error) => fail query_error("flows_unavailable", error.message),
+    }
+}
+
+priv fn load_flows(capture: Captured) -> FlowResources needs { Processes, Storage } fails { QueryReply } {
+    let start = std.perf.now_ns()
+    let fd = capture.flows ?? fail query_error("flows_unavailable", "Missing flow object")
+    let inventory = read_flow_part(fd, capture.parts.flows)?
+    let structure = read_flow_part(capture.structure, capture.parts.structure)?
+    check_flow_cancel()?
+    let data = match try ccn_core.resident_flows(structure, inventory) {
+        .Ok(value) => value,
+        .Err(error) => fail query_error(error.code, error.message),
+    }
+    check_flow_cancel()?
+    FlowResources { data, milliseconds: (std.perf.now_ns() - start).to_f64() / 1000000.0 }
+}
+
+priv fn flow_operation(mut loaded: QueryGeneration, capture: Captured, q: std.json.DocNode, kind: str) -> str needs { Storage, Processes } fails { QueryReply } {
+    if kind == "flow_resources" {
+        let action = query_string(q, "action")?
+        if action == "unload" { loaded.flows = .None }
+        if action != "load" { return flow_status(loaded) }
+    }
+    if loaded.flows.is_none() { loaded.flows = .Some(load_flows(capture)?) }
+    if kind == "flow_resources" { return flow_status(loaded) }
+    check_flow_cancel()?
+    let .Some(resident) = loaded.flows else { fail query_error("flows_unavailable", "Flow load unavailable") }
+    if kind == "flow" { return saved_function(resident.data.index, loaded.roots, query_string(q, "symbol")?)? }
+    expand_saved(resident.data.index, q)?
+}

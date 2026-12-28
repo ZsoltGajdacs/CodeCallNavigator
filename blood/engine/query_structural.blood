@@ -32,11 +32,11 @@ priv fn query_status(graph: ccn_core.GraphData, metadata: str) -> str {
 
 priv fn structural_query(mut loaded: QueryGeneration, project: str, metadata: str, q: std.json.DocNode, kind: str) -> str needs { Storage, std.sys.Env, std.sys.Fs } fails { QueryReply } {
     query_limit_values(q, kind)?
+    let .Some(graph) = loaded.graph else { fail query_error("invalid_graph", "Missing graph index") }
     if kind == "search" {
-        if loaded.search.is_none() { loaded.search = .Some(ccn_core.name_index(loaded.graph.data)) }
+        if loaded.search.is_none() { loaded.search = .Some(ccn_core.name_index(graph.data)) }
         if loaded.search is .Some(index) { return query_search_page(index, q)? }
     }
-    let graph = loaded.graph
     match kind {
         "status" => query_status(graph.data, metadata),
         "snapshot" => ccn_core.runtime_snapshot(graph.data),

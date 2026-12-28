@@ -75,7 +75,13 @@ priv fn wire_calls(mut out: str, sites: [CallSite]) {
 }
 
 pub fn encode_flow_chart(chart: FlowChart) -> str {
-    let out = "{"
+    let out = ""
+    wire_chart(mut out, chart)
+    out
+}
+
+priv fn wire_chart(mut out: str, chart: FlowChart) {
+    out.push("{")
     wire_value(mut out, "symbol", chart.symbol)
     wire_value(mut out, "file", chart.file)
     wire_span(mut out, chart.span)
@@ -114,7 +120,20 @@ pub fn encode_flow_chart(chart: FlowChart) -> str {
     wire_value(mut out, "diagnostics", chart.diagnostics)
     wire_value(mut out, "partial", chart.partial)
     out.push("}")
-    out
+}
+
+priv fn wire_function(mut out: str, function: FunctionFlowIR, file: str, build: str, project: str) {
+    out.push("{")
+    wire_timing(mut out, "execution", function.execution)
+    wire_value(mut out, "symbol", function.symbol)
+    wire_value(mut out, "file", file)
+    wire_value(mut out, "build", build)
+    wire_value(mut out, "project", project)
+    wire_value(mut out, "language", function.language)
+    wire_span(mut out, function.span)
+    wire_statements(mut out, "body", function.body)
+    wire_value(mut out, "diagnostics", function.diagnostics)
+    out.push("}")
 }
 
 pub fn encode_flow_inventory(inventory: FlowInventory) -> str {
@@ -122,17 +141,8 @@ pub fn encode_flow_inventory(inventory: FlowInventory) -> str {
     wire_value(mut out, "version", inventory.version)
     wire_array(mut out, "functions")
     for function in inventory.functions {
-        wire_row(mut out)
-        wire_timing(mut out, "execution", function.execution)
-        wire_value(mut out, "symbol", function.symbol)
-        wire_value(mut out, "file", function.file)
-        wire_value(mut out, "build", function.build)
-        wire_value(mut out, "project", function.project)
-        wire_value(mut out, "language", function.language)
-        wire_span(mut out, function.span)
-        wire_statements(mut out, "body", function.body)
-        wire_value(mut out, "diagnostics", function.diagnostics)
-        out.push("}")
+        if !out.ends_with("[") { out.push(",") }
+        wire_function(mut out, function, function.file, function.build, function.project)
     }
     out.push("]}")
     out

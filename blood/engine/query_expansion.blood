@@ -1,67 +1,40 @@
 namespace ccn_engine
 
-// This is only the wire check. The core validates structural ownership,
-// ancestry, duplicated requests and hard expansion budgets against saved IR.
-priv fn query_ir_path(path: std.json.DocNode) fails { QueryReply } {
-    if !path.is_array() { fail invalid_query("Invalid IR path") }
-    let parts = path.elems()
-    while parts.next(path) is .Some(part) {
-        if part.get("field").is_some() {
-            query_fields(part, ["field"], [])?
-            query_enum(part, "field", ["body", "value", "condition", "then_branch", "else_branch", "update", "subject",
-                "cases", "resources", "catches", "finally", "cleanup", "regions", "items", "left", "right", "when_true",
-                "when_false", "test", "calls"])?
-        } else { query_fields(part, ["index"], [])? }
+priv fn expansion_request(node: std.json.DocNode) -> ccn_core.ExpansionRequest fails { QueryReply } {
+    match try ccn_core.decode_expansion(node) {
+        .Ok(request) => request,
+        .Err(error) => fail invalid_query(error.message),
     }
 }
 
-priv fn query_cleanup(node: std.json.DocNode) fails { QueryReply } {
-    if !node.is_array() { fail invalid_query("Invalid cleanup list") }
-    let items = node.elems()
-    while items.next(node) is .Some(copy) {
-        let site = query_field(copy, "site")?
-        let route = query_field(copy, "route")?
-        match query_string(site, "kind")? {
-            "resource" => query_ir_path(query_field(site, "resource")?)?,
-            "finally" | "cleanup" => query_ir_path(query_field(site, "block")?)?,
-            _ => fail invalid_query("Invalid cleanup site"),
-        }
-        match query_string(route, "kind")? {
-            "normal" | "return" | "throw" | "yield" => {},
-            "break" | "continue" => {
-                if route.get("label") is .Some(value) && !value.is_null() && !value.is_str() { fail invalid_query("Invalid pending label") }
-            },
-            _ => fail invalid_query("Invalid pending route"),
-        }
-    }
-}
-
-priv fn query_choice(choice: std.json.DocNode) fails { QueryReply } {
-    let site = query_field(choice, "site")?
-    query_ir_path(query_field(site, "path")?)?
-    let _ = query_number(site, "call_slot")?
-    query_cleanup(query_field(site, "cleanup")?)?
-    let target = query_field(choice, "target")?
-    if !target.is_object() { fail invalid_query("Invalid call target") }
-    for name in ["symbol", "certainty", "provenance"] {
-        if target.get(name).is_some() { let _ = query_string(target, name)? }
-    }
-    if target.get("kind").is_some() { query_enum(target, "kind", ["call", "navigation", "http"])? }
-}
-
+// Match serde's order: reject malformed structures before touching the
+// catalog. Semantic selection limits are checked after generation binding.
 priv fn query_expansion(node: std.json.DocNode) fails { QueryReply } {
     query_fields(node, ["kind", "expansion_version", "symbol"], ["selections", "limits"])?
-    if node.get("limits") is .Some(limits) { query_fields(limits, [], ["depth", "requests", "steps", "links", "source_bytes"])? }
-    if node.get("selections") is .Some(choices) {
-        if !choices.is_array() { fail invalid_query("Invalid expansion selections") }
-        let items = choices.elems()
-        while items.next(choices) is .Some(selection) {
-            query_fields(selection, ["caller", "choice"], [])?
-            let caller = query_field(selection, "caller")?
-            if !caller.is_array() { fail invalid_query("Invalid occurrence path") }
-            let parents = caller.elems()
-            while parents.next(caller) is .Some(parent) { query_choice(parent)? }
-            query_choice(query_field(selection, "choice")?)?
-        }
+    let _ = expansion_request(node)?
+}
+
+priv fn expansion_error(error: ccn_core.FlowError) -> QueryReply {
+    let code = match error.reason {
+        .MissingSource | .DuplicateSource | .InvalidSource => "source_unavailable",
+        .InvalidFlow => "invalid_request",
+        _ => "flow_unavailable",
+    }
+    query_error(code, error.message)
+}
+
+priv fn expand_saved(index: ccn_core.FlowIndex, q: std.json.DocNode) -> str needs { Processes } fails { QueryReply } {
+    let cancelled = query_error("cancelled", "Flow expansion cancelled")
+    if engine_cancelled() { fail cancelled.clone() }
+    let request = expansion_request(q)?
+    let result = try ccn_core.expand_checked(index, request, { => engine_cancelled() })
+    if engine_cancelled() { fail cancelled.clone() }
+    match result {
+        .Ok(flow) => {
+            let text = ccn_core.encode_expanded(flow)
+            if engine_cancelled() { fail cancelled }
+            text
+        },
+        .Err(error) => fail expansion_error(error),
     }
 }

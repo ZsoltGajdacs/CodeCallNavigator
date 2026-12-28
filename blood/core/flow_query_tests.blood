@@ -1,0 +1,49 @@
+namespace ccn_core
+
+priv fn portable_query_flow() -> GraphData fails { FlowError } {
+    let caller = Node { id: "a", file: "@repo/Main.java", build: "@repo/", project: "@repo:api", language: "java", line: 7 }
+    let file = FileFacts { file: caller.file.clone(), build: caller.build.clone(), project: caller.project.clone(),
+        content: "return f();\r\n" }
+    let function = lookup_flow(owned_graph(), "a")?
+    function.file = caller.file.clone()
+    function.build = caller.build.clone()
+    function.project = caller.project.clone()
+    function.diagnostics = ["@repo/Main.java: unsupported"]
+    GraphData { nodes: [caller, Node { id: "b" }], folder_project_builds: ["@repo/"],
+        architecture: .Some(ArchitectureFacts { files: [file] }), flow_inventory: .Some(FlowInventory { functions: [function] }) }
+}
+
+test "ordinary flow queries hydrate selected owners and preserve the portable index" {
+    let index = flow_index(portable_query_flow()?)?
+    for name in ["first", "second"] {
+        let owners = roots([LogicalRoot { name: "repo", path: "/checkout/$name" }])?
+        let doc = std.json.Doc.parse(function_result(index, owners, "a")?)?
+        let value = doc.root()
+        for key in ["function", "source", "chart"] {
+            assert saved_text(saved_field(value, key)?, "file")? == "/checkout/$name/Main.java"
+        }
+        let function = saved_field(value, "function")?
+        assert saved_text(function, "project")? == "$name:api"
+        assert saved_text(function, "build")? == "/checkout/$name/"
+        let source = saved_field(value, "source")?
+        assert saved_text(source, "origin")? == "analyzed"
+        assert saved_text(source, "content")? == "return f();\r\n"
+        assert saved_text(source, "symbol")? == "a" && saved_number(source, "line")? == 7
+        assert saved_flag(saved_field(value, "chart")?, "partial", true)?
+        for key in ["function", "chart"] {
+            let diagnostics = saved_texts(saved_field(value, key)?, "diagnostics", true)?
+            assert diagnostics.len() == 1 && diagnostics[0] == "@repo/Main.java: unsupported"
+        }
+    }
+    assert prepare_flow(index, "a")?.chart.file == "@repo/Main.java"
+}
+
+test "ordinary flow errors distinguish missing mappings symbols and analyzed source" {
+    let owners = roots([LogicalRoot { name: "other", path: "/checkout" }])?
+    let graph = portable_query_flow()?
+    let index = flow_index(graph.clone())?
+    assert (try function_result(index, owners, "a")) is .Err(mapping) && mapping.reason == .InvalidArtifact
+    assert (try function_result(index, owners, "absent")) is .Err(missing) && missing.reason == .MissingNode
+    graph.architecture = .None
+    assert (try function_result(flow_index(move graph)?, owners, "a")) is .Err(source) && source.reason == .MissingSource
+}

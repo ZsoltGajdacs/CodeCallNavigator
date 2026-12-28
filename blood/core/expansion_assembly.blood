@@ -45,14 +45,30 @@ priv fn build_attempt(index: FlowIndex, inputs: ExpansionInputs, requests: Vec<R
 /// Prove that the caller fits first. Each subsequent budget failure can
 /// demote one new request only, so retries are bounded even for siblings.
 pub fn expand_flow(index: FlowIndex, request: ExpansionRequest) -> ExpandedFlow fails { FlowError } {
+    expand_checked(index, request, { => false })?
+}
+
+priv fn check_expansion_cancelled(cancelled: () -> bool) fails { FlowError } {
+    if cancelled() { fail FlowError { message: "Flow expansion cancelled" } }
+}
+
+/// The adapter owns the cancellation signal. Poll between source lookups
+/// and bounded assembly attempts, before publishing any completed result.
+pub fn expand_checked(index: FlowIndex, request: ExpansionRequest, cancelled: () -> bool) -> ExpandedFlow fails { FlowError } {
+    check_expansion_cancelled(cancelled)?
     let requests = prepare_expansion(request)?
-    let inputs = expansion_inputs(index, request.root, requests)?
+    check_expansion_cancelled(cancelled)?
+    let inputs = expansion_inputs(index, request.root, requests, cancelled)?
     let demotions = Vec.filled<Option<ExpansionLimit>>(requests.len(), .None)
     let _root = build_attempt(index, inputs, requests, request.limits, demotions, true)?
     for attempt in 0..(requests.len() + 1) {
+        check_expansion_cancelled(cancelled)?
         let outcome: Result<ExpandedFlow, FlowError> = try build_attempt(index, inputs, requests, request.limits, demotions, false)
         match outcome {
-            .Ok(flow) => return flow,
+            .Ok(flow) => {
+                check_expansion_cancelled(cancelled)?
+                return flow
+            },
             .Err(error) => {
                 if error.budget is .Some(limit) && error.candidate is .Some(i) && i < demotions.len() && demotions[i].is_none() {
                     demotions[i] = .Some(limit)

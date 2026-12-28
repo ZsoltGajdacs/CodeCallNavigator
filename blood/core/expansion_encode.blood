@@ -95,7 +95,7 @@ pub fn encode_expanded(flow: ExpandedFlow) -> str {
     wire_value(mut out, "version", flow.version)
     wire_value(mut out, "root_symbol", flow.root_symbol)
     wire_key(mut out, "chart")
-    out.push(encode_flow_chart(flow.chart))
+    wire_chart(mut out, flow.chart)
     wire_occurrences(mut out, flow.occurrences)
     wire_value(mut out, "sources", flow.sources)
     wire_origins(mut out, flow.step_origins)

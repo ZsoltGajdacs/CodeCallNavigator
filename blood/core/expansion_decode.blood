@@ -1,0 +1,106 @@
+namespace ccn_core
+
+// Decode the shape before generation binding. Source ownership and structural
+// budgets are checked later, against the saved generation's FlowIndex.
+priv fn expansion_fields(node: std.json.DocNode, names: [str], strict: bool) fails { FlowError } {
+    if !node.is_object() { fail bad_flow("expansion object") }
+    let seen = Vec.filled<bool>(names.len(), false)
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let known = false
+        for i in 0..names.len() {
+            if !field.key_eq(names[i]) { continue }
+            if seen[i] { fail bad_flow(names[i]) }
+            seen[i] = true
+            known = true
+            break
+        }
+        if strict && !known { fail bad_flow(field.key_str()) }
+    }
+}
+
+priv fn expansion_array(node: std.json.DocNode, key: str) -> std.json.DocNode from { node } fails { FlowError } {
+    flow_array(node, key)? ?? fail bad_flow(key)
+}
+
+priv fn read_ir_path(node: std.json.DocNode, key: str) -> Vec<IrPart> fails { FlowError } {
+    let array = expansion_array(node, key)?
+    let path = Vec.new<IrPart>()
+    let items = array.elems()
+    while items.next(array) is .Some(part) {
+        if part.get("field").is_some() {
+            expansion_fields(part, ["field"], true)?
+            let name = flow_required(part, "field")?
+            let _ = ir_list_field(name)?
+            path.push(.Field(name))
+        } else {
+            expansion_fields(part, ["index"], true)?
+            path.push(.Index(flow_number(part, "index")?))
+        }
+    }
+    path
+}
+
+priv fn read_cleanup_copy(node: std.json.DocNode) -> CleanupCopy fails { FlowError } {
+    expansion_fields(node, ["site", "route"], false)?
+    let site = node.get("site") ?? fail bad_flow("site")
+    let route = node.get("route") ?? fail bad_flow("route")
+    expansion_fields(site, ["kind", "block", "resource"], false)?
+    expansion_fields(route, ["kind", "label"], false)?
+    let scope: CleanupSite = match flow_required(site, "kind")? {
+        "resource" => .Resource(read_ir_path(site, "resource")?),
+        "finally" => .Finally(read_ir_path(site, "block")?),
+        "cleanup" => .Cleanup(read_ir_path(site, "block")?),
+        _ => fail bad_flow("cleanup site"),
+    }
+    let pending: Completion = match flow_required(route, "kind")? {
+        "normal" => .Normal, "return" => .Return, "throw" => .Throw, "yield" => .Yield,
+        "break" => .Break(flow_optional(route, "label")?),
+        "continue" => .Continue(flow_optional(route, "label")?),
+        _ => fail bad_flow("pending route"),
+    }
+    CleanupCopy { site: scope, route: pending }
+}
+
+priv fn read_choice(node: std.json.DocNode) -> CallChoice fails { FlowError } {
+    expansion_fields(node, ["site", "target"], false)?
+    let site = node.get("site") ?? fail bad_flow("site")
+    let target = node.get("target") ?? fail bad_flow("target")
+    expansion_fields(site, ["path", "call_slot", "cleanup"], false)?
+    expansion_fields(target, ["kind", "symbol", "certainty", "provenance"], false)?
+    let address = SiteAddress { path: read_ir_path(site, "path")?, call_slot: flow_number(site, "call_slot")? }
+    let cleanup = expansion_array(site, "cleanup")?
+    let copies = cleanup.elems()
+    while copies.next(cleanup) is .Some(copy) { address.cleanup.push(read_cleanup_copy(copy)?) }
+    CallChoice { site: address, target: read_target(target)? }
+}
+
+priv fn expansion_limits(node: std.json.DocNode) -> ExpansionLimits fails { FlowError } {
+    let result = ExpansionLimits {}
+    expansion_fields(node, ["depth", "requests", "steps", "links", "source_bytes"], true)?
+    if node.get("depth").is_some() { result.depth = flow_number(node, "depth")? }
+    if node.get("requests").is_some() { result.requests = flow_number(node, "requests")? }
+    if node.get("steps").is_some() { result.steps = flow_number(node, "steps")? }
+    if node.get("links").is_some() { result.links = flow_number(node, "links")? }
+    if node.get("source_bytes").is_some() { result.source_bytes = flow_number(node, "source_bytes")? }
+    result
+}
+
+/// The engine validates the outer query tag and negotiates expansion_version.
+pub fn decode_expansion(node: std.json.DocNode) -> ExpansionRequest fails { FlowError } {
+    let request = ExpansionRequest { root: flow_required(node, "symbol")? }
+    if node.get("limits") is .Some(limits) { request.limits = expansion_limits(limits)? }
+    if flow_array(node, "selections")? is .Some(rows) {
+        let items = rows.elems()
+        while items.next(rows) is .Some(row) {
+            expansion_fields(row, ["caller", "choice"], true)?
+            let path = expansion_array(row, "caller")?
+            let caller = Vec.new<CallChoice>()
+            let parents = path.elems()
+            while parents.next(path) is .Some(parent) { caller.push(read_choice(parent)?) }
+            let choice = read_choice(row.get("choice") ?? fail bad_flow("choice"))?
+            request.selections.push(RequestedCall { caller, choice })
+        }
+    }
+    request
+}

@@ -18,11 +18,15 @@ pub fn release_capture(move captured: Captured) needs { Storage } {
     if flows is .Some(fd) { store_close(fd) }
 }
 
-priv fn history_reader(root: str) -> u64 needs { Storage } fails { StoreError } {
+priv fn history_lock_path(root: str) -> str needs { Storage } fails { StoreError } {
     if !store_exists("$root/library.lock")? || !store_exists("$root/catalog.sqlite3")? {
         fail StoreError { message: "Local graph library missing" }
     }
-    store_lock("$root/library.lock", false, true, { => false })?
+    "$root/library.lock"
+}
+
+priv fn history_reader(root: str) -> u64 needs { Storage } fails { StoreError } {
+    store_lock(history_lock_path(root)?, false, true, { => false })?
 }
 
 priv fn history_capture(root: str, entry: ccn_core.CatalogEntry) -> Captured needs { Storage } fails { StoreError } {

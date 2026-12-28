@@ -79,7 +79,7 @@ priv fn mapped_query_roots(project: str, move roots: Vec<ccn_core.LogicalRoot>) 
     ccn_core.roots(roots) ?? fail invalid_query("Invalid or duplicate logical root")
 }
 
-priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, query: std.json.DocNode) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, query: std.json.DocNode) -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
     let unavailable = query_error("unsupported_operation", "Query operation not available: ${request.kind}")
     // Saved revision and unbound live queries bypass the working catalog.
     match request.kind {
@@ -98,6 +98,9 @@ priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, q
         query_limit_values(query, request.kind)?
         return query_result("null", "null", live_files(query, request.kind, roots)?)
     }
+    if request.kind == "flow_resources" && query_string(query, "action")? == "unload" {
+        if release_owned(mut session, key, request.expected) is .Some(reply) { return reply }
+    }
     let library = match try project_library() {
         .Ok(root) => root,
         .Err(error) => fail query_error("graph_unavailable", error.message),
@@ -105,14 +108,14 @@ priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, q
     saved_query(mut session, library, project, move key, move roots, request.expected, query, request.kind)?
 }
 
-priv fn query_document(mut session: QuerySession, input: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+priv fn query_document(mut session: QuerySession, input: str) -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
     if input.len() > 4194304 { fail invalid_query("Query request exceeds 4 MiB") }
     let doc = std.json.Doc.parse_with(input, std.json.ParseOptions { surrogates: .Reject }) ?? fail invalid_query("Invalid query JSON")
     let request = query_envelope(doc.root())?
     query_dispatch(mut session, move request, query_field(doc.root(), "query")?)?
 }
 
-priv fn query_response(mut session: QuerySession, input: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } {
+priv fn query_response(mut session: QuerySession, input: str) -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } {
     match try query_document(mut session, input) {
         .Ok(reply) => reply,
         .Err(reply) => reply,

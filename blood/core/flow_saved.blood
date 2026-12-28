@@ -4,6 +4,7 @@ namespace ccn_core
 // ambiguous even if both declarations have identical bodies.
 pub struct FlowIndex {
     priv graph: GraphData
+    priv folders: Set<str> = Set.new()
     priv nodes: Map<str, u64> = Map.new()
     priv functions: Map<str, u64> = Map.new()
     priv sources: Map<str, u64> = Map.new()
@@ -25,6 +26,7 @@ priv fn index_owner(mut positions: Map<str, u64>, move key: str, position: u64) 
 
 pub fn flow_index(move graph: GraphData) -> FlowIndex fails { FlowError } {
     let index = FlowIndex { graph: GraphData {} }
+    for build in graph.folder_project_builds { let _ = index.folders.insert(build.clone()) }
     for i in 0..graph.nodes.len() {
         if graph.nodes[i].id == "" { fail FlowError { reason: .InvalidArtifact, message: "Saved node has no symbol identity" } }
         index_owner(mut index.nodes, graph.nodes[i].id.clone(), i)

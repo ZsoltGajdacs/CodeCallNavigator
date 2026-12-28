@@ -1,0 +1,8 @@
+namespace ccn_core
+
+test "residency distinguishes an absent inventory from a mismatched catalogue" {
+    let parts = split_artifact(object_fixture("null"))?
+    let empty = resident_flows(parts.structure, "null")?
+    assert empty.functions == 0 && empty.retained_bytes > 0
+    assert (try resident_flows(parts.structure, r#"{"version":1,"functions":[]}"#)).is_err()
+}

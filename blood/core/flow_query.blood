@@ -1,0 +1,32 @@
+namespace ccn_core
+
+/// Select and validate in the saved path domain before mapping display paths.
+/// Source, diagnostics and nested call symbols remain exactly as recorded.
+pub fn function_result(index: FlowIndex, owners: Roots, symbol: str) -> str fails { FlowError } {
+    let ready = prepare_flow(index, symbol)?
+    let .Some(inventory) = index.graph.flow_inventory else {
+        fail FlowError { reason: .MissingInventory, message: INVENTORY_UNAVAILABLE }
+    }
+    let .Some(facts) = index.graph.architecture else {
+        fail FlowError { reason: .MissingSource, message: "Refresh to collect analyzed source for this declaration" }
+    }
+    let function = inventory.functions[ready.function]
+    let owner = match try hydrate_owner(owners, index.folders, function.build, function.project, function.file, function.language) {
+        .Ok(value) => move value,
+        .Err(error) => fail FlowError { reason: .InvalidArtifact, message: error.message.clone() },
+    }
+    ready.chart.file = owner.file.clone()
+    let out = "{\"function\":"
+    wire_function(mut out, function, owner.file, owner.build, owner.project)
+    wire_key(mut out, "chart")
+    wire_chart(mut out, ready.chart)
+    wire_key(mut out, "source")
+    out.push("{")
+    wire_value(mut out, "origin", "analyzed")
+    wire_value(mut out, "file", owner.file)
+    wire_value(mut out, "symbol", symbol)
+    wire_value(mut out, "line", index.graph.nodes[ready.node].line)
+    wire_value(mut out, "content", facts.files[ready.source].content)
+    out.push("}}")
+    out
+}

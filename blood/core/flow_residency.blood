@@ -1,0 +1,76 @@
+namespace ccn_core
+
+pub struct ResidentFlows {
+    index: FlowIndex
+    functions: u64
+    retained_bytes: u64
+}
+
+pub struct FlowLoadError { code: str, message: str }
+
+// Read only portable ownership and source data. The generation already owns
+// the hydrated graph, so retaining its edges or a second GraphIndex here would
+// make explicit flow unloading pay for unrelated structural data.
+priv fn portable_structure(graph: std.json.DocNode, mut ids: Map<str, u32>) -> GraphData fails { ArtifactError } {
+    let data = GraphData { folder_project_builds: saved_paths(graph, "folder_project_builds", false)? }
+    let nodes = saved_array(graph, "nodes")?
+    let items = nodes.elems()
+    while items.next(nodes) is .Some(item) {
+        let node = saved_node(item, .Portable)?
+        if data.nodes.len() >= std.u32.MAX.to_u64() || ids.contains(node.id) { fail invalid_field("nodes") }
+        ids.insert(node.id.clone(), data.nodes.len().to_u32())
+        data.nodes.push(move node)
+    }
+    if present_field(graph, "architecture") is .Some(facts) {
+        let files = saved_array(facts, "files")?
+        let rows = files.elems()
+        while rows.next(files) is .Some(file) {
+            if file.get("content").is_none() {
+                fail ArtifactError { message: "Refresh to collect analyzed source for this declaration" }
+            }
+        }
+        data.architecture = .Some(saved_architecture(facts, .Portable)?)
+    }
+    data
+}
+
+priv fn resident_inventory(graph: std.json.DocNode, inventory: std.json.DocNode, ids: Map<str, u32>) -> Option<FlowInventory> fails { ArtifactError } {
+    let expected = declared_catalogue(saved_field(graph, "flow_catalogue")?)?
+    if expected != inventory_catalogue(inventory)? {
+        fail ArtifactError { message: "Flow inventory does not match structural catalogue" }
+    }
+    if inventory.is_null() { return .None }
+    .Some(saved_flows(inventory, ids, .Portable)?)
+}
+
+/// Both objects must belong to the same already validated structural generation.
+pub fn resident_flows(structure: str, flows: str) -> ResidentFlows fails { FlowLoadError } {
+    let bad = FlowLoadError { code: "flows_unavailable", message: "Cannot decode saved flow objects" }
+    let doc = artifact_document(structure) ?? fail bad.clone()
+    let graph = saved_field(doc.root(), "graph") ?? fail bad.clone()
+    let inventory = artifact_document(flows) ?? fail bad.clone()
+    let ids = Map.new<str, u32>()
+    let data = match try portable_structure(graph, mut ids) {
+        .Ok(value) => value,
+        .Err(error) => fail FlowLoadError { code: "invalid_flows", message: error.message },
+    }
+    data.flow_inventory = match try resident_inventory(graph, inventory.root(), ids) {
+        .Ok(value) => value,
+        .Err(error) => fail FlowLoadError { code: "flows_unavailable", message: error.message },
+    }
+    // A comparable diagnostic estimate, not allocator accounting. Include
+    // serialized ownership and source bytes plus the symbol lookup entries.
+    let bytes = 0u64
+    for node in data.nodes { bytes += runtime_node(node).len() + node.id.len() + 64 }
+    if data.architecture is .Some(facts) {
+        for file in facts.files { bytes += file.content.len() + file.file.len() + file.build.len() + file.project.len() + 64 }
+    }
+    let functions = 0u64
+    if data.flow_inventory is .Some(body) {
+        functions = body.functions.len()
+        bytes += flows.len()
+        for f in body.functions { bytes += f.symbol.len() + 64 }
+    }
+    let index = flow_index(move data) ?? fail FlowLoadError { code: "invalid_flows", message: "Invalid saved symbol index" }
+    ResidentFlows { index, functions, retained_bytes: bytes }
+}

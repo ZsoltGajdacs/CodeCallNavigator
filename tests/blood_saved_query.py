@@ -36,7 +36,7 @@ class SavedQuery:
     def publish(self, graph, metadata=None, roots=None):
         artifact = json.dumps(dict(schema='codecallnavigator.graph.v2', graph=graph))
         request = dict(root=str(self.project), op='publish', artifact=artifact,
-                       second=artifact, metadata=json.dumps(metadata))
+                       second='', metadata=json.dumps(metadata))
         proc = subprocess.run([self.probe], input=b'storage:' + json.dumps(request).encode(),
                               cwd=self.root, env=self.env, capture_output=True, timeout=30)
         self.assertEqual((proc.returncode, proc.stdout), (0, b'ok'), proc.stderr)

@@ -7,10 +7,13 @@ priv struct QueryGeneration {
     digest: str
     mapping: str
     roots: ccn_core.Roots
-    graph: ccn_core.GraphIndex
+    portable: Option<ccn_core.PortableArtifact> = .None
+    graph: Option<ccn_core.GraphIndex> = .None
     analysis: Option<ccn_core.Analysis>
     layers: QueryLayerCache = QueryLayerCache {}
     style: QueryStyleCache = QueryStyleCache {}
+    freshness: str = "null"
+    flows: Option<FlowResources> = .None
     search: Option<ccn_core.NameSearchIndex> = .None
 }
 
@@ -28,10 +31,13 @@ priv fn query_result(generation: str, freshness: str, result: str) -> QueryReply
     QueryReply { json: "{\"version\":2,\"generation\":$generation,\"freshness\":$freshness,\"result\":$result,\"error\":null}", failed: false }
 }
 
-priv fn inspect_current(library: str, project: str, expected: Option<str>) -> Captured needs { Storage, Database } fails { QueryReply } {
-    let guard = match try history_reader(library) {
+priv fn inspect_current(library: str, project: str, expected: Option<str>) -> Captured needs { Storage, Processes, Database } fails { QueryReply } {
+    let guard = match try query_reader(library) {
         .Ok(fd) => fd,
-        .Err(error) => fail catalog_problem(error.message),
+        .Err(error) => {
+            if engine_cancelled() { fail query_error("cancelled", "Query cancelled") }
+            fail catalog_problem(error.message)
+        },
     }
     defer store_close(guard)
     let db = history_database(library, false) ?? fail query_error("graph_unavailable", "Cannot open catalog")
@@ -49,42 +55,89 @@ priv fn inspect_current(library: str, project: str, expected: Option<str>) -> Ca
     }
 }
 
-priv fn load_query_graph(capture: Captured, move digest: str, move mapping: str, move roots: ccn_core.Roots) -> QueryGeneration needs { Storage } fails { QueryReply } {
+priv fn portable_query_graph(capture: Captured) -> ccn_core.PortableArtifact needs { Storage } fails { QueryReply } {
     let text = captured_structure(capture) ?? fail query_error("invalid_graph", "Cannot read graph structure")
     let doc = std.json.Doc.parse(text) ?? fail query_error("invalid_graph", "Invalid structure JSON")
-    let artifact = ccn_core.decode_artifact(doc.root()) ?? fail query_error("invalid_graph", "Invalid graph structure")
-    let analysis = artifact.analysis.take()
-    if analysis is .Some(saved) { artifact.graph.engine_versions = saved.engine_versions.clone() }
-    let data = ccn_core.hydrate_graph(move artifact, roots) ?? fail query_error("invalid_graph", "Cannot resolve graph paths")
-    let graph = ccn_core.graph_index(move data) ?? fail query_error("invalid_graph", "Cannot index graph")
-    QueryGeneration { digest, mapping, roots, graph, analysis }
+    ccn_core.decode_artifact(doc.root()) ?? fail query_error("invalid_graph", "Invalid graph structure")
+}
+
+// Structural hydration needs all mapped paths. A portable expansion can
+// succeed without any secondary checkout, even after a failed graph request.
+priv fn prepare_query(mut loaded: QueryGeneration, capture: Captured, kind: str) needs { Storage, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    if loaded.graph.is_none() && loaded.portable.is_none() {
+        let artifact = portable_query_graph(capture)?
+        let _ = artifact.analysis.take()
+        loaded.portable = .Some(move artifact)
+    }
+    if kind == "flow_resources" { return }
+    if loaded.graph is .Some(graph) {
+        loaded.freshness = query_freshness(loaded.analysis, loaded.roots, graph.data.nodes, loaded.digest)?
+        return
+    }
+    if loaded.portable is .Some(saved) {
+        loaded.freshness = query_freshness(loaded.analysis, loaded.roots, saved.graph.nodes, loaded.digest)?
+    }
+    if kind == "flow" || kind == "flow_expansion" { return }
+    let artifact = loaded.portable.take() ?? fail query_error("invalid_graph", "Missing structure")
+    if loaded.analysis is .Some(saved) { artifact.graph.engine_versions = saved.engine_versions.clone() }
+    let data = ccn_core.hydrate_graph(move artifact, loaded.roots) ?? fail query_error("invalid_graph", "Cannot resolve graph paths")
+    loaded.graph = .Some(ccn_core.graph_index(move data) ?? fail query_error("invalid_graph", "Cannot index graph"))
 }
 
 priv fn saved_query(mut session: QuerySession, library: str, project: str, move mapping: str, move roots: ccn_core.Roots,
-                    expected: Option<str>, q: std.json.DocNode, kind: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+                    expected: Option<str>, q: std.json.DocNode, kind: str) -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
     let capture = inspect_current(library, project, expected)?
     defer release_capture(move capture)
     let digest = ccn_core.graph_digest(capture.manifest)
     let reuse = if session.loaded is .Some(previous) {
         previous.digest == digest && previous.mapping == mapping
     } else { false }
-    if !reuse { session.loaded = .Some(load_query_graph(capture, move digest, move mapping, move roots)?) }
+    if !reuse {
+        let artifact = portable_query_graph(capture)?
+        let analysis = artifact.analysis.take()
+        session.loaded = .Some(QueryGeneration { digest, mapping, roots, analysis, portable: .Some(move artifact) })
+    }
     let loaded = session.loaded.take() ?? fail query_error("invalid_graph", "Missing generation")
-    let reply = try bound_query(mut loaded, project, capture.metadata, q, kind)
+    let reply = try bound_query(mut loaded, project, capture, q, kind)
     session.loaded = .Some(move loaded)
     match reply { .Ok(value) => value, .Err(error) => fail error }
 }
 
-priv fn bound_query(mut loaded: QueryGeneration, project: str, metadata: str, q: std.json.DocNode, kind: str) -> QueryReply needs { Storage, std.sys.Env, std.sys.Fs } fails { QueryReply } {
-    let freshness = query_freshness(loaded.analysis, loaded.roots, loaded.graph.data.nodes, loaded.digest)?
-    let generation = std.json.encode(loaded.digest)
-    match try structural_query(mut loaded, project, metadata, q, kind) {
-        .Ok(result) => query_result(generation, freshness, result),
-        .Err(problem) => QueryReply {
-            json: "{\"version\":2,\"generation\":$generation,\"freshness\":$freshness,\"result\":null,\"error\":${problem.error}}",
-            failed: true, error: problem.error.clone()
-        },
+priv fn query_operation(mut loaded: QueryGeneration, project: str, capture: Captured, q: std.json.DocNode, kind: str) -> str needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    if kind == "flow_resources" || kind == "flow" || kind == "flow_expansion" {
+        return flow_operation(mut loaded, capture, q, kind)?
     }
+    structural_query(mut loaded, project, capture.metadata, q, kind)?
+}
+
+priv fn bound_error(generation: str, freshness: str, problem: QueryReply) -> QueryReply {
+    QueryReply {
+        json: "{\"version\":2,\"generation\":$generation,\"freshness\":$freshness,\"result\":null,\"error\":${problem.error}}",
+        failed: true, error: problem.error.clone()
+    }
+}
+
+priv fn bound_query(mut loaded: QueryGeneration, project: str, capture: Captured, q: std.json.DocNode, kind: str) -> QueryReply needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let generation = std.json.encode(loaded.digest)
+    prepare_query(mut loaded, capture, kind)?
+    match try query_operation(mut loaded, project, capture, q, kind) {
+        .Ok(result) => {
+            if engine_cancelled() { return bound_error(generation, loaded.freshness, query_error("cancelled", "Query cancelled")) }
+            if kind == "flow_expansion" {
+                // Both transports append one LF. Include the complete envelope.
+                if query_result(generation, "null", "").json.len() + result.len() + 1 > 25165824 {
+                    return bound_error(generation, loaded.freshness, query_error("response_too_large", "A complete flow expansion exceeds the 24 MiB response budget"))
+                }
+                return query_result(generation, "null", result)
+            }
+            query_result(generation, loaded.freshness, result)
+        },
+        .Err(problem) => bound_error(generation, loaded.freshness, problem),
+    }
+}
+
+priv fn query_reader(root: str) -> u64 needs { Storage, Processes } fails { StoreError } {
+    store_lock(history_lock_path(root)?, false, true, { => engine_cancelled() })?
 }
 
 priv fn catalog_problem(message: str) -> QueryReply {

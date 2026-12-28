@@ -1,0 +1,49 @@
+namespace ccn_core
+
+priv fn expansion_document(text: str) -> ExpansionRequest fails { FlowError } {
+    let doc = std.json.Doc.parse(text) ?? fail bad_flow("request")
+    decode_expansion(doc.root())?
+}
+
+test "expansion preserves exact source addresses, target defaults and partial budgets" {
+    let choice = r#"{"site":{"path":[{"field":"body"},{"index":1},{"field":"value"}],"call_slot":3,"cleanup":[{"site":{"kind":"finally","block":[{"field":"body"},{"index":0},{"field":"finally"}]},"route":{"kind":"break","label":"scope"}}]},"target":{"symbol":"b","certainty":"dispatch","provenance":"compiler"}}"#
+    let row = "{\"caller\":[],\"choice\":$choice}"
+    let request = expansion_document("{\"symbol\":\"a\",\"selections\":[$row],\"limits\":{\"depth\":0}}")?
+    assert request.limits == ExpansionLimits { depth: 0 }
+    let prepared = prepare_expansion(request)?
+    assert prepared.len() == 1 && encode_choice(prepared[0].choice) == choice
+    let duplicate = expansion_document("{\"symbol\":\"a\",\"selections\":[$row,$row]}")?
+    assert (try prepare_expansion(duplicate)).is_err()
+}
+
+test "expansion rejects malformed structural fields before consulting saved flows" {
+    for text in [r#"{"symbol":"a","limits":{"extra":1}}"#, r#"{"symbol":"a","limits":{"requests":-1}}"#,
+                 r#"{"symbol":"a","selections":[{"caller":[]}]}"#, r#"{"symbol":"a","selections":null}"#] {
+        assert (try expansion_document(text)).is_err()
+    }
+    for path in [r#"[{"field":"invented"}]"#, r#"[{"field":"body","index":1}]"#, r#"[{"index":-1}]"#] {
+        let row = "{\"caller\":[],\"choice\":{\"site\":{\"path\":$path,\"call_slot\":0,\"cleanup\":[]},\"target\":{}}}"
+        assert (try expansion_document("{\"symbol\":\"a\",\"selections\":[$row]}")).is_err()
+    }
+}
+
+test "saved expansion cancellation precedes missing root lookup" {
+    let index = flow_index(GraphData {})?
+    let request = expansion_document(r#"{"symbol":"a"}"#)?
+    let result = try expand_checked(index, request, { => true })
+    assert result is .Err(error) && error.message == "Flow expansion cancelled"
+    let absent = try expand_flow(index, request)
+    assert absent is .Err(problem) && problem.reason == .MissingNode
+}
+
+test "saved expansion retains portable source ownership and exact byte limits" {
+    let index = flow_index(portable_query_flow()?)?
+    let request = expansion_document(r#"{"symbol":"a","limits":{"source_bytes":13}}"#)?
+    let result = expand_flow(index, request)?
+    assert result.chart.file == "@repo/Main.java" && result.sources.len() == 1
+    assert result.sources[0].owner.project == "@repo:api" && result.sources[0].content == "return f();\r\n"
+    let doc = std.json.Doc.parse(encode_expanded(result))?
+    assert saved_field(doc.root(), "chart")?.encode() == encode_flow_chart(result.chart)
+    request.limits.source_bytes = 12
+    assert (try expand_flow(index, request)) is .Err(problem) && problem.budget == .Some(.SourceBytes)
+}

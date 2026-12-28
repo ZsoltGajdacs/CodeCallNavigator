@@ -1,0 +1,15 @@
+namespace ccn_engine
+
+priv fn saved_function(index: ccn_core.FlowIndex, roots: ccn_core.Roots, symbol: str) -> str fails { QueryReply } {
+    match try ccn_core.function_result(index, roots, symbol) {
+        .Ok(result) => result,
+        .Err(error) => {
+            let code = match error.reason {
+                .MissingSource | .DuplicateSource | .InvalidSource => "source_unavailable",
+                .InvalidArtifact => "invalid_flows",
+                _ => "flow_unavailable",
+            }
+            fail query_error(code, error.message)
+        },
+    }
+}

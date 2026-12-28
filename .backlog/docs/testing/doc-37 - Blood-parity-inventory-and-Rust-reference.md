@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T19:50:24Z'
+updated_date: '2026-12-28T20:39:12Z'
 ---
 ## TASK-150 reference and restore
 
@@ -434,3 +434,9 @@ The Rust entrypoints/query_executor.rs and core query operations are the referen
 The session checks the catalog and opens the current structure on every request. It reuses one hydrated index and its search, layer and style projections only for matching manifest bytes and ordered root mappings. Source and input checks run again when needed. Unbound live navigation bypasses the catalog. Keep the explicit JSON projections until a standard serializer can preserve omitted fields, enum tags, nulls and original snapshot offsets under the same paired tests.
 
 Apple Silicon from 643232f through the TASK-167 changes passed all 257 core cases and all 361 Python integration cases, including 16 paired saved graph cases. Coverage includes canonical offset retention above 6,000 edges, corruption and recovery, publication metadata updates, root changes, input edits, symlink containment, live versus saved ownership and configuration invalidation. The final selector passed 70 of 73 stages including performance and cleanup. C# desktop, flow comparison and flow expansion acceptance still require an unlocked Mac.
+
+## TASK-168 Flow queries and residency
+
+FlowQueries pairs the Blood CLI with Rust entrypoints/query/resources.rs and flow_expansion.rs. Ordinary results resolve selected checkout paths while expansions retain portable owners. The session lazily indexes a validated inventory, reports load time and a runtime-specific byte estimate, and releases only the requested generation and roots. The estimate covers stored payloads and index keys and does not measure RSS. Keep the explicit wire encoding until standard Blood serialization preserves Rust tags, omission rules and compact byte budgets.
+
+The Apple Silicon selector from 643232f passed all 264 Blood core cases and 369 Python integration cases. Seven paired flow cases cover saved source ownership, diagnostics, expansion choices and limits, an escaped 24 MiB response, unmapped secondary checkout, publication replacement, status, release, corruption and repair. QueryCancellation verifies termination while waiting for the real library lock. Cancellation is cooperative between processing steps and cannot interrupt an in-progress decompression. Final verification passed 72 of 75 stages including performance and cleanup. C# desktop, flow comparison and flow expansion acceptance still await an unlocked Mac.

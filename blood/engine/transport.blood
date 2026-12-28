@@ -41,7 +41,7 @@ priv fn query_stream(session: bool) -> u8 needs { std.sys.Stdio, Processes, Stor
     let frames = Frames {}
     let executor = QuerySession {}
     loop {
-        let data = read_frame(mut frames, !session, false)?
+        let data = read_frame(mut frames, !session, true)?
         if data.is_none() && session { return 0 }
         let bytes = data ?? Vec.new<u8>()
         let large = bytes.len() > FRAME_BYTES
@@ -51,6 +51,7 @@ priv fn query_stream(session: bool) -> u8 needs { std.sys.Stdio, Processes, Stor
             query_response(mut executor, text)
         } else { query_error("invalid_request", "Invalid request encoding") }
         emit_line(reply.json)?
+        if engine_cancelled() { return 2 }
         if large || !session { return if reply.failed { 2 } else { 0 } }
     }
 }

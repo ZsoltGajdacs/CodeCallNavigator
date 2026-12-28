@@ -24820,6 +24820,118 @@
       "purpose": "Compare Rust and Blood complete render and inspection above edge limit using real engine processes and saved artifacts"
     },
     {
+      "id": "tests/test_blood_query_cancel.py::QueryCancellation.test_cancel_pending_load",
+      "runner": "python",
+      "file": "tests/test_blood_query_cancel.py",
+      "test_name": "test_blood_query_cancel.QueryCancellation.test_cancel_pending_load",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood cancel pending load using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_flows.py::FlowQueries.test_saved_flow_and_source_ownership",
+      "runner": "python",
+      "file": "tests/test_blood_query_flows.py",
+      "test_name": "test_blood_query_flows.FlowQueries.test_saved_flow_and_source_ownership",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood saved flow and source ownership using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_flows.py::FlowQueries.test_expansion_choices_and_limits",
+      "runner": "python",
+      "file": "tests/test_blood_query_flows.py",
+      "test_name": "test_blood_query_flows.FlowQueries.test_expansion_choices_and_limits",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood expansion choices and limits using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_flows.py::FlowQueries.test_residency_and_publication",
+      "runner": "python",
+      "file": "tests/test_blood_query_flows.py",
+      "test_name": "test_blood_query_flows.FlowQueries.test_residency_and_publication",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood residency and publication using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_flows.py::FlowQueries.test_corrupt_flow_retry",
+      "runner": "python",
+      "file": "tests/test_blood_query_flows.py",
+      "test_name": "test_blood_query_flows.FlowQueries.test_corrupt_flow_retry",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood corrupt flow retry using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_flows.py::FlowQueries.test_unavailable_flows",
+      "runner": "python",
+      "file": "tests/test_blood_query_flows.py",
+      "test_name": "test_blood_query_flows.FlowQueries.test_unavailable_flows",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood unavailable flows using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_flows.py::FlowQueries.test_escaped_response_budget",
+      "runner": "python",
+      "file": "tests/test_blood_query_flows.py",
+      "test_name": "test_blood_query_flows.FlowQueries.test_escaped_response_budget",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood escaped response budget using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_flows.py::FlowQueries.test_portable_flow_without_secondary_checkout",
+      "runner": "python",
+      "file": "tests/test_blood_query_flows.py",
+      "test_name": "test_blood_query_flows.FlowQueries.test_portable_flow_without_secondary_checkout",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood portable flow without secondary checkout using real engine processes and saved artifacts"
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

@@ -66,14 +66,20 @@ priv fn verify_selection(inputs: ExpansionInputs, root: str, request: RequestedC
     fail FlowError { message: "Selected IR call site is unavailable or stale" }
 }
 
-priv fn expansion_inputs(index: FlowIndex, root: str, selections: [RequestedCall]) -> ExpansionInputs fails { FlowError } {
+priv fn expansion_inputs(index: FlowIndex, root: str, selections: [RequestedCall], cancelled: () -> bool) -> ExpansionInputs fails { FlowError } {
     if compact_flow_label(root) == "" { fail FlowError { message: "Expansion requires a root symbol" } }
     let inputs = ExpansionInputs {}
     include_input(mut inputs, index, root, true)?
     let symbols = Vec.new<str>()
     for request in selections { symbols.push(request.choice.target.symbol.clone()) }
     symbols.sort()
-    for symbol in symbols { include_input(mut inputs, index, symbol, false)? }
-    for request in selections { verify_selection(inputs, root, request)? }
+    for symbol in symbols {
+        check_expansion_cancelled(cancelled)?
+        include_input(mut inputs, index, symbol, false)?
+    }
+    for request in selections {
+        check_expansion_cancelled(cancelled)?
+        verify_selection(inputs, root, request)?
+    }
     inputs
 }
