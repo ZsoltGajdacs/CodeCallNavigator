@@ -24596,6 +24596,71 @@
       "purpose": "Prove timeout reaps the stalled subprocess before category cleanup"
     },
     {
+      "id": "tests/test_blood_process.py::EngineProcesses.test_pipes_and_schedule",
+      "runner": "python",
+      "file": "tests/test_blood_process.py",
+      "test_name": "test_blood_process.EngineProcesses.test_pipes_and_schedule",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Require real kernel backpressure, closed stdin, bounded diagnostics and serial compiler work"
+    },
+    {
+      "id": "tests/test_blood_process.py::EngineProcesses.test_cancel_deadline_and_disconnect",
+      "runner": "python",
+      "file": "tests/test_blood_process.py",
+      "test_name": "test_blood_process.EngineProcesses.test_cancel_deadline_and_disconnect",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Verify OS ownership and reaping of busy and separately grouped descendants without harming unrelated processes"
+    },
+    {
+      "id": "tests/test_blood_resources.py::ResourceDiscovery.test_development_lock_and_patch",
+      "runner": "python",
+      "file": "tests/test_blood_resources.py",
+      "test_name": "test_blood_resources.ResourceDiscovery.test_development_lock_and_patch",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Exercise the real pinned development analyzer and patch checksums"
+    },
+    {
+      "id": "tests/test_blood_resources.py::ResourceDiscovery.test_relocated_package_and_overrides",
+      "runner": "python",
+      "file": "tests/test_blood_resources.py",
+      "test_name": "test_blood_resources.ResourceDiscovery.test_relocated_package_and_overrides",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Resolve actual relocated executable, resources and overrides outside the checkout"
+    },
+    {
+      "id": "tests/test_blood_resources.py::ResourceDiscovery.test_rejects_modified_and_escaping_resources",
+      "runner": "python",
+      "file": "tests/test_blood_resources.py",
+      "test_name": "test_blood_resources.ResourceDiscovery.test_rejects_modified_and_escaping_resources",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Reject tampered resource bytes and filesystem containment failures"
+    },
+    {
       "id": "tests/test_blood_parity.py::MutationChecks.test_detects_certainty_loss_link_loss_order_and_exit_changes",
       "runner": "python",
       "file": "tests/test_blood_parity.py",

@@ -1,0 +1,34 @@
+namespace differential
+
+@derive(std.Json)
+priv struct ProcessRequest {
+    commands: Vec<Vec<str>>, cwd: str, timeout: u64, cancel: u64, protocol: bool, watch: bool, tool: str, limit: u64
+}
+
+priv fn process_probe(input: str) -> str needs { ccn_engine.Processes } fails { std.json.Bad } {
+    let q = std.json.decode<ProcessRequest>(input)?
+    let jobs = Vec.new<ccn_engine.CompilerJob>()
+    let tool: ccn_engine.BuildTool = match q.tool { "gradle" => .Gradle, "dotnet" => .DotNet, _ => .Direct }
+    for command in q.commands {
+        let stdin: ccn_engine.ChildInput = if q.protocol {
+            .Protocol { request: Vec.filled<u8>(200000, 120) }
+        } else { .Closed }
+        jobs.push(ccn_engine.CompilerJob { tool: tool.clone(), argv: command.clone(), cwd: q.cwd.clone(), input: move stdin, timeout_ms: q.timeout, output_limit: q.limit })
+    }
+    let started = std.perf.now_ns()
+    let delay = q.cancel
+    match try ccn_engine.run_compilers(jobs, q.watch, { => (std.perf.now_ns() - started) / 1000000 >= delay }) {
+        .Err(e) => "{\"error\":${std.json.encode(e.message)}}",
+        .Ok(results) => {
+            let outputs = Vec.new<str>()
+            let errors = Vec.new<str>()
+            for result in results {
+                outputs.push(std.bytes.to_str(result.stdout) ?? "invalid")
+                errors.push(std.bytes.to_str(result.diagnostics) ?? "invalid")
+            }
+            let cpus = ccn_engine.Processes.cpus()
+            let workers = ccn_engine.compiler_workers()
+            "{\"outputs\":${std.json.encode(outputs)},\"diagnostics\":${std.json.encode(errors)},\"cpus\":$cpus,\"workers\":$workers}"
+        },
+    }
+}

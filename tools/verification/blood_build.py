@@ -66,6 +66,11 @@ def stage_engine(engine):
     stage_native(engine)
     stage_sqlite(engine)
     stage_storage(engine)
+    native = engine.resolve() / "native"
+    with tempfile.TemporaryDirectory(dir=native) as work:
+        obj = Path(work) / "process.o"
+        subprocess.run(["cc", "-O2", "-fPIC", "-c", engine / "process.c", "-o", obj], check=True)
+        subprocess.run(["ar", "rcs", native / "libccn_process.a", obj], check=True)
 
 
 def stage_probe_engine(workspace):
@@ -86,7 +91,7 @@ def probe_workspace(build):
     (workspace / 'workspace.blood').write_text(
         'Workspace { toolchain: "0.0.25", members: ["core", "engine", "differential"] }\n')
     (package / 'package.blood').write_text(
-        'Package { name: "differential", entry: "differential.main", caps: [.Stdio], '
+        'Package { name: "differential", entry: "differential.main", caps: [.Stdio, .Env, .Process], '
         'deps: [Dep { name: "ccn_core" }, Dep { name: "ccn_engine", allow_ffi: true }] }\n')
     return workspace
 
@@ -112,14 +117,12 @@ def compile_blood(build, mode, members):
     output = build / mode
     output.mkdir(parents=True)
     workspace = scratch / 'probe-workspace'
-    if mode == 'cold' and 'core' in members:
+    probe = 'core' in members or 'engine' in members
+    if mode == 'cold' and probe:
         probe_workspace(scratch)
-    elif mode == 'cold' and 'engine' in members:
-        shutil.copytree(WORKSPACE, workspace)
-        stage_engine(workspace / 'engine')
     for member in members:
         build_entry(workspace if member == 'engine' else WORKSPACE, f'ccn_{member}.main', output / member, scratch / 'stores' / member)
-    if 'core' in members:
+    if probe:
         build_entry(workspace, 'differential.main', output / 'probe', scratch / 'stores/probe')
 
 

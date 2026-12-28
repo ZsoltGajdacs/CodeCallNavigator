@@ -1,0 +1,139 @@
+namespace ccn_engine
+
+pub extern service Processes {
+    fn spawn(argv: [u8], cwd: [u8], protocol: u64, environment: [u8]) -> i64 = "ccn_proc_spawn"
+    fn io(handle: u64, channel: u64, mut data: [u8]) -> i64 = "ccn_proc_io"
+    fn poll(handle: u64) -> i64 = "ccn_proc_poll"
+    fn close(handle: u64) -> i64 = "ccn_proc_close"
+    fn cpus() -> i64 = "ccn_proc_cpus"
+    fn pause() = "ccn_proc_pause"
+    fn disconnected() -> i64 = "ccn_proc_disconnected"
+}
+
+pub struct ProcessError { message: str }
+pub enum ChildInput { Closed, Protocol { request: Vec<u8> } }
+pub enum BuildTool { Direct, Gradle, DotNet }
+pub struct CompilerJob {
+    tool: BuildTool = .Direct
+    argv: Vec<str>
+    cwd: str = ""
+    input: ChildInput = .Closed
+    timeout_ms: u64 = 1800000
+    output_limit: u64 = 268435456
+}
+pub struct CompilerOutput { stdout: Vec<u8> = [], diagnostics: Vec<u8> = [] }
+
+pub fn compiler_workers() -> u64 needs { Processes } {
+    let count = Processes.cpus()
+    if count < 2 { 1 } else { count.to_u64() / 2 }
+}
+
+priv fn check_job(start: u64, job: CompilerJob, watch: bool, cancelled: () -> bool) needs { Processes } fails { ProcessError } {
+    if cancelled() { fail ProcessError { message: "Analysis cancelled" } }
+    if watch && Processes.disconnected() != 0 { fail ProcessError { message: "Client disconnected" } }
+    if (std.perf.now_ns() - start) / 1000000 >= job.timeout_ms {
+        fail ProcessError { message: "Compiler deadline exceeded" }
+    }
+}
+
+priv fn keep_tail(mut tail: Vec<u8>, bytes: [u8]) {
+    if bytes.len() >= 4000 {
+        tail.truncate(0)
+        tail.push_bytes(bytes[bytes.len()-4000..])
+        return
+    }
+    if tail.len() + bytes.len() > 4000 {
+        let skip = tail.len() + bytes.len() - 4000
+        for i in 0..tail.len()-skip { tail[i] = tail[i+skip] }
+        tail.truncate(tail.len()-skip)
+    }
+    tail.push_bytes(bytes)
+}
+
+priv fn exchange(handle: u64, start: u64, job: CompilerJob, watch: bool, cancelled: () -> bool) -> CompilerOutput needs { Processes } fails { ProcessError } {
+    let response = CompilerOutput {}
+    let buffer = Vec.filled<u8>(65536, 0)
+    let request = Vec.new<u8>()
+    let closed = true
+    if job.input is .Protocol { request: bytes } {
+        request.push_bytes(bytes)
+        closed = false
+    }
+    let sent = 0u64
+    loop {
+        check_job(start, job, watch, cancelled)?
+        let status = Processes.poll(handle)
+        if status < -1 { fail ProcessError { message: "Process ownership unverified" } }
+        let progress = false
+        if !closed {
+            let remaining = request.slice_mut(sent, request.len())
+            let written = Processes.io(handle, 0, mut remaining)
+            if written < -1 { fail ProcessError { message: "Compiler input pipe failed" } }
+            if written >= 0 {
+                closed = sent == request.len()
+                sent += written.to_u64()
+                progress = true
+            }
+        }
+        // One chunk per pipe per turn prevents a hot stream starving cancellation.
+        for channel in 1..3 {
+            let n = Processes.io(handle, channel, mut buffer)
+            if n < -1 { fail ProcessError { message: "Compiler output pipe failed" } }
+            if n <= 0 { continue }
+            progress = true
+            let bytes = buffer[..n.to_u64()]
+            if channel == 1 {
+                if response.stdout.len() + bytes.len() > job.output_limit {
+                    fail ProcessError { message: "Compiler output exceeds limit" }
+                }
+                response.stdout.push_bytes(bytes)
+            } else { keep_tail(mut response.diagnostics, bytes) }
+        }
+        if progress { continue }
+        if status >= 0 {
+            if status != 0 || !closed {
+                let detail = std.bytes.to_str(response.diagnostics) ?? "Invalid UTF-8 diagnostic"
+                fail ProcessError { message: "Compiler exit $status $detail" }
+            }
+            return response
+        }
+        Processes.pause()
+    }
+}
+
+priv fn run_job(job: CompilerJob, watch: bool, cancelled: () -> bool) -> CompilerOutput needs { Processes } fails { ProcessError } {
+    let argv = Vec.new<u8>()
+    for arg in job.argv {
+        if arg.contains("\0") { fail ProcessError { message: "NUL in argument" } }
+        argv.push_str(arg)
+        argv.push(0)
+    }
+    let environment = ""
+    if job.tool is .Gradle {
+        argv.push_str("--parallel\0--max-workers\0${compiler_workers()}\0")
+    }
+    if job.tool is .DotNet { environment = "DOTNET_PROCESSOR_COUNT=${compiler_workers()}" }
+    let start = std.perf.now_ns()
+    check_job(start, job, watch, cancelled)?
+    let id = Processes.spawn(argv, job.cwd, if job.input is .Closed { 0 } else { 1 }, environment)
+    if id <= 0 { fail ProcessError { message: "Cannot launch compiler ($id)" } }
+    let result = try exchange(id.to_u64(), start, job, watch, cancelled)
+    let cleanup = Processes.close(id.to_u64())
+    if cleanup != 0 {
+        let reason = match result { .Ok(_) => "Compiler finished", .Err(e) => e.message }
+        fail ProcessError { message: "$reason. Descendant cleanup unverified" }
+    }
+    match result { .Ok(value) => value, .Err(e) => fail e }
+}
+
+// The Rust prepared analysis visits jobs in selection order. The worker
+// budget applies within each compiler. Never publish a prefix on failure.
+pub fn run_compilers(jobs: [CompilerJob], watch: bool, cancelled: () -> bool) -> Vec<CompilerOutput> needs { Processes } fails { ProcessError } {
+    let outputs = Vec.new<CompilerOutput>()
+    for job in jobs {
+        outputs.push(run_job(job, watch, cancelled)?)
+        if cancelled() { fail ProcessError { message: "Analysis cancelled" } }
+        if watch && Processes.disconnected() != 0 { fail ProcessError { message: "Client disconnected" } }
+    }
+    outputs
+}

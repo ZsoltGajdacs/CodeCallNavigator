@@ -1,0 +1,84 @@
+namespace ccn_engine
+
+@derive(Copy, Eq)
+pub enum AnalyzerResource { CallAtlas, JavaBytecode, TypeScript, RustWorker, Gradle, Maven }
+
+// The launcher supplies the development checkout and trusted build-time
+// digests, independently of the project being analyzed. Packaged resources
+// use the release manifest, with the analyzer lock pinned by the same build.
+pub struct AnalyzerBuild { repository: str, checksums: Map<str, str> }
+
+pub struct AnalyzerResources {
+    priv root: str
+    priv packaged: bool
+    priv checksums: Map<str, str>
+    priv worker: Option<str>
+    priv worker_pin: Option<str>
+}
+
+priv fn analyzer_root(repository: str) -> str needs { Storage, std.sys.Env, std.sys.Process } fails { StoreError } {
+    if std.sys.Env.var("CODECALLNAVIGATOR_RESOURCES") is .Some(configured) {
+        let path = store_realpath(configured) ?? fail StoreError { message: "Invalid CODECALLNAVIGATOR_RESOURCES: $configured" }
+        store_directory(path, false)?
+        return path
+    }
+    let exe = std.sys.Process.self_path() ?? fail StoreError { message: "Cannot locate engine executable" }
+    let bin = std.path.parent(exe) ?? fail StoreError { message: "Missing binary directory" }
+    let base = std.path.parent(bin) ?? "/"
+    if base != "/" {
+        let root = "$base/Resources"
+        if store_is_dir("$root/analyzers")? { return root }
+    }
+    store_realpath(repository)?
+}
+
+pub fn discover_resources(build: AnalyzerBuild) -> AnalyzerResources needs { Storage, std.sys.Env, std.sys.Process } fails { StoreError } {
+    let root = analyzer_root(build.repository)?
+    let packaged = store_is_dir("$root/analyzers")?
+    let lock = "analyzers.lock.json"
+    let trusted = resource_pin(build.checksums, lock)?
+    let bytes = checked_resource("$root/$lock", trusted)?
+    let checksums = if packaged {
+        let files = package_checksums(root)?
+        if resource_pin(files, lock)? != trusted { fail StoreError { message: "Packaged analyzer lock does not match this engine" } }
+        files
+    } else {
+        verify_callatlas_patch(root, bytes)?
+        build.checksums.clone()
+    }
+    let worker = std.sys.Env.var("CODECALLNAVIGATOR_RUST_WORKER")
+    let worker_pin: Option<str> = if worker is .Some(path) { build.checksums.lookup(path) } else { .None }
+    AnalyzerResources { root, packaged, checksums, worker, worker_pin }
+}
+
+priv fn resource_name(kind: AnalyzerResource, packaged: bool) -> str {
+    match kind {
+        .CallAtlas => if packaged { "analyzers/callatlas/callatlas.dll" }
+                      else { "vendor/callatlas/src/CallAtlas.Cli/bin/Release/net11.0/callatlas.dll" },
+        .JavaBytecode => if packaged { "analyzers/java-bytecode/lib/codecallnavigator-bytecode.jar" }
+                        else { "tools/java-bytecode/build/install/codecallnavigator-bytecode/lib/codecallnavigator-bytecode.jar" },
+        .TypeScript => if packaged { "analyzers/typescript/analyze.js" } else { "tools/typescript/analyze.js" },
+        .RustWorker => if packaged { "analyzers/rust/codecallnavigator-rust-analyzer" } else { "target/release/codecallnavigator-rust-analyzer" },
+        .Gradle => if packaged { "analyzers/gradle-metadata.gradle" } else { "tools/gradle-metadata.gradle" },
+        .Maven => if packaged { "analyzers/maven-metadata.jar" } else { "tools/maven-metadata/build/libs/codecallnavigator-maven-metadata.jar" },
+    }
+}
+
+pub fn analyzer_path(resources: AnalyzerResources, kind: AnalyzerResource) -> str needs { Storage } fails { StoreError } {
+    if kind == .RustWorker && resources.worker is .Some(worker) && (store_exists(worker) ?? false) {
+        let .Some(pin) = resources.worker_pin else { fail StoreError { message: "Missing checksum for Rust worker override" } }
+        let _ = checked_resource(worker, pin)?
+        return worker.clone()
+    }
+    let name = resource_name(kind, resources.packaged)
+    let path = "${resources.root}/$name"
+    let expected = resource_pin(resources.checksums, name)?
+    if kind == .TypeScript || kind == .JavaBytecode || kind == .CallAtlas {
+        let folder = std.path.parent(name) ?? fail StoreError { message: "Missing analyzer directory" }
+        verify_resource_tree(resources, folder)?
+        if kind == .JavaBytecode { return "${resources.root}/$folder" }
+    } else {
+        let _ = checked_resource(path, expected)?
+    }
+    path
+}

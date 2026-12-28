@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T15:14:04Z'
+updated_date: '2026-12-28T17:02:36Z'
 ---
 ## TASK-150 reference and restore
 
@@ -412,3 +412,11 @@ The full Apple Silicon macOS selector passed all 106 stages at `69f10d2` with no
 All three packaged desktop journeys passed at 1050 × 680 in light and dark themes. C# desktop verified the relocated application. Flow comparison used the unchanged restricted Git PATH and configured .NET SDK. The light Worktree journey preserved the source-only comparison through search and cancellation, refreshed and drew the uncommitted diff, then returned to the graph. Flow expansion and collapse passed in both themes. Spaceman users can keep the app floating with a persistent rule for `dev.codecallnavigator.app`. These windows exercise the Rust reference application. Blood UI qualification belongs to a later phase.
 
 The stage totals were 8.534 s for preparation, 573.543 s for compilation, 825.916 s for test stages, 49.256 s for cleanup and 669.537 s for other checks, packaging and gates. Native gates accounted for 203.048 s of that last category. Earlier headless deferrals above describe historical runs and are resolved for this revision.
+
+## TASK-165 Engine process ownership and resource integrity
+
+The Rust references are core process_ownership and engine analyzers/process, analyzers.rs and the Gradle and C# build budgets. The Blood engine runs the selected commands serially, sets half the available processors (minimum one) inside Gradle and .NET, and returns a complete batch only after cleanup. The process probe exercises real kernel I/O and process ownership. The resource probe exercises the same discovery functions with a trusted development root and digests, including relocation under bin and Contents/MacOS.
+
+On Apple Silicon from 5485bb4 with TASK-165 applied, both EngineProcesses cases and all three ResourceDiscovery cases passed in the full selector's 336-test Python integration stage. Coverage includes closed stdin, simultaneous large writes, early pipe closure, output limits, stderr tails, exit errors, worker budgets, pre-start and live cancellation, busy children, disconnect, deadlines, separate groups and observed detached sessions, unrelated process survival, development patch and lock mismatches, relocated resources, overrides, missing files, unlisted modules and links.
+
+Blood 0.0.25 IoChild.abort cannot report verified descendant cleanup. Replace the POSIX adapter when the standard API can preserve process identities across leader exit, track separate groups and sessions and report failed cleanup to the caller. Re-run EngineProcesses before removal. Like the Rust sampler, this cannot prove containment of a descendant that leaves the session and loses its parent before observation. The package checks compare file digests with release metadata and the pinned analyzer lock. Signature authentication remains a distribution responsibility. The launcher supplies trusted build pins. Persistent worker framing and analyzer-specific execution are covered by later engine tasks.

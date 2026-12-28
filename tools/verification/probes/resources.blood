@@ -1,0 +1,20 @@
+namespace differential
+
+@derive(std.Json)
+priv struct ResourceFixture { repository: str, checksums: Map<str, str>, name: str }
+
+priv fn resource_probe(input: str) -> str needs { ccn_engine.Storage, std.sys.Env, std.sys.Process } fails { ccn_engine.StoreError } {
+    let request = std.json.decode<ResourceFixture>(input) ?? fail ccn_engine.StoreError { message: "Invalid resource fixture" }
+    let kind: ccn_engine.AnalyzerResource = match request.name {
+        "typescript" => .TypeScript,
+        "gradle" => .Gradle,
+        "callatlas" => .CallAtlas,
+        "maven" => .Maven,
+        "java" => .JavaBytecode,
+        "rust" => .RustWorker,
+        _ => fail ccn_engine.StoreError { message: "Unknown resource" },
+    }
+    let build = ccn_engine.AnalyzerBuild { repository: request.repository, checksums: request.checksums }
+    let resources = ccn_engine.discover_resources(build)?
+    ccn_engine.analyzer_path(resources, kind)?
+}

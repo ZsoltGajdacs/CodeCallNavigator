@@ -153,10 +153,15 @@ impl Driver {
             }
             Cancellation::Cancelled => self.release_cancelled_lookup(&runtime.state)?,
             Cancellation::Loaded => {
-                if !runtime.state.flow_comparison.pending() {
+                // Latest can settle between the UI poll and this observation.
+                // Wait for the UI to publish the catalog or its terminal error.
+                if !comparison.pending()
+                    && !matches!(comparison.phase, crate::flow_comparison::Phase::Loading)
+                {
                     ensure!(
                         observation::bound(&runtime.state, &self.config.reloaded)?,
-                        "Fresh snapshot lookup did not retain the committed comparison binding"
+                        "Fresh snapshot lookup did not retain the committed comparison binding: {:?}",
+                        comparison.phase
                     );
                     self.select_case(0, Purpose::Fresh);
                 }

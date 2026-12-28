@@ -1,0 +1,82 @@
+namespace ccn_engine
+
+priv fn resource_pin(checksums: Map<str, str>, name: str) -> str fails { StoreError } {
+    checksums.lookup(name) ?? fail StoreError { message: "Missing analyzer checksum for $name" }
+}
+
+priv fn checked_resource(path: str, expected: str) -> Vec<u8> needs { Storage } fails { StoreError } {
+    let fd = store_open(path)?
+    defer store_close(fd)
+    let bytes = store_read(fd, 536870912)?
+    if std.enc.hex_str_in(std.crypto.sha256(bytes), .Lower) != expected {
+        fail StoreError { message: "Analyzer checksum mismatch for $path" }
+    }
+    bytes
+}
+
+priv fn resource_text(bytes: [u8]) -> str fails { StoreError } {
+    std.bytes.to_str(bytes) ?? fail StoreError { message: "Invalid analyzer metadata encoding" }
+}
+
+priv fn verify_callatlas_patch(root: str, bytes: [u8]) needs { Storage } fails { StoreError } {
+    let text = resource_text(bytes)?
+    let doc = std.json.Doc.parse(text) ?? fail StoreError { message: "Invalid analyzer lock" }
+    let bad = StoreError { message: "Invalid CallAtlas patch pin" }
+    let spec = doc.root().get("callatlas") ?? fail bad.clone()
+    let patch = spec.get("patch") ?? fail bad.clone()
+    let checksum = spec.get("patch_sha256") ?? fail bad.clone()
+    let name = patch.as_str() ?? fail bad.clone()
+    let expected = checksum.as_str() ?? fail bad
+    let _ = checked_resource("$root/$name", expected)?
+}
+
+// tools/release_sources.py writes paths relative to the parent of Resources.
+// A signed app keeps its manifest outside the bundle to preserve the seal.
+priv fn package_checksums(root: str) -> Map<str, str> needs { Storage } fails { StoreError } {
+    let parent = std.path.parent(root) ?? fail StoreError { message: "Missing package parent" }
+    let path = if (std.path.file_name(parent) ?? "") == "Contents" {
+        let app = std.path.parent(parent) ?? fail StoreError { message: "Missing app directory" }
+        "$app.build.json"
+    } else { "$root/BUILD_SOURCE.json" }
+    let fd = store_open(path)?
+    defer store_close(fd)
+    let text = resource_text(store_read(fd, 16777216)?)?
+    let doc = std.json.Doc.parse(text) ?? fail StoreError { message: "Invalid resource manifest" }
+    let files = doc.root().get("files") ?? fail StoreError { message: "Missing packaged checksums" }
+    let fields = files.fields()
+    let result = Map.new<str, str>()
+    while fields.next(files) is .Some(field) {
+        let name = field.key_str().strip_prefix("Resources/") ?? continue
+        if name != "analyzers.lock.json" && !name.starts_with("analyzers/") { continue }
+        if result.contains(name) || name.contains("\0") || name != std.path.normalize(name) {
+            fail StoreError { message: "Invalid packaged analyzer path: $name" }
+        }
+        let digest = field.value.as_str() ?? fail StoreError { message: "Invalid checksum for $name" }
+        result.insert(name, digest)
+    }
+    result
+}
+
+// Entry scripts, loadable libraries and helper modules form one adapter.
+// Enumerate what can actually load, then check for absent manifest entries.
+priv fn verify_resource_tree(resources: AnalyzerResources, folder: str) needs { Storage } fails { StoreError } {
+    let pending: Vec<str> = [folder.clone()]
+    let found = Set.new<str>()
+    while pending.try_pop() is .Some(parent) {
+        for leaf in store_list("${resources.root}/$parent")? {
+            let name = "$parent/$leaf"
+            let path = "${resources.root}/$name"
+            if store_is_dir(path)? {
+                pending.push(name)
+            } else {
+                let _ = checked_resource(path, resource_pin(resources.checksums, name)?)?
+                let _ = found.insert(name)
+            }
+        }
+    }
+    for name in resources.checksums.keys_view() {
+        if name.starts_with("$folder/") && !found.contains(name) {
+            fail StoreError { message: "Missing analyzer resource: $name" }
+        }
+    }
+}

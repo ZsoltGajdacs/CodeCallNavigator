@@ -156,10 +156,17 @@ priv fn evaluate(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_cor
     "[${std.json.encode(s.nodes)},${std.json.encode(s.edges)},${std.json.encode(s.roots)},${s.omitted_nodes},${s.omitted_edges}]"
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process } {
     try {
+        if std.sys.Env.var("CCN_PROCESS_PROBE") is .Some(request) {
+            let result = provide { ccn_engine.Processes } { process_probe(request)? }
+            std.sys.Stdio.write_out(result)?
+            return 0
+        }
         let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-        let output = if input.starts_with("storage:") {
+        let output = if input.starts_with("resources:") {
+            provide { ccn_engine.Storage } { resource_probe(input.strip_prefix("resources:")?)? }
+        } else if input.starts_with("storage:") {
             provide { ccn_engine.Codec, ccn_engine.Storage, ccn_engine.Database } {
                 storage_probe(input.strip_prefix("storage:")?)?
             }
