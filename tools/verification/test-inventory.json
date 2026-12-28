@@ -24523,6 +24523,28 @@
         "blood"
       ],
       "purpose": "Compile and link the pinned ui entry point in a disposable store"
+    },
+    {
+      "id": "tests/test_blood_cloud.py::CloudSelection.test_clean_cloud_checkout_builds_all_five_without_native_acceptance",
+      "runner": "python",
+      "file": "tests/test_blood_cloud.py",
+      "test_name": "test_blood_cloud.CloudSelection.test_clean_cloud_checkout_builds_all_five_without_native_acceptance",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Preserve explicit headless phase scope on a clean checkout"
+    },
+    {
+      "id": "tests/test_blood_cloud.py::CloudSelection.test_cloud_unit_omits_compiler_boundaries",
+      "runner": "python",
+      "file": "tests/test_blood_cloud.py",
+      "test_name": "test_blood_cloud.CloudSelection.test_cloud_unit_omits_compiler_boundaries",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Preserve explicit headless phase scope on a clean checkout"
     }
   ],
   "gates": [

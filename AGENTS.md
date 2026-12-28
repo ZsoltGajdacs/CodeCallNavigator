@@ -272,3 +272,16 @@ Format only touched project-owned Rust files, for example
 Never format recursively into vendor sources. Do not run debug-profile
 `--include-ignored`: canvas benchmarks require release mode. Perform applicable
 native visual acceptance for substantial UI changes and report limitations honestly.
+
+## Blood cloud development
+
+Read [blood/AGENTS.md](blood/AGENTS.md) for the five-package rebuild and
+Backlog doc-39 for Linux setup. Use the same selector on Linux. During
+iteration run `./verify-changes.sh --phase cloud-unit --run`. Before handoff
+run `./verify-changes.sh --phase cloud --base <starting-commit> --run`.
+These phases always exercise the Blood workspace, even in a clean checkout.
+Record the starting commit, tested commit, platform and pending checks in
+Backlog. Keep native acceptance open until an accessible Mac runs the
+ordinary final selector with the same base. Cloud results cover only the
+reported Blood checks. They cannot close outstanding Rust, CodeScene,
+native, performance or packaging requirements.

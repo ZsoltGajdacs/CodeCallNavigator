@@ -1,0 +1,11 @@
+/canvas/bench
+/canvas/libscene.a
+/canvas-desktop/graph
+/graph-client/client
+*.dSYM/
+*.csv
+*.png
+*.log
+*.json
+*.trace
+.DS_Store

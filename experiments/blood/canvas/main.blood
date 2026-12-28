@@ -1,0 +1,120 @@
+namespace prototype
+
+@derive(Copy)
+struct P { x: f32, y: f32 }
+
+fn point(i: u64) -> P {
+    P { x: (i % 20).to_f32() * 32.0, y: (i / 20).to_f32() * 22.0 }
+}
+
+fn lerp(a: P, b: P, t: f32) -> P {
+    P { x: a.x + (b.x-a.x)*t, y: a.y + (b.y-a.y)*t }
+}
+
+fn flat(a: P, b: P, p: P) -> bool {
+    let x = b.x-a.x
+    let y = b.y-a.y
+    let t = ((p.x-a.x)*x + (p.y-a.y)*y)/(x*x+y*y)
+    let q = lerp(a,b,if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t })
+    (p.x-q.x)*(p.x-q.x)+(p.y-q.y)*(p.y-q.y) <= 0.25
+}
+
+// Five floats per primitive. Tags 0/1 are strokes, 2 arrows, 3+ atlas cards.
+fn emit(mut buf: [f32], n: u64, a: P, b: P, kind: f32) -> u64 {
+    let k = n*5
+    buf[k] = a.x
+    buf[k+1] = a.y
+    buf[k+2] = b.x
+    buf[k+3] = b.y
+    buf[k+4] = kind
+    n+1
+}
+
+fn curve(mut buf: [f32], n: u64, a: P, b: P, c: P, d: P, tag: f32, depth: u64) -> u64 {
+    if depth == 12 || (flat(a,d,b) && flat(a,d,c)) {
+        return emit(mut buf,n,a,d,tag)
+    }
+    let ab = lerp(a,b,0.5)
+    let bc = lerp(b,c,0.5)
+    let cd = lerp(c,d,0.5)
+    let l = lerp(ab,bc,0.5)
+    let r = lerp(bc,cd,0.5)
+    let m = lerp(l,r,0.5)
+    let next = curve(mut buf,n,a,ab,l,m,tag,depth+1)
+    curve(mut buf,next,m,r,cd,d,tag,depth+1)
+}
+
+@export("scene")
+pub fn scene(mut buf: [f32]) -> u64 {
+    let n: u64 = 0
+    for i in 0..6000 {
+        let a = point(i%300)
+        let d = point((i%300+1+(i/300)*13)%300)
+        let bend: f32 = if i%3 == 0 { 0.0 } else if i%3 == 1 { 0.2 } else { 36.0 }
+        let b = lerp(a,d,1.0/3.0)
+        let c = lerp(a,d,2.0/3.0)
+        b.y = b.y + bend
+        c.y = c.y + bend
+        n = curve(mut buf,n,a,b,c,d,if i%4 == 0 { 1.0 } else { 0.0 },0)
+        n = emit(mut buf,n,c,d,2.0)
+    }
+    for i in 0..300 {
+        let a = point(i)
+        n = emit(mut buf,n,a,P { x:a.x+30.0, y:a.y+18.0 },3.0+i.to_f32())
+    }
+    n
+}
+
+// Only the left boundary crosses this fixture during the 40-frame path.
+// Clip after dash splitting to keep the phase continuous across the boundary.
+fn visible(mut dst: [f32], n: u64, a: P, b: P, tag: f32) -> u64 {
+    if tag >= 2.0 {
+        if b.x < -10.0 { return n }
+    } else {
+        if a.x < -10.0 && b.x < -10.0 { return n }
+        if a.x < -10.0 {
+            return emit(mut dst,n,lerp(a,b,(-10.0-a.x)/(b.x-a.x)),b,tag)
+        }
+        if b.x < -10.0 {
+            return emit(mut dst,n,a,lerp(a,b,(-10.0-a.x)/(b.x-a.x)),tag)
+        }
+    }
+    emit(mut dst,n,a,b,tag)
+}
+
+@export("pan")
+pub fn pan(src: [f32], mut dst: [f32], x: f32, y: f32) -> u64 {
+    let n: u64 = 0
+    let phase: f32 = 0.0
+    for i in 0..(src.len()/5) {
+        let k = i*5
+        let a = P { x:src[k]+x, y:src[k+1]+y }
+        let b = P { x:src[k+2]+x, y:src[k+3]+y }
+        let tag = src[k+4]
+        if tag != 1.0 {
+            phase = 0.0
+            n = visible(mut dst,n,a,b,tag)
+        } else {
+            let len = std.f32.sqrt((b.x-a.x)*(b.x-a.x)+(b.y-a.y)*(b.y-a.y))
+            let pos: f32 = 0.0
+            while pos < len {
+                let end = if phase < 7.0 { 7.0 } else { 11.0 }
+                let step = end-phase
+                let next = if pos+step > len { len } else { pos+step }
+                if next <= pos { break }
+                if phase < 7.0 {
+                    n = visible(mut dst,n,lerp(a,b,pos/len),lerp(a,b,next/len),tag)
+                }
+                phase = if pos+step > len { phase+(len-pos) } else if end == 11.0 { 0.0 } else { 7.0 }
+                pos = next
+            }
+        }
+    }
+    n
+}
+
+test "dense grid" {
+    assert point(299).x == 608.0
+    assert point(299).y == 308.0
+    assert flat(point(0),point(2),point(1))
+}

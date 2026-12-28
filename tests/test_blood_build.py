@@ -20,7 +20,8 @@ class BloodBuild(unittest.TestCase):
             env = dict(os.environ, XDG_CACHE_HOME=tmp, BLOOD_DB=str(Path(tmp) / 'store'))
             env.pop('BLOOD_DAEMON', None)
             version = subprocess.check_output(['blood', '--version'], cwd=WORKSPACE, env=env, text=True)
-            self.assertEqual(version.strip(), 'blood 0.0.25 (store vintage #e480e909)')
+            self.assertRegex(version.strip(),
+                             r'^blood 0\.0\.25 \((?:#[0-9a-f]{8}, )?store vintage #e480e909\)$')
             subprocess.run(['blood', 'build', f'ccn_{member}.main', '--frozen', '-o', binary],
                            cwd=WORKSPACE, env=env, check=True)
             self.assertTrue(os.access(binary, os.X_OK))

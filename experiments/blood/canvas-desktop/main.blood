@@ -1,0 +1,159 @@
+namespace bloodcanvas
+
+extern service Canvas {
+    fn open(host: u64) -> u64 = "canvas_open"
+    fn begin(frame: u64, action: u64) -> u64 = "canvas_begin"
+    fn value(key: u64) -> f32 = "canvas_value"
+    fn stage(data: [f32]) = "canvas_stage"
+    fn finish(host: u64, frame: u64) = "canvas_finish"
+    fn smoke_done() -> u64 = "canvas_smoke_done"
+    fn mode() -> u64 = "canvas_mode"
+}
+
+@derive(Copy, Eq) enum Msg { Reset, Plus, Minus, Focus, Animate }
+@derive(Copy) struct State {
+    action: u64 = 0
+    zoom: u64 = 20
+    selected: u64 = 300
+    hover: u64 = 300
+    focus: bool = false
+    moving: bool = false
+}
+fn panel(s: State, mut v: ui.View<Msg>, bar: ui.StyleId, title: ui.StyleId, muted: ui.StyleId) {
+    v.col("inspector",ui.Box {w:ui.Sizing.fixed(260.0),h:.Fill,style:bar,gap:12.0}) { mut v =>
+        v.text("section","CALL INSPECTOR",muted)
+        let id = if s.selected < 300 { s.selected } else { s.hover }
+        if id < 300 {
+            v.text("method","Method${id}",title)
+            v.label("20 callers    /    20 callees")
+            v.text("legend","Incoming                 Outgoing",muted)
+            v.scroll("routes",ui.Box {h:.Fill,gap:8.0}) { mut v =>
+                for j in 0..20 {
+                    let step = 1+j*13
+                    v.row("route${j}",ui.Box {}) { mut v =>
+                        v.text("in${j}","Method${(id+300-step)%300}",ui.StyleId.none())
+                        v.spacer("between",.Fill,.Hug)
+                        v.text("out${j}","Method${(id+step)%300}",ui.StyleId.none())
+                    }
+                }
+            }
+        } else {
+            v.text("method","Dense graph",title)
+            v.label("300 methods")
+            v.label("4,500 direct calls")
+            v.label("1,500 virtual calls")
+            v.spacer("sep",.Fill,ui.Sizing.fixed(12.0))
+            v.text("guide","NAVIGATION",muted)
+            v.label("Drag or swipe to pan")
+            v.label("Pinch or wheel to zoom")
+            v.label("Hover to preview a method")
+            v.label("Click a card to pin its calls")
+            v.label("Click empty space to clear")
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x152436,1.0)), pad: ui.Insets.all(12.0) })
+    let canvas = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x09131f,1.0)) })
+    let title = v.style(ui.Style { font:ui.Font {size_pt:18.0}, color:.Some(ui.Color.from_rgb(0xe5f2ff,1.0)) })
+    let muted = v.style(ui.Style { font:ui.Font {size_pt:12.0}, color:.Some(ui.Color.from_rgb(0x84b0cf,1.0)) })
+    let button = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x253f58,1.0)),hover_bg:.Some(ui.Color.from_rgb(0x305373,1.0)),radius:7.0,pad:ui.Insets.all(9.0) })
+    let active = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x136b67,1.0)),radius:7.0,pad:ui.Insets.all(9.0) })
+    v.col("root",ui.Box { h:.Fill, style:canvas }) { mut v =>
+        v.row("tools",ui.Box { h:ui.Sizing.fixed(62.0), style:bar, align:.Center, gap:10.0 }) { mut v =>
+            v.text("name","CodeCallNavigator",title)
+            v.text("engine","BLOOD  /  METAL",muted)
+            v.spacer("gap",.Fill,.Hug)
+            v.button_styled("minus","−",button,.Minus)
+            v.label("${s.zoom}%")
+            v.button_styled("plus","+",button,.Plus)
+            v.button_styled("reset","Reset",button,.Reset)
+            v.button_styled("focus",if s.focus { "All edges" } else { "Focus edges" },if s.focus { active } else { button },.Focus)
+            v.button_styled("play",if s.moving { "Pause" } else { "Pan demo" },if s.moving { active } else { button },.Animate)
+        }
+        v.row("body",ui.Box {h:.Fill}) { mut v =>
+            v.spacer("graph",.Fill,.Fill)
+            panel(s,mut v,bar,title,muted)
+        }
+        v.row("status",ui.Box { h:ui.Sizing.fixed(46.0), style:bar, align:.Center, gap:15.0 }) { mut v =>
+            v.label("300 cards   /   6,000 calls")
+            if s.selected < 300 { v.label("Selected   Method${s.selected}   ·   20 in   /   20 out") }
+            if s.hover < 300 { v.label("Hover   Method${s.hover}") }
+            v.spacer("space",.Fill,.Hug)
+            v.label("Drag to pan    ·    Scroll to zoom    ·    Click to inspect")
+        }
+    }
+}
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.action = match msg { .Reset=>1, .Plus=>2, .Minus=>3, .Focus=>4, .Animate=>5 }
+    move cmds
+}
+
+fn run(scale: u64) -> u8 needs { ui.WindowHost, Canvas } {
+    let testmode = scale != 0
+    let mode: ui.SurfaceMode = if testmode { .Headless { scale: if scale == 1 { .Scale1x } else { .Retina2x } } } else { .Standard { min_w_pt: 940.0, min_h_pt: 450.0 } }
+    let width: f32 = if testmode {1900.0} else {1150.0}
+    let height: f32 = if testmode {1100.0} else {760.0}
+    let sh = ui.Window.open(width,height,"CodeCallNavigator · Blood Canvas",.Dark,mode)
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let handle = sh.host_handle()
+    if Canvas.open(handle) == 0 { return 3 }
+    let w = ui.Scene.new<Msg>(width,height)
+    let s = State {}
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent {kind:0,mods:0,a:0,b:0,t_ns:0})
+    let cache = std.buf.filled<f32>(600000,0.0)
+    let output = std.buf.filled<f32>(3000000,0.0)
+    let count: u64 = 0
+    let last: f32 = 0.0
+    let f: u64 = 0
+    loop {
+        if !testmode {
+            let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+            if !sh.poll_inputs_with(if s.moving { 12 } else { 20 },mut ev,mut w,mut s,ui.OutlineText {},draw,on) { break }
+        }
+        let dirty = Canvas.begin(f,s.action)
+        s.action = 0
+        if dirty != 0 {
+            let z = Canvas.value(0)
+            if last != z {
+                let storage = std.buf.slice_mut<f32>(mut cache,0,600000)
+                count = scene(mut storage,z)
+                last = z
+            }
+            let src = std.buf.slice<f32>(cache,0,count*5)
+            let dst = std.buf.slice_mut<f32>(mut output,0,3000000)
+            let n = pan(src,mut dst,Canvas.value(1),Canvas.value(2),Canvas.value(3).to_u64(),Canvas.value(5)>0.0)
+            Canvas.stage(dst[0..n*5])
+            s.zoom = (z*20.0+0.5).to_u64()
+            s.selected = Canvas.value(3).to_u64()
+            s.hover = Canvas.value(4).to_u64()
+            s.focus = Canvas.value(5) > 0.0
+            s.moving = Canvas.value(6) > 0.0
+            w.invalidate()
+        }
+        let kind = w.step_host_with(s,mut sh,draw)
+        if testmode {
+            let _ = sh.present_offscreen(mut w,kind,false)
+        } else {
+            let _ = sh.present(mut w,kind,s.moving)
+        }
+        Canvas.finish(handle,f)
+        if !testmode && Canvas.smoke_done() != 0 { break }
+        f += 1
+        if testmode && f == 40 { break }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Canvas } {
+        if Canvas.mode() == 1 {
+            let rc = run(1)
+            if rc != 0 { return rc }
+            return run(2)
+        }
+        run(0)
+    }
+}

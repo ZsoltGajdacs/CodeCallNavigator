@@ -86,13 +86,17 @@ def context(settings):
     return root, output, results
 
 
+def lsof_path():
+    return '/usr/bin/lsof' if sys.platform == 'linux' else '/usr/sbin/lsof'
+
+
 def check_usage(path):
     """Only a native successful lsof query can establish that a directory is idle."""
-    if sys.platform != 'darwin':
-        return Usage('unavailable', 'Native macOS lsof process inspection is unavailable')
+    if sys.platform not in ('darwin', 'linux'):
+        return Usage('unavailable', 'Native lsof process inspection is unavailable')
     try:
         result = subprocess.run(
-            ['/usr/sbin/lsof', '-nP', '-Fp', '+D', str(path)],
+            [lsof_path(), '-nP', '-Fp', '+D', str(path)],
             capture_output=True, text=True, timeout=30, check=False,
         )
         return lsof_usage(result)

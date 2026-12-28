@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:16Z'
-updated_date: '2026-12-27T21:22:24Z'
+updated_date: '2026-12-28T04:54:10Z'
 labels:
   - blood
   - 01-core
@@ -53,4 +53,6 @@ Register an isolated Blood compiler check and negative package cases through the
 Six negative and positive boundary cases passed after an initial missing-module failure. All five independent frozen builds passed in the full selector. Rust 1.100.0 matches release CI and passed Clippy. Python review and safeguard passed after simplifying the dependency scanner. CodeScene explicitly rejects Blood files as unsupported. Additional full-plan checks pending.
 
 Full plan from 335988f with the TASK-216 resolver passed 65 of 68 stages. All five frozen builds, six architecture tests, compiler-backed integration, packaging, performance, CodeScene and cleanup passed. Timings in seconds were 13.346 setup, 559.570 compilation, 1002.348 tests, 48.926 cleanup and 203.107 other. Only three native checks were deferred by the locked macOS session, covering C# desktop, flow comparison and flow expansion. The earlier C# desktop run passed at 1050 × 680 in both themes with an approved temporary Spaceman float rule for dev.codecallnavigator.app. The rule has been removed. Keep this task open pending native acceptance or explicit exception. Doc-37 links the cases, SDK delta and doc-38 replacement register.
+
+Cloud implementation may proceed via TASK-217 and TASK-152. Outstanding acceptance remains mandatory before TASK-164.
 <!-- SECTION:NOTES:END -->

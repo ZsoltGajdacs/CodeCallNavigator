@@ -1,0 +1,8 @@
+Package {
+    name: "bloodcanvas"
+    entry: "bloodcanvas.main"
+    ffi: Ffi { symbols: ["canvas_*"], macos: Link { c_sources: ["canvas.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit","Metal"] } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

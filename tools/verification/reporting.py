@@ -119,7 +119,7 @@ def write_summary(root, output, *, verification_phase='final', tool_path=None):
     report = summarize_results(results, selections)
     runtime = bool(selections) or any(row['name'] == 'prerequisites' for row in results)
     development = verification_phase == 'development'
-    if development:
+    if verification_phase != 'final':
         report.update(phase=verification_phase, final_verification_required=True)
     report.update(version=1, generated_at=datetime.now(timezone.utc).isoformat(),
                   repository=str(Path(root).resolve()), machine=machine_details(runtime and not development, tool_path))

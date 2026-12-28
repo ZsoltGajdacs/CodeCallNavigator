@@ -42,8 +42,8 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default='HEAD', help='Direct comparison base, including all local changes')
     parser.add_argument('--format', choices=('text', 'json'), default='text')
-    parser.add_argument('--phase', choices=('development', 'final'), default='final',
-                        help='Select unit tests during development or the complete final plan (default)')
+    parser.add_argument('--phase', choices=('development', 'cloud-unit', 'cloud', 'final'), default='final',
+                        help='Blood cloud-unit/cloud, development units, or complete final plan (default)')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--run', action='store_true', help='Execute the plan for the selected phase')
     action.add_argument('--preflight', action='store_true', help='Check inputs for the selected plan without building')
@@ -77,13 +77,13 @@ def prepare(settings, output):
     snapshots = [inventory_at(ROOT, ref, INVENTORY) for ref in (revision, ':')]
     previous = tuple(json.loads(value) if value is not None else None for value in snapshots)
     decision = select_changes(paths, policy, inventory, previous)
-    if decision.pairs:
+    if decision.pairs or settings.phase.startswith('cloud'):
         validate_inventory(ROOT)
     context = ChangePlan(settings, revision, changes, policy, decision, inventory)
     steps = build_steps(legacy, context, output)
     report = report_plan(context, steps)
     report['execution_command'] = execution_command(settings)
-    if settings.phase == 'development':
+    if settings.phase != 'final':
         # The development run may already own an explicitly requested evidence directory.
         report['final_execution_command'] = execution_command(replace(settings, phase='final', output=None))
     return report, steps
@@ -92,7 +92,7 @@ def prepare(settings, output):
 def execution_command(settings):
     command = [str(ROOT / 'verify-changes.sh'), '--run', '--base', settings.base, '--timeout', str(settings.timeout),
                '--codescene-command', settings.codescene_command]
-    if settings.phase == 'development':
+    if settings.phase != 'final':
         command.extend(['--phase', settings.phase])
     for flag, value in (('--profile-source', settings.profile_source), ('--output', settings.output)):
         if value is not None:
@@ -109,9 +109,15 @@ def configure_toolchain(report, steps):
         prepend_locked_bin(pinned, steps)
 
 
+def prerequisite_steps(report, steps):
+    checks = [step for step in steps if step.name.endswith('prerequisites')]
+    # A full native plan owns its bootstrap. Cloud categories check separate tools.
+    return checks if report.get('phase') == 'cloud' else checks[:1]
+
+
 def preflight(report, steps, format_):
-    step = next((step for step in steps if step.name.endswith('prerequisites')), None)
-    result = check_inputs(report, step) if step else 0
+    checks = prerequisite_steps(report, steps)
+    result = max((check_inputs(report, step) for step in checks), default=0)
     if format_ == 'json':
         display_plan(report | {'operation': 'preflight', 'result': RESULT_LABELS[result]}, format_)
     else:

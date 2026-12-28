@@ -94,7 +94,18 @@ def focused_steps(legacy, context, output, paths):
     return steps
 
 
+def cloud_decision(context):
+    """Always exercise the Blood workspace, even on a clean cloud checkout."""
+    categories = {'unit'} if context.settings.phase == 'cloud-unit' else {'unit', 'integration'}
+    rows = context.inventory['tests'] + context.inventory['gates']
+    pairs = {(row['category'], row['component']) for row in rows
+             if row['component'].startswith('blood-') and row['category'] in categories}
+    return replace(context.decision, full=False, pairs=tuple(sorted(pairs)))
+
+
 def development_decision(context):
+    if context.settings.phase.startswith('cloud'):
+        return cloud_decision(context)
     unit_components = {row['component'] for row in context.inventory['tests']
                        if row['category'] == 'unit'}
     pairs = tuple(pair for pair in context.decision.pairs
@@ -112,7 +123,7 @@ def development_steps(legacy, context, output):
 
 
 def build_steps(legacy, context, output):
-    if context.settings.phase == 'development':
+    if context.settings.phase != 'final':
         return development_steps(legacy, context, output)
     # Vendor edits select full, but upstream files must never be formatted.
     paths = [path for path in context.paths if not path.startswith('vendor/')]
@@ -124,6 +135,8 @@ def build_steps(legacy, context, output):
 
 
 def report_scope(context):
+    if context.settings and context.settings.phase.startswith('cloud'):
+        return context.settings.phase
     if context.decision.full:
         return 'full'
     if context.decision.pairs:
@@ -169,12 +182,15 @@ def development_selection(context):
     deferred = {kind: sorted(set(identities) - set(actual['selected'][kind]))
                 for kind, identities in planned['selected'].items()}
     deferred['checks'] = final_check_groups(context)
-    labels = dict(phase='development', deferred_until_final=deferred)
-    return active.pairs, actual | dict(excluded_by_policy=planned['excluded_by_policy']) | labels
+    labels = dict(phase=context.settings.phase, deferred_until_final=deferred,
+                  final_verification_required=True)
+    if context.settings.phase == 'development':
+        actual['excluded_by_policy'] = planned['excluded_by_policy']
+    return active.pairs, actual | labels
 
 
 def report_plan(context, steps):
-    pairs, selection = (development_selection(context) if context.settings.phase == 'development'
+    pairs, selection = (development_selection(context) if context.settings.phase != 'final'
                         else (context.decision.pairs, selected_identities(context.inventory, context.decision)))
     return dict(version=1, policy_version=context.policy['version'], base=context.settings.base,
                 resolved_base=context.revision, scope=report_scope(context),

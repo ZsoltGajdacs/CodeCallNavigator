@@ -1,0 +1,82 @@
+namespace bloodcanvas
+
+@derive(Copy)
+struct P { x:f32, y:f32 }
+
+fn emit(mut buf:[f32], n:u64, a:P, b:P, kind:f32) -> u64 {
+    let k = n*5
+    buf[k] = a.x
+    buf[k+1] = a.y
+    buf[k+2] = b.x
+    buf[k+3] = b.y
+    buf[k+4] = kind
+    n+1
+}
+
+fn cubic(a:P,b:P,c:P,d:P,t:f32) -> P {
+    let u = 1.0-t
+    let l = u*u*u
+    let m = 3.0*u*u*t
+    let r = 3.0*u*t*t
+    let h = t*t*t
+    P {x:l*a.x+m*b.x+r*c.x+h*d.x,y:l*a.y+m*b.y+r*c.y+h*d.y}
+}
+
+// Layout points are top left corners. A loop leaves and returns on the right.
+fn connector(mut out:[f32], n:u64, a:P,b:P, tag:f32,z:f32) -> u64 {
+    let right = b.x >= a.x
+    let scale = if right { z } else { -z }
+    let start = P { x:a.x+108.0*(z+scale),y:a.y+36.0*z }
+    let end = P { x:b.x+108.0*(z-scale),y:b.y+36.0*z }
+    let bend = (end.x-start.x)*0.45
+    let c = P {x:start.x+bend,y:start.y}
+    let d = P {x:end.x-bend,y:end.y}
+    if a.x == b.x {
+        end.x = start.x
+        c.x += 60.0*z
+        d.x += 60.0*z
+        if a.y == b.y {
+            c.y -= 65.0*z
+            d.y += 65.0*z
+            end.y += 16.0*z
+        }
+    }
+    let k = n
+    let prev = start
+    for i in 1..17 {
+        let p = cubic(start,c,d,end,i.to_f32()/16.0)
+        if tag != 1.0 && tag != -2.0 || i%2 == 0 { k = emit(mut out,k,prev,p,tag) }
+        if i==16 { k = emit(mut out,k,prev,p,2.0) }
+        prev = p
+    }
+    k
+}
+
+fn at(coords:[f32],i:u64,z:f32,x:f32,y:f32) -> P {
+    P {x:coords[i*2]*z+x,y:coords[i*2+1]*z+y}
+}
+fn render(coords:[f32], links:[f32], mut dst:[f32], z:f32,x:f32,y:f32,pin:u64,focus:bool) -> u64 {
+    let n: u64 = 0
+    for i in 0..(links.len()/3) {
+        let a = links[i*3].to_u64()
+        let b = links[i*3+1].to_u64()
+        let active = a==pin || b==pin
+        if focus && !active { continue }
+        let tag = if active { -1.0-links[i*3+2] } else { links[i*3+2] }
+        n = connector(mut dst,n,at(coords,a,z,x,y),at(coords,b,z,x,y),tag,z)
+    }
+    for i in 0..(coords.len()/2) {
+        let a = at(coords,i,z,x,y)
+        n = emit(mut dst,n,a,P {x:a.x+216.0*z,y:a.y+72.0*z},3.0+i.to_f32())
+    }
+    n
+}
+
+test "focus retains self loop and cards and removes unrelated edge" {
+    let coords: [f32;6] = [0.0,0.0,300.0,0.0,600.0,60.0]
+    let links: [f32;6] = [0.0,0.0,0.0,1.0,2.0,0.0]
+    let output = std.buf.filled<f32>(220,0.0)
+    let dst = std.buf.slice_mut<f32>(mut output,0,220)
+    assert render(coords,links,mut dst,1.0,0.0,0.0,0,true)==20
+    assert render(coords,links,mut dst,1.0,0.0,0.0,300,false)==37
+}

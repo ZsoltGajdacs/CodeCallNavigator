@@ -1,0 +1,123 @@
+namespace bloodcanvas
+
+extern service Canvas {
+    fn open(host:u64) -> u64 = "canvas_open"
+    fn begin(action:u64) -> u64 = "canvas_begin"
+    fn value(key:u64) -> f32 = "canvas_value"
+    fn close() = "canvas_close"
+    fn stage(data:[f32]) = "canvas_stage"
+    fn finish(host:u64) -> u64 = "canvas_finish"
+    fn text(key:u64,mut data:[u8]) -> u64 = "canvas_text"
+    fn graph(mut coords:[f32],mut links:[f32]) = "canvas_graph"
+}
+
+@derive(Copy, Eq) enum Msg { Action { code:u64 } }
+struct State {
+    action:u64 = 0
+    zoom:u64 = 100
+    lines:Vec<str>
+}
+
+fn text(key:u64) -> str needs {Canvas} {
+    let bytes = std.buf.filled<u8>(4096,0)
+    let dst = std.buf.slice_mut<u8>(mut bytes,0,4096)
+    let size = Canvas.text(key,mut dst)
+    try { std.text.from_utf8_slice(dst[0..size])? } catch { std.Malformed {..} => "…" }
+}
+fn draw(s:State,mut v:ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x152436,1.0)),pad:ui.Insets.all(12.0) })
+    let canvas = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x09131f,1.0)) })
+    let title = v.style(ui.Style { font:ui.Font {size_pt:17.0},color:.Some(ui.Color.from_rgb(0xe5f2ff,1.0)) })
+    let muted = v.style(ui.Style { font:ui.Font {size_pt:12.0},color:.Some(ui.Color.from_rgb(0x84b0cf,1.0)) })
+    let button = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x253f58,1.0)),hover_bg:.Some(ui.Color.from_rgb(0x305373,1.0)),radius:7.0,pad:ui.Insets.all(8.0) })
+    let active = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x136b67,1.0)),radius:7.0,pad:ui.Insets.all(8.0) })
+    v.col("root",ui.Box { h:.Fill,style:canvas }) { mut v =>
+        v.row("tools",ui.Box {h:ui.Sizing.fixed(62.0),style:bar,align:.Center,gap:8.0}) { mut v =>
+            v.text("brand","BloodGraph",title)
+            v.button_styled("open","Open project",active,.Action {code:6})
+            v.button_styled("search","Find method",button,.Action {code:7})
+            v.button_styled("back","Back",button,.Action {code:8})
+            v.button_styled("home","Overview",button,.Action {code:9})
+            v.spacer("gap",.Fill,.Hug)
+            v.button_styled("minus","−",button,.Action {code:3})
+            v.label("${s.zoom}%")
+            v.button_styled("plus","+",button,.Action {code:2})
+            v.button_styled("fit","Fit",button,.Action {code:1})
+            v.button_styled("focus",s.lines[4],button,.Action {code:4})
+        }
+        v.row("body",ui.Box {h:.Fill}) { mut v =>
+            v.spacer("graph",.Fill,.Fill)
+            v.col("panel",ui.Box {w:ui.Sizing.fixed(300.0),style:bar,h:.Fill,gap:10.0}) { mut v =>
+                v.text("project",s.lines[0],title)
+                v.text("context",s.lines[1],muted)
+                v.text("subject",s.lines[2],title)
+                v.text("file",s.lines[3],muted)
+                v.row("depth",ui.Box {gap:6.0}) { mut v =>
+                    for i in 1..4 {
+                        v.button_styled("d${i}","${i} hop",button,.Action {code:10+i})
+                    }
+                    v.button_styled("info","Details",button,.Action {code:14})
+                }
+                v.text("listtitle",s.lines[5],muted)
+                v.scroll("items",ui.Box {h:.Fill,gap:5.0}) { mut v =>
+                    for i in 7..s.lines.len() {
+                        v.button_styled("item${i}",s.lines[i],button,.Action {code:100+i-7})
+                    }
+                }
+            }
+        }
+        v.row("status",ui.Box {h:ui.Sizing.fixed(46.0),style:bar,align:.Center,gap:12.0}) { mut v =>
+            v.text("status",s.lines[6],ui.StyleId.none())
+        }
+    }
+}
+
+fn on(mut s:State,move msg:Msg,move cmds:ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Action {code} => s.action = code }
+    move cmds
+}
+
+fn run() -> u8 needs {ui.WindowHost,Canvas} {
+    let sh = ui.Window.open(1400.0,900.0,"BloodGraph · CodeCallNavigator",.Dark,.Standard {min_w_pt:1020.0,min_h_pt:500.0})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let handle = sh.host_handle()
+    if Canvas.open(handle)==0 { return 3 }
+    defer Canvas.close()
+    let w = ui.Scene.new<Msg>(1400.0,900.0)
+    let s = State {lines:Vec.filled<str>(7,"")}
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent {kind:0,mods:0,a:0,b:0,t_ns:0})
+    let coords = std.buf.filled<f32>(600,0.0)
+    let links = std.buf.filled<f32>(18000,0.0)
+    let output = std.buf.filled<f32>(520000,0.0)
+    loop {
+        let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+        if !sh.poll_inputs_with(if Canvas.value(7)>0.0 {0} else {16},mut ev,mut w,mut s,ui.OutlineText {},draw,on) { break }
+        let change = Canvas.begin(s.action)
+        s.action = 0
+        if change != 0 {
+            if change >= 2 {
+                s.lines.clear()
+                for i in 0..Canvas.value(6).to_u64() { s.lines.push(text(i)) }
+            }
+            if change == 3 {
+                let c = std.buf.slice_mut<f32>(mut coords,0,600)
+                let e = std.buf.slice_mut<f32>(mut links,0,18000)
+                Canvas.graph(mut c,mut e)
+            }
+            let z = Canvas.value(0)
+            let c = std.buf.slice<f32>(coords,0,Canvas.value(8).to_u64()*2)
+            let e = std.buf.slice<f32>(links,0,Canvas.value(9).to_u64()*3)
+            let dst = std.buf.slice_mut<f32>(mut output,0,520000)
+            let n = render(c,e,mut dst,z,Canvas.value(1),Canvas.value(2),Canvas.value(3).to_u64(),Canvas.value(5)>0.0)
+            Canvas.stage(dst[0..n*5])
+            s.zoom = (z*100.0+0.5).to_u64()
+            w.invalidate()
+        }
+        let kind = w.step_host_with(s,mut sh,draw)
+        let _ = sh.present(mut w,kind,Canvas.value(7)>0.0)
+        if Canvas.finish(handle)!=0 { break }
+    }
+    0
+}
+pub fn main() -> u8 { provide {ui.WindowHost,Canvas} {run()} }

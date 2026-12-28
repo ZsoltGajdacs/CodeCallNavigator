@@ -11,6 +11,7 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification import prerequisites as shared
+from verification.cleanup import lsof_path
 from verification.graphviz import locked_version
 from verification.inventory import COMPONENTS, SUITES, load_gates, selected, validate_inventory
 
@@ -30,7 +31,7 @@ def requirements_for(rows, gates):
 
 def tools_for(requirements, runners):
     # Even a Python-only category creates an owned scratch workspace to clean.
-    tools = {'/usr/sbin/lsof'}
+    tools = {lsof_path()}
     mapping = {'blood': ('blood',), 'git': ('git',), 'node': ('node',), 'dotnet': ('dotnet',),
                'java': ('java', 'javac'), 'jdk': ('java', 'javac'), 'maven': ('mvn',), 'graphviz': ('dot',),
                'native': ('/usr/sbin/screencapture', '/usr/bin/osascript'),

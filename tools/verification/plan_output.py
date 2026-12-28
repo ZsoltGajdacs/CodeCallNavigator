@@ -3,13 +3,20 @@ import json
 import shlex
 
 
+def display_scope(report):
+    scope = report['scope']
+    if report.get('phase') == 'development':
+        scope = f"development (unit tests only, final scope: {scope})"
+    if scope.startswith('cloud'):
+        scope += ' (Blood only, macOS final verification pending)'
+    return scope
+
+
 def display_plan(report, form):
     if form == 'json':
         print(json.dumps(report, indent=2, sort_keys=True))
         return
-    scope = report['scope']
-    if report.get('phase') == 'development':
-        scope = f"development (unit tests only, final scope: {scope})"
+    scope = display_scope(report)
     print(f"Verification: {scope} (base {report['base']} = {report['resolved_base']})")
     for match in report['matches']:
         print(f"  {match['path']!r}: {', '.join(match['rules'])}")
@@ -20,7 +27,7 @@ def display_plan(report, form):
         desktop = " (requires accessible desktop)" if stage['requires_desktop'] else ""
         print(f"  {stage['name']}{desktop}: {shlex.join(stage['command'])}")
     print('Execute: ' + report['execution_command'])
-    if report.get('phase') == 'development':
+    if 'deferred_until_final' in report:
         display_development(report)
     display_result(report)
 

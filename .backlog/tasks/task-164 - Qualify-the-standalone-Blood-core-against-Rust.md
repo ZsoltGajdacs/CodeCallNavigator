@@ -4,7 +4,7 @@ title: Qualify the standalone Blood core against Rust
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:02:32Z'
-updated_date: '2026-12-27T19:22:43Z'
+updated_date: '2026-12-28T04:54:10Z'
 labels:
   - blood
   - 01-core
@@ -15,10 +15,14 @@ dependencies:
   - TASK-159
   - TASK-162
   - TASK-163
+  - TASK-151
+  - TASK-216
 references:
   - crates/codecallnavigator-core/src/lib.rs
   - docs/graph-contract.md
   - tools/check_graph_contract.py
+documentation:
+  - doc-39
 ordinal: 184000
 ---
 

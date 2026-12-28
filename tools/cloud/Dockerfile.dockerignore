@@ -1,0 +1,6 @@
+**
+!tools/
+!tools/cloud/
+!tools/cloud/Dockerfile
+!tools/setup-blood-environment.sh
+!requirements-verification.txt
