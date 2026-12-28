@@ -1,0 +1,95 @@
+namespace ccn_engine
+
+pub struct SqliteStore { priv root: str }
+
+priv fn generation_path(store: SqliteStore, name: str) -> str fails { StoreError } {
+    if !ccn_core.generation_name_valid(name) { fail StoreError { message: "Invalid generation identity" } }
+    let root = store.root
+    "$root/$name"
+}
+
+// Rust catalogs use the default SQLite application id. Check the actual
+// schema before changing journal mode or writing session and active pointers.
+priv fn catalog_compatible(db: u64, create: bool) -> bool needs { Database } fails { StoreError } {
+    if history_scalar(db, "PRAGMA application_id")? != 0 { return false }
+    if history_scalar(db, "SELECT COUNT(*) FROM sqlite_master")? == 0 { return create }
+    let schema = """
+        SELECT (SELECT count(*) FROM sqlite_master WHERE name NOT GLOB 'sqlite_*') = 1
+        AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog')
+        AND (SELECT count(*) FROM pragma_table_xinfo('catalog')) = 2
+        AND EXISTS(SELECT 1 FROM pragma_table_xinfo('catalog')
+                   WHERE cid=0 AND name='key' AND upper(type)='TEXT' AND pk=1 AND hidden=0)
+        AND EXISTS(SELECT 1 FROM pragma_table_xinfo('catalog')
+                   WHERE cid=1 AND name='value' AND upper(type)='TEXT' AND pk=0 AND [notnull]=1 AND hidden=0)
+    """
+    history_scalar(db, schema)? == 1
+}
+
+priv fn store_catalog(store: SqliteStore, create: bool) -> u64 needs { Storage, Database } fails { StoreError } {
+    let root = store.root
+    let path = "$root/catalog.sqlite3"
+    let existing = database_files(path)?
+    if create && !existing { store_reserve(path)? }
+    let db = db_existing(path)?
+    errdefer history_close(db)
+    if !catalog_compatible(db, create)? {
+        fail StoreError { message: "Not a disposable graph store catalog" }
+    }
+    db
+}
+
+pub fn open_store(root: str) -> SqliteStore needs { Storage, Database } fails { StoreError } {
+    store_directory(root, true)?
+    let guard = store_lock("$root/writer.lock", true, true, { => false })?
+    defer store_close(guard)
+    let store = SqliteStore { root: root.clone() }
+    let db = store_catalog(store, true)?
+    defer history_close(db)
+    db_batch(db, """
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS catalog (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    """)?
+    store
+}
+
+priv fn store_value(db: u64, query: str) -> Option<str> needs { Database } fails { StoreError } {
+    let rows = db_query(db, query, [])?
+    if rows.is_empty() { return .None }
+    if rows.len() != 1 || rows[0].len() != 1 { fail StoreError { message: "Invalid SQLite store metadata" } }
+    .Some(sql_text(rows[0][0])?)
+}
+
+pub fn active_generation(store: SqliteStore) -> Option<str> needs { Storage, Database } fails { StoreError } {
+    let db = store_catalog(store, false)?
+    defer history_close(db)
+    let name = store_value(db, "SELECT value FROM catalog WHERE key='active'")?
+    if name is .Some(value) { let _ = generation_path(store, value)? }
+    name
+}
+
+pub fn generation_exists(store: SqliteStore, name: str) -> bool needs { Storage } fails { StoreError } {
+    store_exists(generation_path(store, name)?)?
+}
+
+pub fn save_session(store: SqliteStore, session: str) needs { Storage, Database } fails { StoreError } {
+    let doc = std.json.Doc.parse(session) ?? fail StoreError { message: "Invalid navigation session" }
+    let db = store_catalog(store, false)?
+    defer history_close(db)
+    let sql = "INSERT INTO catalog VALUES ('session', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+    let _ = db_exec(db, sql, [history_text(doc.root().encode())])?
+}
+
+pub fn load_session(store: SqliteStore) -> Option<str> needs { Storage, Database } fails { StoreError } {
+    let db = store_catalog(store, false)?
+    defer history_close(db)
+    let text = store_value(db, "SELECT value FROM catalog WHERE key='session'")?
+    if text is .Some(value) {
+        let _ = std.json.Doc.parse(value) ?? fail StoreError { message: "Invalid stored navigation session" }
+    }
+    text
+}
+
+priv fn store_int(value: i64) -> SqlValue { .Integer { value } }
+priv fn store_flag(value: bool) -> SqlValue { store_int(if value { 1 } else { 0 }) }
+priv fn store_number(value: u32) -> SqlValue { store_int(value.to_i64()) }

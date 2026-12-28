@@ -1,0 +1,63 @@
+namespace ccn_core
+
+priv fn history_fixture(structure: str, flows: str) -> GraphManifest {
+    GraphManifest { schema: MANIFEST_SCHEMA,
+        structure: GraphPart { digest: graph_digest(structure), compressed_bytes: 10, uncompressed_bytes: 100 },
+        flows: GraphPart { digest: graph_digest(flows), compressed_bytes: 5, uncompressed_bytes: 20 } }
+}
+
+test "history excludes pinned objects and deduplicates retained parts before oldest eviction" {
+    let a = HistoryBundle { id: "a", manifest: history_fixture("a", "x"), pinned: true, retained: true }
+    let b = HistoryBundle { id: "b", manifest: history_fixture("a", "y"), pinned: false, retained: true }
+    let c = HistoryBundle { id: "c", manifest: history_fixture("c", "y"), pinned: false, retained: true }
+    let rows: Vec<HistoryBundle> = [a.clone(), b, c]
+    assert history_evictions(rows, "c", 15)?.is_empty()
+    assert history_evictions(rows, "b", 5)? == ["c"]
+    assert (try history_evictions(rows, "c", 14)).is_err()
+    assert history_evictions([a], "a", 0)?.is_empty()
+}
+
+test "catalog identity binds manifest, canonical metadata, location and working predecessor" {
+    let manifest = std.json.encode(history_fixture("a", "x"))
+    let checkout = graph_digest("checkout")
+    let project = graph_digest("project")
+    let a = working_entry(checkout, project, manifest, r#"{"z":2,"a":1}"#)?
+    let b = working_entry(checkout, project, manifest, r#"{"a":1,"z":2}"#)?
+    assert a.id == b.id && a.wire == b.wire
+    assert a.path == "worktrees/$checkout/$project/${a.id}/graph.json"
+    assert catalog_entry(a.id, a.wire)?.manifest == manifest
+    assert (try catalog_entry(a.id, a.wire.replace(project, checkout))).is_err()
+    assert working_binding(project, a.id, .None) != working_binding(project, a.id, .Some(a.id.clone()))
+    assert (try working_entry("../", project, manifest, "null")).is_err()
+}
+
+test "revision locations cannot be forged via commit or project names" {
+    let manifest = std.json.encode(history_fixture("a", "x"))
+    let identity = RevisionIdentity { commit: "0123456789012345678901234567890123456789", project: "../src", analyzer: "v1", selection: "main" }
+    let entry = revision_entry(graph_digest("repo"), identity, manifest, "null")?
+    assert !entry.path.contains("..")
+    assert catalog_entry(entry.id, entry.wire)?.record == entry.record
+    identity.commit = "../bad"
+    assert (try revision_entry(graph_digest("repo"), identity, manifest, "null")).is_err()
+    assert (try catalog_entry(entry.id, entry.wire.replace("main", "test"))).is_err()
+}
+
+test "reference and revision digests use serde tuple ordering and explicit null predecessors" {
+    assert working_binding("p", "c", .None) == graph_digest(r#"["p","c",null]"#)
+    assert working_binding("p", "c", .Some("b")) == graph_digest(r#"["p","c","b"]"#)
+    let manifest = std.json.encode(history_fixture("a", "x"))
+    let identity = RevisionIdentity { commit: "0123456789012345678901234567890123456789", project: "proj", analyzer: "v1", selection: "main" }
+    let repo = graph_digest("repo")
+    let digest = graph_digest(manifest)
+    let entry = revision_entry(repo, identity, manifest, "null")?
+    let wire = r#"{"commit":"0123456789012345678901234567890123456789","project":"proj","analyzer":"v1","selection":"main"}"#
+    assert entry.id == graph_digest("[\"$repo\",$wire,\"$digest\",null]")
+    assert (try catalog_entry(entry.id, entry.wire.replace("\"digest\":\"$digest\"", "\"digest\":\"$repo\""))).is_err()
+}
+
+test "history budget overflow is rejected before deleting a retained variant" {
+    let bad = history_fixture("a", "x")
+    bad.structure.compressed_bytes = std.u64.MAX
+    let row = HistoryBundle { id: "a", manifest: bad, pinned: false, retained: true }
+    assert (try history_evictions([row], "a", HISTORY_BUDGET)).is_err()
+}

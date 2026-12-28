@@ -1,0 +1,125 @@
+namespace ccn_engine
+
+priv const HISTORY_SCHEMA: str = """
+    CREATE TABLE bundles (
+        id TEXT PRIMARY KEY, entry TEXT NOT NULL,
+        clone TEXT, project TEXT, sha TEXT, retained INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX commit_variants ON bundles(clone, project, sha, retained);
+    CREATE TABLE working (
+        project TEXT PRIMARY KEY,
+        current TEXT NOT NULL REFERENCES bundles(id),
+        previous TEXT REFERENCES bundles(id),
+        binding TEXT NOT NULL
+    );
+    CREATE INDEX working_current ON working(current);
+    CREATE INDEX working_previous ON working(previous);
+    PRAGMA application_id=1128482636;
+    PRAGMA user_version=1;
+    COMMIT;
+"""
+
+priv fn history_text(text: str) -> SqlValue { .Text { value: text.clone() } }
+
+priv fn history_close(db: u64) needs { Database } {
+    let _ = try db_close(db)
+}
+
+priv fn history_scalar(db: u64, query: str) -> i64 needs { Database } fails { StoreError } {
+    let rows = db_query(db, query, [])?
+    if rows.len() != 1 || rows[0].len() != 1 { fail StoreError { message: "Invalid graph catalog schema" } }
+    sql_integer(rows[0][0])?
+}
+
+// Existing readers need write access for recovery of hot rollback journals.
+// Opening without CREATE keeps a missing graph a genuine miss.
+priv fn history_database(root: str, writable: bool) -> u64 needs { Storage, Database } fails { StoreError } {
+    let path = "$root/catalog.sqlite3"
+    let _ = database_files(path)?
+    let db = if writable { db_open(path, false)? } else { db_existing(path)? }
+    errdefer history_close(db)
+    let app = history_scalar(db, "PRAGMA application_id")?
+    let version = history_scalar(db, "PRAGMA user_version")?
+    if writable && app == 0 && version == 0 {
+        db_batch(db, "BEGIN")?
+        if history_scalar(db, "SELECT COUNT(*) FROM sqlite_master")? != 0 {
+            fail StoreError { message: "Refusing to overwrite an existing database" }
+        }
+        db_batch(db, HISTORY_SCHEMA)?
+    } else if app != 1128482636 || version != 1 {
+        fail StoreError { message: "Unsupported graph library catalog" }
+    }
+    db_batch(db, "PRAGMA foreign_keys=ON")?
+    db
+}
+
+priv fn history_checked(row: [SqlValue]) -> ccn_core.CatalogEntry fails { StoreError } {
+    if row.len() < 2 { fail StoreError { message: "Invalid catalog row" } }
+    let id = sql_text(row[0])?
+    let wire = sql_text(row[1])?
+    ccn_core.catalog_entry(id, wire) ?? fail StoreError { message: "Invalid catalog identity: $id" }
+}
+
+priv fn history_current(db: u64, project: str) -> Option<str> needs { Database } fails { StoreError } {
+    let rows = db_query(db, "SELECT current, previous, binding FROM working WHERE project=?1", [history_text(project)])?
+    if rows.is_empty() { return .None }
+    let current = sql_text(rows[0][0])?
+    let previous: Option<str> = .None
+    if !(rows[0][1] is .Null) { previous = .Some(sql_text(rows[0][1])?) }
+    if ccn_core.working_binding(project, current, previous) != sql_text(rows[0][2])? {
+        fail StoreError { message: "Working graph catalog reference mismatch" }
+    }
+    .Some(current)
+}
+
+priv fn history_activate(db: u64, project: str, id: str) needs { Database } fails { StoreError } {
+    let old = history_current(db, project)?
+    let previous: SqlValue = .Null
+    if old is .Some(value) {
+        if value == id { return }
+        previous = history_text(value)
+    }
+    let binding = ccn_core.working_binding(project, id, old)
+    let sql = """
+        INSERT INTO working(project,current,previous,binding) VALUES(?1,?2,?3,?4)
+        ON CONFLICT(project) DO UPDATE SET current=excluded.current,previous=excluded.previous,binding=excluded.binding
+    """
+    let _ = db_exec(db, sql, [history_text(project), history_text(id), previous, history_text(binding)])?
+}
+
+priv fn history_insert(db: u64, entry: ccn_core.CatalogEntry) needs { Database } fails { StoreError } {
+    let repo: SqlValue = .Null
+    let project: SqlValue = .Null
+    let sha: SqlValue = .Null
+    let retained: i64 = 0
+    if entry.record is .Some(record) {
+        repo = history_text(entry.clone_key)
+        project = history_text(record.identity.project)
+        sha = history_text(record.identity.commit)
+        retained = 1
+    }
+    let sql = """
+        INSERT INTO bundles(id,entry,clone,project,sha,retained) VALUES(?1,?2,?3,?4,?5,?6)
+        ON CONFLICT(id) DO UPDATE SET entry=excluded.entry,clone=excluded.clone,project=excluded.project,
+        sha=excluded.sha,retained=MAX(bundles.retained,excluded.retained)
+    """
+    let _ = db_exec(db, sql, [history_text(entry.id), history_text(entry.wire), repo, project, sha, .Integer { value: retained }])?
+}
+
+priv fn history_evict(db: u64, newest: str, budget: u64) needs { Database } fails { StoreError } {
+    let sql = """
+        SELECT id,entry,retained,EXISTS(SELECT 1 FROM working WHERE current=bundles.id OR previous=bundles.id)
+        FROM bundles ORDER BY rowid
+    """
+    let bundles = Vec.new<ccn_core.HistoryBundle>()
+    for row in db_query(db, sql, [])? {
+        let entry = history_checked(row)?
+        let manifest = ccn_core.read_manifest(entry.manifest) ?? fail StoreError { message: "Invalid catalog manifest" }
+        bundles.push(ccn_core.HistoryBundle { id: entry.id, manifest, pinned: sql_integer(row[3])? != 0, retained: sql_integer(row[2])? != 0 })
+    }
+    let evictions = ccn_core.history_evictions(bundles, newest, budget) ?? fail StoreError { message: "Graph history exceeds library limit" }
+    for id in evictions {
+        let _ = db_exec(db, "UPDATE bundles SET retained=0 WHERE id=?1", [history_text(id)])?
+    }
+    db_batch(db, "DELETE FROM bundles WHERE retained=0 AND NOT EXISTS (SELECT 1 FROM working WHERE current=bundles.id OR previous=bundles.id)")?
+}

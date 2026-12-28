@@ -1,0 +1,131 @@
+namespace differential
+
+// SQLite's FTS tokenization, WAL recovery, locks and the shape of the Rust
+// schema cannot be checked by the pure graph and key tests.
+priv fn generation_fixture() -> str {
+    let node = r#"{"id":"a","label":"Alpha","project":"app","language":"rust","build":"/example","kind":"function","signature":"fn run()","namespace":"p","container":"P","visibility":"public","file":"/example/lib.rs","line":1,"is_test":false,"is_generated":false}"#
+    let edge = r#"{"from":0,"to":0,"count":1,"certainty":"direct","kind":"call","provenance":"compiler"}"#
+    "{\"nodes\":[$node],\"edges\":[$edge],\"diagnostics\":[],\"roots\":[\"/example\"]}"
+}
+
+priv fn check_generation_cancel(store: ccn_engine.SqliteStore, graph: str, expected: str,
+                                checkpoint: u64) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let ticks = std.cell.Cell.new(0u64)
+    let result = try ccn_engine.publish_generation(store, graph, { =>
+        ticks.set(ticks.get() + 1)
+        ticks.get() >= checkpoint
+    })
+    history_expect(result.is_err() && ticks.get() >= checkpoint, "Generation cancellation checkpoint missed")?
+    history_expect(ccn_engine.active_generation(store)? == .Some(expected.clone()), "Cancelled generation became active")?
+}
+
+priv fn check_legacy_generation(path: str, store: ccn_engine.SqliteStore, first: str) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let db = ccn_engine.db_existing("$path/$first")?
+    ccn_engine.db_batch(db, "DELETE FROM metadata WHERE key='method_policy'")?
+    ccn_engine.db_close(db)?
+    let result = ccn_engine.search_generation(store, first, "alp", ccn_core.Filter {}, 1, 0)?
+    history_expect(result == [0u32], "Legacy policy fallback failed")?
+    let old = ccn_engine.db_existing("$path/$first")?
+    ccn_engine.db_batch(old, "INSERT INTO metadata VALUES('method_policy','0')")?
+    ccn_engine.db_close(old)?
+    history_expect((try ccn_engine.load_generation(store, first)).is_err(), "Obsolete generation was readable")?
+    let stale = try ccn_engine.search_generation(store, first, "alp", ccn_core.Filter {}, 1, 0)
+    history_expect(stale.is_err(), "Obsolete generation was searchable")?
+}
+
+priv fn check_generation_indices(path: str, store: ccn_engine.SqliteStore, name: str) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let db = ccn_engine.db_existing("$path/$name")?
+    defer discard_db(db)
+    // Keep both row counts intact. Silently renumbering rows on load can
+    // redirect endpoints or assign evidence to a different relationship.
+    ccn_engine.db_batch(db, "UPDATE edges SET idx=1 WHERE idx=0")?
+    history_expect((try ccn_engine.load_generation(store, name)).is_err(), "Gapped edge index was accepted")?
+    ccn_engine.db_batch(db, "UPDATE edges SET idx=0; PRAGMA foreign_keys=OFF; UPDATE nodes SET idx=1 WHERE idx=0")?
+    history_expect((try ccn_engine.load_generation(store, name)).is_err(), "Gapped node index was accepted")?
+    ccn_engine.db_batch(db, "UPDATE nodes SET idx=0; PRAGMA foreign_keys=ON")?
+}
+
+priv fn check_foreign_catalog(path: str, schema: str) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    ccn_engine.store_directory(path, true)?
+    let db = ccn_engine.db_open("$path/catalog.sqlite3", false)?
+    ccn_engine.db_batch(db, schema)?
+    ccn_engine.db_close(db)?
+    history_expect((try ccn_engine.open_store(path)).is_err(), "Unrelated SQLite database was accepted as catalog")?
+    let reader = ccn_engine.db_open("$path/catalog.sqlite3", true)?
+    defer discard_db(reader)
+    let mode = ccn_engine.db_query(reader, "PRAGMA journal_mode", [])?
+    history_expect(ccn_engine.sql_text(mode[0][0])? == "delete", "Unrelated database journal mode was changed")?
+    let tables = ccn_engine.db_query(reader, "SELECT name FROM sqlite_master WHERE type='table'", [])?
+    history_expect(tables.len() == 1, "Unrelated schema was modified")?
+}
+
+priv fn exercise_generation(path: str) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let store = ccn_engine.open_store(path)?
+    let graph = generation_fixture()
+    let first = ccn_engine.publish_generation(store, graph, { => false })?
+    let session = r#"{"page":2}"#
+    ccn_engine.save_session(store, session)?
+    let changed = graph.replace("Alpha", "Beta")
+    // Cancel once in the writer and once after staging the active pointer.
+    check_generation_cancel(store, changed, first, 4)?
+    check_generation_cancel(store, changed, first, 6)?
+    let second = ccn_engine.publish_generation(store, changed, { => false })?
+    history_expect(first != second && ccn_engine.generation_exists(store, first)?, "Previous generation lost")?
+    history_expect(ccn_engine.load_generation(store, first)?.contains("Alpha"), "Prior reader changed")?
+    history_expect(ccn_engine.load_generation(store, second)?.contains("Beta"), "New graph unavailable")?
+    history_expect(ccn_engine.search_store(store, "bet", ccn_core.Filter {}, 100, 0)? == [0u32], "Active FTS search")?
+    history_expect(ccn_engine.search_store(store, "bet", ccn_core.Filter {}, 100, 1)?.is_empty(), "FTS offset")?
+    history_expect((try ccn_engine.generation_exists(store, "../catalog.sqlite3")).is_err(), "Unsafe generation name")?
+    check_generation_indices(path, store, first)?
+    check_legacy_generation(path, store, first)?
+    history_expect(ccn_engine.load_session(store)? == .Some(session), "Navigation session changed")?
+}
+
+priv fn cached_decision(mut cache: ccn_core.DecisionCache, version: str) fails { ccn_engine.StoreError } {
+    let site = ccn_core.SourceSite { file: "app.ts", line: 1 }
+    let usage = ccn_core.BoundaryUse { symbol: "a", build: "web", application: "front", kind: "http",
+        path: "/items", method: .Some("GET"), site: site.clone(), rule: "fetch", flow: false }
+    let route = ccn_core.RouteFact { symbol: .Some("b"), build: "api", application: "back", framework: "spring",
+        kind: "http", path: .Some("/items"), methods: ["GET"], site, order: .Some(0) }
+    let scope = ccn_core.HttpScope { client: "web", servers: [ccn_core.BoundaryServer { target: "api" }] }
+    let config = ccn_core.BoundaryConfiguration { http: [scope] }
+    let result = ccn_core.match_cached(mut cache, usage, [route], config, version)
+    history_expect(result == ccn_core.BoundaryDecision.Resolved { route: 0 }, "Expected verified inference")?
+}
+
+priv fn exercise_cache(library: str, project: str) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    ccn_engine.store_directory(project, true)?
+    let cache = ccn_engine.open_cache(library, project)
+    cached_decision(mut cache, "v1")?
+    history_expect(cache.stats.misses == 1 && cache.warnings.is_empty(), "Expected an empty decision cache")?
+    let lease = ccn_engine.acquire_project(library, project)?
+    ccn_engine.commit_cache(lease, mut cache)
+    ccn_engine.release_project(move lease)
+    history_expect(cache.warnings.is_empty(), "Failed to commit decision cache")?
+    let warm = ccn_engine.open_cache(library, project)
+    cached_decision(mut warm, "v1")?
+    cached_decision(mut warm, "v2")?
+    history_expect(warm.stats.hits == 1 && warm.stats.misses == 1, "Invalid decision cache reuse")?
+    let key = ccn_core.graph_digest(ccn_engine.store_realpath(project)?)
+    let dir = "$library/state/$key"
+    let path = "$dir/inference.sqlite3"
+    for suffix in ["-wal", "-shm", "-journal"] { ccn_engine.store_write("$path$suffix", "stale")? }
+    ccn_engine.store_write("$dir/navigation.sqlite3", "preserve")?
+    ccn_engine.store_write("$project/build.bin", "preserve")?
+    history_expect(ccn_engine.clear_inference_cache(library, project)? == 4, "Cache sidecars remain")?
+    history_expect(ccn_engine.clear_inference_cache(library, project)? == 0, "Cache clear was not idempotent")?
+    history_expect(ccn_engine.store_exists("$dir/navigation.sqlite3")? && ccn_engine.store_exists("$project/build.bin")?,
+        "Cache removal reached unrelated files")?
+}
+
+priv fn generation_probe(root: str) -> str needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    if ccn_engine.store_is_dir("$root/rust-store")? {
+        let rust = ccn_engine.open_store("$root/rust-store")?
+        history_expect(ccn_engine.load_active(rust)?.is_some(), "Cannot read Rust generation")?
+    }
+    check_foreign_catalog("$root/unrelated", "CREATE TABLE notes(value TEXT)")?
+    check_foreign_catalog("$root/wrong-shape", "CREATE TABLE catalog(key TEXT PRIMARY KEY,value BLOB)")?
+    exercise_generation("$root/blood-store")?
+    exercise_cache("$root/cache-library", "$root/cache-project")?
+    "ok"
+}

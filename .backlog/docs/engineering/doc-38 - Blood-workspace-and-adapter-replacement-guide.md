@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-28T12:33:31Z'
+updated_date: '2026-12-28T13:08:31Z'
 ---
 ## TASK-151 workspace
 
@@ -62,3 +62,9 @@ The engine collects absolute UTF-8 POSIX paths, file bytes and raw link targets.
 For engine builds, use the selector. The simple manual build above applies to packages without native libraries. The verification builder copies the engine into a temporary workspace and compiles the encoder there. Populate the locked Cargo cache before going offline. The builder checks the zstd-sys 2.1.3+zstd.1.5.7 archive checksum against the pinned value and builds only compression and common sources. Zstandard is copyright Meta Platforms, Inc. and affiliates. Include the BSD terms from zstd/LICENSE inside that archive in any redistribution of the linked library.
 
 The engine exposes two Zstandard symbols. Core owns the canonical split, BLAKE3, manifest validation, standard Zstandard decompression and round-trip checks. Blood 0.0.25 does not expose the required compression level and streaming frame settings through the standard encoder. Remove the adapter, build step and manifest exceptions together when ArtifactParity reproduces Rust level 9 bytes, both readers agree on manifests and payloads, and corrupted inputs fail at the same boundaries.
+
+### TASK-162 Persistent stores
+
+The engine owns native SQLite, descriptor-relative file operations and locks. The isolated build extracts the checksum-pinned SQLite amalgamation from libsqlite3-sys 0.39.1 and embeds the three public schema companions. No application database is opened by the tests. SQLite is public domain. The product manifest lists each allowed symbol and links the math library required by FTS5. Extension loading stays disabled.
+
+Keep schema, ownership, retention and recovery decisions in Blood. Update the version in engine/cache.blood when changing matching, evidence or routing semantics. A mismatched implementation must recompute decisions. Replace the SQLite and filesystem adapters when StorageParity passes with the same Rust libraries, including FTS, typed binds, read-only generations, lazy capture, cancellation, stale handles, sidecars, link rejection and process death during publication. Confirm that shared readers still see a consistent generation across eviction. The filesystem adapter targets macOS and Linux.

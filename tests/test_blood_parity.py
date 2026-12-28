@@ -711,3 +711,126 @@ class ArtifactParity(PairedQueries):
                 graph['flow_inventory']['version'] = 999
             with self.subTest(case=bad):
                 self.paired(b'artifact:', value, 2)
+
+
+class StorageParity(unittest.TestCase):
+    # Only independent processes can exercise the OS file locks and prove
+    # recovery after a writer dies without running destructors.
+    def setUp(self):
+        import tempfile
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        build = Path(os.environ['CARGO_TARGET_DIR'])
+        self.blood = build / 'warm/probe'
+        self.rust = build / 'debug/examples/incident'
+        self.library = self.root / 'library'
+        self.artifact = (ArtifactParity.fixture() / 'graph.semantic.json').read_text()
+        self.small = json.dumps(dict(schema='codecallnavigator.graph.v2',
+                                     graph=dict(nodes=[], edges=[], roots=[], diagnostics=[])))
+
+    def request(self, op, artifact=None):
+        data = dict(root=str(self.root), op=op, artifact=artifact or self.artifact,
+                    second=self.small, metadata='{"writer":"blood","version":1}')
+        return b'storage:' + json.dumps(data).encode()
+
+    def invoke(self, op, artifact=None, status=0, rust=False):
+        result = subprocess.run([self.rust if rust else self.blood], input=self.request(op, artifact),
+                                capture_output=True, timeout=45,
+                                env=dict(os.environ, CODECALLNAVIGATOR_GRAPH_LIBRARY=str(self.library)))
+        self.assertEqual(result.returncode, status, result.stderr[:1000])
+        if status:
+            self.assertEqual(result.stdout, b'')
+        return result.stdout
+
+    def test_native_sqlite_and_retained_readers(self):
+        self.assertEqual(self.invoke('database'), b'ok')
+        self.assertEqual(self.invoke('history'), b'ok')
+
+    def test_generation_interchange_and_cache_sidecars(self):
+        self.assertTrue(json.loads(self.invoke('store-write', rust=True))['nodes'])
+        self.assertEqual(self.invoke('generation'), b'ok')
+        graph = json.loads(self.invoke('store-read', rust=True))
+        self.assertEqual(graph['nodes'][0]['label'], 'Beta')
+        self.assertEqual(graph['edges'][0]['provenance'], 'compiler')
+        state, = (self.root / 'cache-library/state').iterdir()
+        target = self.root / 'navigation'
+        target.write_bytes(b'preserved')
+        for suffix in ('', '-journal', '-shm', '-wal'):
+            with self.subTest(suffix=suffix):
+                path = state / ('inference.sqlite3' + suffix)
+                path.symlink_to(target)
+                self.invoke('clear', status=2)
+                self.assertTrue(path.is_symlink())
+                path.unlink()
+                self.assertEqual(target.read_bytes(), b'preserved')
+
+    def test_library_cross_reads_and_companions(self):
+        published = json.loads(self.invoke('publish', rust=True))
+        self.assertEqual(json.loads(self.invoke('read')), published['artifact'])
+        self.assertEqual(self.invoke('publish', self.small), b'ok')
+        current = json.loads(self.invoke('read', rust=True))
+        self.assertEqual(current['metadata'], dict(writer='blood', version=1))
+        self.assertEqual(current['artifact'], json.loads(self.invoke('read')))
+        docs = ArtifactParity.fixture().parent / 'docs'
+        for name in ('graph.manifest.schema.json', 'graph.schema.json', 'README.md'):
+            source = 'graph-bundle.md' if name == 'README.md' else name
+            self.assertEqual((self.library / name).read_bytes(), (docs / source).read_bytes())
+
+    def test_retained_commit_variants_cross_read(self):
+        (self.root / '.git').mkdir()
+        first = json.loads(self.invoke('retain', rust=True))
+        self.assertEqual(len(first), 1)
+        self.assertEqual(json.loads(self.invoke('list')), first)
+        both = json.loads(self.invoke('retain', self.small))
+        self.assertEqual(len(both), 2)
+        self.assertIn(first[0], both)
+        self.assertEqual(json.loads(self.invoke('list', rust=True)), both)
+
+    def test_blocked_commit_survives_killed_writer(self):
+        import sqlite3
+        import time
+        from contextlib import closing
+
+        self.invoke('publish', self.small)
+        initial = self.invoke('read')
+        catalog = self.library / 'catalog.sqlite3'
+        with closing(sqlite3.connect(catalog)) as reader:
+            reader.execute('BEGIN')
+            reader.execute('SELECT * FROM working').fetchall()
+            with subprocess.Popen([self.blood], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as writer:
+                try:
+                    writer.stdin.write(self.request('publish'))
+                    writer.stdin.close()
+                    deadline = time.monotonic() + 15
+                    journal = catalog.with_name(catalog.name + '-journal')
+                    while not journal.exists():
+                        self.assertIsNone(writer.poll())
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.01)
+                    self.invoke('publish', self.small, status=2)
+                    self.assertIsNone(writer.poll())
+                finally:
+                    writer.kill()
+                    writer.wait(timeout=10)
+        self.assertEqual(self.invoke('read'), initial)
+        self.invoke('publish')
+        self.assertNotEqual(self.invoke('read'), initial)
+
+    def test_unsafe_library_entries_are_refused(self):
+        self.library.mkdir()
+        target = self.root / 'protected'
+        target.write_bytes(b'untouched')
+        for child in ('library.lock', 'catalog.sqlite3', 'catalog.sqlite3-wal', 'objects', 'README.md'):
+            with self.subTest(child=child):
+                path = self.library / child
+                path.symlink_to(target)
+                self.invoke('publish', self.small, status=2)
+                self.assertTrue(path.is_symlink())
+                path.unlink()
+                self.assertEqual(target.read_bytes(), b'untouched')
+        os.link(target, self.library / 'README.md')
+        self.invoke('publish', self.small, status=2)
+        self.assertEqual(target.read_bytes(), b'untouched')

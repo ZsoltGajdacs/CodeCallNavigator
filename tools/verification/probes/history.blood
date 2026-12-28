@@ -1,0 +1,71 @@
+namespace differential
+
+// Files must be real. An in-memory test cannot demonstrate descriptor
+// lifetime across unlink, advisory locks, or transaction rollback on disk.
+priv fn history_expect(condition: bool, message: str) fails { ccn_engine.StoreError } {
+    if !condition { fail ccn_engine.StoreError { message: message.clone() } }
+}
+
+priv fn history_expected(bundle: ccn_core.EncodedArtifact) -> str fails { ccn_engine.StoreError } {
+    ccn_core.read_saved_graph(ccn_core.manifest_text(bundle), ccn_core.structure_bytes(bundle), ccn_core.inventory_bytes(bundle)) ??
+        fail ccn_engine.StoreError { message: "Invalid probe input artifact" }
+}
+
+priv fn history_locked_probe(root: str, library: str, bundle: ccn_core.EncodedArtifact, second: ccn_core.EncodedArtifact, metadata: str) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let lease = ccn_engine.acquire_project(library, root)?
+    defer ccn_engine.release_project(move lease)
+    ccn_engine.require_generation(lease, ccn_core.generation_id(bundle))?
+    history_expect((try ccn_engine.require_generation(lease, ccn_core.generation_id(second))).is_err(), "Incorrect generation accepted")?
+    history_expect((try ccn_engine.publish_working(library, root, second, metadata, { => false })).is_err(), "Concurrent writer accepted")?
+    history_expect((try ccn_engine.publish_locked(lease, second, metadata, { => true })).is_err(), "Cancelled writer accepted")?
+    ccn_engine.require_generation(lease, ccn_core.generation_id(bundle))?
+}
+
+priv fn history_repair_probe(root: str, library: str, bundle: ccn_core.EncodedArtifact, metadata: str) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let parts = ccn_core.read_manifest(ccn_core.manifest_text(bundle)) ?? fail ccn_engine.StoreError { message: "Invalid probe manifest" }
+    let path = ccn_core.object_location(parts.flows, true) ?? fail ccn_engine.StoreError { message: "Invalid probe path" }
+    ccn_engine.store_remove("$library/$path")?
+    let reader = ccn_engine.capture_working(library, root)?
+    defer ccn_engine.release_capture(move reader)
+    let structure = ccn_engine.captured_structure(reader)?
+    history_expect(!structure.is_empty() && (try ccn_engine.captured_complete(mut reader)).is_err(), "Missing flow object was ignored")?
+    ccn_engine.publish_working(library, root, bundle, metadata, { => false })?
+    history_expect(ccn_engine.captured_complete(mut reader)? == history_expected(bundle)?, "Reader did not recover repaired flow object")?
+}
+
+priv fn history_revision_probe(root: str, bundle: ccn_core.EncodedArtifact, second: ccn_core.EncodedArtifact, metadata: str) needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let library = "$root/revisions"
+    let repo = "$root/.git"
+    let identity = ccn_core.RevisionIdentity { commit: "0123456789012345678901234567890123456789", project: "src", analyzer: "v1", selection: "main" }
+    let initial = ccn_engine.retain_revision(library, repo, identity, bundle, metadata, { => false })?
+    let reader = ccn_engine.capture_revision(library, repo, initial)?
+    defer ccn_engine.release_capture(move reader)
+    history_expect(ccn_engine.list_revisions(library, "$repo/other", identity.commit, identity.project)?.is_empty(), "Clone leaked into another index")?
+    let rejected = try ccn_engine.retain_revision_with_budget(library, repo, identity, second, metadata, 0, { => false })
+    history_expect(rejected.is_err(), "Oversize revision accepted")?
+    let retained = ccn_engine.list_revisions(library, repo, identity.commit, identity.project)?
+    history_expect(retained.len() == 1 && retained[0] == initial, "Oversize write lost retained revision")?
+    let budget = ccn_core.structure_bytes(second).len() + ccn_core.inventory_bytes(second).len()
+    let latest = ccn_engine.retain_revision_with_budget(library, repo, identity, second, metadata, budget, { => false })?
+    let remaining = ccn_engine.list_revisions(library, repo, identity.commit, identity.project)?
+    history_expect(remaining.len() == 1 && remaining[0] == latest && !ccn_engine.store_exists(reader.path)?, "Old revision was not reclaimed")?
+    history_expect(ccn_engine.captured_complete(mut reader)? == history_expected(bundle)?, "Reader failed after unlink")?
+}
+
+priv fn history_probe(root: str, bundle: ccn_core.EncodedArtifact, second: ccn_core.EncodedArtifact, metadata: str) -> str needs { ccn_engine.Storage, ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let library = "$root/working"
+    history_expect(ccn_core.generation_id(bundle) != ccn_core.generation_id(second), "Expected distinct generations")?
+    ccn_engine.publish_working(library, root, bundle, metadata, { => false })?
+    history_locked_probe(root, library, bundle, second, metadata)?
+    history_repair_probe(root, library, bundle, metadata)?
+    let reader = ccn_engine.capture_working(library, root)?
+    defer ccn_engine.release_capture(move reader)
+    ccn_engine.publish_working(library, root, second, metadata, { => false })?
+    ccn_engine.publish_working(library, root, second, metadata, { => false })?
+    history_expect(ccn_engine.store_exists(reader.path)?, "Repeated write lost previous generation")?
+    ccn_engine.publish_working(library, root, bundle, "[$metadata]", { => false })?
+    history_expect(!ccn_engine.store_exists(reader.path)?, "Unreferenced working manifest retained")?
+    history_expect(ccn_engine.captured_complete(mut reader)? == history_expected(bundle)?, "Pinned working graph changed")?
+    history_revision_probe(root, bundle, second, metadata)?
+    "ok"
+}

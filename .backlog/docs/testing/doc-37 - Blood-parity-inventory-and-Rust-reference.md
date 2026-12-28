@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T13:08:19Z'
+updated_date: '2026-12-28T13:52:53Z'
 ---
 ## TASK-150 reference and restore
 
@@ -373,3 +373,7 @@ InputParity compares real filesystem discovery, ordered build targets and conten
 ## TASK-161 Canonical graph objects
 
 ArtifactParity checks the committed 104-function bundle and exact Rust publication bytes, canonical ordering, both readers, corruption, malformed references and unsupported versions. Core constructs validated parts and verifies every compressed frame. Only the engine calls native Zstandard. See doc-38 for the pin and removal criteria. Duplicate JSON properties are rejected. Numeric extension spellings outside the corpus remain unqualified. Mac passed 64/67, with only live windows deferred. Linux passed 11/11 offline.
+
+## TASK-162 Graph library and SQLite isolation
+
+StorageParity opens real Rust and Blood SQLite generations, working graphs and retained commit variants across implementations. It covers interrupted writers, concurrent publication, unsafe paths and cache sidecars, malformed catalogues and indices, explicit reader release and lazy flow recovery after repair. In-memory retention tests cover shared objects and the 2 GiB policy. The native SQLite and POSIX wrappers stay in the engine. See doc-38 for replacement tests and cache versioning. Mac passed 65/68 and offline Linux 11/11.

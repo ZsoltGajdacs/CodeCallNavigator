@@ -1,0 +1,121 @@
+namespace ccn_engine
+
+pub struct StoreError { message: str }
+
+pub extern service Storage {
+    fn dir(path: [u8], create: u64) -> i64 = "ccn_file_dir"
+    fn real(path: [u8], mut out: [u8]) -> i64 = "ccn_file_real"
+    fn status(path: [u8], remove_file: u64) -> i64 = "ccn_file_status"
+    fn ensure(path: [u8], op: u64) -> i64 = "ccn_file_ensure"
+    fn open(path: [u8], mode: u64) -> i64 = "ccn_file_open"
+    fn close(fd: u64) = "ccn_file_close"
+    fn size(fd: u64) -> i64 = "ccn_file_size"
+    fn read(fd: u64, mut out: [u8]) -> i64 = "ccn_file_read"
+    fn write(path: [u8], data: [u8]) -> i64 = "ccn_file_write"
+    fn list(path: [u8], mut out: [u8]) -> i64 = "ccn_file_list"
+    fn companion(index: u64, mut out: [u8]) -> i64 = "ccn_file_companion"
+}
+
+priv fn checked_file(value: i64, operation: str, path: str) -> u64 fails { StoreError } {
+    if value < 0 { fail StoreError { message: "Cannot $operation $path" } }
+    value.to_u64()
+}
+
+pub fn store_directory(path: str, create: bool) needs { Storage } fails { StoreError } {
+    let _ = checked_file(Storage.dir(path, if create { 1 } else { 0 }), "open directory", path)?
+}
+
+pub fn store_is_dir(path: str) -> bool needs { Storage } fails { StoreError } {
+    checked_file(Storage.ensure(path, 0), "inspect", path)? == 1
+}
+
+pub fn store_reserve(path: str) needs { Storage } fails { StoreError } {
+    let _ = checked_file(Storage.ensure(path, 1), "reserve", path)?
+}
+
+pub fn store_sync(path: str) needs { Storage } fails { StoreError } {
+    let _ = checked_file(Storage.ensure(path, 2), "sync", path)?
+}
+
+pub fn store_exists(path: str) -> bool needs { Storage } fails { StoreError } {
+    checked_file(Storage.status(path, 0), "inspect file", path)? == 1
+}
+
+pub fn store_remove(path: str) needs { Storage } fails { StoreError } {
+    let _ = checked_file(Storage.status(path, 1), "remove", path)?
+}
+
+pub fn store_open(path: str) -> u64 needs { Storage } fails { StoreError } {
+    checked_file(Storage.open(path, 0), "open", path)?
+}
+
+pub fn store_close(fd: u64) needs { Storage } { Storage.close(fd) }
+
+pub fn store_lock(path: str, exclusive: bool, wait: bool, cancelled: () -> bool) -> u64 needs { Storage } fails { StoreError } {
+    loop {
+        if cancelled() { fail StoreError { message: "Cancelled waiting for $path" } }
+        let fd = Storage.open(path, if exclusive { 2 } else { 1 })
+        if fd != -2 || !wait { return checked_file(fd, "lock", path)? }
+    }
+}
+
+pub fn store_read(fd: u64, limit: u64) -> Vec<u8> needs { Storage } fails { StoreError } {
+    let size = checked_file(Storage.size(fd), "stat", "captured object")?
+    if size > limit { fail StoreError { message: "Captured object exceeds size limit" } }
+    let bytes = Vec.filled<u8>(size, 0)
+    let _ = checked_file(Storage.read(fd, mut bytes), "read", "captured object")?
+    bytes
+}
+
+pub fn store_write(path: str, data: [u8]) needs { Storage } fails { StoreError } {
+    let _ = checked_file(Storage.write(path, data), "publish", path)?
+}
+
+priv fn file_text(bytes: [u8]) -> str fails { StoreError } {
+    std.bytes.to_str(bytes) ?? fail StoreError { message: "Non UTF-8 library entry" }
+}
+
+pub fn store_realpath(path: str) -> str needs { Storage } fails { StoreError } {
+    let bytes = Vec.filled<u8>(4096, 0)
+    let size = checked_file(Storage.real(path, mut bytes), "resolve", path)?
+    file_text(bytes[..size])?
+}
+
+pub fn store_list(path: str) -> Vec<str> needs { Storage } fails { StoreError } {
+    let capacity = 4096u64
+    loop {
+        let bytes = Vec.filled<u8>(capacity, 0)
+        let size = checked_file(Storage.list(path, mut bytes), "list", path)?
+        if size > capacity { capacity = size
+            continue }
+        let names: Vec<str> = []
+        let start = 0u64
+        for i in 0..size {
+            if bytes[i] == 0 {
+                names.push(file_text(bytes[start..i])?)
+                start = i + 1
+            }
+        }
+        return names
+    }
+}
+
+priv fn same_companion(path: str, data: Vec<u8>) -> bool needs { Storage } fails { StoreError } {
+    if !store_exists(path)? { return false }
+    let fd = store_open(path)?
+    defer store_close(fd)
+    if checked_file(Storage.size(fd), "stat", path)? != data.len() { return false }
+    store_read(fd, data.len())? == data
+}
+
+pub fn store_companions(root: str) needs { Storage } fails { StoreError } {
+    let files: Vec<str> = ["graph.manifest.schema.json", "graph.schema.json", "README.md"]
+    for i in 0..files.len() {
+        let path = "$root/${files[i]}"
+        let empty: Vec<u8> = []
+        let n = checked_file(Storage.companion(i, mut empty), "size", path)?
+        let bytes = Vec.filled<u8>(n, 0)
+        let _ = checked_file(Storage.companion(i, mut bytes), "load", path)?
+        if !same_companion(path, bytes)? { store_write(path, bytes)? }
+    }
+}

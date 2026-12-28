@@ -11,6 +11,8 @@ mod layers;
 mod regions;
 #[path = "incident/routes.rs"]
 mod routes;
+#[path = "incident/storage.rs"]
+mod storage;
 #[path = "incident/styles.rs"]
 mod styles;
 use anyhow::{Context, Result, bail};
@@ -116,6 +118,10 @@ fn symbol_ids(input: &str) -> Result<String> {
 fn run() -> Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
+    if let Some(data) = input.strip_prefix("storage:") {
+        print!("{}", storage::evaluate(data)?);
+        return Ok(());
+    }
     if let Some(data) = input.strip_prefix("artifact:") {
         print!("{}", artifacts::evaluate(data)?);
         return Ok(());

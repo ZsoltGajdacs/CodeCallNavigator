@@ -1,0 +1,84 @@
+namespace ccn_core
+
+pub const HISTORY_BUDGET: u64 = 2147483648
+
+@derive(std.Json, Eq)
+pub struct RevisionIdentity { commit: str, project: str, analyzer: str, selection: str }
+
+@derive(std.Json, Eq)
+pub struct RevisionRecord { id: str, identity: RevisionIdentity, digest: str }
+
+// Only validated, relative locations leave this codec. The catalog entry wire
+// embeds metadata as a JSON value, and the exact manifest bytes as a string.
+pub struct CatalogEntry {
+    id: str
+    path: str
+    wire: str
+    manifest: str
+    metadata: str
+    project: str = ""
+    clone_key: str = ""
+    record: Option<RevisionRecord> = .None
+}
+
+pub fn history_digest(key: str) -> bool {
+    key.len() == 64 && std.enc.is_lower_hex(key)
+}
+
+pub fn history_commit(key: str) -> bool {
+    (key.len() == 40 || key.len() == 64) && std.enc.is_lower_hex(key)
+}
+
+pub fn working_binding(project: str, current: str, previous: Option<str>) -> str {
+    graph_digest("[${std.json.encode(project)},${std.json.encode(current)},${std.json.encode(previous)}]")
+}
+
+priv fn history_metadata(text: str) -> str fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    canonical_node(doc.root(), FieldOrder {}, GraphSlot {})?
+}
+
+priv fn history_wire(location: str, metadata: str, manifest: str) -> str {
+    "{\"location\":$location,\"metadata\":$metadata,\"manifest\":${std.json.encode(manifest)}}"
+}
+
+pub fn working_entry(checkout: str, project: str, manifest: str, metadata: str) -> CatalogEntry fails { ArtifactError } {
+    if !history_digest(checkout) || !history_digest(project) { fail invalid_field("working location") }
+    let _manifest = read_manifest(manifest)?
+    let meta = history_metadata(metadata)?
+    let id = graph_digest("[\"$checkout\",\"$project\",\"${graph_digest(manifest)}\",$meta]")
+    let location = "{\"Working\":{\"checkout\":\"$checkout\",\"project\":\"$project\"}}"
+    CatalogEntry { id, path: "worktrees/$checkout/$project/$id/graph.json",
+        wire: history_wire(location, meta, manifest), manifest: manifest.clone(), metadata: meta, project: project.clone() }
+}
+
+pub fn revision_entry(clone_key: str, identity: RevisionIdentity, manifest: str, metadata: str) -> CatalogEntry fails { ArtifactError } {
+    if !history_digest(clone_key) || !history_commit(identity.commit) { fail invalid_field("revision location") }
+    let _manifest = read_manifest(manifest)?
+    let meta = history_metadata(metadata)?
+    let digest = graph_digest(manifest)
+    let id = graph_digest("[\"$clone_key\",${std.json.encode(identity)},\"$digest\",$meta]")
+    let record = RevisionRecord { id: id.clone(), identity: identity.clone(), digest }
+    let location = "{\"Commit\":{\"clone_key\":\"$clone_key\",\"record\":${std.json.encode(record)}}}"
+    let path = "repos/$clone_key/commits/${identity.commit}/${graph_digest(identity.project)}/$id/graph.json"
+    CatalogEntry { id, path, wire: history_wire(location, meta, manifest), manifest: manifest.clone(),
+        metadata: meta, clone_key: clone_key.clone(), record: .Some(record) }
+}
+
+pub fn catalog_entry(id: str, wire: str) -> CatalogEntry fails { ArtifactError } {
+    let doc = artifact_document(wire)?
+    let location = saved_field(doc.root(), "location")?
+    if location.len() != 1 { fail invalid_field("catalog location") }
+    let manifest = saved_text(doc.root(), "manifest")?
+    let metadata = saved_field(doc.root(), "metadata")?.encode()
+    if location.get("Working") is .Some(work) {
+        let entry = working_entry(saved_text(work, "checkout")?, saved_text(work, "project")?, manifest, metadata)?
+        if entry.id != id { fail invalid_field("working entry identity") }
+        return entry
+    }
+    let revision = saved_field(location, "Commit")?
+    let record = std.json.decode<RevisionRecord>(saved_field(revision, "record")?.encode()) ?? fail invalid_field("revision record")
+    let entry = revision_entry(saved_text(revision, "clone_key")?, record.identity, manifest, metadata)?
+    if entry.id != id || entry.record != .Some(record) { fail invalid_field("revision entry identity") }
+    entry
+}

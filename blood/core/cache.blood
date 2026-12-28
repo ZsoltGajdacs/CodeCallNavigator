@@ -1,0 +1,104 @@
+namespace ccn_core
+
+pub struct CacheStats { hits: u64 = 0, misses: u64 = 0, rejected: u64 = 0 }
+
+/// Persist only decisions consulted during this successful analysis.
+pub struct DecisionCache {
+    implementation: str
+    previous: Map<str, str> = Map.new()
+    current: Map<str, str> = Map.new()
+    stats: CacheStats = CacheStats {}
+    warnings: Vec<str> = []
+}
+
+priv fn decision_wire(route: Option<str>) -> str {
+    let .Some(digest) = route else { return r#"{"kind":"unresolved"}"# }
+    let out = r#"{"kind":"winner""#
+    wire_value(mut out, "route", digest)
+    out.push("}")
+    out
+}
+
+priv fn cache_checksum(key: str, decision: str) -> str {
+    let encoded = std.json.encode(key)
+    graph_digest("[$encoded,$decision]")
+}
+
+priv fn cache_record(key: str, winner: Option<str>) -> str {
+    let decision = decision_wire(winner)
+    let checksum = cache_checksum(key, decision)
+    "{\"decision\":$decision,\"checksum\":\"$checksum\"}"
+}
+
+priv fn cache_read_record(key: str, value: str) -> Option<str> fails { ArtifactError } {
+    let doc = artifact_document(value)?
+    let record = doc.root()
+    closed_record(record, ["decision", "checksum"])?
+    let decision = saved_field(record, "decision")?
+    let kind = saved_text(decision, "kind")?
+    let winner: Option<str> = .None
+    if kind == "winner" {
+        closed_record(decision, ["kind", "route"])?
+        winner = .Some(saved_text(decision, "route")?)
+    } else if kind == "unresolved" {
+        closed_record(decision, ["kind"])?
+    } else { fail invalid_field("decision") }
+    if saved_text(record, "checksum")? != cache_checksum(key, decision_wire(winner)) {
+        fail ArtifactError { message: "Inference decision checksum differs" }
+    }
+    winner
+}
+
+priv fn cache_candidates(usage: BoundaryUse, routes: [RouteFact], config: BoundaryConfiguration,
+                         request: RequestPath) -> Vec<RouteFact> {
+    let result = Vec.new<RouteFact>()
+    for route in routes {
+        if in_boundary_scope(route, usage, request.origin, config) && accepts_method(route, usage.method) &&
+            route_match(route, request.segments) != .Miss { result.push(route.clone()) }
+    }
+    result
+}
+
+priv fn cache_unresolved() -> BoundaryDecision {
+    .Unresolved { reason: "route is missing, ambiguous or blocked by unsupported routing behavior" }
+}
+
+priv fn checked_decision(key: str, record: str, usage: BoundaryUse, routes: [RouteFact],
+                         config: BoundaryConfiguration, request: RequestPath) -> BoundaryDecision fails { ArtifactError } {
+    let .Some(winner) = cache_read_record(key, record)? else { return cache_unresolved() }
+    // A forged checksum cannot promote an unsupported or ambiguous route.
+    if select_route(usage, routes, config, request) is .Some(i) && route_digest(routes[i]) == winner {
+        return .Resolved { route: i }
+    }
+    fail ArtifactError { message: "Cached target cannot win current route facts" }
+}
+
+pub fn match_cached(mut cache: DecisionCache, usage: BoundaryUse, routes: [RouteFact],
+                    config: BoundaryConfiguration, engine_versions: str) -> BoundaryDecision {
+    if usage.kind == "http" && usage.method.is_none() { return match_boundary(usage, routes, config) }
+    let absolute = usage.kind == "http" && usage.rule == "rust.reqwest.literal"
+    let path = if absolute { absolute_request(usage.path) } else { request_path(usage.path, .None) }
+    let .Some(request) = path else { return match_boundary(usage, routes, config) }
+    let candidates = cache_candidates(usage, routes, config, request)
+    let key = inference_key(usage, candidates, config, engine_versions, cache.implementation)
+    if cache.previous.get_view(key) is .Some(record) {
+        match try checked_decision(key, record.to_owned(), usage, routes, config, request) {
+            .Ok(result) => {
+                cache.stats.hits += 1
+                cache.current.insert(key.clone(), record.to_owned())
+                return result
+            },
+            .Err(error) => {
+                cache.stats.rejected += 1
+                cache.warnings.push("Inference cache decision ignored: ${error.message}")
+            },
+        }
+    }
+    cache.stats.misses += 1
+    let result = match_boundary(usage, routes, config)
+    let winner: Option<str> = .None
+    if result is .Resolved { route } { winner = .Some(route_digest(routes[route])) }
+    let value = cache_record(key, winner)
+    cache.current.insert(key.clone(), value)
+    result
+}

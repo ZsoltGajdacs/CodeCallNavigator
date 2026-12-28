@@ -9,6 +9,8 @@ import tomllib
 
 from verification.blood_boundaries import check_workspace
 from verification.blood_native import stage_native
+from verification.blood_sqlite import stage_sqlite
+from verification.blood_storage import stage_storage
 from verification.inventory import BLOOD_PACKAGES
 from verification.runner import Step
 
@@ -56,9 +58,15 @@ def build_reference():
         subprocess.run(['cargo', 'build', '--frozen', '--example', 'incident'], cwd=root / crate, check=True)
 
 
+def stage_engine(engine):
+    stage_native(engine)
+    stage_sqlite(engine)
+    stage_storage(engine)
+
+
 def stage_probe_engine(workspace):
     shutil.copytree(WORKSPACE / 'engine', workspace / 'engine')
-    stage_native(workspace / 'engine')
+    stage_engine(workspace / 'engine')
 
 
 def probe_workspace(build):
@@ -104,7 +112,7 @@ def compile_blood(build, mode, members):
         probe_workspace(scratch)
     elif mode == 'cold' and 'engine' in members:
         shutil.copytree(WORKSPACE, workspace)
-        stage_native(workspace / 'engine')
+        stage_engine(workspace / 'engine')
     for member in members:
         build_entry(workspace if member == 'engine' else WORKSPACE, f'ccn_{member}.main', output / member, scratch / 'stores' / member)
     if 'core' in members:

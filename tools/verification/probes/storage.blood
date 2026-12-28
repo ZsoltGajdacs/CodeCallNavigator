@@ -1,0 +1,45 @@
+namespace differential
+
+@derive(std.Json)
+priv struct StorageFixture { op: str, root: str, artifact: str, second: str, metadata: str }
+
+priv fn storage_probe(input: str) -> str needs { ccn_engine.Storage, ccn_engine.Database, ccn_engine.Codec } fails { ccn_engine.StoreError, ccn_core.ArtifactError, std.json.Bad } {
+    let q = std.json.decode<StorageFixture>(input)?
+    let root = q.root
+    let library = "$root/library"
+    if q.op == "database" { return database_probe(root)? }
+    if q.op == "generation" { return generation_probe(root)? }
+    if q.op == "clear" {
+        let count = ccn_engine.clear_inference_cache("$root/cache-library", "$root/cache-project")?
+        return "$count"
+    }
+    if q.op == "read" {
+        let reader = ccn_engine.capture_working(library, root)?
+        defer ccn_engine.release_capture(move reader)
+        return ccn_engine.captured_complete(mut reader)?
+    }
+    let bundle = ccn_engine.encode_artifact(q.artifact)?
+    if q.op == "retain" || q.op == "list" {
+        let common = "$root/.git"
+        let commit = "0123456789012345678901234567890123456789"
+        if q.op == "retain" {
+            let identity = ccn_core.RevisionIdentity { commit: commit.clone(), project: "app", analyzer: "blood", selection: "main" }
+            let _ = ccn_engine.retain_revision(library, common, identity, bundle, "null", { => false })?
+        }
+        let records = ccn_engine.list_revisions(library, common, commit, "app")?
+        for record in records {
+            let reader = ccn_engine.capture_revision(library, common, record)?
+            defer ccn_engine.release_capture(move reader)
+            let _ = ccn_engine.captured_complete(mut reader)?
+        }
+        return std.json.encode(records)
+    }
+    if q.op == "history" {
+        return history_probe(root, bundle, ccn_engine.encode_artifact(q.second)?, q.metadata)?
+    }
+    if q.op == "publish" {
+        ccn_engine.publish_working(library, root, bundle, q.metadata, { => false })?
+        return "ok"
+    }
+    fail ccn_engine.StoreError { message: "Invalid storage operation" }
+}

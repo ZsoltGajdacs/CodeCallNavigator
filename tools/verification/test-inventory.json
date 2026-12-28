@@ -25119,6 +25119,90 @@
         "rust-reference"
       ],
       "purpose": "Cross-read persisted manifests, canonical graph JSON and exact streaming level nine objects and reject damaged data"
+    },
+    {
+      "id": "tests/test_blood_parity.py::StorageParity.test_native_sqlite_and_retained_readers",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.StorageParity.test_native_sqlite_and_retained_readers",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
+    },
+    {
+      "id": "tests/test_blood_parity.py::StorageParity.test_generation_interchange_and_cache_sidecars",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.StorageParity.test_generation_interchange_and_cache_sidecars",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
+    },
+    {
+      "id": "tests/test_blood_parity.py::StorageParity.test_library_cross_reads_and_companions",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.StorageParity.test_library_cross_reads_and_companions",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
+    },
+    {
+      "id": "tests/test_blood_parity.py::StorageParity.test_retained_commit_variants_cross_read",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.StorageParity.test_retained_commit_variants_cross_read",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
+    },
+    {
+      "id": "tests/test_blood_parity.py::StorageParity.test_blocked_commit_survives_killed_writer",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.StorageParity.test_blocked_commit_survives_killed_writer",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
+    },
+    {
+      "id": "tests/test_blood_parity.py::StorageParity.test_unsafe_library_entries_are_refused",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.StorageParity.test_unsafe_library_entries_are_refused",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
     }
   ],
   "gates": [

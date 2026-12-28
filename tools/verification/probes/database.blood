@@ -1,0 +1,70 @@
+namespace differential
+
+// The ABI, FTS tokenizer and SQLite open flags can only be verified through
+// the real linked engine. The caller supplies an isolated existing directory.
+priv fn discard_db(db: u64) needs { ccn_engine.Database } {
+    let _ = try ccn_engine.db_close(db)
+}
+
+priv fn check_cells(db: u64) needs { ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let values: Vec<ccn_engine.SqlValue> = [
+        .Text("Ω\0A"), .Integer(-42), .Blob([0, 255]), .Null, .Blob([]), .Text(""),
+        .Integer(std.i64.MIN), .Integer(std.i64.MAX)
+    ]
+    let rows = ccn_engine.db_query(db, "SELECT ?1,?2,?3,?4,?5,?6,?7,?8", values)?
+    if rows.len() != 1 || rows[0] != values {
+        fail ccn_engine.StoreError { message: "SQLite cell roundtrip failed" }
+    }
+    if (try ccn_engine.db_query(db, "SELECT ?1", [])).is_ok() ||
+       (try ccn_engine.db_query(db, "SELECT 1", [.Null])).is_ok() ||
+       (try ccn_engine.db_query(db, "SELECT 1; SELECT 2", [])).is_ok() ||
+       (try ccn_engine.db_query(db, "SELECT CAST(X'ff' AS TEXT)", [])).is_ok() {
+        fail ccn_engine.StoreError { message: "SQLite accepted an invalid statement or result" }
+    }
+    let timeout = ccn_engine.db_query(db, "PRAGMA busy_timeout", [])?
+    if timeout.len() != 1 || ccn_engine.sql_integer(timeout[0][0])? != 5000 {
+        fail ccn_engine.StoreError { message: "SQLite busy timeout differs" }
+    }
+}
+
+priv fn check_sql_writer(path: str) -> u64 needs { ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let db = ccn_engine.db_open(path, false)?
+    errdefer discard_db(db)
+    check_cells(db)?
+    ccn_engine.db_batch(db, "CREATE VIRTUAL TABLE items USING fts5(name, tokenize='unicode61'); BEGIN;")?
+    if ccn_engine.db_exec(db, "INSERT INTO items VALUES (?1)", [.Text("Café")])? != 1 {
+        fail ccn_engine.StoreError { message: "Expected one inserted row" }
+    }
+    ccn_engine.db_batch(db, "COMMIT; BEGIN; DELETE FROM items; ROLLBACK;")?
+    ccn_engine.db_close(db)?
+    db
+}
+
+priv fn check_sql_reader(db: u64) needs { ccn_engine.Database } fails { ccn_engine.StoreError } {
+    errdefer discard_db(db)
+    let rows = ccn_engine.db_query(db, "SELECT name FROM items WHERE items MATCH ?1", [.Text("cafe")])?
+    if rows.len() != 1 || ccn_engine.sql_text(rows[0][0])? != "Café" {
+        fail ccn_engine.StoreError { message: "Missing FTS5 unicode61 match after rollback" }
+    }
+    if (try ccn_engine.db_exec(db, "DELETE FROM items", [])).is_ok() {
+        fail ccn_engine.StoreError { message: "SQLite read-only mode accepted writes" }
+    }
+    ccn_engine.db_close(db)?
+}
+
+priv fn database_probe(root: str) -> str needs { ccn_engine.Database } fails { ccn_engine.StoreError } {
+    let path = "$root/Ω ?#%25.sqlite3"
+    if (try ccn_engine.db_existing(path)) is .Ok(created) {
+        discard_db(created)
+        fail ccn_engine.StoreError { message: "Unexpected database before creation" }
+    }
+    let closed = check_sql_writer(path)?
+    let db = ccn_engine.db_existing(path)?
+    ccn_engine.db_close(db)?
+    if (try ccn_engine.db_query(closed, "SELECT 1", [])).is_ok() || (try ccn_engine.db_close(closed)).is_ok() {
+        fail ccn_engine.StoreError { message: "SQLite stale connection remained usable" }
+    }
+    check_sql_reader(ccn_engine.db_open(path, true)?)?
+    check_sql_reader(ccn_engine.db_immutable(path)?)?
+    "ok"
+}

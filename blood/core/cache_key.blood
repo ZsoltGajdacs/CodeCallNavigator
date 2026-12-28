@@ -1,0 +1,91 @@
+namespace ccn_core
+
+pub const INFERENCE_FORMAT: u32 = 1
+
+// Cache keys use declaration-order serde JSON, not the alphabetically sorted
+// portable graph encoding. Omitted source coordinates stay absent.
+priv fn cache_site(mut out: str, site: SourceSite) {
+    wire_key(mut out, "site")
+    out.push("{")
+    wire_value(mut out, "file", site.file)
+    wire_value(mut out, "line", site.line)
+    if site.column is .Some(column) { wire_value(mut out, "column", column) }
+    if site.span is .Some(span) { wire_span(mut out, span) }
+    out.push("}")
+}
+
+priv fn route_digest(route: RouteFact) -> str {
+    let out = "{"
+    wire_value(mut out, "symbol", route.symbol)
+    wire_value(mut out, "build", route.build)
+    wire_value(mut out, "application", route.application)
+    wire_value(mut out, "framework", route.framework)
+    wire_value(mut out, "kind", route.kind)
+    wire_value(mut out, "path", route.path)
+    wire_value(mut out, "methods", route.methods)
+    cache_site(mut out, route.site)
+    wire_value(mut out, "restrictions", route.restrictions)
+    wire_value(mut out, "order", route.order)
+    out.push("}")
+    graph_digest(out)
+}
+
+priv fn cache_usage(mut out: str, usage: BoundaryUse) {
+    wire_key(mut out, "usage")
+    out.push("{")
+    wire_value(mut out, "symbol", usage.symbol)
+    wire_value(mut out, "build", usage.build)
+    wire_value(mut out, "application", usage.application)
+    wire_value(mut out, "kind", usage.kind)
+    wire_value(mut out, "path", usage.path)
+    wire_value(mut out, "method", usage.method)
+    cache_site(mut out, usage.site)
+    wire_value(mut out, "rule", usage.rule)
+    wire_value(mut out, "flow", usage.flow)
+    out.push("}")
+}
+
+priv fn cache_scope(mut out: str, config: BoundaryConfiguration) {
+    wire_key(mut out, "configuration")
+    out.push("{")
+    wire_value(mut out, "version", config.version)
+    wire_array(mut out, "http")
+    for scope in config.http {
+        wire_row(mut out)
+        wire_value(mut out, "client", scope.client)
+        if scope.client_application is .Some(app) { wire_value(mut out, "client_application", app) }
+        wire_array(mut out, "servers")
+        for server in scope.servers {
+            if server.origin.is_none() && server.application.is_none() {
+                if !out.ends_with("[") { out.push(",") }
+                out.push(std.json.encode(server.target))
+            } else {
+                wire_row(mut out)
+                wire_value(mut out, "target", server.target)
+                if server.origin is .Some(origin) { wire_value(mut out, "origin", origin) }
+                if server.application is .Some(app) { wire_value(mut out, "application", app) }
+                out.push("}")
+            }
+        }
+        out.push("]}")
+    }
+    out.push("]}")
+}
+
+/// Include unsupported contenders, duplicates and the empty candidate set.
+/// The order in which analyzers reported candidates has no significance.
+pub fn inference_key(usage: BoundaryUse, candidates: [RouteFact], config: BoundaryConfiguration,
+                     engine_versions: str, implementation: str) -> str {
+    let facts = Vec.new<str>()
+    for candidate in candidates { facts.push(route_digest(candidate)) }
+    facts.sort()
+    let out = "{"
+    wire_value(mut out, "format", INFERENCE_FORMAT)
+    wire_value(mut out, "implementation", implementation)
+    cache_usage(mut out, usage)
+    cache_scope(mut out, config)
+    wire_value(mut out, "engine_versions", engine_versions)
+    wire_value(mut out, "candidates", facts)
+    out.push("}")
+    graph_digest(out)
+}

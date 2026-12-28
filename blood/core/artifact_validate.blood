@@ -7,12 +7,12 @@ pub struct PortableArtifact {
     analysis: Option<Analysis> = .None
 }
 
-priv fn saved_node(n: std.json.DocNode) -> Node fails { ArtifactError } {
-    Node { id: saved_text(n, "id")?, project: saved_text(n, "project")?, build: saved_path(n, "build")?,
+priv fn saved_node(n: std.json.DocNode, domain: GraphDomain) -> Node fails { ArtifactError } {
+    Node { id: saved_text(n, "id")?, project: saved_text(n, "project")?, build: graph_path(n, "build", domain)?,
         language: saved_text(n, "language")?, kind: saved_text(n, "kind")?, label: saved_text(n, "label")?,
         signature: saved_text(n, "signature")?, visibility: saved_visibility(n, "visibility")?,
         container_visibility: saved_visibility(n, "container_visibility")?, r#namespace: saved_text(n, "namespace")?,
-        container: saved_text(n, "container")?, file: saved_path(n, "file")?, line: saved_u32(n, "line")?,
+        container: saved_text(n, "container")?, file: graph_path(n, "file", domain)?, line: saved_u32(n, "line")?,
         is_test: saved_flag(n, "is_test", true)?, is_generated: saved_flag(n, "is_generated", true)?,
         body_unavailable: saved_flag(n, "body_unavailable", false)? }
 }
@@ -21,27 +21,27 @@ priv fn artifact_symbol(ids: Map<str, u32>, symbol: str) -> u32 fails { Artifact
     ids.lookup(symbol) ?? fail ArtifactError { message: "Missing artifact symbol: $symbol" }
 }
 
-priv fn saved_edge(n: std.json.DocNode, ids: Map<str, u32>) -> Edge fails { ArtifactError } {
-    let edge = Edge { source: artifact_symbol(ids, saved_text(n, "from")?)?,
-        target: artifact_symbol(ids, saved_text(n, "to")?)?, count: saved_u32(n, "count")?,
+priv fn saved_edge(n: std.json.DocNode, ids: Map<str, u32>, domain: GraphDomain) -> Edge fails { ArtifactError } {
+    let edge = Edge { source: graph_endpoint(n, "from", ids, domain)?,
+        target: graph_endpoint(n, "to", ids, domain)?, count: saved_u32(n, "count")?,
         kind: saved_text(n, "kind")?, certainty: parse_certainty(saved_text(n, "certainty")?),
         provenance: default_text(n, "provenance")? }
     if n.get("evidence").is_some() {
         let facts = saved_array(n, "evidence")?
         let items = facts.elems()
-        while items.next(facts) is .Some(fact) { edge.evidence.push(saved_evidence(fact)?) }
+        while items.next(facts) is .Some(fact) { edge.evidence.push(saved_evidence(fact, domain)?) }
     }
     edge
 }
 
-priv fn saved_flows(n: std.json.DocNode, ids: Map<str, u32>) -> FlowInventory fails { ArtifactError } {
+priv fn saved_flows(n: std.json.DocNode, ids: Map<str, u32>, domain: GraphDomain) -> FlowInventory fails { ArtifactError } {
     let flows = decode_flow_inventory(n) ?? fail invalid_field("flow_inventory")
     if flows.version != 1 { fail ArtifactError { message: "Unsupported function flow inventory version" } }
     for function in flows.functions {
         validate_flow_metadata(function) ?? fail invalid_field("flow metadata")
         let _ = artifact_symbol(ids, function.symbol)?
-        validation_path(function.file)?
-        validation_path(function.build)?
+        if domain == .Portable { validation_path(function.file)? }
+        if domain == .Portable { validation_path(function.build)? }
         for site in flow_calls(function) {
             for target in site.targets { let _ = artifact_symbol(ids, target.symbol)? }
         }
@@ -49,14 +49,14 @@ priv fn saved_flows(n: std.json.DocNode, ids: Map<str, u32>) -> FlowInventory fa
     flows
 }
 
-priv fn saved_graph(n: std.json.DocNode) -> GraphData fails { ArtifactError } {
-    let graph = GraphData { roots: saved_paths(n, "roots", true)?, diagnostics: saved_texts(n, "diagnostics", true)?,
-        identity_roots: saved_paths(n, "identity_roots", false)?, folder_project_builds: saved_paths(n, "folder_project_builds", false)? }
+priv fn saved_graph(n: std.json.DocNode, domain: GraphDomain) -> GraphData fails { ArtifactError } {
+    let graph = GraphData { roots: graph_paths(n, "roots", true, domain)?, diagnostics: saved_texts(n, "diagnostics", true)?,
+        identity_roots: graph_paths(n, "identity_roots", false, domain)?, folder_project_builds: graph_paths(n, "folder_project_builds", false, domain)? }
     let ids = Map.new<str, u32>()
     let nodes = saved_array(n, "nodes")?
     let symbols = nodes.elems()
     while symbols.next(nodes) is .Some(item) {
-        let node = saved_node(item)?
+        let node = saved_node(item, domain)?
         if graph.nodes.len() >= std.u32.MAX.to_u64() { fail invalid_field("nodes") }
         if ids.contains(node.id) { fail ArtifactError { message: "Duplicate artifact identity: ${node.id}" } }
         ids.insert(node.id.clone(), graph.nodes.len().to_u32())
@@ -64,15 +64,15 @@ priv fn saved_graph(n: std.json.DocNode) -> GraphData fails { ArtifactError } {
     }
     let edges = saved_array(n, "edges")?
     let relations = edges.elems()
-    while relations.next(edges) is .Some(item) { graph.edges.push(saved_edge(item, ids)?) }
+    while relations.next(edges) is .Some(item) { graph.edges.push(saved_edge(item, ids, domain)?) }
     if present_field(n, "entry_points") is .Some(entries) {
         graph.entry_points = .Some(EntryPoints { candidates: saved_texts(entries, "candidates", true)?,
             framework_entries: saved_texts(entries, "framework_entries", false)?,
             application_starts: saved_texts(entries, "application_starts", true)? })
     }
-    if present_field(n, "boundaries") is .Some(value) { graph.boundaries = .Some(saved_boundaries(value)?) }
-    if present_field(n, "architecture") is .Some(value) { graph.architecture = .Some(saved_architecture(value)?) }
-    if present_field(n, "flow_inventory") is .Some(value) { graph.flow_inventory = .Some(saved_flows(value, ids)?) }
+    if present_field(n, "boundaries") is .Some(value) { graph.boundaries = .Some(saved_boundaries(value, domain)?) }
+    if present_field(n, "architecture") is .Some(value) { graph.architecture = .Some(saved_architecture(value, domain)?) }
+    if present_field(n, "flow_inventory") is .Some(value) { graph.flow_inventory = .Some(saved_flows(value, ids, domain)?) }
     if (try validate_graph(graph)) is .Err(error) { fail ArtifactError { message: error.message.clone() } }
     graph
 }
@@ -83,7 +83,7 @@ pub fn decode_artifact(n: std.json.DocNode) -> PortableArtifact fails { Artifact
     let graph = saved_field(n, "graph")?
     let analysis: Option<Analysis> = .None
     if present_field(graph, "analysis") is .Some(value) { analysis = .Some(saved_analysis(value)?) }
-    PortableArtifact { graph: saved_graph(graph)?, analysis }
+    PortableArtifact { graph: saved_graph(graph, .Portable)?, analysis }
 }
 
 pub fn validate_artifact(n: std.json.DocNode) fails { ArtifactError } {

@@ -1,0 +1,130 @@
+namespace ccn_core
+
+// Runtime SQLite generations keep native paths and node positions.
+// Portable artifacts still require rooted paths and named endpoints.
+@derive(Copy, Eq)
+priv enum GraphDomain { Portable, Runtime }
+
+priv fn graph_path(n: std.json.DocNode, key: str, domain: GraphDomain) -> str fails { ArtifactError } {
+    if domain == .Portable { return saved_path(n, key)? }
+    saved_text(n, key)?
+}
+
+priv fn graph_paths(n: std.json.DocNode, key: str, required: bool, domain: GraphDomain) -> Vec<str> fails { ArtifactError } {
+    if domain == .Portable { return saved_paths(n, key, required)? }
+    saved_texts(n, key, required)?
+}
+
+priv fn graph_endpoint(n: std.json.DocNode, key: str, ids: Map<str, u32>, domain: GraphDomain) -> u32 fails { ArtifactError } {
+    if domain == .Portable { return artifact_symbol(ids, saved_text(n, key)?)? }
+    saved_u32(n, key)?
+}
+
+pub fn generation_name_valid(name: str) -> bool {
+    if !name.starts_with("generation-") || !name.ends_with(".sqlite3") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '.' { return false }
+    }
+    true
+}
+
+pub fn store_prefix(prefix: str) -> Option<str> {
+    let tokens = Vec.new<str>()
+    let token = ""
+    for c in prefix.chars() {
+        if std.text.is_alphanumeric(c) || c == '_' { std.text.push_char(mut token, c) }
+        else if !token.is_empty() {
+            tokens.push("\"$token\"*")
+            token = ""
+            if tokens.len() == 8 { break }
+        }
+    }
+    if !token.is_empty() { tokens.push("\"$token\"*") }
+    if tokens.is_empty() { return .None }
+    .Some(std.text.join(tokens, " AND "))
+}
+
+pub fn store_visibility_tag(value: Visibility) -> str {
+    match value {
+        .Public => "public", .Private => "private", .Protected => "protected", .Package => "package",
+        .Internal => "internal", .ProtectedInternal => "protected_internal", .PrivateProtected => "private_protected",
+    }
+}
+
+pub fn read_store_visibility(text: str) -> Visibility fails { ArtifactError } {
+    let doc = artifact_document("{\"value\":$text}")?
+    saved_visibility(doc.root(), "value")? ?? fail invalid_field("visibility")
+}
+
+pub struct StorePayload {
+    nodes: Vec<Node>
+    edges: Vec<Edge>
+    metadata: str
+}
+
+priv fn store_fingerprints(value: std.json.DocNode) fails { ArtifactError } {
+    if !value.is_array() { fail invalid_field("fingerprints") }
+    let items = value.elems()
+    while items.next(value) is .Some(item) {
+        let kind = saved_text(item, "kind")?
+        if kind != "file" && kind != "directory" && kind != "missing" { fail invalid_field("kind") }
+        if item.get("observation_policy").is_some() {
+            let policy = saved_text(item, "observation_policy")?
+            if policy != "legacy" && policy != "scoped_v1" { fail invalid_field("observation_policy") }
+        }
+        let _ = saved_text(item, "path")?
+        let _ = saved_number(item, "size")?
+        let _ = saved_number(item, "modified_ns")?
+        let _ = saved_text(item, "hash")?
+        let _ = saved_texts(item, "excluded_children", false)?
+        let _ = saved_flag(item, "missing", false)?
+    }
+}
+
+priv fn store_fields(mut out: str, n: std.json.DocNode, reading: bool) fails { ArtifactError } {
+    for name in ["diagnostics", "roots", "fingerprints", "engine_versions", "identity_roots", "folder_project_builds",
+                 "boundaries", "entry_points", "architecture", "flow_inventory"] {
+        let value = n.get(name)
+        if reading && (name == "boundaries" || name == "flow_inventory") &&
+            (value.is_none() || (value is .Some(item) && item.is_null())) { continue }
+        wire_key(mut out, name)
+        if value is .Some(item) {
+            if name == "fingerprints" { store_fingerprints(item)? }
+            if name == "engine_versions" && !item.is_str() { fail invalid_field(name) }
+            out.push(item.encode())
+        } else if name == "identity_roots" || name == "folder_project_builds" { out.push("[]") }
+        else if !reading && name == "fingerprints" { out.push("[]") }
+        else if !reading && name == "engine_versions" { out.push("\"\"") }
+        else if name == "diagnostics" || name == "roots" || name == "fingerprints" || name == "engine_versions" {
+            fail invalid_field(name)
+        } else { out.push("null") }
+    }
+}
+
+pub fn store_payload(text: str) -> StorePayload fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let n = doc.root()
+    let graph = saved_graph(n, .Runtime)?
+    let metadata = "{"
+    store_fields(mut metadata, n, false)?
+    wire_value(mut metadata, "method_policy", METHOD_POLICY_VERSION)
+    wire_array(mut metadata, "edge_provenance")
+    for i in 0..graph.edges.len() {
+        if i > 0 { metadata.push(",") }
+        metadata.push(std.json.encode(graph.edges[i].provenance))
+    }
+    metadata.push("]")
+    wire_array(mut metadata, "edge_evidence")
+    let edges = saved_array(n, "edges")?
+    let items = edges.elems()
+    let i = 0u64
+    while items.next(edges) is .Some(item) {
+        if i > 0 { metadata.push(",") }
+        i += 1
+        if item.get("evidence") is .Some(facts) { metadata.push(facts.encode()) }
+        else { metadata.push("[]") }
+    }
+    metadata.push("]}")
+    StorePayload { nodes: move graph.nodes, edges: move graph.edges, metadata }
+}

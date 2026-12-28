@@ -10,7 +10,7 @@ from verification.blood_boundaries import check_manifest, check_source, check_wo
 
 def manifest(member, dependency='', extra=''):
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
-    native = 'ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd"] } }' if member == 'engine' else ''
+    native = 'ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "m"] } }' if member == 'engine' else ''
     if member == 'core' and not dependency:
         dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }'
     return f'''Package {{

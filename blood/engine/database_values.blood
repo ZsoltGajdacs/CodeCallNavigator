@@ -1,0 +1,53 @@
+namespace ccn_engine
+
+// The adapter binds parameters before stepping the statement. Length prefixes
+// preserve embedded zeroes and distinguish empty values from absent ones.
+priv fn sql_parameters(params: [SqlValue]) -> Vec<u8> {
+    let encoded = Vec.new<u8>()
+    for param in params {
+        match param {
+            .Null => encoded.push(0),
+            .Integer { value } => {
+                encoded.push(1)
+                let bits = if value < 0 { std.u64.MAX - (-(value + 1)).to_u64() } else { value.to_u64() }
+                encoded.push_u64_le(bits)
+            },
+            .Text { value } => {
+                encoded.push(2)
+                encoded.push_u64_le(value.len())
+                encoded.push_str(value)
+            },
+            .Blob { value } => {
+                encoded.push(3)
+                encoded.push_u64_le(value.len())
+                encoded.push_bytes(value)
+            },
+        }
+    }
+    encoded
+}
+
+priv fn sql_column(mut reader: std.bytes.Reader) -> SqlValue fails { StoreError } {
+    let invalid = StoreError { message: "Malformed SQLite result cell" }
+    let tag = reader.u8() ?? fail invalid
+    if tag == 0 { return .Null }
+    if tag == 1 { return .Integer { value: reader.i64_le() ?? fail invalid } }
+    let size = reader.u64_le() ?? fail invalid
+    let bytes = reader.take(size) ?? fail invalid
+    if tag == 2 { return .Text { value: std.bytes.to_str(bytes) ?? fail StoreError { message: "Invalid SQLite UTF-8" } } }
+    if tag == 3 { return .Blob { value: bytes.to_vec() } }
+    fail invalid
+}
+
+priv fn sql_rows(bytes: [u8]) -> Vec<Vec<SqlValue>> fails { StoreError } {
+    let rows = Vec.new<Vec<SqlValue>>()
+    let reader = std.bytes.Reader.new(bytes)
+    while !reader.is_empty() {
+        let width = reader.u64_le() ?? fail StoreError { message: "Missing SQLite column count" }
+        if width == 0 || width > reader.remaining() { fail StoreError { message: "Invalid SQLite column count" } }
+        let row = Vec.new<SqlValue>()
+        for i in 0..width { row.push(sql_column(mut reader)?) }
+        rows.push(row)
+    }
+    rows
+}

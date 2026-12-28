@@ -1,0 +1,86 @@
+namespace ccn_engine
+
+pub extern service Database {
+    fn open(path: [u8], mode: u64, mut error: [u8]) -> u64 = "ccn_sql_open"
+    fn close(db: u64, mut error: [u8]) -> u64 = "ccn_sql_close"
+    fn run(db: u64, mode: u64, sql: [u8], params: [u8], mut error: [u8]) -> u64 = "ccn_sql_run"
+    fn read(db: u64, mut out: [u8]) -> u64 = "ccn_sql_read"
+    fn free(db: u64) -> u64 = "ccn_sql_free"
+}
+
+@derive(Eq)
+pub enum SqlValue { Null, Integer { value: i64 }, Text { value: str }, Blob { value: Vec<u8> } }
+
+pub fn sql_text(item: SqlValue) -> str fails { StoreError } {
+    if item is .Text { value } { return value.clone() }
+    fail StoreError { message: "Expected SQLite text" }
+}
+
+pub fn sql_blob(item: SqlValue) -> Vec<u8> fails { StoreError } {
+    if item is .Blob { value } { return value.clone() }
+    fail StoreError { message: "Expected SQLite blob" }
+}
+
+pub fn sql_integer(item: SqlValue) -> i64 fails { StoreError } {
+    if item is .Integer { value } { return value }
+    fail StoreError { message: "Expected SQLite integer" }
+}
+
+priv fn sql_error(operation: str, buffer: [u8]) -> StoreError {
+    let n = 0u64
+    while n < buffer.len() && buffer[n] != 0 { n += 1 }
+    let detail = std.bytes.to_str(buffer[..n]) ?? "Unknown SQLite error"
+    StoreError { message: "SQLite $operation failed: $detail" }
+}
+
+priv fn sql_connect(path: str, mode: u64) -> u64 needs { Database } fails { StoreError } {
+    let error = Vec.filled<u8>(512, 0)
+    let id = Database.open(path, mode, mut error)
+    if id == 0 { fail sql_error("open", error) }
+    id
+}
+
+pub fn db_open(path: str, read_only: bool) -> u64 needs { Database } fails { StoreError } {
+    sql_connect(path, if read_only { 1 } else { 0 })?
+}
+
+pub fn db_existing(path: str) -> u64 needs { Database } fails { StoreError } {
+    sql_connect(path, 2)?
+}
+
+/// Only for immutable inputs. Ordinary readers may need rollback recovery.
+pub fn db_immutable(path: str) -> u64 needs { Database } fails { StoreError } {
+    sql_connect(path, 3)?
+}
+
+pub fn db_close(db: u64) needs { Database } fails { StoreError } {
+    let error = Vec.filled<u8>(512, 0)
+    if Database.close(db, mut error) == 0 { fail sql_error("close", error) }
+}
+
+priv fn sql_run(db: u64, mode: u64, sql: str, params: [SqlValue]) -> u64 needs { Database } fails { StoreError } {
+    let error = Vec.filled<u8>(512, 0)
+    let encoded = sql_parameters(params)
+    let result = Database.run(db, mode, sql, encoded, mut error)
+    if result == 0 { fail sql_error("statement", error) }
+    result - 1
+}
+
+/// SQL batches are reserved for static schema and transaction statements.
+pub fn db_batch(db: u64, sql: str) needs { Database } fails { StoreError } {
+    let _ = sql_run(db, 2, sql, [])?
+}
+
+pub fn db_exec(db: u64, sql: str, params: [SqlValue]) -> u64 needs { Database } fails { StoreError } {
+    sql_run(db, 0, sql, params)?
+}
+
+pub fn db_query(db: u64, sql: str, params: [SqlValue]) -> Vec<Vec<SqlValue>> needs { Database } fails { StoreError } {
+    let size = sql_run(db, 1, sql, params)?
+    if size == 0 { return [] }
+    let output = Vec.filled<u8>(size, 0)
+    let copied = Database.read(db, mut output)
+    let freed = Database.free(db)
+    if copied == 0 || freed == 0 { fail StoreError { message: "SQLite result transfer failed" } }
+    sql_rows(output)?
+}

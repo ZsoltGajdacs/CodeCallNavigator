@@ -1,0 +1,130 @@
+namespace ccn_engine
+
+// Linear ownership makes it impossible to clone a handle that might later
+// be recycled for another generation. Flows can be absent until first use.
+pub linear struct Captured {
+    path: str
+    metadata: str
+    manifest: str
+    priv parts: ccn_core.GraphManifest
+    priv flow_path: str
+    priv structure: u64
+    priv flows: Option<u64>
+}
+
+pub fn release_capture(move captured: Captured) needs { Storage } {
+    let Captured { structure, flows, .. } = move captured
+    store_close(structure)
+    if flows is .Some(fd) { store_close(fd) }
+}
+
+priv fn history_reader(root: str) -> u64 needs { Storage } fails { StoreError } {
+    if !store_exists("$root/library.lock")? || !store_exists("$root/catalog.sqlite3")? {
+        fail StoreError { message: "Local graph library missing" }
+    }
+    store_lock("$root/library.lock", false, true, { => false })?
+}
+
+priv fn history_capture(root: str, entry: ccn_core.CatalogEntry) -> Captured needs { Storage } fails { StoreError } {
+    let path = "$root/${entry.path}"
+    let fd = store_open(path)?
+    defer store_close(fd)
+    let raw = store_read(fd, entry.manifest.len())?
+    let text = std.text.from_utf8(raw) ?? fail StoreError { message: "Invalid graph manifest UTF-8" }
+    if text != entry.manifest { fail StoreError { message: "Saved graph manifest differs from catalog" } }
+    let parts = ccn_core.read_manifest(text) ?? fail StoreError { message: "Invalid graph manifest" }
+    let first = ccn_core.object_location(parts.structure, false) ?? fail StoreError { message: "Invalid structure path" }
+    let second = ccn_core.object_location(parts.flows, true) ?? fail StoreError { message: "Invalid flow path" }
+    let flow_path = "$root/$second"
+    let structure = store_open("$root/$first")?
+    let flows: Option<u64> = .None
+    if (try store_open(flow_path)) is .Ok(file) { flows = .Some(file) }
+    Captured { path, metadata: entry.metadata.clone(), manifest: text, parts, flow_path, structure, flows }
+}
+
+priv fn history_working(db: u64, project: str) -> ccn_core.CatalogEntry needs { Database } fails { StoreError } {
+    let id = history_current(db, project)? ?? fail StoreError { message: "Missing working graph" }
+    let rows = db_query(db, "SELECT id,entry FROM bundles WHERE id=?1", [history_text(id)])?
+    if rows.len() != 1 { fail StoreError { message: "Missing working bundle" } }
+    let entry = history_checked(rows[0])?
+    if entry.record.is_none() && entry.project != project { fail StoreError { message: "Graph belongs to another working project" } }
+    entry
+}
+
+pub fn require_generation(lease: ProjectLease, expected: str) needs { Storage, Database } fails { StoreError } {
+    let guard = history_reader(lease.library)?
+    defer store_close(guard)
+    let db = history_database(lease.library, false)?
+    defer history_close(db)
+    let entry = history_working(db, ccn_core.graph_digest(lease.project))?
+    if ccn_core.graph_digest(entry.manifest) != expected { fail StoreError { message: "Graph generation changed" } }
+}
+
+pub fn capture_working(library: str, project: str) -> Captured needs { Storage, Database } fails { StoreError } {
+    let guard = history_reader(library)?
+    defer store_close(guard)
+    let db = history_database(library, false)?
+    defer history_close(db)
+    let entry = history_working(db, ccn_core.graph_digest(store_realpath(project)?))?
+    history_capture(library, entry)?
+}
+
+pub fn list_revisions(library: str, common_dir: str, commit: str, project: str) -> Vec<ccn_core.RevisionRecord> needs { Storage, Database } fails { StoreError } {
+    if !store_exists("$library/library.lock")? || !store_exists("$library/catalog.sqlite3")? { return [] }
+    let guard = history_reader(library)?
+    defer store_close(guard)
+    let db = history_database(library, false)?
+    defer history_close(db)
+    let repo = ccn_core.graph_digest(common_dir)
+    let sql = "SELECT id,entry FROM bundles WHERE clone=?1 AND sha=?2 AND project=?3 AND retained=1 ORDER BY id"
+    let records = Vec.new<ccn_core.RevisionRecord>()
+    for row in db_query(db, sql, [history_text(repo), history_text(commit), history_text(project)])? {
+        let entry = history_checked(row)?
+        let record = entry.record ?? fail StoreError { message: "Missing snapshot" }
+        if entry.clone_key != repo || record.identity.commit != commit || record.identity.project != project {
+            fail StoreError { message: "Graph snapshot belongs to another clone, project or commit" }
+        }
+        records.push(record)
+    }
+    records
+}
+
+pub fn capture_revision(library: str, common_dir: str, record: ccn_core.RevisionRecord) -> Captured needs { Storage, Database } fails { StoreError } {
+    let guard = history_reader(library)?
+    defer store_close(guard)
+    let db = history_database(library, false)?
+    defer history_close(db)
+    let rows = db_query(db, "SELECT id,entry FROM bundles WHERE id=?1 AND retained=1", [history_text(record.id)])?
+    if rows.len() != 1 { fail StoreError { message: "Cannot find retained graph snapshot" } }
+    let entry = history_checked(rows[0])?
+    if entry.clone_key != ccn_core.graph_digest(common_dir) || entry.record != .Some(record.clone()) {
+        fail StoreError { message: "Local graph snapshot identity changed" }
+    }
+    history_capture(library, entry)?
+}
+
+pub fn captured_structure(c: Captured) -> str needs { Storage } fails { StoreError } {
+    let raw = store_read(c.structure, c.parts.structure.compressed_bytes)?
+    let text = ccn_core.read_graph_part(c.parts.structure, raw) ?? fail StoreError { message: "Invalid structure object" }
+    ccn_core.validate_structure(text) ?? fail StoreError { message: "Invalid graph structure" }
+    text
+}
+
+priv fn history_complete(fd: u64, part: ccn_core.GraphPart, structure: str) -> str needs { Storage } fails { StoreError } {
+    let raw = store_read(fd, part.compressed_bytes)?
+    let flows = ccn_core.read_graph_part(part, raw) ?? fail StoreError { message: "Invalid flow object" }
+    ccn_core.complete_artifact(structure, flows) ?? fail StoreError { message: "Invalid flow inventory" }
+}
+
+pub fn captured_complete(mut c: Captured) -> str needs { Storage } fails { StoreError } {
+    let structure = captured_structure(c)?
+    if c.flows is .Some(fd) && (try history_complete(fd, c.parts.flows, structure)) is .Ok(text) { return text }
+    // A reanalysis may have replaced a corrupt inode. Retry only the original
+    // digest, preserving the old handle until validation succeeds.
+    let replacement = store_open(c.flow_path)?
+    errdefer store_close(replacement)
+    let result = history_complete(replacement, c.parts.flows, structure)?
+    if c.flows is .Some(old) { store_close(old) }
+    c.flows = .Some(replacement)
+    result
+}

@@ -1,0 +1,54 @@
+namespace ccn_core
+
+pub struct HistoryBundle { id: str, manifest: GraphManifest, pinned: bool, retained: bool }
+
+priv struct HistoryPart { path: str, size: u64 }
+
+priv fn history_parts(bundle: HistoryBundle) -> Vec<HistoryPart> fails { ArtifactError } {
+    let a = bundle.manifest.structure
+    let b = bundle.manifest.flows
+    [HistoryPart { path: object_location(a, false)?, size: a.compressed_bytes },
+        HistoryPart { path: object_location(b, true)?, size: b.compressed_bytes }]
+}
+
+// Input is in SQLite rowid order. Pinned working and previous generations
+// pay no history charge, even when a retained revision shares either part.
+pub fn history_evictions(rows: [HistoryBundle], newest: str, budget: u64) -> Vec<str> fails { ArtifactError } {
+    let pinned = Set.new<str>()
+    for row in rows {
+        if row.pinned {
+            for part in history_parts(row)? { let _ = pinned.insert(part.path.clone()) }
+        }
+    }
+    let references = Map.new<str, u64>()
+    let bytes: u64 = 0
+    for row in rows {
+        if row.pinned || !row.retained { continue }
+        for part in history_parts(row)? {
+            if pinned.contains(part.path) { continue }
+            let count = references.lookup(part.path) ?? 0
+            if count == 0 {
+                if part.size > std.u64.MAX - bytes { fail invalid_field("history size overflow") }
+                bytes += part.size
+            }
+            references.insert(part.path.clone(), count + 1)
+        }
+    }
+    let evicted = Vec.new<str>()
+    for row in rows {
+        if bytes <= budget { break }
+        if row.pinned || !row.retained || row.id == newest { continue }
+        evicted.push(row.id.clone())
+        for part in history_parts(row)? {
+            if references.lookup(part.path) is .Some(count) {
+                if count == 1 {
+                    if part.size > bytes { fail invalid_field("history object size") }
+                    bytes -= part.size
+                }
+                references.insert(part.path.clone(), count - 1)
+            }
+        }
+    }
+    if bytes > budget { fail ArtifactError { message: "Graph snapshot exceeds the library size limit" } }
+    evicted
+}

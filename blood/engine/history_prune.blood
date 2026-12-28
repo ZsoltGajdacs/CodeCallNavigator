@@ -1,0 +1,43 @@
+namespace ccn_engine
+
+priv fn history_live(db: u64) -> Set<str> needs { Database } fails { StoreError } {
+    let live = Set.new<str>()
+    for row in db_query(db, "SELECT id,entry FROM bundles", [])? {
+        let entry = history_checked(row)?
+        let manifest = ccn_core.read_manifest(entry.manifest) ?? fail StoreError { message: "Invalid catalog manifest" }
+        let a = ccn_core.object_location(manifest.structure, false) ?? fail StoreError { message: "Invalid structure path" }
+        let b = ccn_core.object_location(manifest.flows, true) ?? fail StoreError { message: "Invalid flow path" }
+        let _ = live.insert(entry.path)
+        let _ = live.insert(a)
+        let _ = live.insert(b)
+    }
+    live
+}
+
+priv fn history_manifest_tree(root: str, folder: str, revision: bool, level: u64, live: Set<str>) needs { Storage } fails { StoreError } {
+    let path = "$root/$folder"
+    if !store_is_dir(path)? { return }
+    if level == 0 {
+        if !live.contains("$folder/graph.json") && store_exists("$path/graph.json")? { store_remove("$path/graph.json")? }
+        return
+    }
+    for name in store_list(path)? {
+        let owned = ccn_core.history_digest(name)
+        if revision && level == 4 { owned = name == "commits" }
+        if revision && level == 3 { owned = ccn_core.history_commit(name) }
+        if owned { history_manifest_tree(root, "$folder/$name", revision, level - 1, live)? }
+    }
+}
+
+priv fn history_prune(root: str, db: u64) needs { Storage, Database } fails { StoreError } {
+    let live = history_live(db)?
+    for name in store_list("$root/objects")? {
+        let pieces = name.split(".")
+        if pieces.len() != 4 || !ccn_core.history_digest(std.text.ascii_lower_str(pieces[0])) { continue }
+        if pieces[1] != "structure" && pieces[1] != "flows" { continue }
+        if pieces[2] != "json" || pieces[3] != "zst" { continue }
+        if !live.contains("objects/$name") { store_remove("$root/objects/$name")? }
+    }
+    history_manifest_tree(root, "worktrees", false, 3, live)?
+    history_manifest_tree(root, "repos", true, 5, live)?
+}

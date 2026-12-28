@@ -1,0 +1,135 @@
+namespace ccn_engine
+
+// Deliberately separate Blood and Rust decision capabilities. Bump this
+// revision whenever the boundary matcher, routing scopes, configuration or
+// evidence contracts change. The SQLite schema has its own format version.
+priv const INFERENCE_IMPLEMENTATION: str = "ccn-blood-boundary-v1"
+priv const INFERENCE_APPLICATION: i64 = 0x4347494e
+
+priv fn cache_directory(library: str, canonical: str) -> str {
+    let identity = ccn_core.graph_digest(canonical)
+    "$library/state/$identity"
+}
+
+// SQLite may open its own sidecars. Check the entire family before opening
+// the database, and before removing even the first file.
+priv fn database_files(path: str) -> bool needs { Storage } fails { StoreError } {
+    let exists = store_exists(path)?
+    for suffix in ["-wal", "-shm", "-journal"] { let _ = store_exists("$path$suffix")? }
+    exists
+}
+
+priv fn check_cache_owner(db: u64) needs { Database } fails { StoreError } {
+    if history_scalar(db, "PRAGMA application_id")? != INFERENCE_APPLICATION {
+        fail StoreError { message: "Existing SQLite file is not an owned inference cache" }
+    }
+}
+
+priv fn read_cache(path: str, implementation: str) -> Map<str, str> needs { Database } fails { StoreError } {
+    let db = db_immutable(path)?
+    defer history_close(db)
+    check_cache_owner(db)?
+    let meta = Map.new<str, str>()
+    for row in db_query(db, "SELECT name,value FROM cache_meta", [])? {
+        meta.insert(sql_text(row[0])?, sql_text(row[1])?)
+    }
+    let version = ccn_core.INFERENCE_FORMAT
+    if meta.lookup("format") != .Some("$version") || meta.lookup("implementation") != .Some(implementation.clone()) {
+        fail StoreError { message: "Inference cache format or implementation differs" }
+    }
+    let previous = Map.new<str, str>()
+    for row in db_query(db, "SELECT key,value FROM boundary_decisions", [])? {
+        previous.insert(sql_text(row[0])?, sql_text(row[1])?)
+    }
+    previous
+}
+
+priv fn cache_directory_present(path: str) -> bool needs { Storage } fails { StoreError } {
+    if store_is_dir(path)? { return true }
+    if store_exists(path)? { fail StoreError { message: "Invalid inference cache parent" } }
+    false
+}
+
+priv fn inspect_cache(mut cache: ccn_core.DecisionCache, library: str, project: str) needs { Storage, Database } fails { StoreError } {
+    let canonical = store_realpath(project)?
+    store_directory(canonical, false)?
+    let dir = cache_directory(library, canonical)
+    if !cache_directory_present(dir)? { return }
+    let path = "$dir/inference.sqlite3"
+    if database_files(path)? { cache.previous = read_cache(path, cache.implementation)? }
+}
+
+/// Invalid cache state cannot abort an analysis. Reads are immutable and
+/// create neither database nor recovery files before publication.
+pub fn open_cache(library: str, project: str) -> ccn_core.DecisionCache needs { Storage, Database } {
+    let cache = ccn_core.DecisionCache { implementation: ccn_core.graph_digest(INFERENCE_IMPLEMENTATION) }
+    if (try inspect_cache(mut cache, library, project)) is .Err(problem) {
+        cache.stats.rejected += 1
+        let message = problem.message
+        cache.warnings.push("Inference cache ignored: $message")
+    }
+    cache
+}
+
+priv fn write_cache(lease: ProjectLease, cache: ccn_core.DecisionCache) needs { Storage, Database } fails { StoreError } {
+    let dir = cache_directory(lease.library, lease.project)
+    store_directory(dir, false)?
+    let path = "$dir/inference.sqlite3"
+    let existing = database_files(path)?
+    if existing {
+        let reader = db_immutable(path)?
+        defer history_close(reader)
+        check_cache_owner(reader)?
+    } else { store_reserve(path)? }
+    let db = db_existing(path)?
+    defer history_close(db)
+    db_batch(db, "PRAGMA busy_timeout=100; BEGIN IMMEDIATE;")?
+    if existing { check_cache_owner(db)? }
+    db_batch(db, """
+        PRAGMA application_id=0x4347494e;
+        DROP TABLE IF EXISTS cache_meta;
+        DROP TABLE IF EXISTS boundary_decisions;
+        CREATE TABLE cache_meta(name TEXT PRIMARY KEY,value TEXT NOT NULL);
+        CREATE TABLE boundary_decisions(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+    """)?
+    let version = ccn_core.INFERENCE_FORMAT
+    let _ = db_exec(db, "INSERT INTO cache_meta VALUES ('format',?1),('implementation',?2)",
+        [history_text("$version"), history_text(cache.implementation)])?
+    let keys = cache.current.keys()
+    keys.sort()
+    for key in keys {
+        if cache.current.lookup(key) is .Some(value) {
+            let _ = db_exec(db, "INSERT INTO boundary_decisions VALUES (?1,?2)", [history_text(key), history_text(value)])?
+        }
+    }
+    db_batch(db, "COMMIT")?
+}
+
+/// Invoke only after successful graph publication while holding the same lease.
+pub fn commit_cache(lease: ProjectLease, mut cache: ccn_core.DecisionCache) needs { Storage, Database } {
+    if (try write_cache(lease, cache)) is .Err(problem) {
+        let message = problem.message
+        cache.warnings.push("Inference cache was not saved: $message")
+    }
+}
+
+pub fn clear_inference_cache(library: str, project: str) -> u32 needs { Storage } fails { StoreError } {
+    let canonical = store_realpath(project)?
+    store_directory(canonical, false)?
+    let dir = cache_directory(library, canonical)
+    if !cache_directory_present(dir)? { return 0 }
+    let path = "$dir/inference.sqlite3"
+    let _ = database_files(path)?
+    let lease = acquire_project(library, canonical)?
+    defer release_project(move lease)
+    let _ = database_files(path)?
+    let removed = 0u32
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let name = "$path$suffix"
+        if store_exists(name)? {
+            store_remove(name)?
+            removed += 1
+        }
+    }
+    removed
+}

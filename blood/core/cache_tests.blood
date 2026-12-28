@@ -1,0 +1,46 @@
+namespace ccn_core
+
+test "inference keys bind the complete set of contenders and analyzer capability" {
+    let usage = matcher_use("/items/one")
+    let config = mapped_http()
+    let a = matcher_route("spring", "/items/one")
+    let b = matcher_route("spring", "/items/{id}")
+    let key = inference_key(usage, [a.clone(), b.clone()], config, "v1", "imp")
+    assert key == inference_key(usage, [b.clone(), a.clone()], config, "v1", "imp")
+    assert key != inference_key(usage, [a.clone()], config, "v1", "imp")
+    assert key != inference_key(usage, [a.clone(), b.clone()], config, "v2", "imp")
+    assert key != inference_key(usage, [a.clone(), b.clone()], config, "v1", "new")
+    assert key != inference_key(usage, [a.clone(), b.clone()], BoundaryConfiguration {}, "v1", "imp")
+    b.restrictions.push("condition")
+    assert key != inference_key(usage, [a.clone(), b.clone()], config, "v1", "imp")
+}
+
+test "verified cache hits retain the same inference evidence and previous derived edges are never input" {
+    let graph = resolution_graph()
+    let first = DecisionCache { implementation: "version" }
+    resolve_cached(mut graph, resolution_config(), mut first)?
+    assert first.stats.misses == 1 && first.stats.hits == 0
+    let second = DecisionCache { implementation: "version", previous: move first.current }
+    resolve_cached(mut graph, resolution_config(), mut second)?
+    assert graph.edges.len() == 2 && graph.edges[1].evidence.len() == 1
+    assert second.stats.hits == 1 && second.stats.misses == 0
+    assert second.current.len() == 1 && second.warnings.is_empty()
+}
+
+test "corrupt and forged winners are rejected and negative decisions are reusable" {
+    let usage = matcher_use("/items/one")
+    let config = mapped_http()
+    let route = matcher_route("spring", "/items/one")
+    let routes = [route.clone(), route.clone()]
+    let key = inference_key(usage, routes, config, "", "version")
+    let forged = cache_record(key, .Some(route_digest(route)))
+    for value in [forged, "{}", cache_record("other key", .None)] {
+        let session = DecisionCache { implementation: "version" }
+        session.previous.insert(key.clone(), value.clone())
+        assert match_cached(mut session, usage, routes, config, "") == no_boundary_match()
+        assert session.stats.rejected == 1 && session.stats.misses == 1 && session.warnings.len() == 1
+        let hit = DecisionCache { implementation: "version", previous: move session.current }
+        assert match_cached(mut hit, usage, routes, config, "") == no_boundary_match()
+        assert hit.stats.hits == 1
+    }
+}

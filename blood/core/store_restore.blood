@@ -1,0 +1,81 @@
+namespace ccn_core
+
+pub fn store_policy(metadata: str) -> u32 fails { ArtifactError } {
+    let doc = artifact_document(metadata)?
+    saved_u32(doc.root(), "method_policy")?
+}
+
+priv fn restore_nodes(mut out: str, nodes: [Node]) {
+    wire_array(mut out, "nodes")
+    for node in nodes {
+        wire_row(mut out)
+        wire_value(mut out, "id", node.id)
+        wire_value(mut out, "project", node.project)
+        wire_value(mut out, "build", node.build)
+        wire_value(mut out, "language", node.language)
+        wire_value(mut out, "kind", node.kind)
+        wire_value(mut out, "label", node.label)
+        wire_value(mut out, "signature", node.signature)
+        if node.visibility is .Some(v) { wire_value(mut out, "visibility", store_visibility_tag(v)) }
+        if node.container_visibility is .Some(v) { wire_value(mut out, "container_visibility", store_visibility_tag(v)) }
+        wire_value(mut out, "namespace", node.r#namespace)
+        wire_value(mut out, "container", node.container)
+        wire_value(mut out, "file", node.file)
+        wire_value(mut out, "line", node.line)
+        wire_value(mut out, "is_test", node.is_test)
+        wire_value(mut out, "is_generated", node.is_generated)
+        wire_value(mut out, "body_unavailable", node.body_unavailable)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn restore_evidence(n: std.json.DocNode, count: u64) -> Vec<str> fails { ArtifactError } {
+    let result = Vec.new<str>()
+    if n.get("edge_evidence").is_none() { return result }
+    let facts = saved_array(n, "edge_evidence")?
+    if facts.len() != count { fail invalid_field("edge_evidence") }
+    let items = facts.elems()
+    while items.next(facts) is .Some(item) {
+        if !item.is_array() { fail invalid_field("edge_evidence") }
+        result.push(item.encode())
+    }
+    result
+}
+
+priv fn restore_edges(mut out: str, edges: [Edge], n: std.json.DocNode) fails { ArtifactError } {
+    let labels = saved_texts(n, "edge_provenance", false)?
+    if n.get("edge_provenance").is_some() && labels.len() != edges.len() { fail invalid_field("edge_provenance") }
+    let facts = restore_evidence(n, edges.len())?
+    wire_array(mut out, "edges")
+    for i in 0..edges.len() {
+        let edge = edges[i]
+        wire_row(mut out)
+        if !facts.is_empty() && facts[i] != "[]" {
+            wire_key(mut out, "evidence")
+            out.push(facts[i])
+        }
+        wire_value(mut out, "provenance", if labels.is_empty() { "" } else { labels[i].clone() })
+        wire_value(mut out, "from", edge.source)
+        wire_value(mut out, "to", edge.target)
+        wire_value(mut out, "kind", edge.kind)
+        wire_value(mut out, "certainty", certainty_tag(edge.certainty))
+        wire_value(mut out, "count", edge.count)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+pub fn restore_store(payload: StorePayload) -> str fails { ArtifactError } {
+    let doc = artifact_document(payload.metadata)?
+    let metadata = doc.root()
+    if saved_u32(metadata, "method_policy")? != METHOD_POLICY_VERSION { fail invalid_field("method_policy") }
+    let out = "{"
+    store_fields(mut out, metadata, true)?
+    restore_nodes(mut out, payload.nodes)
+    restore_edges(mut out, payload.edges, metadata)?
+    out.push("}")
+    let result = artifact_document(out)?
+    let _ = saved_graph(result.root(), .Runtime)?
+    out
+}

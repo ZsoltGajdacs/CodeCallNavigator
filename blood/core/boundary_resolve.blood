@@ -59,12 +59,15 @@ priv fn record_boundary(mut results: BoundaryResults, pair: BoundaryPair, usage:
 }
 
 priv fn resolve_inventory(inventory: BoundaryInventory, nodes: [Node], config: BoundaryConfiguration,
-                          mut flows: FlowInventory, by_symbol: Map<str, Vec<u64>>) -> BoundaryResults fails { InvalidGraph } {
+                          mut flows: FlowInventory, by_symbol: Map<str, Vec<u64>>,
+                          mut cache: DecisionCache, versions: str) -> BoundaryResults fails { InvalidGraph } {
     let results = BoundaryResults {}
     let ids = Map.new<str, u32>()
     for i in 0..nodes.len() { ids.insert(nodes[i].id.clone(), i.to_u32()) }
     for usage in inventory.uses {
-        let index = match match_boundary(usage, inventory.routes, config) {
+        let decision = if cache.implementation.is_empty() { match_boundary(usage, inventory.routes, config) }
+            else { match_cached(mut cache, usage, inventory.routes, config, versions) }
+        let index = match decision {
             .Unresolved { reason } => {
                 unresolved(mut results, usage, reason)
                 continue
@@ -88,6 +91,11 @@ priv fn resolve_inventory(inventory: BoundaryInventory, nodes: [Node], config: B
 /// Resolve once per use. Only compiler facts and current configuration are
 /// inputs. Remove all prior owned derivations, even when inventory disappeared.
 pub fn resolve_boundaries(mut graph: GraphData, config: BoundaryConfiguration) fails { InvalidGraph } {
+    let disabled = DecisionCache { implementation: "" }
+    resolve_cached(mut graph, config, mut disabled)?
+}
+
+pub fn resolve_cached(mut graph: GraphData, config: BoundaryConfiguration, mut cache: DecisionCache) fails { InvalidGraph } {
     let _before = validate_graph(graph)?
     validate_boundary_config(graph, config)?
     graph.edges.retain { edge => edge.provenance != BOUNDARY_PROVENANCE }
@@ -98,7 +106,7 @@ pub fn resolve_boundaries(mut graph: GraphData, config: BoundaryConfiguration) f
     let flows = graph.flow_inventory.take() ?? FlowInventory {}
     let by_symbol = clear_boundary_calls(mut flows)
     if graph.boundaries is .Some(inventory) {
-        let outcome = try resolve_inventory(inventory, graph.nodes, config, mut flows, by_symbol)
+        let outcome = try resolve_inventory(inventory, graph.nodes, config, mut flows, by_symbol, mut cache, graph.engine_versions)
         if recorded { graph.flow_inventory = .Some(flows) }
         let results = match move outcome {
             .Ok(value) => value,

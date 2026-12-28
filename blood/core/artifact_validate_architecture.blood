@@ -58,7 +58,7 @@ priv fn saved_type(n: std.json.DocNode) -> TypeDeclaration fails { ArtifactError
     decl
 }
 
-priv fn saved_file_facts(n: std.json.DocNode) -> FileFacts fails { ArtifactError } {
+priv fn saved_file_facts(n: std.json.DocNode, domain: GraphDomain) -> FileFacts fails { ArtifactError } {
     if !n.is_object() { fail invalid_field("architecture file") }
     let file = FileFacts {
         build: default_text(n, "build")?, project: default_text(n, "project")?,
@@ -70,8 +70,8 @@ priv fn saved_file_facts(n: std.json.DocNode) -> FileFacts fails { ArtifactError
         application_module_open: nullable_flag(n, "application_module_open")?, is_interface: saved_flag(n, "is_interface", false)?,
         content: default_text(n, "content")?, is_test: saved_flag(n, "is_test", false)?
     }
-    validation_path(file.file)?
-    validation_path(file.build)?
+    if domain == .Portable { validation_path(file.file)? }
+    if domain == .Portable { validation_path(file.build)? }
     if n.get("type_declarations").is_some() {
         let decls = saved_array(n, "type_declarations")?
         let items = decls.elems()
@@ -87,10 +87,10 @@ priv fn saved_file_facts(n: std.json.DocNode) -> FileFacts fails { ArtifactError
     file
 }
 
-priv fn saved_architecture(n: std.json.DocNode) -> ArchitectureFacts fails { ArtifactError } {
+priv fn saved_architecture(n: std.json.DocNode, domain: GraphDomain) -> ArchitectureFacts fails { ArtifactError } {
     let facts = ArchitectureFacts { version: saved_u32(n, "version")? }
     let files = saved_array(n, "files")?
     let items = files.elems()
-    while items.next(files) is .Some(item) { facts.files.push(saved_file_facts(item)?) }
+    while items.next(files) is .Some(item) { facts.files.push(saved_file_facts(item, domain)?) }
     facts
 }

@@ -1,0 +1,41 @@
+namespace ccn_core
+
+test "generation identifiers cannot escape the catalog and FTS prefixes remain quoted" {
+    assert generation_name_valid("generation-a9.0-1.sqlite3")
+    for value in ["generation-/etc.sqlite3", "../generation-a.sqlite3", "generation-a.sqlite3-wal", "catalog.sqlite3"] {
+        assert !generation_name_valid(value)
+    }
+    assert store_prefix(" : ! ").is_none()
+    assert store_prefix("Ár_víz: Name*") == .Some("\"Ár_víz\"* AND \"Name\"*")
+    assert store_prefix("a b c d e f g h i") == store_prefix("a b c d e f g h")
+}
+
+priv fn runtime_fixture() -> str {
+    let extra = r#""engine_versions":"tool","fingerprints":[{"kind":"directory","path":"/src","hash":"abc","size":0,"modified_ns":0}]"#
+    let raw = validation_fixture(extra).replace("@repo/", "/src/").replace(r#""from":"a","to":"a""#, r#""from":0,"to":0"#)
+    let doc = std.json.Doc.parse(raw) ?? return ""
+    let .Some(graph) = doc.root().get("graph") else { return "" }
+    graph.encode()
+}
+
+test "runtime store preserves native paths evidence and fingerprints without widening the portable contract" {
+    let raw = runtime_fixture()
+    let data = store_payload(raw)?
+    assert data.nodes[0].file == "/src/lib.rs" && data.edges[0].evidence[0].invocation.file == "/src/lib.rs"
+    assert store_policy(data.metadata)? == METHOD_POLICY_VERSION
+    let restored = restore_store(data)?
+    assert restored.contains(r#""fingerprints":[{"#) && restored.contains(r#""engine_versions":"tool""#)
+    assert store_payload(restored)?.edges[0].evidence[0].qualifiers.lookup("file") == .Some("/opaque")
+    assert (try store_payload(raw.replace(r#""to":0"#, r#""to":2"#))).is_err()
+    assert (try canonical_artifact(validation_fixture(r#""engine_versions":"""#).replace("@repo/", "/src/"))).is_err()
+    data.metadata = data.metadata.replace(r#""edge_provenance":[""]"#, r#""edge_provenance":[]"#)
+    assert (try restore_store(data)).is_err()
+}
+
+test "stored visibility enum is serialized as JSON text and unknown cases are refused" {
+    for value in [Visibility.Public, .Private, .Protected, .Internal, .Package, .ProtectedInternal, .PrivateProtected] {
+        assert read_store_visibility(std.json.encode(store_visibility_tag(value)))? == value
+    }
+    assert (try read_store_visibility("null")).is_err()
+    assert (try read_store_visibility("\"unknown\"")).is_err()
+}

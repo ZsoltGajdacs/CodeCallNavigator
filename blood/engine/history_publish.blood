@@ -1,0 +1,120 @@
+namespace ccn_engine
+
+pub linear struct ProjectLease {
+    library: str
+    project: str
+    priv handle: u64
+}
+
+pub fn acquire_project(library: str, project: str) -> ProjectLease needs { Storage } fails { StoreError } {
+    let path = store_realpath(project)?
+    store_directory(path, false)?
+    let state = "$library/state/${ccn_core.graph_digest(path)}"
+    store_directory(state, true)?
+    let fd = store_lock("$state/graph.lock", true, false, { => false })?
+    ProjectLease { library: library.clone(), project: path, handle: fd }
+}
+
+pub fn release_project(move lease: ProjectLease) needs { Storage } {
+    let ProjectLease { handle, .. } = move lease
+    store_close(handle)
+}
+
+priv fn history_checkout(project: str) -> str needs { Storage } fails { StoreError } {
+    let directory = project.clone()
+    while true {
+        let marker = "$directory/.git"
+        if store_is_dir(marker)? || store_exists(marker)? { return directory }
+        let parent = std.path.parent(directory) ?? break
+        if directory == parent || parent.is_empty() { break }
+        directory = move parent
+    }
+    project.clone()
+}
+
+priv fn history_cancel(cancelled: () -> bool) fails { StoreError } {
+    if cancelled() { fail StoreError { message: "Graph publication cancelled" } }
+}
+
+priv fn history_write_part(root: str, part: ccn_core.GraphPart, flow: bool, bytes: [u8]) needs { Storage } fails { StoreError } {
+    if bytes.len() != part.compressed_bytes || ccn_core.graph_digest(bytes) != part.digest {
+        fail StoreError { message: "Encoded graph object does not match manifest" }
+    }
+    let relative = ccn_core.object_location(part, flow) ?? fail StoreError { message: "Invalid graph object path" }
+    let path = "$root/$relative"
+    if store_exists(path)? {
+        let fd = store_open(path)?
+        defer store_close(fd)
+        if (try store_read(fd, part.compressed_bytes)) is .Ok(existing) && ccn_core.graph_digest(existing) == part.digest { return }
+    }
+    store_write(path, bytes)?
+}
+
+priv fn history_write(root: str, entry: ccn_core.CatalogEntry, bundle: ccn_core.EncodedArtifact, cancelled: () -> bool) needs { Storage } fails { StoreError } {
+    let manifest = ccn_core.read_manifest(entry.manifest) ?? fail StoreError { message: "Invalid graph manifest" }
+    store_directory("$root/objects", true)?
+    history_cancel(cancelled)?
+    history_write_part(root, manifest.structure, false, ccn_core.structure_bytes(bundle))?
+    history_cancel(cancelled)?
+    history_write_part(root, manifest.flows, true, ccn_core.inventory_bytes(bundle))?
+    history_cancel(cancelled)?
+    store_companions(root)?
+    let path = "$root/${entry.path}"
+    let parent = std.path.parent(path) ?? fail StoreError { message: "Invalid manifest path" }
+    store_directory(parent, true)?
+    store_write(path, entry.manifest)?
+}
+
+// The catalog commit is the publication point. On earlier exits SQLite
+// closes the transaction without switching current, and any orphaned object
+// can be reclaimed after the next successful commit.
+priv fn history_publish(root: str, project: Option<str>, entry: ccn_core.CatalogEntry, bundle: ccn_core.EncodedArtifact, budget: u64, cancelled: () -> bool) needs { Storage, Database } fails { StoreError } {
+    history_cancel(cancelled)?
+    if ccn_core.graph_digest(ccn_core.manifest_text(bundle)) != ccn_core.generation_id(bundle) { fail StoreError { message: "Invalid graph generation" } }
+    store_directory(root, true)?
+    let guard = store_lock("$root/library.lock", true, true, cancelled)?
+    defer store_close(guard)
+    let db = history_database(root, true)?
+    defer history_close(db)
+    db_batch(db, "BEGIN")?
+    history_insert(db, entry)?
+    if project is .Some(key) { history_activate(db, key, entry.id)? }
+    history_evict(db, entry.id, budget)?
+    history_write(root, entry, bundle, cancelled)?
+    history_cancel(cancelled)?
+    db_batch(db, "COMMIT")?
+    let _ = try history_prune(root, db)
+}
+
+pub fn publish_locked(lease: ProjectLease, bundle: ccn_core.EncodedArtifact, metadata: str, cancelled: () -> bool) needs { Storage, Database } fails { StoreError } {
+    let checkout = history_checkout(lease.project)?
+    let project = ccn_core.graph_digest(lease.project)
+    let entry = ccn_core.working_entry(ccn_core.graph_digest(checkout), project, ccn_core.manifest_text(bundle), metadata) ??
+        fail StoreError { message: "Invalid working graph entry" }
+    history_publish(lease.library, .Some(project), entry, bundle, ccn_core.HISTORY_BUDGET, cancelled)?
+}
+
+pub fn publish_working(library: str, project: str, bundle: ccn_core.EncodedArtifact, metadata: str, cancelled: () -> bool) needs { Storage, Database } fails { StoreError } {
+    let lease = acquire_project(library, project)?
+    defer release_project(move lease)
+    publish_locked(lease, bundle, metadata, cancelled)?
+}
+
+priv fn history_revision(library: str, project: Option<str>, common_dir: str, identity: ccn_core.RevisionIdentity, bundle: ccn_core.EncodedArtifact, metadata: str, budget: u64, cancelled: () -> bool) -> ccn_core.RevisionRecord needs { Storage, Database } fails { StoreError } {
+    let entry = ccn_core.revision_entry(ccn_core.graph_digest(common_dir), identity, ccn_core.manifest_text(bundle), metadata) ??
+        fail StoreError { message: "Invalid revision entry" }
+    history_publish(library, project, entry, bundle, budget, cancelled)?
+    entry.record ?? fail StoreError { message: "Missing revision record" }
+}
+
+pub fn retain_revision(library: str, common_dir: str, identity: ccn_core.RevisionIdentity, bundle: ccn_core.EncodedArtifact, metadata: str, cancelled: () -> bool) -> ccn_core.RevisionRecord needs { Storage, Database } fails { StoreError } {
+    history_revision(library, .None, common_dir, identity, bundle, metadata, ccn_core.HISTORY_BUDGET, cancelled)?
+}
+
+pub fn publish_verified(lease: ProjectLease, common_dir: str, identity: ccn_core.RevisionIdentity, bundle: ccn_core.EncodedArtifact, metadata: str, cancelled: () -> bool) -> ccn_core.RevisionRecord needs { Storage, Database } fails { StoreError } {
+    history_revision(lease.library, .Some(ccn_core.graph_digest(lease.project)), common_dir, identity, bundle, metadata, ccn_core.HISTORY_BUDGET, cancelled)?
+}
+
+pub fn retain_revision_with_budget(library: str, common_dir: str, identity: ccn_core.RevisionIdentity, bundle: ccn_core.EncodedArtifact, metadata: str, budget: u64, cancelled: () -> bool) -> ccn_core.RevisionRecord needs { Storage, Database } fails { StoreError } {
+    history_revision(library, .None, common_dir, identity, bundle, metadata, budget, cancelled)?
+}
