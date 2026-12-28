@@ -1,0 +1,36 @@
+namespace ccn_core
+
+priv fn surviving_step(positions: [Option<u64>], step: Option<u64>) -> Option<u64> {
+    if step is .Some(id) && id < positions.len() { return positions[id] }
+    .None
+}
+
+priv fn surviving_boundaries(positions: [Option<u64>], steps: [u64]) -> Vec<u64> {
+    let kept = Vec.new<u64>()
+    for id in steps {
+        if surviving_step(positions, .Some(id)) is .Some(mapped) { kept.push(mapped) }
+    }
+    kept
+}
+
+// Occurrences and source identities survive pruning. Only chart step IDs
+// are compacted, in the same order used for the ordinary chart.
+priv fn remap_expansion(mut flow: ExpandedFlow) fails { FlowError } {
+    if flow.chart.steps.len() != flow.step_origins.len() {
+        fail FlowError { message: "Flow step origins do not match chart steps" }
+    }
+    let positions = prune_flow(mut flow.chart)?
+    let i: u64 = 0
+    flow.step_origins.retain { origin =>
+        let keep = positions[i].is_some()
+        i += 1
+        keep
+    }
+    for row in mut flow.occurrences {
+        row.boundaries.call = surviving_step(positions, row.boundaries.call)
+        row.boundaries.entry = surviving_step(positions, row.boundaries.entry)
+        row.boundaries.marker = surviving_step(positions, row.boundaries.marker)
+        row.boundaries.returns = surviving_boundaries(positions, row.boundaries.returns)
+        row.boundaries.throws = surviving_boundaries(positions, row.boundaries.throws)
+    }
+}

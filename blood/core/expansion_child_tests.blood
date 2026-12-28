@@ -1,0 +1,52 @@
+namespace ccn_core
+
+test "callee relocation offsets nested boundaries and deferred regions exactly once" {
+    let chart = FlowChart {
+        steps: [FlowStep { id: 0 }, FlowStep { id: 1 }, FlowStep { id: 2 }],
+        links: [FlowLink { from: 0, to: 1 }, FlowLink { from: 1, to: 2 }],
+        regions: [FlowRegion { deferred: true, entry: 1, steps: [1, 2] }]
+    }
+    let refs = BoundaryRefs { call: .Some(0), entry: .Some(1), returns: [1, 2], throws: [2] }
+    let stopped = BoundaryRefs { call: .Some(1), marker: .Some(2) }
+    offset_callee(mut chart, 7)
+    offset_boundaries(mut refs, 7)
+    offset_boundaries(mut stopped, 7)
+    assert chart.steps[0].id == 7 && chart.steps[2].id == 9
+    assert chart.links[0].from == 7 && chart.links[1].to == 9
+    assert chart.regions[0].entry == 8 && chart.regions[0].steps == [8, 9]
+    assert refs.call == .Some(7) && refs.entry == .Some(8) && refs.returns == [8, 9] && refs.throws == [9]
+    assert stopped.call == .Some(8) && stopped.marker == .Some(9) && stopped.entry.is_none()
+}
+
+test "only unhandled possibly executing calls create additional escaping callee exceptions" {
+    let b = FlowBuilder { chart: FlowChart {} }
+    let span = SourceSpan { start: 0, end: 1 }
+    let reference = CallTarget { symbol: "f", certainty: parse_certainty("reference"), provenance: "compiler" }
+    let direct = CallTarget { symbol: "g", certainty: .Direct, provenance: "compiler" }
+    let sites: Vec<CallSite> = [
+        CallSite { targets: [reference.clone()] }, CallSite { targets: [reference, direct] },
+        CallSite {}, CallSite {}, CallSite {}
+    ]
+    for i in 0..sites.len() {
+        let _ = flow_step(mut b, "action", "use", span, sites[i..i+1], [])?
+    }
+    let _ = b.calls.handled.insert(3)
+    defer_calls(mut b, [4])
+    let exits = Vec.new<FlowExit>()
+    call_exceptions(mut b, 0, true, mut exits)
+    call_exceptions(mut b, 0, true, mut exits)
+    assert exits.len() == 2 && exits[0].from == 1 && exits[1].from == 2
+    assert exits[0].completion == .Throw && exits[0].label == "may throw"
+    assert b.chart.partial && b.chart.diagnostics.len() == 1
+    assert b.chart.diagnostics[0].starts_with("Synchronous callee calls")
+    possible_call_exceptions(mut b, 0, mut exits)
+    assert exits.len() == 3 && exits[2].from == 0
+}
+
+test "a child with an unresolved jump returns no connections before allocating boundaries" {
+    let child = FlowBuilder { chart: FlowChart {} }
+    let exits: Vec<FlowExit> = [FlowExit { from: 0 }, FlowExit { from: 1, completion: .Continue { label: .None } }]
+    let span = SourceSpan { start: 0, end: 2 }
+    assert child_connections(mut child, span, move exits, 1, 0, 2)?.is_none()
+    assert child.chart.steps.is_empty() && child.origins.is_empty()
+}

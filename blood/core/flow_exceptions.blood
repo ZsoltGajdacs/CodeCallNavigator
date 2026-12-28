@@ -9,11 +9,13 @@ priv fn protected_block(mut b: FlowBuilder, body: [Statement], move incoming: Ve
 
 // Copy cleanup per completion, so a return never resumes at the normal
 // continuation. Abrupt exits originating in cleanup override the pending one.
-priv fn flow_cleanup(mut b: FlowBuilder, body: [Statement], move exits: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
+priv fn flow_cleanup(mut b: FlowBuilder, body: [Statement], site: CleanupSite, move exits: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
     if body.is_empty() { return exits }
     let results = Vec.new<FlowExit>()
     for group in move completion_groups(move exits) {
+        if b.run.is_some() { b.cleanup.push(CleanupCopy { site: site.clone(), route: group.pending.clone() }) }
         let cleaned = protected_block(mut b, body, move group.exits)?
+        if b.run.is_some() { let _ = b.cleanup.pop() ?? fail FlowError { message: "Missing cleanup route" } }
         for exit in move cleaned {
             if exit.completion == .Normal { exit.completion = group.pending.clone() }
             results.push(exit)
@@ -24,11 +26,13 @@ priv fn flow_cleanup(mut b: FlowBuilder, body: [Statement], move exits: Vec<Flow
 
 // Keep failed acquisitions outside their own closer but inside all earlier
 // resource scopes. The analyzer already supplied closers in reverse order.
-priv fn protected_resources(mut b: FlowBuilder, resources: [Statement], cleanup: [Statement],
+priv fn protected_resources(mut b: FlowBuilder, path: [IrPart], resources: [Statement], cleanup: [Statement],
                             body: [Statement], move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
     if resources.is_empty() {
         let exits = protected_block(mut b, body, move incoming)?
-        return flow_cleanup(mut b, cleanup, move exits)?
+        let block = path.to_vec()
+        block.push(.Field { field: "cleanup" })
+        return flow_cleanup(mut b, cleanup, .Cleanup { block }, move exits)?
     }
     if resources.len() != cleanup.len() {
         fail FlowError { message: "Resource acquisitions and reverse-order cleanup metadata must pair exactly" }
@@ -42,7 +46,8 @@ priv fn protected_resources(mut b: FlowBuilder, resources: [Statement], cleanup:
     }
     let exits = protected_block(mut b, body, move incoming)?
     for i in 0..cleanup.len() {
-        let cleaned = flow_cleanup(mut b, cleanup[i..i+1], move exits)?
+        let site = CleanupSite.Resource { resource: resources[resources.len() - 1 - i].ir_path.clone() }
+        let cleaned = flow_cleanup(mut b, cleanup[i..i+1], site, move exits)?
         let prior = failed.pop() ?? fail FlowError { message: "Missing resource acquisition" }
         prior.append_move(move cleaned)
         exits = prior
@@ -79,9 +84,11 @@ priv fn flow_catches(mut b: FlowBuilder, catches: [CatchClause], span: SourceSpa
 
 priv fn flow_try(mut b: FlowBuilder, statement: Statement, move incoming: Vec<FlowExit>) -> Vec<FlowExit> fails { FlowError } {
     if statement.kind is .Try { resources, cleanup, body, catches, r#finally } {
-        let exits = protected_resources(mut b, resources, cleanup, body, move incoming)?
+        let exits = protected_resources(mut b, statement.ir_path, resources, cleanup, body, move incoming)?
         let caught = flow_catches(mut b, catches, statement.span, move exits)?
-        return flow_cleanup(mut b, r#finally, move caught)?
+        let block = statement.ir_path.clone()
+        block.push(.Field { field: "finally" })
+        return flow_cleanup(mut b, r#finally, .Finally { block }, move caught)?
     }
     fail FlowError { message: "Expected a protected region" }
 }

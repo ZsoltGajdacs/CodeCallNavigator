@@ -459,3 +459,131 @@ class FlowParity(PairedQueries):
             with self.subTest(body=body):
                 invalid = flow_body('csharp', source, [body])
                 self.check_flows([valid, invalid], [source, source], status=2)
+
+
+def ir_path(*parts):
+    return [dict(index=item) if isinstance(item, int) else dict(field=item) for item in parts]
+
+
+def expansion_target(symbol):
+    return dict(kind='call', symbol=symbol, certainty='direct', provenance='fixture')
+
+
+def expansion_call(symbol):
+    span = dict(start=0, end=6)
+    site = dict(label='call()', span=span, targets=[expansion_target(symbol)],
+                invocation=dict(timing='synchronous', dispatch='direct', isolated_ordered=True))
+    return dict(kind='evaluate', value=flow_value('call()', span=span, calls=[site]))
+
+
+def expansion_choice(symbol, index=0, *, path=None, cleanup=(), slot=0):
+    address = dict(path=path or ir_path('body', index, 'value'), call_slot=slot, cleanup=cleanup)
+    return dict(site=address, target=expansion_target(symbol))
+
+
+class ExpansionParity(PairedQueries):
+    """Compare complete occurrence, source, address and boundary tables across real executables."""
+
+    source = 'call() then() child() return throw cleanup leaf() // é'
+
+    def expanded(self, bodies, selections, status=0, **options):
+        functions = []
+        for symbol, body in bodies.items():
+            function = flow_body('csharp', self.source, body)
+            function.update(symbol=symbol, file=f'{symbol}.cs', build='App.csproj', project='App')
+            functions.append(function)
+        limits = dict(depth=8, requests=64, steps=1500, links=6000, source_bytes=16 * 1024 * 1024)
+        limits.update(options)
+        request = dict(root='root', selections=selections, limits=limits)
+        return self.paired(b'flows:', dict(inventory=dict(version=1, functions=functions),
+                                          sources=[self.source] * len(functions), expansion=request), status)
+
+    def test_equal_spans_repeated_siblings_nested_calls_and_stopped_ancestors(self):
+        bodies = dict(root=[expansion_call('child'), expansion_call('child'), flow_action('after')],
+                      child=[expansion_call('leaf'), dict(kind='return')], leaf=[flow_action('leaf body')])
+        first, second = expansion_choice('child'), expansion_choice('child', 1)
+        leaf = expansion_choice('leaf')
+        paths = [[first], [first, leaf], [second], [second, leaf]]
+        collapsed = self.expanded(bodies, [])
+        self.assertEqual(len(collapsed['occurrences']), 1)
+        result = self.expanded(bodies, paths)
+        self.assertEqual(len(result['sources']), 3)
+        self.assertEqual([o['symbol'] for o in result['occurrences']], ['root', 'child', 'leaf', 'child', 'leaf'])
+        self.assertEqual(self.expanded(dict(reversed(list(bodies.items()))), paths[::-1]), result)
+        stopped = self.expanded(bodies, paths, depth=0)
+        self.assertEqual(len(stopped['blocked_selections']), 2)
+        for field in ('steps', 'links', 'regions'):
+            self.assertEqual(stopped['chart'][field], collapsed['chart'][field])
+        self.assertTrue(stopped['chart']['partial'])
+        for keep in (first, second):
+            replay = self.expanded(bodies, [[keep], [keep, leaf]])
+            self.assertEqual([o['symbol'] for o in replay['occurrences']], ['root', 'child', 'leaf'])
+            self.assertEqual(replay['occurrences'][1]['path'][0]['site']['path'], keep['site']['path'])
+
+    def test_recursion_unavailable_callee_and_ineligible_call_slot(self):
+        direct = self.expanded(dict(root=[expansion_call('root')]), [[expansion_choice('root')]])
+        self.assertEqual(direct['occurrences'][1]['outcome']['reason']['kind'], 'cycle')
+        choice = expansion_choice('child')
+        bodies = dict(root=[expansion_call('child')], child=[expansion_call('root')])
+        mutual = self.expanded(bodies, [[choice], [choice, expansion_choice('root')]])
+        self.assertEqual(mutual['occurrences'][2]['outcome']['reason']['kind'], 'cycle')
+        missing = self.expanded(dict(root=bodies['root']), [[choice]])
+        self.assertEqual(missing['occurrences'][1]['outcome']['reason']['kind'], 'unavailable')
+        action = dict(kind='action', text='multiple', calls=[dict(label='one'),
+                      dict(label='two', targets=[expansion_target('child')])])
+        unproven = self.expanded(dict(root=[action], child=[]),
+                                 [[expansion_choice('child', slot=1, path=ir_path('body', 0))]])
+        self.assertEqual(unproven['occurrences'][1]['outcome']['reason']['kind'], 'ineligible')
+
+    def test_cleanup_replay_selects_the_exact_pending_route(self):
+        branch = dict(kind='if', condition=flow_value('flag'), then_branch=[dict(kind='return')])
+        guarded = {'kind': 'try', 'body': [branch], 'finally': [expansion_call('close')]}
+        copy = dict(site=dict(kind='finally', block=ir_path('body', 0, 'finally')), route=dict(kind='return'))
+        close = expansion_choice('close', path=ir_path('body', 0, 'finally', 0, 'value'), cleanup=[copy])
+        result = self.expanded(dict(root=[guarded], close=[flow_action('dispose')]), [[close]])
+        self.assertEqual([step['label'] for step in result['chart']['steps']].count('dispose'), 1)
+        protected = {'kind': 'try', 'body': [expansion_call('child')], 'finally': [flow_action('root cleanup')],
+                     'catches': [dict(catch_all=True, body=[flow_action('handle')])]}
+        child = {'kind': 'try', 'body': [dict(kind='throw', value=flow_value('error'))],
+                 'finally': [flow_action('child cleanup')]}
+        call = expansion_choice('child', path=ir_path('body', 0, 'body', 0, 'value'))
+        thrown = self.expanded(dict(root=[protected], child=[child]), [[call]])
+        self.assertTrue(thrown['occurrences'][1]['boundaries']['throws'])
+
+    def test_independent_expansion_budgets_and_invalid_addresses(self):
+        bodies = dict(root=[expansion_call('child'), flow_action('suffix')], child=[flow_action('child body')])
+        choice = expansion_choice('child')
+        full = self.expanded(bodies, [[choice]])
+        limits = dict(steps=len(full['chart']['steps']), links=len(full['chart']['links']),
+                      source_bytes=len(self.source.encode()) * 2)
+        self.assertEqual(self.expanded(bodies, [[choice]], depth=1, requests=1, **limits), full)
+        for key, value in dict(limits, requests=1, depth=1).items():
+            with self.subTest(limit=key):
+                limited = self.expanded(bodies, [[choice]], **{key: value - 1})
+                self.assertEqual(limited['occurrences'][1]['outcome']['reason'], dict(kind='limit', limit=key))
+                self.assertEqual(len(limited['sources']), 1)
+        for paths in ([[choice], [choice]], [[choice, choice]], [[expansion_choice('missing')]],
+                      [[expansion_choice('child', slot=2)]], [[expansion_choice('child', index=4)]]):
+            with self.subTest(paths=paths):
+                self.expanded(bodies, paths, status=2)
+        self.expanded(bodies, [[choice]], status=2, steps=0)
+
+    def test_explicit_dispatch_condition_and_deferred_activation(self):
+        value = expansion_call('first')['value']
+        site = value['calls'][0]
+        site['invocation']['dispatch'] = 'candidate'
+        site['targets'] = [dict(expansion_target(name), certainty='possible') for name in ('first', 'second')]
+        branch = dict(kind='if', condition=value, then_branch=[flow_action('yes')], else_branch=[flow_action('no')])
+        bodies = dict(root=[branch], first=[flow_action('one')], second=[flow_action('two')])
+        for symbol in ('first', 'second'):
+            choice = expansion_choice(symbol, path=ir_path('body', 0, 'condition'))
+            choice['target']['certainty'] = 'possible'
+            result = self.expanded(bodies, [[choice]])
+            self.assertEqual(result['occurrences'][1]['symbol'], symbol)
+            self.assertEqual(result['occurrences'][1]['outcome']['kind'], 'expanded')
+            resumed = [step for step in result['chart']['steps'] if step['kind'] == 'decision']
+            self.assertEqual(resumed[-1]['calls'], [])
+        callback = dict(kind='region', label='later', deferred=True, body=[expansion_call('child')])
+        deferred = expansion_choice('child', path=ir_path('body', 0, 'body', 0, 'value'))
+        result = self.expanded(dict(root=[callback], child=[]), [[deferred]])
+        self.assertEqual(result['occurrences'][1]['outcome']['reason']['kind'], 'ineligible')

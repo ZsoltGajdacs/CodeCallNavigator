@@ -1,0 +1,79 @@
+namespace ccn_core
+
+priv struct ExpansionInput {
+    function: FunctionFlowIR
+    owner: SourceOwner
+    source: u64
+    bytes: u64
+    unsupported: bool
+    invalid: Option<FlowError>
+}
+
+priv struct ExpansionInputs {
+    symbols: Map<str, u64> = Map.new()
+    records: Vec<ExpansionInput> = []
+}
+
+priv fn optional_flow(index: FlowIndex, symbol: str, required: bool) -> Option<FlowInput> fails { FlowError } {
+    let result: Result<FlowInput, FlowError> = try select_flow_input(index, symbol)
+    match result {
+        .Ok(value) => .Some(value),
+        .Err(error) => {
+            if required { fail error }
+            match error.reason {
+                .MissingNode | .UnsupportedLanguage | .BodyUnavailable | .MissingInventory | .MissingFunction | .MissingSource => .None,
+                _ => fail error,
+            }
+        },
+    }
+}
+
+priv fn include_input(mut inputs: ExpansionInputs, index: FlowIndex, symbol: str, required: bool) fails { FlowError } {
+    if inputs.symbols.contains(symbol) { return }
+    let .Some(input) = optional_flow(index, symbol, required)? else { return }
+    let inventory = index.graph.flow_inventory ?? fail FlowError { message: INVENTORY_UNAVAILABLE }
+    let facts = index.graph.architecture ?? fail FlowError { message: "Missing analyzed source" }
+    let function = inventory.functions[input.function].clone()
+    let owner = SourceOwner { build: function.build.clone(), project: function.project.clone(),
+        file: function.file.clone(), language: function.language.clone() }
+    for field in [owner.build.clone(), owner.project.clone(), owner.file.clone(), owner.language.clone()] {
+        if compact_flow_label(field) == "" { fail FlowError { message: "Source owner is incomplete" } }
+    }
+    let source = input.source
+    let content = facts.files[source].content
+    let validation: Result<(), FlowError> = try validate_source(function, content)
+    let invalid: Option<FlowError> = match validation { .Ok(_) => .None, .Err(error) => .Some(error) }
+    let unsupported = locate_calls(mut function)
+    inputs.symbols.insert(symbol.clone(), inputs.records.len())
+    inputs.records.push(ExpansionInput { function, owner, source, bytes: content.len(), unsupported, invalid })
+}
+
+priv fn verify_selection(inputs: ExpansionInputs, root: str, request: RequestedCall) fails { FlowError } {
+    let caller = request.caller
+    let symbol = if caller.is_empty() { root.clone() } else { caller[caller.len()-1].target.symbol.clone() }
+    let .Some(position) = inputs.symbols.lookup(symbol) else { return }
+    let input = inputs.records[position]
+    if input.invalid is .Some(error) { fail error.clone() }
+    let slot = 0u64
+    for site in flow_calls(input.function) {
+        if site.ir_path != request.choice.site.path { continue }
+        if slot == request.choice.site.call_slot {
+            for target in site.targets { if target == request.choice.target { return } }
+            fail FlowError { message: "Selected target is unavailable or stale" }
+        }
+        slot += 1
+    }
+    fail FlowError { message: "Selected IR call site is unavailable or stale" }
+}
+
+priv fn expansion_inputs(index: FlowIndex, root: str, selections: [RequestedCall]) -> ExpansionInputs fails { FlowError } {
+    if compact_flow_label(root) == "" { fail FlowError { message: "Expansion requires a root symbol" } }
+    let inputs = ExpansionInputs {}
+    include_input(mut inputs, index, root, true)?
+    let symbols = Vec.new<str>()
+    for request in selections { symbols.push(request.choice.target.symbol.clone()) }
+    symbols.sort()
+    for symbol in symbols { include_input(mut inputs, index, symbol, false)? }
+    for request in selections { verify_selection(inputs, root, request)? }
+    inputs
+}

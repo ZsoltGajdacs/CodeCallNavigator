@@ -13,6 +13,8 @@ pub enum FlowIssue {
 pub struct FlowError {
     message: str
     reason: FlowIssue = .InvalidFlow
+    budget: Option<ExpansionLimit> = .None
+    candidate: Option<u64> = .None
 }
 
 @derive(Copy, Eq)
@@ -48,6 +50,8 @@ pub struct FunctionFlowIR {
 
 @derive(Eq)
 pub struct CallSite {
+    // Expansion-only owner address. The call slot is local to this owner.
+    priv ir_path: Vec<IrPart> = []
     invocation: InvocationFacts = InvocationFacts {}
     span: SourceSpan = SourceSpan { start: 0, end: 0 }
     label: str = ""
@@ -57,6 +61,8 @@ pub struct CallSite {
 
 @derive(Eq)
 pub struct Statement {
+    // Original scope for cleanup copies. Never part of saved IR.
+    priv ir_path: Vec<IrPart> = []
     span: SourceSpan = SourceSpan { start: 0, end: 0 }
     kind: StatementKind
 }

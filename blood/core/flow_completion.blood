@@ -1,7 +1,7 @@
 namespace ccn_core
 
 @derive(Eq, Hash)
-priv enum Completion {
+pub enum Completion {
     Normal, Return, Throw, Break { label: Option<str> }, Continue { label: Option<str> }, Yield
 }
 

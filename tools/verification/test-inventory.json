@@ -24979,6 +24979,76 @@
         "rust-reference"
       ],
       "purpose": "Compare saved function flow inventories, ordered checked charts and atomic error handling between Rust and Blood"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ExpansionParity.test_equal_spans_repeated_siblings_nested_calls_and_stopped_ancestors",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ExpansionParity.test_equal_spans_repeated_siblings_nested_calls_and_stopped_ancestors",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare complete expanded flow charts, origins, boundaries, dispatch, retry limits and exact owned sources"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ExpansionParity.test_recursion_unavailable_callee_and_ineligible_call_slot",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ExpansionParity.test_recursion_unavailable_callee_and_ineligible_call_slot",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare complete expanded flow charts, origins, boundaries, dispatch, retry limits and exact owned sources"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ExpansionParity.test_cleanup_replay_selects_the_exact_pending_route",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ExpansionParity.test_cleanup_replay_selects_the_exact_pending_route",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare complete expanded flow charts, origins, boundaries, dispatch, retry limits and exact owned sources"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ExpansionParity.test_independent_expansion_budgets_and_invalid_addresses",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ExpansionParity.test_independent_expansion_budgets_and_invalid_addresses",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare complete expanded flow charts, origins, boundaries, dispatch, retry limits and exact owned sources"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ExpansionParity.test_explicit_dispatch_condition_and_deferred_activation",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ExpansionParity.test_explicit_dispatch_condition_and_deferred_activation",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare complete expanded flow charts, origins, boundaries, dispatch, retry limits and exact owned sources"
     }
   ],
   "gates": [

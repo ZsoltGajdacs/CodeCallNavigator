@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T11:44:38Z'
+updated_date: '2026-12-28T11:47:08Z'
 ---
 ## TASK-150 reference and restore
 
@@ -361,3 +361,7 @@ ArchitectureParity compares Rust configuration signatures, imported layer rules,
 ## TASK-158 Checked control flow
 
 FlowParity compares saved inventories and checked charts against Rust across TypeScript, Java and language-specific cleanup fixtures. Malformed inventory, missing body, lookup ambiguity and pruning cases exercise the same typed operations. FlowIndex binds offsets to an immutable graph generation. Replace direct decoder loops only when the compiler supports recursive generic callbacks on the native target and these tests still pass. Mac 15/15 and offline Linux 11/11.
+
+## TASK-159 Bounded flow expansion
+
+ExpansionParity compares dispatch, expansion replay, caller paths, owned source and budget stops with Rust. Typed occurrence paths are stamped only on requested flow copies. Replace stamping when stable borrowed identities preserve recursive stops, repeated and sibling sites, cleanup replay and independent collapse. Cancellation of external work remains with the engine. Headless Mac 14/14 and Linux 11/11.

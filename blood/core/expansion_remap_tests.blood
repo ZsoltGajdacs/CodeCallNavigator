@@ -1,0 +1,32 @@
+namespace ccn_core
+
+test "expansion pruning remaps origins and all boundary roles together with deferred entry points" {
+    let flow = ExpandedFlow {
+        root_symbol: "root",
+        chart: FlowChart {
+            entry: 1,
+            steps: [FlowStep { id: 0 }, FlowStep { id: 1 }, FlowStep { id: 2 }, FlowStep { id: 3 }, FlowStep { id: 4 }],
+            links: [FlowLink { from: 1, to: 3 }, FlowLink { from: 2, to: 4 }],
+            regions: [FlowRegion { label: "later", entry: 4, deferred: true, steps: [2, 4] }]
+        },
+        occurrences: [
+            FlowOccurrence { id: 0, symbol: "root", outcome: .Root, boundaries: BoundaryRefs { entry: .Some(1) } },
+            FlowOccurrence { id: 1, symbol: "callee", outcome: .Expanded, boundaries: BoundaryRefs {
+                call: .Some(1), entry: .Some(3), returns: [0, 3], throws: [2, 4], marker: .Some(2)
+            } }
+        ],
+        step_origins: [
+            StepOrigin { occurrence: 0 }, StepOrigin { occurrence: 0, role: .Call }, StepOrigin { occurrence: 1 },
+            StepOrigin { occurrence: 1, role: .Return }, StepOrigin { occurrence: 1, role: .Throw }
+        ]
+    }
+    remap_expansion(mut flow)?
+    assert flow.chart.steps.len() == 3 && flow.chart.entry == 0 && flow.chart.links.len() == 1
+    assert flow.chart.regions[0].entry == 2 && flow.chart.regions[0].steps == [2u64]
+    assert flow.step_origins.len() == 3 && flow.step_origins[0].role == .Call
+    assert flow.step_origins[1].role == .Return && flow.step_origins[2].role == .Throw
+    assert flow.occurrences[0].boundaries.entry == .Some(0)
+    assert flow.occurrences[1].boundaries == BoundaryRefs {
+        call: .Some(0), entry: .Some(1), returns: [1], throws: [2], marker: .None
+    }
+}

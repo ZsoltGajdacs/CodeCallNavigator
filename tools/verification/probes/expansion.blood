@@ -1,0 +1,106 @@
+namespace differential
+
+// The fixture uses explicit structural paths. Do not recover addresses from
+// steps or source spans, which would mask occurrence identity regressions.
+priv fn probe_field(node: std.json.DocNode, key: str) -> std.json.DocNode from { node } fails { std.Malformed } {
+    node.get(key) ?? fail std.Malformed { at: 0 }
+}
+
+priv fn probe_text(node: std.json.DocNode, key: str) -> str fails { std.Malformed } {
+    let field = probe_field(node, key)?
+    field.as_str() ?? fail std.Malformed { at: 0 }
+}
+
+priv fn probe_number(node: std.json.DocNode, key: str) -> u64 fails { std.Malformed } {
+    let field = probe_field(node, key)?
+    field.as_u64() ?? fail std.Malformed { at: 0 }
+}
+
+priv fn probe_path(node: std.json.DocNode) -> Vec<ccn_core.IrPart> fails { std.Malformed } {
+    let parts = Vec.new<ccn_core.IrPart>()
+    let it = node.elems()
+    while it.next(node) is .Some(part) {
+        if part.get("field").is_some() { parts.push(.Field { field: probe_text(part, "field")? }) }
+        else { parts.push(.Index { index: probe_number(part, "index")? }) }
+    }
+    parts
+}
+
+priv fn probe_copy(node: std.json.DocNode) -> ccn_core.CleanupCopy fails { std.Malformed } {
+    let scope = probe_field(node, "site")?
+    let site: ccn_core.CleanupSite = match probe_text(scope, "kind")? {
+        "finally" => .Finally { block: probe_path(probe_field(scope, "block")?)? },
+        "cleanup" => .Cleanup { block: probe_path(probe_field(scope, "block")?)? },
+        "resource" => .Resource { resource: probe_path(probe_field(scope, "resource")?)? },
+        _ => fail std.Malformed { at: 0 },
+    }
+    let route: ccn_core.Completion = match probe_text(probe_field(node, "route")?, "kind")? {
+        "normal" => .Normal, "return" => .Return, "throw" => .Throw,
+        _ => fail std.Malformed { at: 0 },
+    }
+    ccn_core.CleanupCopy { site, route }
+}
+
+priv fn probe_choice(node: std.json.DocNode) -> ccn_core.CallChoice fails { std.Malformed } {
+    let address = probe_field(node, "site")?
+    let target = probe_field(node, "target")?
+    let site = ccn_core.SiteAddress { path: probe_path(probe_field(address, "path")?)?,
+        call_slot: probe_number(address, "call_slot")? }
+    let copies = probe_field(address, "cleanup")?
+    let it = copies.elems()
+    while it.next(copies) is .Some(copy) { site.cleanup.push(probe_copy(copy)?) }
+    ccn_core.CallChoice { site, target: ccn_core.CallTarget {
+        symbol: probe_text(target, "symbol")?, provenance: probe_text(target, "provenance")?,
+        certainty: ccn_core.parse_certainty(probe_text(target, "certainty")?), kind: probe_text(target, "kind")?
+    } }
+}
+
+priv fn probe_request(node: std.json.DocNode) -> ccn_core.ExpansionRequest fails { std.Malformed } {
+    let limits = probe_field(node, "limits")?
+    let request = ccn_core.ExpansionRequest { root: probe_text(node, "root")?, limits: ccn_core.ExpansionLimits {
+        depth: probe_number(limits, "depth")?, requests: probe_number(limits, "requests")?,
+        links: probe_number(limits, "links")?, steps: probe_number(limits, "steps")?,
+        source_bytes: probe_number(limits, "source_bytes")?
+    } }
+    let paths = probe_field(node, "selections")?
+    let it = paths.elems()
+    while it.next(paths) is .Some(path) {
+        let caller = Vec.new<ccn_core.CallChoice>()
+        let calls = path.elems()
+        while calls.next(path) is .Some(item) { caller.push(probe_choice(item)?) }
+        let choice = caller.pop() ?? fail std.Malformed { at: 0 }
+        request.selections.push(ccn_core.RequestedCall { caller, choice })
+    }
+    request
+}
+
+priv fn expansion_probe(move inventory: ccn_core.FlowInventory, sources: std.json.DocNode,
+                        request: std.json.DocNode) -> str fails { std.Malformed, ccn_core.FlowError } {
+    if inventory.functions.len() != sources.len() { fail std.Malformed { at: 0 } }
+    let graph = ccn_core.GraphData {}
+    let files = ccn_core.ArchitectureFacts {}
+    let ids = Set.new<str>()
+    for i in 0..inventory.functions.len() {
+        let ir = inventory.functions[i]
+        let source = sources.at(i) ?? fail std.Malformed { at: i }
+        let content = source.as_str() ?? fail std.Malformed { at: i }
+        graph.nodes.push(ccn_core.Node { id: ir.symbol.clone(), build: ir.build.clone(),
+            project: ir.project.clone(), file: ir.file.clone(), language: ir.language.clone() })
+        let _ = ids.insert(ir.symbol.clone())
+        files.files.push(ccn_core.FileFacts { build: ir.build.clone(), project: ir.project.clone(),
+            file: ir.file.clone(), language: ir.language.clone(), content })
+    }
+    for ir in inventory.functions {
+        for site in ccn_core.flow_calls(ir) {
+            for target in site.targets {
+                if ids.insert(target.symbol.clone()) {
+                    graph.nodes.push(ccn_core.Node { id: target.symbol.clone(), body_unavailable: true })
+                }
+            }
+        }
+    }
+    graph.architecture = .Some(move files)
+    graph.flow_inventory = .Some(move inventory)
+    let index = ccn_core.flow_index(move graph)?
+    ccn_core.encode_expanded(ccn_core.expand_flow(index, probe_request(request)?)?)
+}

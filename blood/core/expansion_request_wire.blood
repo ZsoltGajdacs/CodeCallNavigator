@@ -1,0 +1,83 @@
+namespace ccn_core
+
+priv fn encode_ir_path(path: [IrPart]) -> str {
+    let out = "["
+    for part in path {
+        wire_row(mut out)
+        match part {
+            .Field(name) => wire_value(mut out, "field", name),
+            .Index(index) => wire_value(mut out, "index", index),
+        }
+        out.push("}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn encode_cleanup(copy: CleanupCopy) -> str {
+    let out = "{\"site\":{"
+    match copy.site {
+        .Finally(block) => {
+            wire_value(mut out, "kind", "finally")
+            wire_key(mut out, "block")
+            out.push(encode_ir_path(block))
+        },
+        .Resource(resource) => {
+            wire_value(mut out, "kind", "resource")
+            wire_key(mut out, "resource")
+            out.push(encode_ir_path(resource))
+        },
+        .Cleanup(block) => {
+            wire_value(mut out, "kind", "cleanup")
+            wire_key(mut out, "block")
+            out.push(encode_ir_path(block))
+        },
+    }
+    out.push("},\"route\":{")
+    let name = match copy.route {
+        .Normal => "normal", .Return => "return", .Throw => "throw",
+        .Break { .. } => "break", .Continue { .. } => "continue", .Yield => "yield",
+    }
+    wire_value(mut out, "kind", name)
+    match copy.route {
+        .Break(label) | .Continue(label) => wire_value(mut out, "label", label),
+        _ => (),
+    }
+    out.push("}}")
+    out
+}
+
+pub fn encode_site(site: SiteAddress) -> str {
+    let out = "{\"path\":"
+    out.push(encode_ir_path(site.path))
+    wire_value(mut out, "call_slot", site.call_slot)
+    wire_array(mut out, "cleanup")
+    for i in 0..site.cleanup.len() {
+        if i > 0 { out.push(",") }
+        out.push(encode_cleanup(site.cleanup[i]))
+    }
+    out.push("]}")
+    out
+}
+
+pub fn encode_choice(choice: CallChoice) -> str {
+    let out = "{\"site\":"
+    out.push(encode_site(choice.site))
+    out.push(",\"target\":{")
+    if choice.target.kind != "call" { wire_value(mut out, "kind", choice.target.kind) }
+    wire_value(mut out, "symbol", choice.target.symbol)
+    wire_value(mut out, "certainty", certainty_tag(choice.target.certainty))
+    wire_value(mut out, "provenance", choice.target.provenance)
+    out.push("}}")
+    out
+}
+
+pub fn encode_caller(path: [CallChoice]) -> str {
+    let out = "["
+    for i in 0..path.len() {
+        if i > 0 { out.push(",") }
+        out.push(encode_choice(path[i]))
+    }
+    out.push("]")
+    out
+}

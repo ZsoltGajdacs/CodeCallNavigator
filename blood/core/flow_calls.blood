@@ -12,15 +12,38 @@ priv fn defer_calls(mut b: FlowBuilder, steps: [u64]) {
     for id in steps { let _ = b.calls.deferred.insert(id) }
 }
 
+priv fn action_exits(mut b: FlowBuilder, call: u64, sites: [CallSite]) -> Vec<FlowExit> fails { FlowError } {
+    if b.run.is_some() && !sites.is_empty() && activate_calls(mut b, call, sites)? is .Some(exits) { return exits }
+    [FlowExit { from: call }]
+}
+
+priv fn references_only(sites: [CallSite]) -> bool {
+    for site in sites {
+        if site.targets.is_empty() { return false }
+        for target in site.targets {
+            if certainty_tag(target.certainty) != "reference" { return false }
+        }
+    }
+    true
+}
+
 priv fn possible_call_exceptions(mut b: FlowBuilder, first: u64, mut exits: Vec<FlowExit>) {
+    call_exceptions(mut b, first, false, mut exits)
+}
+
+priv fn call_exceptions(mut b: FlowBuilder, first: u64, callee: bool, mut exits: Vec<FlowExit>) {
     let count = exits.len()
     for id in b.calls.steps {
         if id < first || b.calls.deferred.contains(id) { continue }
+        if callee && references_only(b.chart.steps[id].calls) { continue }
         if b.calls.handled.insert(id) {
             exits.push(FlowExit { from: id, completion: .Throw, label: "may throw", kind: "exception" })
         }
     }
-    if count != exits.len() {
+    if count == exits.len() { return }
+    if callee {
+        flow_diagnostic(mut b, "Synchronous callee calls may throw; escaping paths are conservative, not runtime predictions")
+    } else {
         flow_diagnostic(mut b, "Calls inside protected regions may throw; exceptional paths are conservative, not runtime predictions")
     }
 }

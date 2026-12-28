@@ -3,6 +3,14 @@ namespace ccn_core
 priv struct FlowBuilder {
     chart: FlowChart
     calls: CallFrame = CallFrame {}
+    run: Option<ExpansionRun> = .None
+    occurrence: u64 = 0
+    source: u64 = 0
+    deferred: u64 = 0
+    cleanup: Vec<CleanupCopy> = []
+    origins: Vec<StepOrigin> = []
+    candidate: Option<u64> = .None
+    limits: ExpansionLimits = ExpansionLimits {}
 }
 
 priv struct FunctionAssembly { entry: u64, exits: Vec<FlowExit> }
@@ -55,8 +63,17 @@ priv fn compact_flow_label(text: str) -> str {
 priv fn flow_step(mut b: FlowBuilder, kind: str, label: str, span: SourceSpan, calls: [CallSite],
                   incoming: [FlowExit]) -> u64 fails { FlowError } {
     let id = b.chart.steps.len()
+    if b.run.is_some() { check_expansion_size(b, .Steps, id + 1)? }
     if id >= MAX_STEPS { fail FlowError { message: "Function flow exceeds $MAX_STEPS steps; choose a smaller function" } }
     if span.start > span.end { fail FlowError { message: "Invalid flow source span" } }
+    if b.run.is_some() {
+        let origin = StepOrigin { occurrence: b.occurrence, source: .Some(b.source) }
+        for i in 0..calls.len() {
+            if calls[i].ir_path.is_empty() { fail FlowError { message: "Call is not an original indexed IR site" } }
+            origin.calls.push(SiteAddress { path: calls[i].ir_path.clone(), call_slot: i, cleanup: b.cleanup.clone() })
+        }
+        b.origins.push(origin)
+    }
     let step = FlowStep { id, kind: kind.clone(), label: compact_flow_label(label), span, calls: [] }
     for site in calls { step.calls.push(site.clone()) }
     if !step.calls.is_empty() { b.calls.steps.push(id) }
@@ -66,6 +83,7 @@ priv fn flow_step(mut b: FlowBuilder, kind: str, label: str, span: SourceSpan, c
 }
 
 priv fn flow_link(mut b: FlowBuilder, exit: FlowExit, to: u64) fails { FlowError } {
+    if b.run.is_some() { check_expansion_size(b, .Links, b.chart.links.len() + 1)? }
     if b.chart.links.len() >= MAX_LINKS {
         fail FlowError { message: "Function flow exceeds $MAX_LINKS links; choose a smaller function" }
     }
@@ -93,7 +111,7 @@ priv fn flow_statement(mut b: FlowBuilder, statement: Statement, move incoming: 
     match statement.kind {
         .Action { text, calls } => {
             let id = flow_step(mut b, "action", text, span, calls, incoming)?
-            [FlowExit { from: id }]
+            action_exits(mut b, id, calls)?
         },
         .Evaluate { value } => flow_expression(mut b, value, move incoming)?,
         .If { .. } => flow_branch(mut b, statement, move incoming)?,

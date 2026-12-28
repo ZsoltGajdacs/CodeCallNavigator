@@ -71,7 +71,14 @@ priv fn flow_targets(index: FlowIndex, function: FunctionFlowIR) -> Vec<str> fai
     symbols
 }
 
-pub fn prepare_flow(index: FlowIndex, symbol: str) -> PreparedFlow fails { FlowError } {
+priv struct FlowInput {
+    node: u64
+    function: u64
+    source: u64
+    targets: Vec<str>
+}
+
+priv fn select_flow_input(index: FlowIndex, symbol: str) -> FlowInput fails { FlowError } {
     let n = node_position(index, symbol, false)?
     let graph = index.graph
     let node = graph.nodes[n]
@@ -97,6 +104,13 @@ pub fn prepare_flow(index: FlowIndex, symbol: str) -> PreparedFlow fails { FlowE
     }
     let source = slot - 1
     let targets = flow_targets(index, function)?
-    let chart = checked_chart(function, facts.files[source].content)?
-    PreparedFlow { node: n, function: i, source, targets, chart }
+    FlowInput { node: n, function: i, source, targets }
+}
+
+pub fn prepare_flow(index: FlowIndex, symbol: str) -> PreparedFlow fails { FlowError } {
+    let input = select_flow_input(index, symbol)?
+    let facts = index.graph.architecture ?? fail FlowError { message: "Missing analyzed source" }
+    let inventory = index.graph.flow_inventory ?? fail FlowError { message: INVENTORY_UNAVAILABLE }
+    let chart = checked_chart(inventory.functions[input.function], facts.files[input.source].content)?
+    PreparedFlow { node: input.node, function: input.function, source: input.source, targets: input.targets, chart }
 }

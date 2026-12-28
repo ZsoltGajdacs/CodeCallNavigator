@@ -1,0 +1,135 @@
+namespace ccn_core
+
+priv fn validate_expansion_limits(limits: ExpansionLimits) fails { FlowError } {
+    if limits.depth > 32 { fail FlowError { message: "Expansion depth exceeds hard ceiling 32" } }
+    if limits.requests > 128 { fail FlowError { message: "Expansion requests exceed hard ceiling 128" } }
+    if limits.steps == 0 || limits.steps > MAX_STEPS {
+        fail FlowError { message: "Expansion steps must be positive and at most $MAX_STEPS" }
+    }
+    if limits.links == 0 || limits.links > MAX_LINKS {
+        fail FlowError { message: "Expansion links must be positive and at most $MAX_LINKS" }
+    }
+    if limits.source_bytes == 0 || limits.source_bytes > MAX_SOURCE_BYTES {
+        fail FlowError { message: "Expansion source bytes must be positive and at most $MAX_SOURCE_BYTES" }
+    }
+}
+
+// A terminal list field is permitted for a cleanup block, but not a call owner.
+priv fn validate_ir_path(path: [IrPart]) -> bool fails { FlowError } {
+    if path.is_empty() || path[0] != IrPart.Field("body") {
+        fail FlowError { message: "IR path must start at body" }
+    }
+    let list = false
+    for part in path {
+        match part {
+            .Field(name) => {
+                if list { fail FlowError { message: "IR list path is missing its index" } }
+                list = match name {
+                    "body" | "then_branch" | "else_branch" | "update" | "cases" | "resources" |
+                    "catches" | "finally" | "cleanup" | "regions" | "items" | "calls" => true,
+                    "value" | "condition" | "subject" | "left" | "right" | "when_true" | "when_false" | "test" => false,
+                    _ => fail FlowError { message: "Unknown IR path field" },
+                }
+            },
+            .Index { .. } => {
+                if !list { fail FlowError { message: "IR index has no list field" } }
+                list = false
+            },
+        }
+    }
+    list
+}
+
+priv fn validate_cleanup(copy: CleanupCopy) fails { FlowError } {
+    let valid = match copy.site {
+        .Finally(block) => validate_ir_path(block)? && block[block.len() - 1] == IrPart.Field("finally"),
+        .Cleanup(block) => validate_ir_path(block)? && block[block.len() - 1] == IrPart.Field("cleanup"),
+        .Resource(resource) => {
+            !validate_ir_path(resource)? && resource.len() >= 2 &&
+                resource[resource.len() - 2] == IrPart.Field("resources") && resource[resource.len() - 1] is .Index { .. }
+        },
+    }
+    if !valid { fail FlowError { message: "Cleanup copy does not identify an original cleanup scope" } }
+    match copy.route {
+        .Break(label) | .Continue(label) => {
+            if label == .Some("") { fail FlowError { message: "Empty pending transfer label" } }
+        },
+        _ => (),
+    }
+}
+
+priv fn validate_site(site: SiteAddress) fails { FlowError } {
+    if validate_ir_path(site.path)? { fail FlowError { message: "Site path must identify a concrete IR owner" } }
+    if site.path.contains(IrPart.Field("calls")) {
+        fail FlowError { message: "Site path identifies its owner, not the calls array" }
+    }
+    for copy in site.cleanup { validate_cleanup(copy)? }
+}
+
+priv fn validate_choice(choice: CallChoice) fails { FlowError } {
+    validate_site(choice.site)?
+    if choice.target.symbol.trim().is_empty() { fail FlowError { message: "Call choice target identity is empty" } }
+    if choice.target.kind != "call" && choice.target.kind != "http" && choice.target.kind != "navigation" {
+        fail FlowError { message: "Unknown relationship kind" }
+    }
+}
+
+priv struct SelectionKey { key: str, index: u64 }
+
+priv fn count_identity(total: u64, size: u64) -> u64 fails { FlowError } {
+    if size > 1048576 - total { fail FlowError { message: "Expansion identities exceed 1 MiB" } }
+    total + size
+}
+
+// The structural envelope is independent of the execution allowances. Rust
+// counts only the encoded root and each encoded caller and choice.
+pub fn prepare_expansion(request: ExpansionRequest) -> Vec<RequestedCall> fails { FlowError } {
+    if request.root.trim().is_empty() { fail FlowError { message: "Expansion requires a root symbol" } }
+    validate_expansion_limits(request.limits)?
+    if request.selections.len() > 128 { fail FlowError { message: "Expansion request exceeds 128 selections" } }
+    let bytes = count_identity(0, std.json.encode(request.root).len())?
+    let keys = Vec.new<SelectionKey>()
+    for i in 0..request.selections.len() {
+        let row = request.selections[i]
+        if row.caller.len() >= 32 { fail FlowError { message: "Expansion occurrence depth exceeds 32" } }
+        for parent in row.caller { validate_choice(parent)? }
+        validate_choice(row.choice)?
+        let caller = encode_caller(row.caller)
+        bytes = count_identity(bytes, caller.len())?
+        bytes = count_identity(bytes, encode_choice(row.choice).len())?
+        let site = encode_site(row.choice.site)
+        keys.push(SelectionKey { key: "[$caller,$site]", index: i })
+    }
+    keys.sort_by { a, b => a.key.cmp(b.key) }
+    let ordered = Vec.new<RequestedCall>()
+    for i in 0..keys.len() {
+        if i > 0 && keys[i - 1].key == keys[i].key {
+            fail FlowError { message: "Duplicate or conflicting selected call site" }
+        }
+        let row = request.selections[keys[i].index]
+        if !has_explicit_parent(request.selections, row.caller) {
+            fail FlowError { message: "Missing explicit selected ancestor" }
+        }
+        ordered.push(row.clone())
+    }
+    ordered
+}
+
+// Checking each immediate parent proves the full chain because every parent
+// is itself selected, has a strictly shorter path and is checked in this pass.
+priv fn has_explicit_parent(selections: [RequestedCall], caller: [CallChoice]) -> bool {
+    if caller.is_empty() { return true }
+    let last = caller.len() - 1
+    for row in selections {
+        if row.caller.len() != last || row.choice != caller[last] { continue }
+        let equal = true
+        for i in 0..last {
+            if row.caller[i] != caller[i] {
+                equal = false
+                break
+            }
+        }
+        if equal { return true }
+    }
+    false
+}

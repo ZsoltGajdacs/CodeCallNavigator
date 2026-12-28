@@ -1,0 +1,90 @@
+namespace ccn_core
+
+priv fn offset_boundaries(mut refs: BoundaryRefs, offset: u64) {
+    if refs.call is .Some(id) { refs.call = .Some(id + offset) }
+    if refs.entry is .Some(id) { refs.entry = .Some(id + offset) }
+    if refs.marker is .Some(id) { refs.marker = .Some(id + offset) }
+    for i in 0..refs.returns.len() { refs.returns[i] += offset }
+    for i in 0..refs.throws.len() { refs.throws[i] += offset }
+}
+
+priv fn offset_callee(mut chart: FlowChart, offset: u64) {
+    for i in 0..chart.steps.len() { chart.steps[i].id += offset }
+    for i in 0..chart.links.len() {
+        chart.links[i].from += offset
+        chart.links[i].to += offset
+    }
+    for i in 0..chart.regions.len() {
+        chart.regions[i].entry += offset
+        for j in 0..chart.regions[i].steps.len() { chart.regions[i].steps[j] += offset }
+    }
+}
+
+priv struct ChildConnections {
+    refs: BoundaryRefs
+    exits: Vec<FlowExit> = []
+}
+
+priv fn child_connections(mut child: FlowBuilder, span: SourceSpan, move exits: Vec<FlowExit>,
+                          call: u64, entry: u64, offset: u64) -> Option<ChildConnections> fails { FlowError } {
+    let normal = Vec.new<FlowExit>()
+    let thrown = Vec.new<FlowExit>()
+    for exit in move exits {
+        match exit.completion {
+            .Normal | .Return => normal.push(exit),
+            .Throw => thrown.push(exit),
+            _ => return .None,
+        }
+    }
+    let links = ChildConnections { refs: BoundaryRefs { call: .Some(call), entry: .Some(entry + offset) } }
+    if !normal.is_empty() {
+        let id = flow_step(mut child, "return_boundary", "Return from callee", span, [], normal)?
+        child.origins[id].role = .Return
+        links.refs.returns.push(id + offset)
+        links.exits.push(FlowExit { from: id + offset })
+    }
+    if !thrown.is_empty() {
+        let id = flow_step(mut child, "throw_boundary", "Exception from callee", span, [], thrown)?
+        child.origins[id].role = .Throw
+        links.refs.throws.push(id + offset)
+        links.exits.push(FlowExit { from: id + offset, completion: .Throw })
+    }
+    links.exits.push(FlowExit { from: call, completion: .Throw, label: "call may fail before entry", kind: "exception" })
+    .Some(links)
+}
+
+// Build the callee in a private call frame. Only its explicit boundary exits
+// may reach the caller's handlers; registering nested calls here would skip cleanup.
+priv fn stage_child(mut b: FlowBuilder, function: FunctionFlowIR, occurrence: u64, source: u64,
+                    request: u64, call: u64) -> Option<Vec<FlowExit>> fails { FlowError } {
+    let child = FlowBuilder {
+        chart: FlowChart { symbol: function.symbol.clone(), file: function.file.clone(), span: function.span,
+            diagnostics: function.diagnostics.clone(), partial: !function.diagnostics.is_empty() },
+        run: b.run.take(), occurrence, source, candidate: .Some(request), limits: b.limits
+    }
+    let assembly = flow_function(mut child, "start", "Callee entry", function.span, function.body)?
+    call_exceptions(mut child, 0, true, mut assembly.exits)
+    let offset = b.chart.steps.len()
+    let .Some(links) = child_connections(mut child, function.span, move assembly.exits, call, assembly.entry, offset)? else {
+        b.run = child.run.take()
+        return .None
+    }
+    check_expansion_size(child, .Steps, offset + child.chart.steps.len())?
+    check_expansion_size(child, .Links, b.chart.links.len() + child.chart.links.len() + 1)?
+    let run = child.run.take() ?? fail FlowError { message: "Missing staged expansion" }
+    for i in occurrence..run.occurrences.len() {
+        offset_boundaries(mut run.occurrences[i].boundaries, offset)
+    }
+    run.occurrences[occurrence].boundaries = links.refs
+    b.run = .Some(run)
+    offset_callee(mut child.chart, offset)
+    b.chart.steps.append_move(move child.chart.steps)
+    b.chart.links.append_move(move child.chart.links)
+    b.chart.regions.append_move(move child.chart.regions)
+    b.origins.append_move(move child.origins)
+    for diagnostic in child.chart.diagnostics { flow_diagnostic(mut b, diagnostic) }
+    let _ = b.calls.handled.insert(call)
+    if b.occurrence == 0 { b.candidate = .Some(request) }
+    flow_link(mut b, FlowExit { from: call }, offset + assembly.entry)?
+    .Some(links.exits)
+}

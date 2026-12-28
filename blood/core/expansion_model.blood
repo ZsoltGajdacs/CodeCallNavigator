@@ -1,0 +1,100 @@
+namespace ccn_core
+
+@derive(Eq)
+pub enum IrPart { Field { field: str }, Index { index: u64 } }
+
+@derive(Eq)
+pub enum CleanupSite {
+    Finally { block: Vec<IrPart> },
+    Resource { resource: Vec<IrPart> },
+    Cleanup { block: Vec<IrPart> }
+}
+
+@derive(Eq)
+pub struct CleanupCopy { site: CleanupSite, route: Completion }
+
+@derive(Eq)
+pub struct SiteAddress {
+    path: Vec<IrPart>
+    call_slot: u64 = 0
+    cleanup: Vec<CleanupCopy> = []
+}
+
+@derive(Eq)
+pub struct CallChoice { site: SiteAddress, target: CallTarget }
+
+@derive(Eq)
+pub struct RequestedCall { caller: Vec<CallChoice> = [], choice: CallChoice }
+
+@derive(Copy, Eq)
+pub struct ExpansionLimits {
+    depth: u64 = 8
+    requests: u64 = 64
+    steps: u64 = MAX_STEPS
+    links: u64 = MAX_LINKS
+    source_bytes: u64 = MAX_SOURCE_BYTES
+}
+
+pub struct ExpansionRequest {
+    root: str
+    selections: Vec<RequestedCall> = []
+    limits: ExpansionLimits = ExpansionLimits {}
+}
+
+@derive(Copy, Eq)
+pub enum ExpansionLimit { Depth, Steps, Links, SourceBytes, Requests }
+
+@derive(Copy, Eq)
+pub enum ExpansionStop { Unselected, Ineligible, Unavailable, Cycle, Limit { limit: ExpansionLimit } }
+
+@derive(Eq)
+pub enum OccurrenceOutcome { Root, Expanded, Stopped { reason: ExpansionStop, message: str } }
+
+@derive(std.Json, Eq)
+pub struct BoundaryRefs {
+    call: Option<u64> = .None
+    entry: Option<u64> = .None
+    returns: Vec<u64> = []
+    throws: Vec<u64> = []
+    marker: Option<u64> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct SourceOwner { build: str, project: str, file: str, language: str }
+
+@derive(std.Json, Eq)
+pub struct SourceSnapshot { owner: SourceOwner, content: str, digest: str }
+
+pub struct FlowOccurrence {
+    id: u64
+    symbol: str
+    parent: Option<u64> = .None
+    path: Vec<CallChoice> = []
+    source: Option<u64> = .None
+    owner: Option<SourceOwner> = .None
+    span: SourceSpan = SourceSpan { start: 0, end: 0 }
+    outcome: OccurrenceOutcome
+    boundaries: BoundaryRefs = BoundaryRefs {}
+}
+
+@derive(Copy, Eq)
+pub enum OriginRole { Original, Call, Return, Throw, Marker }
+
+pub struct StepOrigin {
+    occurrence: u64
+    source: Option<u64> = .None
+    role: OriginRole = .Original
+    calls: Vec<SiteAddress> = []
+}
+
+pub struct BlockedSelection { caller: Vec<CallChoice>, choice: CallChoice, ancestor: u64 }
+
+pub struct ExpandedFlow {
+    version: u32 = 1
+    root_symbol: str
+    chart: FlowChart = FlowChart {}
+    occurrences: Vec<FlowOccurrence> = []
+    sources: Vec<SourceSnapshot> = []
+    step_origins: Vec<StepOrigin> = []
+    blocked_selections: Vec<BlockedSelection> = []
+}

@@ -8,6 +8,9 @@ priv fn flow_probe(input: str) -> str fails { std.json.Bad, std.Malformed, ccn_c
     let record = root.get("inventory") ?? fail std.Malformed { at: 0 }
     let sources = root.get("sources") ?? fail std.Malformed { at: 0 }
     let inventory = ccn_core.decode_flow_inventory(record)?
+    if root.get("expansion") is .Some(request) {
+        return expansion_probe(move inventory, sources, request)?
+    }
     let charts = Vec.new<str>()
     let it = sources.elems()
     while it.next(sources) is .Some(source) {

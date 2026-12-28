@@ -1,0 +1,92 @@
+namespace ccn_core
+
+priv fn address_value() -> Expression {
+    Expression { kind: .Value { text: "same", calls: [CallSite {}], regions: [] } }
+}
+
+priv fn address_action() -> Statement {
+    Statement { kind: .Action { text: "same", calls: [CallSite {}] } }
+}
+
+priv fn address_text(parts: [IrPart]) -> str {
+    let path = ""
+    for part in parts {
+        match part {
+            .Field(name) => { path.push("/$name") },
+            .Index(i) => { path.push("[$i]") },
+        }
+    }
+    path
+}
+
+test "equal source spans preserve original try scopes and call slots without serializing addresses" {
+    let cleanup = Statement { kind: .Action { text: "close", calls: [CallSite {}, CallSite {}] } }
+    let guarded = Statement { kind: .Try {
+        resources: [address_action()], body: [address_action()],
+        catches: [CatchClause {}, CatchClause { body: [address_action()] }],
+        r#finally: [address_action()], cleanup: [cleanup]
+    } }
+    let ir = FunctionFlowIR { body: [guarded] }
+    let original = encode_flow_inventory(FlowInventory { functions: [ir.clone()] })
+    visit_flow_calls(mut ir) { site => assert site.ir_path.is_empty() }
+    assert ir.body[0].ir_path.is_empty()
+    let unsupported = locate_calls(mut ir)
+    assert !unsupported
+    let calls = flow_calls(ir)
+    let expected: Vec<str> = [
+        "/body[0]/resources[0]", "/body[0]/body[0]", "/body[0]/catches[1]/body[0]",
+        "/body[0]/finally[0]", "/body[0]/cleanup[0]", "/body[0]/cleanup[0]"
+    ]
+    assert calls.len() == expected.len()
+    for i in 0..calls.len() { assert address_text(calls[i].ir_path) == expected[i] }
+    assert address_text(ir.body[0].ir_path) == "/body[0]"
+    let .Try { resources, .. } = ir.body[0].kind else { fail FlowError { message: "Expected try" } }
+    assert resources[0].ir_path == calls[0].ir_path
+    assert encode_flow_inventory(FlowInventory { functions: [ir.clone()] }) == original
+    let _ = locate_calls(mut ir)
+    assert flow_calls(ir) == calls
+}
+
+test "structural addresses include expressions and unsupported deferred descendants even after return" {
+    let branch = Expression { kind: .Conditional {
+        condition: Box.new(address_value()), when_true: Box.new(address_value()), when_false: Box.new(address_value())
+    } }
+    let sequence = Expression { kind: .Sequence([address_value(), branch]) }
+    let arm = SwitchCase { r#test: .Some(address_value()), body: [Statement { kind: .Yield(.Some(sequence)) }] }
+    let value = Expression { kind: .Switch { subject: Box.new(address_value()), cases: [arm] } }
+    let later = Statement { kind: .Region { label: "later", deferred: true, body: [
+        address_action(), Statement { kind: .Unsupported { text: "unknown", reason: "unsupported" } }
+    ] } }
+    let tail = Expression { kind: .Value { text: "", calls: [], regions: [later] } }
+    let ir = FunctionFlowIR { body: [Statement { kind: .Return(.Some(value)) }, Statement { kind: .Evaluate(tail) }] }
+    let unsupported = locate_calls(mut ir)
+    assert unsupported
+    let calls = flow_calls(ir)
+    let prefix = "/body[0]/value/cases[0]/body[0]/value/items"
+    let expected: Vec<str> = [
+        "/body[0]/value/subject", "/body[0]/value/cases[0]/test", "${prefix}[0]",
+        "${prefix}[1]/condition", "${prefix}[1]/when_true", "${prefix}[1]/when_false",
+        "/body[1]/value/regions[0]/body[0]"
+    ]
+    assert calls.len() == expected.len()
+    for i in 0..calls.len() { assert address_text(calls[i].ir_path) == expected[i] }
+}
+
+test "loop updates and conditional branches keep their original field names" {
+    let check = Expression { kind: .Or { left: Box.new(address_value()), right: Box.new(address_value()) } }
+    let branch = Statement { kind: .If {
+        condition: check, then_branch: [Statement { kind: .Throw(address_value()) }], else_branch: [address_action()]
+    } }
+    let repeating = Statement { kind: .Loop {
+        condition: .Some(address_value()), body: [branch], update: [address_action()], label: .None, test_first: false
+    } }
+    let ir = FunctionFlowIR { body: [repeating] }
+    let _ = locate_calls(mut ir)
+    let calls = flow_calls(ir)
+    let expected: Vec<str> = [
+        "/body[0]/condition", "/body[0]/body[0]/condition/left", "/body[0]/body[0]/condition/right",
+        "/body[0]/body[0]/then_branch[0]/value", "/body[0]/body[0]/else_branch[0]", "/body[0]/update[0]"
+    ]
+    assert calls.len() == expected.len()
+    for i in 0..calls.len() { assert address_text(calls[i].ir_path) == expected[i] }
+}

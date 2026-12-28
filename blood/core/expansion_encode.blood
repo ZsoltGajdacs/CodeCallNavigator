@@ -1,0 +1,105 @@
+namespace ccn_core
+
+priv fn wire_limit_name(limit: ExpansionLimit) -> str {
+    match limit {
+        .Depth => "depth", .Steps => "steps", .Links => "links",
+        .SourceBytes => "source_bytes", .Requests => "requests",
+    }
+}
+
+priv fn wire_stop(mut out: str, reason: ExpansionStop) {
+    wire_key(mut out, "reason")
+    out.push("{")
+    let name = match reason {
+        .Unselected => "unselected", .Ineligible => "ineligible", .Unavailable => "unavailable",
+        .Cycle => "cycle", .Limit { .. } => "limit",
+    }
+    wire_value(mut out, "kind", name)
+    if reason is .Limit { limit } { wire_value(mut out, "limit", wire_limit_name(limit)) }
+    out.push("}")
+}
+
+priv fn wire_outcome(mut out: str, outcome: OccurrenceOutcome) {
+    wire_key(mut out, "outcome")
+    out.push("{")
+    match outcome {
+        .Root => wire_value(mut out, "kind", "root"),
+        .Expanded => wire_value(mut out, "kind", "expanded"),
+        .Stopped { reason, message } => {
+            wire_value(mut out, "kind", "stopped")
+            wire_stop(mut out, reason)
+            wire_value(mut out, "message", message)
+        },
+    }
+    out.push("}")
+}
+
+priv fn wire_occurrences(mut out: str, rows: [FlowOccurrence]) {
+    wire_array(mut out, "occurrences")
+    for row in rows {
+        wire_row(mut out)
+        wire_value(mut out, "id", row.id)
+        wire_value(mut out, "symbol", row.symbol)
+        wire_value(mut out, "parent", row.parent)
+        wire_key(mut out, "path")
+        out.push(encode_caller(row.path))
+        wire_value(mut out, "source", row.source)
+        wire_value(mut out, "owner", row.owner)
+        wire_span(mut out, row.span)
+        wire_outcome(mut out, row.outcome)
+        wire_value(mut out, "boundaries", row.boundaries)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn wire_origins(mut out: str, origins: [StepOrigin]) {
+    wire_array(mut out, "step_origins")
+    for origin in origins {
+        wire_row(mut out)
+        wire_value(mut out, "occurrence", origin.occurrence)
+        wire_value(mut out, "source", origin.source)
+        let role = match origin.role {
+            .Original => "original", .Call => "call", .Return => "return", .Throw => "throw", .Marker => "marker",
+        }
+        wire_value(mut out, "role", role)
+        wire_array(mut out, "calls")
+        for i in 0..origin.calls.len() {
+            if i > 0 { out.push(",") }
+            out.push(encode_site(origin.calls[i]))
+        }
+        out.push("]}")
+    }
+    out.push("]")
+}
+
+priv fn wire_blocked(mut out: str, blocked: [BlockedSelection]) {
+    if blocked.is_empty() { return }
+    wire_array(mut out, "blocked_selections")
+    for row in blocked {
+        wire_row(mut out)
+        wire_key(mut out, "caller")
+        out.push(encode_caller(row.caller))
+        wire_key(mut out, "choice")
+        out.push(encode_choice(row.choice))
+        wire_value(mut out, "ancestor", row.ancestor)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+/// Transparent Rust occurrence and source IDs are raw array positions.
+/// Emit sources once, retaining all original text and the ordered addresses.
+pub fn encode_expanded(flow: ExpandedFlow) -> str {
+    let out = "{"
+    wire_value(mut out, "version", flow.version)
+    wire_value(mut out, "root_symbol", flow.root_symbol)
+    wire_key(mut out, "chart")
+    out.push(encode_flow_chart(flow.chart))
+    wire_occurrences(mut out, flow.occurrences)
+    wire_value(mut out, "sources", flow.sources)
+    wire_origins(mut out, flow.step_origins)
+    wire_blocked(mut out, flow.blocked_selections)
+    out.push("}")
+    out
+}

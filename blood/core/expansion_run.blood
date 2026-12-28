@@ -1,0 +1,111 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+priv enum RequestState { Pending, Consumed, Blocked { ancestor: u64 } }
+
+priv struct ExpansionRun {
+    inputs: ExpansionInputs
+    requests: Vec<RequestedCall>
+    states: Vec<RequestState>
+    demotions: Vec<Option<ExpansionLimit>>
+    preflight: bool
+    evaluated: u64 = 0
+    sources: Vec<u64> = []
+    occurrences: Vec<FlowOccurrence> = []
+}
+
+priv fn check_expansion_size(b: FlowBuilder, limit: ExpansionLimit, next: u64) fails { FlowError } {
+    let maximum = match limit {
+        .Steps => b.limits.steps, .Links => b.limits.links, .SourceBytes => b.limits.source_bytes,
+        .Depth => b.limits.depth, .Requests => b.limits.requests,
+    }
+    if next > maximum {
+        fail FlowError { message: "Selected expansion exceeds its allowance", budget: .Some(limit), candidate: b.candidate }
+    }
+}
+
+// Intern the immutable source by owner. Materialize its text only after pruning.
+priv fn claim_source(mut run: ExpansionRun, position: u64, budget: u64, candidate: Option<u64>) -> u64 fails { FlowError } {
+    let input = run.inputs.records[position]
+    let total = input.bytes
+    for i in 0..run.sources.len() {
+        let known = run.inputs.records[run.sources[i]]
+        if known.owner == input.owner { return i }
+        total += known.bytes
+    }
+    if total > budget {
+        fail FlowError { message: "Expansion source byte allowance exceeded", budget: .Some(.SourceBytes), candidate }
+    }
+    run.sources.push(position)
+    run.sources.len() - 1
+}
+
+priv struct ExpansionHalt { reason: ExpansionStop, message: str }
+
+priv fn selected_stop(mut run: ExpansionRun, caller: u64, request: u64, limits: ExpansionLimits,
+                      site: CallSite, deferred: bool) -> Option<ExpansionHalt> {
+    run.evaluated += 1
+    if run.preflight { return .Some(ExpansionHalt { reason: .Unselected, message: "Mandatory root preflight" }) }
+    let path = run.occurrences[caller].path
+    let allowance = run.demotions[request]
+    if allowance.is_none() {
+        if path.len() >= limits.depth { allowance = .Some(.Depth) }
+        else if run.evaluated > limits.requests { allowance = .Some(.Requests) }
+    }
+    if allowance is .Some(limit) {
+        return .Some(ExpansionHalt { reason: .Limit(limit), message: "Selected expansion exceeds its allowance" })
+    }
+    let target = run.requests[request].choice.target
+    if deferred || target.kind != "call" || certainty_tag(target.certainty) == "reference" {
+        return .Some(ExpansionHalt { reason: .Ineligible, message: "Reference, non-call, or deferred activation" })
+    }
+    if site.invocation.timing != .Synchronous || !site.invocation.isolated_ordered || site.invocation.dispatch == .Unknown {
+        return .Some(ExpansionHalt { reason: .Ineligible, message: "Compiler facts do not prove isolated synchronous activation" })
+    }
+    let recursive = run.occurrences[0].symbol == target.symbol
+    for choice in path { if choice.target.symbol == target.symbol { recursive = true } }
+    if recursive { return .Some(ExpansionHalt { reason: .Cycle, message: "Recursive target is not expanded" }) }
+    let .Some(pos) = run.inputs.symbols.lookup(target.symbol) else {
+        return .Some(ExpansionHalt { reason: .Unavailable, message: "Saved callee body is unavailable" })
+    }
+    let input = run.inputs.records[pos]
+    if input.function.execution != .Synchronous {
+        return .Some(ExpansionHalt { reason: .Ineligible, message: "Callee whole-body execution is not synchronous" })
+    }
+    if input.unsupported {
+        return .Some(ExpansionHalt { reason: .Ineligible, message: "Callee contains unsupported control flow" })
+    }
+    .None
+}
+
+priv fn child_occurrence(run: ExpansionRun, parent: u64, request: u64) -> FlowOccurrence {
+    let choice = run.requests[request].choice
+    let path = run.occurrences[parent].path.clone()
+    path.push(choice.clone())
+    FlowOccurrence { id: run.occurrences.len(), symbol: choice.target.symbol.clone(), path,
+        parent: .Some(parent), outcome: .Expanded }
+}
+
+priv fn mark_stopped(mut b: FlowBuilder, move run: ExpansionRun, request: u64, call: u64, move stop: ExpansionHalt) {
+    let child = child_occurrence(run, b.occurrence, request)
+    let count = 0u64
+    for i in 0..run.requests.len() {
+        let path = run.requests[i].caller
+        if run.states[i] != .Pending || path.len() < child.path.len() { continue }
+        let matches = true
+        for j in 0..child.path.len() { if child.path[j] != path[j] { matches = false } }
+        if matches {
+            run.states[i] = .Blocked(child.id)
+            count += 1
+        }
+    }
+    if count > 0 {
+        stop.message.push("; $count selected descendants blocked")
+        flow_diagnostic(mut b, "$count selected descendants blocked by stopped occurrence ${child.id}")
+    }
+    child.outcome = .Stopped { reason: stop.reason, message: move stop.message }
+    child.boundaries.marker = .Some(call)
+    b.origins[call].role = .Marker
+    run.occurrences.push(child)
+    b.run = .Some(run)
+}

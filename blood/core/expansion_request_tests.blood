@@ -1,0 +1,110 @@
+namespace ccn_core
+
+priv fn request_at(index: u64) -> RequestedCall {
+    RequestedCall { choice: CallChoice {
+        site: SiteAddress { path: [.Field("body"), .Index(index), .Field("value")] },
+        target: CallTarget { symbol: "f", certainty: .Possible, provenance: "compiler" }
+    } }
+}
+
+test "selection encoding follows serde compact structural keys and complete typed cleanup routes" {
+    let choice = request_at(1).choice
+    let expected = r#"{"site":{"path":[{"field":"body"},{"index":1},{"field":"value"}],"call_slot":0,"cleanup":[]},"target":{"symbol":"f","certainty":"possible","provenance":"compiler"}}"#
+    assert encode_choice(choice) == expected
+    assert encode_caller([choice.clone()]) == "[$expected]"
+    choice.site.cleanup.push(CleanupCopy {
+        site: .Resource([.Field("body"), .Index(3), .Field("resources"), .Index(0)]), route: .Break(.Some("outer"))
+    })
+    choice.target.kind = "http"
+    let encoded = encode_choice(choice)
+    assert encoded.contains(r#""site":{"kind":"resource","resource":[{"field":"body"},{"index":3},{"field":"resources"},{"index":0}]},"route":{"kind":"break","label":"outer"}"#)
+    assert encoded.contains(r#""target":{"kind":"http","symbol":"f""#)
+    validate_choice(choice)?
+}
+
+test "structural selection requires a concrete owner and original cleanup scopes" {
+    let choice = request_at(0).choice
+    let paths: Vec<Vec<IrPart>> = [
+        [], [.Index(0)], [.Field("body")], [.Field("body"), .Field("value")],
+        [.Field("body"), .Index(0), .Index(0)], [.Field("body"), .Index(0), .Field("missing")],
+        [.Field("body"), .Index(0), .Field("calls"), .Index(0)]
+    ]
+    for path in paths {
+        let invalid = choice.clone()
+        invalid.site.path = path.clone()
+        assert (try validate_choice(invalid)).is_err()
+    }
+    let scope: Vec<IrPart> = [.Field("body"), .Index(2), .Field("finally")]
+    choice.site.cleanup = [CleanupCopy { site: .Finally(scope.clone()), route: .Continue(.None) }]
+    validate_choice(choice)?
+    choice.site.cleanup[0].route = .Break(.Some(""))
+    assert (try validate_choice(choice)).is_err()
+    choice.site.cleanup = [CleanupCopy { site: .Cleanup(scope), route: .Throw }]
+    assert (try validate_choice(choice)).is_err()
+    choice.site.cleanup = []
+    choice.target.kind = "bad"
+    assert (try validate_choice(choice)).is_err()
+    choice.target.kind = "call"
+    choice.target.symbol = " "
+    assert (try validate_choice(choice)).is_err()
+}
+
+test "preparation rejects conflicting sites and orphaned choices and sorts by encoded caller and site" {
+    let a = request_at(2)
+    let b = request_at(10)
+    let child = RequestedCall { caller: [a.choice.clone()], choice: b.choice.clone() }
+    let request = ExpansionRequest { root: "root", selections: [a.clone(), child.clone(), b.clone()] }
+    let sorted = prepare_expansion(request)?
+    assert sorted[0] == b && sorted[1] == a && sorted[2] == child
+    request.selections.reverse()
+    assert prepare_expansion(request)? == sorted
+    request.selections = [b.clone(), child.clone()]
+    assert (try prepare_expansion(request)).is_err()
+    let conflict = a.clone()
+    conflict.choice.target.provenance = "another"
+    request.selections = [conflict.clone(), child]
+    assert (try prepare_expansion(request)).is_err()
+    request.selections = [a, conflict]
+    assert (try prepare_expansion(request)).is_err()
+}
+
+test "hard ceilings include their endpoints and zero remains valid only for depth and requests" {
+    let request = ExpansionRequest { root: "root", limits: ExpansionLimits {
+        depth: 32, requests: 128, steps: 1500, links: 6000, source_bytes: 16777216
+    } }
+    assert prepare_expansion(request)?.is_empty()
+    request.limits = ExpansionLimits { depth: 0, requests: 0, steps: 1, links: 1, source_bytes: 1 }
+    assert prepare_expansion(request)?.is_empty()
+    for limits in [
+        ExpansionLimits { depth: 33 }, ExpansionLimits { requests: 129 }, ExpansionLimits { steps: 1501 },
+        ExpansionLimits { links: 6001 }, ExpansionLimits { source_bytes: 16777217 }, ExpansionLimits { steps: 0 },
+        ExpansionLimits { links: 0 }, ExpansionLimits { source_bytes: 0 }
+    ] {
+        request.limits = limits
+        assert (try prepare_expansion(request)).is_err()
+    }
+}
+
+test "selection envelope counts encoded root caller and choice bytes independently of execution limits" {
+    let request = ExpansionRequest { root: "r", limits: ExpansionLimits { requests: 0, depth: 0 } }
+    for i in 0..128 { request.selections.push(request_at(i)) }
+    assert prepare_expansion(request)?.len() == 128
+    request.selections.push(request_at(128))
+    assert (try prepare_expansion(request)).is_err()
+    request.selections = []
+    let path = Vec.new<CallChoice>()
+    let choice = request_at(0).choice
+    for i in 0..32 {
+        request.selections.push(RequestedCall { caller: path.clone(), choice: choice.clone() })
+        path.push(choice.clone())
+    }
+    assert prepare_expansion(request)?.len() == 32
+    request.selections.push(RequestedCall { caller: path, choice: choice.clone() })
+    assert (try prepare_expansion(request)).is_err()
+    request.selections = [request_at(0)]
+    // Two quotes around the root, two brackets around the empty caller.
+    request.root = std.text.repeat("x", 1048576 - 4 - encode_choice(choice).len())
+    assert prepare_expansion(request)?.len() == 1
+    request.root.push("x")
+    assert (try prepare_expansion(request)).is_err()
+}

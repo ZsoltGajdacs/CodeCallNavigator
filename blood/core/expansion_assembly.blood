@@ -1,0 +1,64 @@
+namespace ccn_core
+
+priv fn build_attempt(index: FlowIndex, inputs: ExpansionInputs, requests: Vec<RequestedCall>,
+                      limits: ExpansionLimits, demotions: Vec<Option<ExpansionLimit>>,
+                      preflight: bool) -> ExpandedFlow fails { FlowError } {
+    let root = inputs.records[0]
+    let function = root.function
+    let run = ExpansionRun { inputs: inputs.clone(), requests: requests.clone(),
+        states: Vec.filled<RequestState>(requests.len(), .Pending), demotions: demotions.clone(), preflight }
+    let source = claim_source(mut run, 0, limits.source_bytes, .None)?
+    if root.invalid is .Some(error) { fail error.clone() }
+    run.occurrences.push(FlowOccurrence { id: 0, symbol: function.symbol.clone(), outcome: .Root, source: .Some(source),
+        owner: .Some(root.owner.clone()), span: function.span })
+    let chart = FlowChart { symbol: function.symbol.clone(), file: function.file.clone(), span: function.span,
+        diagnostics: function.diagnostics.clone(), partial: !function.diagnostics.is_empty() }
+    let b = FlowBuilder { chart, run: .Some(run), limits }
+    let assembly = flow_function(mut b, "start", "Function entry", function.span, function.body)?
+    b.chart.entry = assembly.entry
+    flow_finish(mut b, move assembly.exits, function.span)?
+    let completed = b.run.take() ?? fail FlowError { message: "Missing assembled expansion" }
+    completed.occurrences[0].boundaries.entry = .Some(assembly.entry)
+    let result = ExpandedFlow { root_symbol: function.symbol.clone(), chart: move b.chart, step_origins: move b.origins,
+        occurrences: move completed.occurrences }
+    for i in 0..completed.states.len() {
+        match completed.states[i] {
+            .Pending => fail FlowError { message: "Selected call occurrence is unavailable or stale" },
+            .Consumed => {},
+            .Blocked(ancestor) => result.blocked_selections.push(BlockedSelection {
+                caller: requests[i].caller.clone(), choice: requests[i].choice.clone(), ancestor }),
+        }
+    }
+    remap_expansion(mut result)?
+    if !preflight {
+        let facts = index.graph.architecture ?? fail FlowError { message: "Missing analyzed source" }
+        for position in completed.sources {
+            let item = inputs.records[position]
+            let content = facts.files[item.source].content
+            let digest = std.enc.hex_str_in(std.hash.blake3(content), .Lower)
+            result.sources.push(SourceSnapshot { owner: item.owner.clone(), content: content.clone(), digest })
+        }
+    }
+    result
+}
+
+/// Prove that the caller fits first. Each subsequent budget failure can
+/// demote one new request only, so retries are bounded even for siblings.
+pub fn expand_flow(index: FlowIndex, request: ExpansionRequest) -> ExpandedFlow fails { FlowError } {
+    let requests = prepare_expansion(request)?
+    let inputs = expansion_inputs(index, request.root, requests)?
+    let demotions = Vec.filled<Option<ExpansionLimit>>(requests.len(), .None)
+    let _root = build_attempt(index, inputs, requests, request.limits, demotions, true)?
+    for attempt in 0..(requests.len() + 1) {
+        let outcome: Result<ExpandedFlow, FlowError> = try build_attempt(index, inputs, requests, request.limits, demotions, false)
+        match outcome {
+            .Ok(flow) => return flow,
+            .Err(error) => {
+                if error.budget is .Some(limit) && error.candidate is .Some(i) && i < demotions.len() && demotions[i].is_none() {
+                    demotions[i] = .Some(limit)
+                } else { fail error }
+            },
+        }
+    }
+    fail FlowError { message: "Expansion fallback did not converge" }
+}

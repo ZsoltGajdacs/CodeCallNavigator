@@ -41,8 +41,9 @@ priv fn flow_expression(mut b: FlowBuilder, value: Expression, move incoming: Ve
         .Sequence { items } => flow_sequence(mut b, items, items.len(), move incoming)?,
         .Value { text, calls, regions } => {
             let id = flow_step(mut b, "expression", text, value.span, calls, incoming)?
-            for child in regions { let _ = flow_statement(mut b, child, [FlowExit { from: id }])? }
-            [FlowExit { from: id }]
+            let exits = action_exits(mut b, id, calls)?
+            for child in regions { let _ = flow_statement(mut b, child, exits.clone())? }
+            exits
         },
         .Conditional { condition, when_true, when_false } => {
             let branch = flow_condition(mut b, condition.view(), move incoming)?
@@ -110,8 +111,17 @@ priv fn flow_condition(mut b: FlowBuilder, value: Expression, move incoming: Vec
         },
         .Value { text, calls, regions } => {
             let id = flow_step(mut b, "decision", text, value.span, calls, incoming)?
+            let abrupt = Vec.new<FlowExit>()
+            if b.run.is_some() && !calls.is_empty() && activate_calls(mut b, id, calls)? is .Some(exits) {
+                let split = split_exits(move exits)
+                if split.normal.is_empty() { return FlowCondition { abrupt: split.abrupt } }
+                id = flow_step(mut b, "decision", text, value.span, [], split.normal)?
+                abrupt = split.abrupt
+            }
             for child in regions { let _ = flow_statement(mut b, child, [FlowExit { from: id }])? }
-            return decision_exits(id, text)
+            let result = decision_exits(id, text)
+            result.abrupt = abrupt
+            return result
         },
         .Switch { .. } => {},
     }
@@ -126,7 +136,9 @@ priv fn flow_region(mut b: FlowBuilder, statement: Statement, move incoming: Vec
     if statement.kind is .Region { label, deferred, body } {
         if !deferred { return flow_block(mut b, body, move incoming)? }
         let first = b.chart.steps.len()
+        b.deferred += 1
         let assembled = flow_function(mut b, "deferred", label, statement.span, body)?
+        b.deferred -= 1
         flow_finish(mut b, move assembled.exits, statement.span)?
         let steps = Vec.new<u64>()
         for i in first..b.chart.steps.len() { steps.push(i) }

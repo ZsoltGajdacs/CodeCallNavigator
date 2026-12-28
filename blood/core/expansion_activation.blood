@@ -1,0 +1,57 @@
+namespace ccn_core
+
+priv fn begin_child(mut b: FlowBuilder, move run: ExpansionRun, call: u64,
+                    request: u64, site: CallSite) -> Option<Vec<FlowExit>> fails { FlowError } {
+    if run.states[request] != .Pending { fail FlowError { message: "Duplicate selected call occurrence" } }
+    run.states[request] = .Consumed
+    if selected_stop(mut run, b.occurrence, request, b.limits, site, b.deferred > 0) is .Some(stop) {
+        mark_stopped(mut b, move run, request, call, stop)
+        return .None
+    }
+
+    let child = child_occurrence(run, b.occurrence, request)
+    let id = child.id
+    let position = run.inputs.symbols.lookup(child.symbol) ?? fail FlowError { message: "Missing callee input" }
+    let states = run.states.clone()
+    let count = run.sources.len()
+    let source = claim_source(mut run, position, b.limits.source_bytes, .Some(request))?
+    if run.inputs.records[position].invalid is .Some(error) { fail error.clone() }
+    child.owner = .Some(run.inputs.records[position].owner.clone())
+    child.source = .Some(source)
+    let function = run.inputs.records[position].function.clone()
+    child.span = function.span
+    run.occurrences.push(child)
+    b.run = .Some(run)
+    if stage_child(mut b, function, id, source, request, call)? is .Some(exits) { return .Some(exits) }
+
+    let restored = b.run.take() ?? fail FlowError { message: "Lost staged expansion" }
+    restored.states = states
+    restored.sources.truncate(count)
+    restored.occurrences.truncate(id)
+    mark_stopped(mut b, move restored, request, call, ExpansionHalt {
+        reason: .Ineligible, message: "Callee has an unresolved abrupt transfer" })
+    .None
+}
+
+priv fn selected_request(run: ExpansionRun, caller: u64, site: SiteAddress) -> Option<u64> {
+    for i in 0..run.requests.len() {
+        if run.requests[i].caller == run.occurrences[caller].path && run.requests[i].choice.site == site {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn activate_calls(mut b: FlowBuilder, call: u64, sites: [CallSite]) -> Option<Vec<FlowExit>> fails { FlowError } {
+    let exits: Option<Vec<FlowExit>> = .None
+    for i in 0..sites.len() {
+        let run = b.run.take() ?? fail FlowError { message: "Missing expansion run" }
+        if selected_request(run, b.occurrence, b.origins[call].calls[i]) is .Some(request) {
+            b.origins[call].role = .Call
+            exits = begin_child(mut b, move run, call, request, sites[i])?
+        } else {
+            b.run = .Some(run)
+        }
+    }
+    exits
+}
