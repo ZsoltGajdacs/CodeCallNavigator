@@ -3,13 +3,13 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-28T04:58:10Z'
+updated_date: '2026-12-28T06:22:09Z'
 ---
 ## Start from develop
 
 Clone with Git history and save the starting revision with `git rev-parse HEAD`.
 Read AGENTS.md, blood/AGENTS.md and docs 37–38. Run `backlog instructions overview`
-and follow the task guides. Start TASK-152 after TASK-217. The five packages
+and follow the task guides. Follow milestone m-1 in dependency order. The five packages
 already build. TASK-151 and TASK-216 retain the Mac acceptance work before
 TASK-164 qualification.
 
@@ -27,7 +27,7 @@ base=$(git rev-parse HEAD)
 ```
 
 The bind mount is writable. Use a disposable clone, without credentials or
-private data. The image contains tools only. For a hosted shell without Docker,
+private data. The image includes tools and the reference dependency cache. For a hosted shell without Docker,
 use the packages in tools/cloud/Dockerfile, Python 3.13 and a virtual environment.
 Run `python -m pip install --require-hashes -r requirements-verification.txt`,
 then `bash tools/setup-blood-environment.sh` and apply its printed PATH export.
@@ -40,8 +40,25 @@ to reinstall. Network is needed for setup and Git synchronization.
 Cloud-unit selects Blood unit components. Cloud adds Blood integration
 components including five frozen compiler builds. Both run on a clean tree.
 The workflow uses Ubuntu ARM64. Prefer native ARM64. On x86_64 the CPU must support the Blood binary. An emulated x86_64 CPU on Apple Silicon rejected the SDK with a CPU ISA error. Inspect the selected checks with
-`./verify-changes.sh --phase cloud --format json`. This image does not supply
-Rust or analyzer SDKs. TASK-152 must extend it for real differential checks.
+`./verify-changes.sh --phase cloud --format json`. The image supplies Rust 1.100.0 for the headless reference, without analyzer SDKs.
+On a direct host, install the same Rust toolchain and prime Cargo while online.
+From the root use a temporary standalone copy of the core manifest with the
+workspace lock. The selector checks that the pruned package versions, sources
+and checksums match the workspace before building offline.
+
+```sh
+(
+  set -eu
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  cp Cargo.lock crates/codecallnavigator-core/Cargo.toml "$scratch/"
+  cd "$scratch"
+  mkdir src
+  touch src/lib.rs
+  cargo fetch
+)
+```
+
 Use redistributable fixtures. Never upload local stores, raw evidence, SDK
 caches, signing keys or private source. See experiments/blood/README.md for
 the three independent macOS prototypes.

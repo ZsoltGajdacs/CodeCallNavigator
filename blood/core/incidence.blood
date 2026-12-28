@@ -1,0 +1,31 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum Certainty { Direct, Possible, VirtualDispatch }
+
+@derive(Copy, Eq)
+pub struct Edge {
+    source: u32
+    target: u32
+    count: u32
+    certainty: Certainty
+}
+
+@derive(Copy)
+pub struct InvalidEdge { index: u64 }
+
+/// Select original edge indices in order. A loop is incident once and each
+/// parallel edge keeps its own identity. Reject corrupt graphs before publication.
+pub fn incident_edges(node_count: u32, edges: [Edge], focus: u32) -> Vec<u64> fails { InvalidEdge } {
+    let selected = Vec.new<u64>()
+    for index in 0..edges.len() {
+        let edge = edges[index]
+        if edge.source >= node_count || edge.target >= node_count || edge.count == 0 {
+            fail InvalidEdge { index }
+        }
+        if edge.source == focus || edge.target == focus {
+            selected.push(index)
+        }
+    }
+    selected
+}

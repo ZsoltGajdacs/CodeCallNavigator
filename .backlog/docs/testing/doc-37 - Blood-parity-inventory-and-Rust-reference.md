@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-27T21:20:12Z'
+updated_date: '2026-12-28T06:23:24Z'
 ---
 ## TASK-150 reference and restore
 
@@ -280,3 +280,26 @@ For scene rows invoke the exact `--scene` value registered in `src/main.rs`. Cap
 ## TASK-151 package isolation
 
 The selector ran six tests in tests/test_blood_boundaries.py covering allowed dependencies and rejected product references, test imports, source inclusion, native engine linkage and manifest drift. All passed. The five tests in tests/test_blood_build.py independently compiled and linked the minimal core, engine, desktop, mcp and ui entry points with frozen Blood 0.0.25, vintage e480e909. Each used a temporary compiler store, cache and output path. No product was installed. See doc-38 for the adapter exception register and replacement cases. These checks cover packaging boundaries only. CodeScene does not analyze Blood sources.
+
+## TASK-152 ordered incident edges
+
+From develop base 649bb7d, compare the real Rust GraphIndex::incident_edges
+for node 0, Both, default filter in crates/codecallnavigator-core/examples/incident.rs
+with ccn_core.incident_edges via tools/verification/incident.blood. The probe grants
+only its temporary driver standard I/O. tests/test_blood_parity.py compares status
+and stdout byte for byte, without normalization. Diagnostic prose on stderr is
+outside this fixture contract. Parallel edges, a loop, direction, counts, order,
+certainty and nonincident edges are observable. Both builds must reject an invalid
+endpoint, zero count and unknown fixture certainty before publishing output.
+Only the probe restricts tags to direct, possible and dispatch. Complete relationship
+classification, other labels and filtered traversal remain for TASK-153 and TASK-154.
+Replace the initial scan only when these cases also pass with the production index.
+
+The offline Linux ARM64 selector passed all 11 stages. Setup 6.689 s, compilation
+20.293 s, tests 40.698 s and cleanup 0.340 s. Rust reference build 15.224 s.
+Blood 0.0.25 compiled all five packages and the probe in 4.380 s with fresh
+per-target stores, then 0.689 s with those stores reused and distinct outputs.
+These are build measurements, not application performance comparisons. Native
+unit test startup is included in test time. Mutation checks rejected certainty,
+link, ordering, output and exit changes. The stalled build timed out and cleanup
+verified process exit and reclamation. CodeScene has no Blood coverage.

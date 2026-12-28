@@ -56,7 +56,8 @@ class Step:
 
 
 class Runner:
-    def __init__(self, root, output, steps):
+    def __init__(self, root, output, steps, *, headless=False):
+        self.headless = headless
         self.root, self.output, self.steps = Path(root), Path(output), steps
         self.results = [dict(name=s.name, command=s.command, timeout=s.timeout,
                              status="not-run") for s in steps]
@@ -81,6 +82,11 @@ class Runner:
 
     def run_step(self, index, step):
         result = self.results[index]
+        if self.headless and step.requires_desktop:
+            result["reason"] = "headless mode requested, window acceptance pending"
+            self.save()
+            self.print_stage_outcome(result)
+            return "not-run"
         result["status"] = "running"
         result["log"] = f"{index + 1:02d}-{step.name}.log"
         self.save()

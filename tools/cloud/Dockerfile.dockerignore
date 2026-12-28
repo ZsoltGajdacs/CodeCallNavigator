@@ -4,3 +4,7 @@
 !tools/cloud/Dockerfile
 !tools/setup-blood-environment.sh
 !requirements-verification.txt
+!Cargo.lock
+!crates/
+!crates/codecallnavigator-core/
+!crates/codecallnavigator-core/Cargo.toml

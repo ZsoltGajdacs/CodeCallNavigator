@@ -18,7 +18,7 @@ BLOOD_PACKAGES = ('core', 'engine', 'mcp', 'desktop', 'ui')
 COMPONENTS = ('ui', 'core', 'engine', 'mcp', 'tooling', 'blood-boundaries',
               *(f'blood-{name}' for name in BLOOD_PACKAGES))
 SUITES = ('unit', 'integration', 'acceptance', 'performance')
-TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'native', 'profile', 'blood'))
+TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'native', 'profile', 'blood', 'rust-reference'))
 # Historical inventories are read when selecting changes against an older base.
 RETIRED_REQUIREMENTS = frozenset(('private',))
 REQUIREMENTS = TOOLCHAINS | frozenset(('git', 'sqlite', 'graphviz', 'process-table', 'release',
@@ -79,8 +79,8 @@ def validate_requirements(row, historical=False):
     require(all(value in allowed for value in requirements), f'Unknown execution requirement: {row["id"]}')
     require(len(requirements) == len(set(requirements)), f'Duplicate execution requirement: {row["id"]}')
     if row['category'] == 'unit':
-        # A JDK compiles and runs plain Java unit tests without analyzer resources.
-        require(set(requirements) <= {'jdk'}, f'Unit test requires an external boundary: {row["id"]}')
+        # Blood and the JDK run in-memory unit cases without analyzer resources.
+        require(set(requirements) <= {'jdk', 'blood'}, f'Unit test requires an external boundary: {row["id"]}')
 
 
 def validate_metadata(row, historical=False):

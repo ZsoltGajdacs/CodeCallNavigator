@@ -55,7 +55,9 @@
     {
       "id": "blood-core",
       "patterns": [
-        "blood/core/*.blood"
+        "blood/core/*.blood",
+        "tools/verification/incident.blood",
+        "crates/codecallnavigator-core/examples/incident.rs"
       ],
       "correctness": [
         "blood-boundaries",
@@ -63,6 +65,16 @@
         "blood-engine",
         "blood-desktop",
         "blood-ui"
+      ]
+    },
+    {
+      "id": "blood-incidence-reference",
+      "patterns": [
+        "crates/codecallnavigator-core/src/graph*.rs",
+        "crates/codecallnavigator-core/src/model*.rs"
+      ],
+      "correctness": [
+        "blood-core"
       ]
     },
     {
@@ -112,7 +124,9 @@
     {
       "id": "blood-architecture",
       "patterns": [
-        "tools/verification/blood_boundaries.py"
+        "tools/verification/blood_boundaries.py",
+        "tools/verification/blood_build.py",
+        "tools/verification/blood_parity.py"
       ],
       "correctness": [
         "blood-boundaries",

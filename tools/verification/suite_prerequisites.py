@@ -36,7 +36,7 @@ def tools_for(requirements, runners):
                'java': ('java', 'javac'), 'jdk': ('java', 'javac'), 'maven': ('mvn',), 'graphviz': ('dot',),
                'native': ('/usr/sbin/screencapture', '/usr/bin/osascript'),
                'packaged': ('codesign', 'otool', 'install_name_tool'),
-               'rust-analyzer': ('cargo', 'rustc')}
+               'rust-reference': ('cargo', 'rustc'), 'rust-analyzer': ('cargo', 'rustc')}
     for requirement in requirements:
         tools.update(mapping.get(requirement, ()))
     if 'rust' in runners or requirements.intersection({'release', 'packaged', 'cli'}):

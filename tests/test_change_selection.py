@@ -93,7 +93,7 @@ class RepositoryPolicyTests(unittest.TestCase):
         self.assertEqual({c for _, c in ui.pairs}, {'ui'})
         self.assertFalse(any(s == 'performance' for s, _ in ui.pairs))
         core = self.selection('crates/codecallnavigator-core/src/model.rs')
-        self.assertEqual({c for _, c in core.pairs}, {'core', 'engine', 'ui', 'mcp'})
+        self.assertEqual({c for _, c in core.pairs}, {'core', 'engine', 'ui', 'mcp', 'blood-core'})
         for path, component in (('src/view/graph_canvas/cards.rs', 'ui'),
                                 ('crates/codecallnavigator-core/src/store.rs', 'core'),
                                 ('crates/codecallnavigator-engine/src/entrypoints/query.rs', 'engine')):
@@ -120,7 +120,7 @@ class RepositoryPolicyTests(unittest.TestCase):
         self.assert_preflight_plan(steps, context)
         self.assertEqual(sum(s.name == 'integration-compile-rust' for s in steps), 1)
         build = next(s for s in steps if s.name == 'integration-compile-rust')
-        self.assertEqual(build.command.count('--component'), 4)
+        self.assertEqual(build.command.count('--component'), 5)
         self.assertEqual(len({s.name for s in steps}), len(steps))
 
         self.assert_graphviz_keeps_packaged_paths(steps)

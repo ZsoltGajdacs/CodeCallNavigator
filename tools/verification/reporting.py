@@ -99,7 +99,7 @@ def tool_version(command, path=None):
 
 
 def machine_details(include_tools=True, path=None):
-    commands = {'cargo': ['cargo', '--version'], 'rustc': ['rustc', '--version'],
+    commands = {'blood': ['blood', '--version'], 'cargo': ['cargo', '--version'], 'rustc': ['rustc', '--version'],
                 'node': ['node', '--version'], 'java': ['java', '-version'],
                 'dotnet': ['dotnet', '--version'], 'graphviz': ['dot', '-V']}
     return dict(os=platform.platform(), architecture=platform.machine(), logical_cpus=os.cpu_count(),

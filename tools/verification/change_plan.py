@@ -196,6 +196,7 @@ def report_plan(context, steps):
                 resolved_base=context.revision, scope=report_scope(context),
                 changes=[dict(path=c.path, status=c.status, origin=c.origin) for c in context.changes],
                 matches=list(context.decision.matches),
+                unsupported_code_health_files=[p for p in context.paths if p.endswith('.blood')],
                 selections=[dict(category=c, component=p) for c, p in pairs],
                 **selection,
                 stages=[dict(name=s.name, command=s.command, environment=s.environment,

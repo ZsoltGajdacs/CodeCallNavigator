@@ -6,6 +6,7 @@ import sys
 
 from verification.inventory import COMPONENTS, validate_inventory, select_tests, select_gates, load_gates, component_names
 from verification.runner import Step
+from verification.blood_build import compilation_steps
 from verification.category_cleanup import temporary_path
 from verification.suite_prerequisites import requirements_for
 from rust_worker import NAME as RUST_WORKER_NAME, build_command as rust_worker_build_command
@@ -144,7 +145,7 @@ def execution_steps(context):
 
 
 def test_operation_steps(context, rows):
-    steps = []
+    steps = compilation_steps(context, rows)
     if any('cli' in row['requirements'] for row in rows):
         steps.append(cli_compilation_step(context))
     if any('rust-analyzer' in row['requirements'] for row in rows):

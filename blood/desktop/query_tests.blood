@@ -1,0 +1,7 @@
+namespace ccn_desktop
+
+test "desktop recognizes only the current saved query contract" {
+    assert supports_query(2)
+    assert !supports_query(1)
+    assert !supports_query(3)
+}

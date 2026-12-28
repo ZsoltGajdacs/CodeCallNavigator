@@ -1,0 +1,70 @@
+namespace differential
+
+// The differential runner owns this small transport. Only typed edges reach core logic.
+priv fn unsigned_field(field: str) -> u32 fails { std.Malformed, std.Overflow } {
+    let value = std.num.parse_u64(field)?
+    if value > std.u32.MAX.to_u64() { fail std.Malformed { at: 0 } }
+    value.to_u32()
+}
+
+priv fn certainty_field(field: str) -> ccn_core.Certainty fails { std.Malformed } {
+    match field {
+        "direct" => .Direct,
+        "possible" => .Possible,
+        "dispatch" => .VirtualDispatch,
+        _ => fail std.Malformed { at: 0 },
+    }
+}
+
+priv fn certainty_label(kind: ccn_core.Certainty) -> str {
+    match kind {
+        .Direct => "direct",
+        .Possible => "possible",
+        .VirtualDispatch => "dispatch",
+    }
+}
+
+priv fn probe_edge(line: str) -> ccn_core.Edge fails { std.Malformed, std.Overflow } {
+    let fields = line.split(" ")
+    if fields.len() != 4 { fail std.Malformed { at: 0 } }
+    ccn_core.Edge {
+        source: unsigned_field(fields[0])?,
+        target: unsigned_field(fields[1])?,
+        count: unsigned_field(fields[2])?,
+        certainty: certainty_field(fields[3])?
+    }
+}
+
+priv fn probe_result(input: str) -> str fails { std.Malformed, std.Overflow, ccn_core.InvalidEdge } {
+    let lines = input.lines()
+    if lines.is_empty() { fail std.Malformed { at: 0 } }
+    let count = unsigned_field(lines[0])?
+    let edges = Vec.new<ccn_core.Edge>()
+    for i in 1..lines.len() { edges.push(probe_edge(lines[i])?) }
+    let output = ""
+    for index in ccn_core.incident_edges(count, edges, 0)? {
+        let edge = edges[index]
+        output.push("$index ${edge.source} ${edge.target} ${edge.count} ${certainty_label(edge.certainty)}\n")
+    }
+    output
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+        std.sys.Stdio.write_out(probe_result(input)?)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } | std.Overflow { .. } | ccn_core.InvalidEdge { .. } => 2,
+    }
+}
+
+test "wire preserves counts and certainty and rejects malformed rows" {
+    assert probe_result("2\n0 1 4 direct\n1 0 2 possible\n0 0 1 dispatch\n")? ==
+        "0 0 1 4 direct\n1 1 0 2 possible\n2 0 0 1 dispatch\n"
+    let overflow: Option<str> = try probe_result("2\n0 1 4294967296 possible\n")
+    assert overflow.is_none()
+    let unknown: Option<str> = try probe_result("2\n0 1 1 unknown\n")
+    assert unknown.is_none()
+}

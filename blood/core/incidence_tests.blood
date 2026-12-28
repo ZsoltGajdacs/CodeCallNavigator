@@ -1,0 +1,25 @@
+namespace ccn_core
+
+test "incident edges preserve order, loops and parallel identities" {
+    let edges = [
+        Edge { source: 2, target: 1, count: 1, certainty: .Possible },
+        Edge { source: 0, target: 2, count: 1, certainty: .Direct },
+        Edge { source: 1, target: 1, count: 2, certainty: .Direct },
+        Edge { source: 1, target: 2, count: 3, certainty: .VirtualDispatch },
+        Edge { source: 2, target: 1, count: 1, certainty: .Direct }
+    ]
+    assert incident_edges(3, edges, 1)? == [0u64, 2u64, 3u64, 4u64]
+    assert incident_edges(3, edges, 3)?.is_empty()
+}
+
+test "an unrelated edge must still have valid endpoints and positive count" {
+    let invalid = [
+        Edge { source: 3, target: 1, count: 1, certainty: .Direct },
+        Edge { source: 1, target: 3, count: 1, certainty: .Direct },
+        Edge { source: 1, target: 2, count: 0, certainty: .Direct }
+    ]
+    for edge in invalid {
+        let result = try incident_edges(3, [edge], 0)
+        assert result.is_err()
+    }
+}

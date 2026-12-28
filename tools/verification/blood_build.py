@@ -1,0 +1,96 @@
+"""Isolated paired builds. Keep test-only I/O grants outside the application workspace."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+from verification.blood_boundaries import check_workspace
+from verification.inventory import BLOOD_PACKAGES
+from verification.runner import Step
+
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKSPACE = ROOT / 'blood'
+
+
+def compilation_steps(context, rows):
+    components = {row['component'] for row in rows if row['category'] == 'integration'}
+    members = [name for name in BLOOD_PACKAGES if 'blood-' + name in components]
+    if not members:
+        return []
+    modes = ['cold', 'warm']
+    if 'core' in members:
+        modes.insert(0, 'reference')
+    return [build_step(context, mode, members) for mode in modes]
+
+
+def build_step(context, mode, members):
+    name = 'compile-reference' if mode == 'reference' else 'compile-blood-' + mode
+    command = [sys.executable, '-m', 'verification.blood_build', mode, *members]
+    return Step(name, command, context.selection.timeout, context.environment())
+
+
+def packages(path):
+    with path.open('rb') as handle:
+        rows = tomllib.load(handle)['package']
+    return {(r['name'], r['version'], r.get('source'), r.get('checksum')) for r in rows}
+
+
+def build_reference():
+    # Resolve just the real core without fetching desktop-only path dependencies.
+    # Cargo prunes the workspace lock. Reject any newly resolved package or checksum.
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        crate = Path('crates/codecallnavigator-core')
+        shutil.copytree(ROOT / crate, root / crate)
+        shutil.copytree(ROOT / 'docs', root / 'docs')
+        lock = root / crate / 'Cargo.lock'
+        shutil.copyfile(ROOT / 'Cargo.lock', lock)
+        subprocess.run(['cargo', 'tree', '--offline', '--depth', '0'], cwd=root / crate, check=True)
+        if not packages(lock) <= packages(ROOT / 'Cargo.lock'):
+            raise RuntimeError('Reference dependencies differ from the workspace lock')
+        subprocess.run(['cargo', 'build', '--frozen', '--example', 'incident'], cwd=root / crate, check=True)
+
+
+def probe_workspace(build):
+    workspace = build / 'probe-workspace'
+    package = workspace / 'differential'
+    package.mkdir(parents=True)
+    shutil.copytree(WORKSPACE / 'core', workspace / 'core')
+    shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
+    shutil.copyfile(ROOT / 'tools/verification/incident.blood', package / 'main.blood')
+    (workspace / 'workspace.blood').write_text(
+        'Workspace { toolchain: "0.0.25", members: ["core", "differential"] }\n')
+    (package / 'package.blood').write_text(
+        'Package { name: "differential", entry: "differential.main", caps: [.Stdio], '
+        'deps: [Dep { name: "ccn_core" }] }\n')
+    return workspace
+
+
+def build_entry(workspace, entry, binary, cache):
+    env = dict(os.environ, XDG_CACHE_HOME=str(cache), BLOOD_DB=str(cache / 'store'))
+    env.pop('BLOOD_DAEMON', None)
+    subprocess.run(['blood', 'build', entry, '--frozen', '-o', binary],
+                   cwd=workspace, env=env, check=True)
+
+
+def compile_blood(build, mode, members):
+    check_workspace(WORKSPACE)
+    scratch = Path(os.environ['TMPDIR'])
+    output = build / mode
+    output.mkdir(parents=True)
+    for member in members:
+        build_entry(WORKSPACE, f'ccn_{member}.main', output / member, scratch / 'stores' / member)
+    if 'core' in members:
+        workspace = probe_workspace(scratch) if mode == 'cold' else scratch / 'probe-workspace'
+        build_entry(workspace, 'differential.main', output / 'probe', scratch / 'stores/probe')
+
+
+if __name__ == '__main__':
+    if sys.argv[1] == 'reference':
+        build_reference()
+    else:
+        compile_blood(Path(os.environ['CARGO_TARGET_DIR']), sys.argv[1], sys.argv[2:])

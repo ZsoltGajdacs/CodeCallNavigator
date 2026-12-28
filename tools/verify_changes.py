@@ -36,6 +36,7 @@ class Options:
     component: tuple[str, ...] | None = None
     phase: str = 'final'
     suite_preflight: bool = True
+    headless: bool = False
 
 
 def arguments():
@@ -51,6 +52,7 @@ def arguments():
     parser.add_argument('--profile-source', type=Path, default=os.environ.get('CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE'))
     parser.add_argument('--output', type=Path)
     parser.add_argument('--codescene-command', default='cs-mcp')
+    parser.add_argument('--headless', action='store_true', help='Defer window stages before launch and report incomplete')
     parser.add_argument('--keep-artifacts', action='store_true')
     args = parser.parse_args()
     if args.timeout <= 0:
@@ -59,7 +61,7 @@ def arguments():
 
 
 def options(args):
-    names = ('base', 'timeout', 'profile_source', 'output', 'codescene_command', 'keep_artifacts', 'phase')
+    names = ('base', 'timeout', 'profile_source', 'output', 'codescene_command', 'keep_artifacts', 'phase', 'headless')
     values = {name: getattr(args, name) for name in names}
     for name in ('profile_source', 'output'):
         if values[name] is not None:
@@ -97,6 +99,8 @@ def execution_command(settings):
     for flag, value in (('--profile-source', settings.profile_source), ('--output', settings.output)):
         if value is not None:
             command.extend([flag, str(value)])
+    if settings.headless:
+        command.append('--headless')
     if settings.keep_artifacts:
         command.append('--keep-artifacts')
     return shlex.join(command)
@@ -136,7 +140,7 @@ def run(settings, report, steps, output):
     configure_toolchain(report, steps)
     with exclusive(ROOT):
         legacy.configure_maven(ROOT, steps)
-        result = Runner(ROOT, output, steps).run()
+        result = Runner(ROOT, output, steps, headless=settings.headless).run()
         (output / 'change-plan.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
         write_summary(ROOT, output, verification_phase=settings.phase,
                       tool_path=steps[0].environment.get('PATH'))

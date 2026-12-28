@@ -24545,6 +24545,144 @@
       "category": "unit",
       "requirements": [],
       "purpose": "Preserve explicit headless phase scope on a clean checkout"
+    },
+    {
+      "id": "tests/test_blood_selection.py::BloodSelection.test_core_development_selects_native_units_and_defers_integration",
+      "runner": "python",
+      "file": "tests/test_blood_selection.py",
+      "test_name": "test_blood_selection.BloodSelection.test_core_development_selects_native_units_and_defers_integration",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "Exercise the real selector and prove executable plans match reported coverage"
+    },
+    {
+      "id": "tests/test_blood_selection.py::BloodSelection.test_final_package_consumers_and_headless_desktop",
+      "runner": "python",
+      "file": "tests/test_blood_selection.py",
+      "test_name": "test_blood_selection.BloodSelection.test_final_package_consumers_and_headless_desktop",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "Exercise the real selector and prove executable plans match reported coverage"
+    },
+    {
+      "id": "tests/test_blood_selection.py::BloodSelection.test_manifests_locks_and_unknown_paths_preserve_full_plan",
+      "runner": "python",
+      "file": "tests/test_blood_selection.py",
+      "test_name": "test_blood_selection.BloodSelection.test_manifests_locks_and_unknown_paths_preserve_full_plan",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "integration",
+      "requirements": [],
+      "purpose": "Exercise the real selector and prove executable plans match reported coverage"
+    },
+    {
+      "id": "tests/test_blood_selection.py::BloodCancellation.test_stalled_build_is_reaped_before_owned_category_cleanup",
+      "runner": "python",
+      "file": "tests/test_blood_selection.py",
+      "test_name": "test_blood_selection.BloodCancellation.test_stalled_build_is_reaped_before_owned_category_cleanup",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "integration",
+      "requirements": [
+        "process-table"
+      ],
+      "purpose": "Prove timeout reaps the stalled subprocess before category cleanup"
+    },
+    {
+      "id": "tests/test_blood_parity.py::MutationChecks.test_detects_certainty_loss_link_loss_order_and_exit_changes",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.MutationChecks.test_detects_certainty_loss_link_loss_order_and_exit_changes",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Reject altered certainty, order, multiplicity and failure status"
+    },
+    {
+      "id": "tests/test_blood_parity.py::GraphParity.test_incident_edges",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.GraphParity.test_incident_edges",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real Rust GraphIndex and Blood ordered results and atomic rejection"
+    },
+    {
+      "id": "tests/test_blood_parity.py::GraphParity.test_invalid_graph_never_emits_a_prefix",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.GraphParity.test_invalid_graph_never_emits_a_prefix",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real Rust GraphIndex and Blood ordered results and atomic rejection"
+    },
+    {
+      "id": "tests/test_blood_units.py::BloodUnits.test_desktop_contract",
+      "runner": "python",
+      "file": "tests/test_blood_units.py",
+      "test_name": "test_blood_units.BloodUnits.test_desktop_contract",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "unit",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Run the native headless BloodUnits.test_desktop_contract unit cases without a verdict cache"
+    },
+    {
+      "id": "tests/test_blood_units.py::BloodUnits.test_core_incidence",
+      "runner": "python",
+      "file": "tests/test_blood_units.py",
+      "test_name": "test_blood_units.BloodUnits.test_core_incidence",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "unit",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Run the native headless BloodUnits.test_core_incidence unit cases without a verdict cache"
+    },
+    {
+      "id": "tests/test_blood_parity.py::GraphParity.test_probe_transport",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.GraphParity.test_probe_transport",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real Rust GraphIndex and Blood ordered results and atomic rejection"
+    },
+    {
+      "id": "tests/test_blood_selection.py::BloodCancellation.test_headless_defers_before_launch_and_preserves_cleanup",
+      "runner": "python",
+      "file": "tests/test_blood_selection.py",
+      "test_name": "test_blood_selection.BloodCancellation.test_headless_defers_before_launch_and_preserves_cleanup",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "integration",
+      "requirements": [
+        "process-table"
+      ],
+      "purpose": "Prove headless deferral prevents launch and retains offscreen checks and cleanup"
     }
   ],
   "gates": [
