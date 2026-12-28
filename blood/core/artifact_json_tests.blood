@@ -1,0 +1,89 @@
+namespace ccn_core
+
+priv fn object_fixture(flow: str) -> str {
+    let node = r#"{"id":"a","project":"","build":"","language":"","kind":"","label":"","signature":"","namespace":"","container":"","file":"","line":0,"is_test":false,"is_generated":false}"#
+    let graph = "{\"nodes\":[$node],\"edges\":[],\"diagnostics\":[\"z\",\"a\"],\"roots\":[],\"flow_inventory\":$flow}"
+    "{\"schema\":\"codecallnavigator.graph.v2\",\"graph\":$graph}"
+}
+
+test "canonical envelopes have a newline but both compact objects omit it and absent inventories become null" {
+    let raw = r#"{"schema":"codecallnavigator.graph.v2","graph":{"roots":[],"diagnostics":["z","a"],"edges":[],"nodes":[]},"extra":{"nodes":["z","a"]}}"#
+    let wire = r#"{"extra":{"nodes":["z","a"]},"graph":{"diagnostics":["a","z"],"edges":[],"nodes":[],"roots":[]},"schema":"codecallnavigator.graph.v2"}"#
+    assert canonical_artifact(raw)? == "$wire\n"
+    let parts = split_artifact(raw)?
+    assert parts.flows == "null"
+    assert parts.structure == r#"{"extra":{"nodes":["z","a"]},"graph":{"diagnostics":["a","z"],"edges":[],"flow_catalogue":{"inventory_version":null,"symbols":[]},"nodes":[],"roots":[]},"schema":"codecallnavigator.graph.v2"}"#
+    validate_structure(parts.structure)?
+    let complete = complete_artifact(parts.structure, parts.flows)?
+    assert complete.contains("\"flow_inventory\":null") && !complete.contains("flow_catalogue")
+    assert complete.ends_with("\n") && canonical_artifact(complete)? == complete
+    let again = split_artifact(complete)?
+    assert again.structure == parts.structure && again.flows == parts.flows
+}
+
+test "inventory sorting preserves control paths, invocation order and opaque extension arrays" {
+    let flow = r#"{"version":1,"functions":[{"symbol":"a","body":[{"kind":"action","text":"first","calls":[{"label":"z","targets":[{"symbol":"a","certainty":"possible"},{"symbol":"a","certainty":"direct"}]},{"label":"a","targets":[]}]},{"kind":"return","value":null}],"extension":{"body":[{"kind":"action","calls":[{"targets":["z","a"]}]}]},"diagnostics":["z","a"]}]}"#
+    let semantic = object_fixture(flow)
+    let parts = split_artifact(semantic)?
+    assert parts.structure.contains(r#""flow_catalogue":{"inventory_version":1,"symbols":["a"]}"#)
+    assert !parts.structure.contains("flow_inventory")
+    assert parts.flows.contains(r#""diagnostics":["a","z"]"#)
+    assert parts.flows.contains(r#""label":"z","targets":[{"certainty":"direct","symbol":"a"},{"certainty":"possible","symbol":"a"}]},{"label":"a""#)
+    assert parts.flows.contains(r#""text":"first"},{"kind":"return","value":null}"#)
+    assert parts.flows.contains(r#""targets":["z","a"]"#)
+    assert complete_artifact(parts.structure, parts.flows)? == canonical_artifact(semantic)?
+}
+
+test "standalone catalogue validation precedes independent flow completion" {
+    let inventory = r#"{"version":1,"functions":[{"symbol":"a"},{"symbol":"a"}]}"#
+    let parts = split_artifact(object_fixture(inventory))?
+    validate_structure(parts.structure)?
+    assert parts.structure.contains(r#""symbols":["a"]"#)
+    assert (try complete_artifact(parts.structure, "null")).is_err()
+    assert (try complete_artifact(parts.structure, r#"{"version":1,"functions":[]}"#)).is_err()
+    assert (try complete_artifact(parts.structure, "{")).is_err()
+    assert (try validate_structure(object_fixture("null"))).is_err()
+    let original = r#"{"inventory_version":1,"symbols":["a"]}"#
+    for bad in [
+        r#"{"inventory_version":2,"symbols":["a"]}"#, r#"{"inventory_version":null,"symbols":["a"]}"#,
+        r#"{"inventory_version":1,"symbols":["a","a"]}"#, r#"{"inventory_version":1,"symbols":["bad"]}"#,
+        r#"{"inventory_version":1,"symbols":[],"extra":false}"#
+    ] {
+        let changed = parts.structure.replace(original, bad)
+        assert (try validate_structure(changed)).is_err()
+    }
+    let embedded = parts.structure.replace("\"flow_catalogue\":", "\"flow_inventory\":null,\"flow_catalogue\":")
+    assert (try validate_structure(embedded)).is_err()
+}
+
+test "architecture sets sort bottom up without reordering parameters or changing source text" {
+    let extra = r#""architecture":{"version":1,"files":[{"file":"@repo/f","content":"λ\ntext","names":["z","a"],"type_declarations":[{"name":"App","implemented_types":["Z","A"],"referenced_types":[],"methods":[{"name":"run","parameter_types":["Z","A"],"called_types":["Z","A"]}]}]}]}"#
+    let text = validation_fixture(extra)
+    let canonical = canonical_artifact(text)?
+    assert canonical.contains(r#""names":["a","z"]"#)
+    assert canonical.contains(r#""implemented_types":["A","Z"]"#)
+    assert canonical.contains(r#""called_types":["A","Z"]"#)
+    assert canonical.contains(r#""parameter_types":["Z","A"]"#)
+    assert canonical.contains(r#""content":"λ\ntext""#)
+    assert canonical.contains(r#""future":{"file":"/opaque"}"#)
+    assert canonical_artifact(canonical)? == canonical
+}
+
+test "owned provenance arrays sort only for supported inner versions" {
+    let versioned = r#"{"version":1,"targets":["z","a"],"roots":["z","a"],"inputs":[{"excluded_children":["z","a"],"path":"@a/file"}],"limitations":[],"selection":{"version":1,"targets":["z","a"]},"refresh_inputs":{"version":2,"directories":["z","a"]}}"#
+    let doc = artifact_document(versioned)?
+    let encoded = canonical_node(doc.root(), FieldOrder { role: .Analysis }, GraphSlot {})?
+    assert encoded.contains(r#""excluded_children":["a","z"]"#)
+    assert encoded.contains(r#""selection":{"targets":["a","z"],"version":1}"#)
+    assert encoded.contains(r#""refresh_inputs":{"directories":["z","a"],"version":2}"#)
+    let older = artifact_document(versioned.replace(r#""version":2"#, r#""version":1"#))?
+    let owned = canonical_node(older.root(), FieldOrder { role: .Analysis }, GraphSlot {})?
+    assert owned.contains(r#""refresh_inputs":{"directories":["a","z"],"version":1}"#)
+}
+
+test "artifact writer rejects malformed Unicode and ambiguous extension keys" {
+    let invalid = r#"{"schema":"codecallnavigator.graph.v2","graph":{"roots":[],"diagnostics":["\ud800"],"edges":[],"nodes":[]}}"#
+    assert (try canonical_artifact(invalid)).is_err()
+    let duplicate = r#"{"schema":"codecallnavigator.graph.v2","graph":{"roots":[],"diagnostics":[],"edges":[],"nodes":[]},"extra":1,"extra":2}"#
+    assert (try canonical_artifact(duplicate)).is_err()
+}

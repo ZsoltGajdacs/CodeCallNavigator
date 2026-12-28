@@ -25077,6 +25077,48 @@
         "rust-reference"
       ],
       "purpose": "Compare real fixture discovery and content hashes with lexical snapshots including explicit symlinks"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ArtifactParity.test_exact_published_generation_and_both_read_directions",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ArtifactParity.test_exact_published_generation_and_both_read_directions",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read persisted manifests, canonical graph JSON and exact streaming level nine objects and reject damaged data"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ArtifactParity.test_read_frozen_objects_and_reject_corruption",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ArtifactParity.test_read_frozen_objects_and_reject_corruption",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read persisted manifests, canonical graph JSON and exact streaming level nine objects and reject damaged data"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ArtifactParity.test_invalid_portable_references_are_never_published",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ArtifactParity.test_invalid_portable_references_are_never_published",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Cross-read persisted manifests, canonical graph JSON and exact streaming level nine objects and reject damaged data"
     }
   ],
   "gates": [

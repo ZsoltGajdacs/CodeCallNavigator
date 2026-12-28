@@ -1,0 +1,104 @@
+namespace ccn_core
+
+pub const MANIFEST_SCHEMA: str = "codecallnavigator.graph.manifest.v2"
+
+@derive(std.Json, Eq)
+pub struct GraphPart {
+    digest: str
+    compressed_bytes: u64
+    uncompressed_bytes: u64
+}
+
+@derive(std.Json, Eq)
+pub struct GraphManifest {
+    schema: str
+    structure: GraphPart
+    flows: GraphPart
+}
+
+// Keep the verified generation tied to immutable compressed bytes.
+pub struct EncodedArtifact {
+    priv manifest: str
+    priv generation: str
+    priv structure: Vec<u8>
+    priv flows: Vec<u8>
+}
+
+pub fn manifest_text(bundle: EncodedArtifact) -> str { bundle.manifest.clone() }
+pub fn generation_id(bundle: EncodedArtifact) -> str { bundle.generation.clone() }
+pub fn structure_bytes(bundle: EncodedArtifact) -> [u8] from { bundle } { bundle.structure }
+pub fn inventory_bytes(bundle: EncodedArtifact) -> [u8] from { bundle } { bundle.flows }
+
+pub fn graph_digest(bytes: [u8]) -> str {
+    std.enc.hex_str_in(std.hash.blake3(bytes), .Lower)
+}
+
+priv fn check_part(part: GraphPart) fails { ArtifactError } {
+    if part.digest.len() != 64 || !std.enc.is_lower_hex(part.digest) {
+        fail ArtifactError { message: "Invalid graph object digest" }
+    }
+    if part.compressed_bytes == 0 { fail ArtifactError { message: "Empty compressed graph object" } }
+    if part.uncompressed_bytes == std.u64.MAX { fail ArtifactError { message: "Invalid graph object length" } }
+}
+
+priv fn manifest_fields(node: std.json.DocNode, names: [str]) fails { ArtifactError } {
+    if !node.is_object() || node.len() != names.len() { fail ArtifactError { message: "Invalid graph manifest fields" } }
+    for key in names {
+        if node.get(key).is_none() { fail ArtifactError { message: "Missing manifest field: $key" } }
+    }
+}
+
+pub fn read_manifest(text: str) -> GraphManifest fails { ArtifactError } {
+    if text.len() > 65536 { fail ArtifactError { message: "Graph manifest exceeds 64 KiB" } }
+    let doc = artifact_document(text)?
+    let root = doc.root()
+    manifest_fields(root, ["schema", "structure", "flows"])?
+    for kind in ["structure", "flows"] {
+        let part = root.get(kind) ?? fail ArtifactError { message: "Missing graph part" }
+        manifest_fields(part, ["digest", "compressed_bytes", "uncompressed_bytes"])?
+    }
+    let manifest = std.json.decode<GraphManifest>(text) ?? fail ArtifactError { message: "Invalid graph manifest" }
+    if manifest.schema != MANIFEST_SCHEMA { fail ArtifactError { message: "Unsupported graph artifact format" } }
+    check_part(manifest.structure)?
+    check_part(manifest.flows)?
+    manifest
+}
+
+pub fn object_location(part: GraphPart, flows: bool) -> str fails { ArtifactError } {
+    check_part(part)?
+    let kind = if flows { "flows" } else { "structure" }
+    "objects/${part.digest}.$kind.json.zst"
+}
+
+pub fn read_graph_part(part: GraphPart, bytes: [u8]) -> str fails { ArtifactError } {
+    check_part(part)?
+    if bytes.len() != part.compressed_bytes { fail ArtifactError { message: "Compressed graph object length mismatch" } }
+    if graph_digest(bytes) != part.digest { fail ArtifactError { message: "Graph object digest mismatch" } }
+    let raw = std.compress.zstd.decompress(bytes, part.uncompressed_bytes + 1) ??
+        fail ArtifactError { message: "Invalid compressed graph object" }
+    if raw.len() != part.uncompressed_bytes { fail ArtifactError { message: "Uncompressed graph object length mismatch" } }
+    std.text.from_utf8_slice(raw) ?? fail ArtifactError { message: "Invalid UTF-8 graph object" }
+}
+
+pub fn read_saved_graph(text: str, structure: [u8], flows: [u8]) -> str fails { ArtifactError } {
+    let manifest = read_manifest(text)?
+    let graph = read_graph_part(manifest.structure, structure)?
+    validate_structure(graph)?
+    complete_artifact(graph, read_graph_part(manifest.flows, flows)?)?
+}
+
+// The native encoder remains outside the core. Verify the supplied frame
+// against the canonical input before assigning a generation to it.
+priv fn seal_part(text: str, compressed: [u8]) -> GraphPart fails { ArtifactError } {
+    let part = GraphPart { digest: graph_digest(compressed), compressed_bytes: compressed.len(), uncompressed_bytes: text.len() }
+    if read_graph_part(part, compressed)? != text { fail ArtifactError { message: "Graph compression round trip failed" } }
+    part
+}
+
+pub fn seal_graph(parts: ObjectTexts, move structure: Vec<u8>, move flows: Vec<u8>) -> EncodedArtifact fails { ArtifactError } {
+    let manifest = std.json.encode(GraphManifest { schema: MANIFEST_SCHEMA,
+        structure: seal_part(parts.structure, structure)?, flows: seal_part(parts.flows, flows)? })
+    manifest.push("\n")
+    let generation = graph_digest(manifest)
+    EncodedArtifact { manifest, generation, structure, flows }
+}

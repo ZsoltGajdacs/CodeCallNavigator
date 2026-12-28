@@ -1,0 +1,128 @@
+namespace ccn_core
+
+// Array sorting belongs to a specific location in the contract. Entering
+// an unknown property permanently switches that subtree to opaque mode.
+@derive(Copy, Eq)
+priv enum JsonRole {
+    Opaque, Envelope, Graph, Edge, Evidence, Entries, Boundaries, Route,
+    Architecture, File, Declaration, Method, Effect, Analysis, Input, Selection, Refresh,
+    Inventory, Function, Statement, Expression, Case, Catch, Call
+}
+
+@derive(Copy)
+priv struct FieldOrder { role: JsonRole = .Opaque, sorted: bool = false }
+
+priv fn graph_order(key: str) -> FieldOrder {
+    match key {
+        "nodes" | "roots" | "identity_roots" | "folder_project_builds" | "diagnostics" => FieldOrder { sorted: true },
+        "edges" => FieldOrder { role: .Edge, sorted: true },
+        "entry_points" => FieldOrder { role: .Entries },
+        "boundaries" => FieldOrder { role: .Boundaries },
+        "architecture" => FieldOrder { role: .Architecture },
+        "flow_inventory" => FieldOrder { role: .Inventory },
+        "analysis" => FieldOrder { role: .Analysis },
+        _ => FieldOrder {},
+    }
+}
+
+priv fn architecture_order(role: JsonRole, key: str) -> FieldOrder {
+    let sorted = FieldOrder { sorted: true }
+    if role == .File {
+        return match key {
+            "namespaces" | "names" | "kinds" | "annotations" | "method_annotations" | "base_types" |
+            "annotated_interfaces" | "package_annotations" => sorted,
+            "type_declarations" => FieldOrder { role: .Declaration, sorted: true },
+            _ => FieldOrder {},
+        }
+    }
+    if role == .Declaration {
+        return match key {
+            "implemented_types" | "referenced_types" => sorted,
+            "methods" => FieldOrder { role: .Method, sorted: true },
+            _ => FieldOrder {},
+        }
+    }
+    if role == .Method {
+        return match key {
+            "referenced_types" | "called_types" | "called_symbols" => sorted,
+            "effect" => FieldOrder { role: .Effect },
+            _ => FieldOrder {},
+        }
+    }
+    match key {
+        "known_effects" | "unknowns" | "project_symbols" | "submitted_symbols" => sorted,
+        _ => FieldOrder {},
+    }
+}
+
+priv fn analysis_order(node: std.json.DocNode, key: str) -> FieldOrder {
+    match key {
+        "targets" | "roots" | "limitations" => FieldOrder { sorted: true },
+        "inputs" => FieldOrder { role: .Input, sorted: true },
+        "selection" | "refresh_inputs" => {
+            if node.get("version") is .Some(version) && version.as_u64() == .Some(1) {
+                if key == "selection" { return FieldOrder { role: .Selection } }
+                return FieldOrder { role: .Refresh }
+            }
+            FieldOrder {}
+        },
+        _ => FieldOrder {},
+    }
+}
+
+priv fn statement_role(kind: str, key: str) -> JsonRole {
+    match kind {
+        "action" if key == "calls" => .Call,
+        "evaluate" | "throw" | "return" | "yield" if key == "value" => .Expression,
+        "if" | "loop" if key == "condition" => .Expression,
+        "if" if key == "then_branch" || key == "else_branch" => .Statement,
+        "loop" if key == "body" || key == "update" => .Statement,
+        "switch" if key == "subject" => .Expression,
+        "switch" if key == "cases" => .Case,
+        "try" if key == "catches" => .Catch,
+        "try" if key == "resources" || key == "body" || key == "finally" || key == "cleanup" => .Statement,
+        "block" | "region" if key == "body" => .Statement,
+        _ => .Opaque,
+    }
+}
+
+priv fn expression_role(kind: str, key: str) -> JsonRole {
+    match kind {
+        "value" if key == "calls" => .Call,
+        "value" if key == "regions" => .Statement,
+        "sequence" if key == "items" => .Expression,
+        "switch" if key == "subject" => .Expression,
+        "switch" if key == "cases" => .Case,
+        "and" | "or" if key == "left" || key == "right" => .Expression,
+        "conditional" if key == "condition" || key == "when_true" || key == "when_false" => .Expression,
+        _ => .Opaque,
+    }
+}
+
+priv fn field_order(role: JsonRole, kind: str, key: str, value: std.json.DocNode) -> FieldOrder {
+    let sorted = FieldOrder { sorted: true }
+    match role {
+        .Envelope if key == "graph" => FieldOrder { role: .Graph },
+        .Graph => graph_order(key),
+        .Edge if key == "evidence" => FieldOrder { role: .Evidence, sorted: true },
+        .Evidence if key == "supporting_symbols" => sorted,
+        .Entries if key == "candidates" || key == "application_starts" || key == "framework_entries" => sorted,
+        .Boundaries if key == "routes" => FieldOrder { role: .Route, sorted: true },
+        .Boundaries if key == "uses" => sorted,
+        .Route if key == "methods" || key == "restrictions" => sorted,
+        .Architecture if key == "files" => FieldOrder { role: .File, sorted: true },
+        .File | .Declaration | .Method | .Effect => architecture_order(role, key),
+        .Analysis => analysis_order(value, key),
+        .Input if key == "excluded_children" => sorted,
+        .Selection if key == "targets" => sorted,
+        .Refresh if key == "owned_bytecode_directories" || key == "directories" => sorted,
+        .Inventory if key == "functions" => FieldOrder { role: .Function, sorted: true },
+        .Function if key == "diagnostics" => sorted,
+        .Function | .Catch | .Case if key == "body" => FieldOrder { role: .Statement },
+        .Case if key == "test" => FieldOrder { role: .Expression },
+        .Statement => FieldOrder { role: statement_role(kind, key) },
+        .Expression => FieldOrder { role: expression_role(kind, key) },
+        .Call if key == "targets" => sorted,
+        _ => FieldOrder {},
+    }
+}

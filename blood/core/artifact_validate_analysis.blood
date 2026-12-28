@@ -1,0 +1,72 @@
+namespace ccn_core
+
+priv fn saved_observations(n: std.json.DocNode, key: str) -> Vec<AnalysisInput> fails { ArtifactError } {
+    let inputs = Vec.new<AnalysisInput>()
+    let values = saved_array(n, key)?
+    let items = values.elems()
+    while items.next(values) is .Some(item) {
+        let kind: InputKind = match saved_text(item, "kind")? {
+            "file" => .File, "directory" => .Directory, "missing" => .Missing,
+            _ => fail invalid_field("analysis input kind"),
+        }
+        inputs.push(AnalysisInput { path: saved_text(item, "path")?, kind, hash: saved_text(item, "hash")?,
+            excluded_children: saved_texts(item, "excluded_children", false)? })
+    }
+    inputs
+}
+
+priv fn saved_cargo(n: std.json.DocNode) -> CargoOptions fails { ArtifactError } {
+    closed_record(n, ["features", "no_default_features", "target_triple"])?
+    CargoOptions { features: saved_texts(n, "features", false)?, no_default_features: saved_flag(n, "no_default_features", false)?,
+        target_triple: nullable_text(n, "target_triple")? }
+}
+
+priv fn saved_selection(n: std.json.DocNode) -> SavedSelection fails { ArtifactError } {
+    let selection = SavedSelection { complete: saved_flag(n, "complete", false)? }
+    let values = saved_array(n, "targets")?
+    let items = values.elems()
+    while items.next(values) is .Some(item) {
+        let target = SavedTarget { path: saved_text(item, "path")?, kind: saved_text(item, "kind")?, language: saved_text(item, "language")? }
+        if present_field(item, "cargo") is .Some(cargo) { target.cargo = .Some(saved_cargo(cargo)?) }
+        selection.targets.push(target)
+    }
+    selection
+}
+
+priv fn artifact_roles(n: std.json.DocNode) -> RoleDeclaration fails { ArtifactError } {
+    match saved_text(n, "status")? {
+        "invalid" => .Invalid,
+        "declared" => .Declared { core: saved_texts(n, "core", true)?, shell: saved_texts(n, "shell", true)? },
+        _ => fail invalid_field("functional_core"),
+    }
+}
+
+// Unsupported versions stay opaque in the original document. Never grant
+// refresh authority to an extension this decoder does not understand.
+priv fn saved_analysis(n: std.json.DocNode) -> Analysis fails { ArtifactError } {
+    let saved = Analysis { version: saved_u32(n, "version")?, observation_policy: .Legacy,
+        engine_versions: saved_text(n, "engine_versions")?, roots: saved_texts(n, "roots", true)?,
+        targets: saved_texts(n, "targets", true)?, inputs: saved_observations(n, "inputs")? }
+    if n.get("observation_policy").is_some() {
+        saved.observation_policy = match saved_text(n, "observation_policy")? {
+            "legacy" => .Legacy, "scoped_v1" => .ScopedV1, _ => fail invalid_field("observation_policy"),
+        }
+    }
+    let limits = saved_array(n, "limitations")?
+    let items = limits.elems()
+    while items.next(limits) is .Some(item) {
+        saved.limitations.push(Limitation { code: saved_text(item, "code")?, count: saved_number(item, "count")? })
+    }
+    if present_field(n, "functional_core") is .Some(roles) { saved.functional_core = .Some(artifact_roles(roles)?) }
+    if n.get("selection") is .Some(selection) && selection.get("version") is .Some(version) && version.as_u64() == .Some(1) {
+        saved.selection = .Some(saved_selection(selection)?)
+    }
+    if n.get("refresh_inputs") is .Some(refresh) && refresh.get("version") is .Some(version) && version.as_u64() == .Some(1) {
+        saved.refresh_inputs = .Some(RefreshInputs { complete: saved_flag(refresh, "complete", true)?,
+            binding_policy: nullable_text(refresh, "binding_policy")?,
+            owned_bytecode_directories: saved_texts(refresh, "owned_bytecode_directories", true)?,
+            directories: saved_observations(refresh, "directories")? })
+    }
+    if (try validate_provenance(saved)) is .Err(error) { fail ArtifactError { message: error.message.clone() } }
+    saved
+}

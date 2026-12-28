@@ -8,6 +8,7 @@ import tempfile
 import tomllib
 
 from verification.blood_boundaries import check_workspace
+from verification.blood_native import stage_native
 from verification.inventory import BLOOD_PACKAGES
 from verification.runner import Step
 
@@ -55,9 +56,15 @@ def build_reference():
         subprocess.run(['cargo', 'build', '--frozen', '--example', 'incident'], cwd=root / crate, check=True)
 
 
+def stage_probe_engine(workspace):
+    shutil.copytree(WORKSPACE / 'engine', workspace / 'engine')
+    stage_native(workspace / 'engine')
+
+
 def probe_workspace(build):
     workspace = build / 'probe-workspace'
     package = workspace / 'differential'
+    stage_probe_engine(workspace)
     package.mkdir(parents=True)
     shutil.copytree(WORKSPACE / 'core', workspace / 'core')
     shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
@@ -65,10 +72,10 @@ def probe_workspace(build):
     for source in sorted((ROOT / 'tools/verification/probes').glob('*.blood')):
         shutil.copyfile(source, package / source.name)
     (workspace / 'workspace.blood').write_text(
-        'Workspace { toolchain: "0.0.25", members: ["core", "differential"] }\n')
+        'Workspace { toolchain: "0.0.25", members: ["core", "engine", "differential"] }\n')
     (package / 'package.blood').write_text(
         'Package { name: "differential", entry: "differential.main", caps: [.Stdio], '
-        'deps: [Dep { name: "ccn_core" }] }\n')
+        'deps: [Dep { name: "ccn_core" }, Dep { name: "ccn_engine", allow_ffi: true }] }\n')
     return workspace
 
 
@@ -92,10 +99,15 @@ def compile_blood(build, mode, members):
     scratch = Path(os.environ['TMPDIR'])
     output = build / mode
     output.mkdir(parents=True)
+    workspace = scratch / 'probe-workspace'
+    if mode == 'cold' and 'core' in members:
+        probe_workspace(scratch)
+    elif mode == 'cold' and 'engine' in members:
+        shutil.copytree(WORKSPACE, workspace)
+        stage_native(workspace / 'engine')
     for member in members:
-        build_entry(WORKSPACE, f'ccn_{member}.main', output / member, scratch / 'stores' / member)
+        build_entry(workspace if member == 'engine' else WORKSPACE, f'ccn_{member}.main', output / member, scratch / 'stores' / member)
     if 'core' in members:
-        workspace = probe_workspace(scratch) if mode == 'cold' else scratch / 'probe-workspace'
         build_entry(workspace, 'differential.main', output / 'probe', scratch / 'stores/probe')
 
 

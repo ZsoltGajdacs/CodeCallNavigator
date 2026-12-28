@@ -1,0 +1,71 @@
+namespace ccn_core
+
+priv fn validation_fixture(extra: str) -> str {
+    let node = r#"{"id":"a","project":"app","build":"@repo/","language":"rust","kind":"function","label":"A","signature":"f","namespace":"p","container":"P","file":"@repo/lib.rs","line":1,"is_test":false,"is_generated":false}"#
+    let edge = r#"{"from":"a","to":"a","kind":"call","certainty":"possible","count":1,"evidence":[{"rule":"r","version":1,"invocation":{"file":"@repo/lib.rs","line":1},"supporting_symbols":["a"],"semantics":"reference","qualifiers":{"file":"/opaque"}}]}"#
+    r#"{"schema":"codecallnavigator.graph.v2","graph":{"diagnostics":[],"roots":["@repo/"],"nodes":[NODE],"edges":[EDGE],EXTRA},"future":{"file":"/opaque"}}"#.replace("NODE", node).replace("EDGE", edge).replace("EXTRA", extra)
+}
+
+priv fn checked_fixture(text: str) -> PortableArtifact fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    decode_artifact(doc.root())?
+}
+
+test "artifact endpoints resolve to node positions while extensions and qualifiers remain opaque" {
+    let text = validation_fixture(r#""entry_points":{"candidates":["a"],"application_starts":["a"]}"#)
+    let artifact = checked_fixture(text)?
+    assert artifact.graph.edges[0].source == 0 && artifact.graph.edges[0].target == 0
+    assert artifact.graph.edges[0].evidence[0].qualifiers.lookup("file") == .Some("/opaque")
+    assert artifact.graph.entry_points.get()?.application_starts == ["a"]
+    assert (try checked_fixture(text.replace("graph.v2", "graph.v3"))).is_err()
+    assert (try checked_fixture(text.replace("@repo/lib.rs", "@repo/../lib.rs"))).is_err()
+    assert (try checked_fixture(text.replace("@repo/", "@bad.name/"))).is_err()
+    assert (try checked_fixture(text.replace(r#""to":"a""#, r#""to":"b""#))).is_err()
+    assert (try checked_fixture(text.replace(r#""count":1"#, r#""count":0"#))).is_err()
+    assert (try checked_fixture(text.replace(r#""supporting_symbols":["a"]"#, r#""supporting_symbols":["b"]"#))).is_err()
+    assert (try checked_fixture(text.replace(r#""candidates":["a"]"#, r#""candidates":["a","a"]"#))).is_err()
+    assert (try checked_fixture(text.replace(r#""is_test":false"#, r#""is_test":1"#))).is_err()
+}
+
+test "saved analysis defaults to legacy policy and validates only owned selection and refresh versions" {
+    let text = validation_fixture(r#""analysis":{"version":1,"targets":[],"engine_versions":"","roots":["repo"],"limitations":[],"inputs":[{"path":"@repo/file","kind":"missing","hash":""}],"selection":{"version":2},"refresh_inputs":{"version":2}}"#)
+    let saved = checked_fixture(text)?.analysis.get()?
+    assert saved.observation_policy == .Legacy && saved.inputs[0].kind == .Missing
+    assert (try checked_fixture(text.replace("@repo/file", "@other/file"))).is_err()
+    assert (try checked_fixture(text.replace(r#""version":2"#, r#""version":1"#))).is_err()
+    assert (try checked_fixture(text.replace(r#""hash":"""#, r#""hash":"broken""#))).is_err()
+}
+
+test "architecture declaration and submitted effects retain their compiler evidence" {
+    let text = validation_fixture(r#""architecture":{"version":1,"files":[{"file":"@repo/lib.rs","type_declarations":[{"name":"A","implemented_types":[],"referenced_types":["B"],"methods":[{"name":"m","symbol":"a","effect":{"project_symbols":["a"],"submitted_symbols":["a"],"known_effects":[{"reason":"IO","line":1,"column":3}],"unknowns":[]}}]}]}]}"#)
+    let facts = checked_fixture(text)?.graph.architecture.get()?
+    assert facts.files[0].type_declarations[0].methods[0].effect.clone().get()?.known_effects[0].column == 3
+    assert (try checked_fixture(text.replace(r#""column":3"#, r#""column":0"#))).is_err()
+    assert (try checked_fixture(text.replace(r#""submitted_symbols":["a"]"#, r#""submitted_symbols":["b"]"#))).is_err()
+    assert (try checked_fixture(text.replace(r#""unknowns":[]"#, r#""unknowns":[],"extra":true"#))).is_err()
+    assert (try checked_fixture(text.replace(r#""referenced_types":["B"]"#, r#""referenced_types":[""]"#))).is_err()
+}
+
+test "boundary and inline flow use the structural symbol inventory and logical paths" {
+    let text = validation_fixture(r#""boundaries":{"version":1,"routes":[{"symbol":"a","build":"@repo/","application":"api","framework":"spring","kind":"http","site":{"file":"@repo/route","line":1}}]},"flow_inventory":{"version":1,"functions":[{"symbol":"a","file":"@repo/f","body":[{"kind":"action","text":"call","calls":[{"targets":[{"symbol":"a"}]}]}]}]}"#)
+    let decoded = checked_fixture(text)?
+    assert decoded.graph.boundaries.get()?.routes[0].symbol == .Some("a")
+    assert flow_calls(decoded.graph.flow_inventory.get()?.functions[0])[0].targets[0].symbol == "a"
+    assert (try checked_fixture(text.replace("@repo/route", "/route"))).is_err()
+    assert (try checked_fixture(text.replace("@repo/f", "@repo//absolute"))).is_err()
+    assert (try checked_fixture(text.replace(r#""targets":[{"symbol":"a"}]"#, r#""targets":[{"symbol":"b"}]"#))).is_err()
+    assert (try checked_fixture(text.replace("spring", "unknown"))).is_err()
+}
+
+test "current analysis metadata decodes Cargo features and rejects foreign or malformed ownership" {
+    let extra = r#""analysis":{"version":1,"observation_policy":"scoped_v1","targets":["@repo/Cargo.toml"],"roots":["repo"],"engine_versions":"","inputs":[],"limitations":[],"functional_core":{"status":"declared","core":["src"],"shell":["bin"]},"selection":{"version":1,"complete":true,"targets":[{"path":"@repo/Cargo.toml","kind":"cargo","language":"rust","cargo":{"features":["a"]}}]},"refresh_inputs":{"version":1,"complete":true,"binding_policy":"direct.v1","owned_bytecode_directories":["@repo/classes"],"directories":[]}}"#
+    let text = validation_fixture(extra)
+    let saved = checked_fixture(text)?.analysis.get()?
+    assert saved.observation_policy == .ScopedV1 && saved.functional_core.is_some()
+    let selection = saved.selection.get()?
+    assert selection.complete && selection.targets[0].cargo.clone().get()?.features == ["a"]
+    assert saved.refresh_inputs.get()?.owned_bytecode_directories == ["@repo/classes"]
+    assert (try checked_fixture(text.replace("@repo/classes", "@external/classes"))).is_err()
+    assert (try checked_fixture(text.replace("features", "unrecognized"))).is_err()
+    assert (try checked_fixture(text.replace("scoped_v1", "unknown"))).is_err()
+}

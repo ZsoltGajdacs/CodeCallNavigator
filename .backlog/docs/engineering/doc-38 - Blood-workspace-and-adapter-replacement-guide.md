@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-28T12:33:01Z'
+updated_date: '2026-12-28T12:33:31Z'
 ---
 ## TASK-151 workspace
 
@@ -56,3 +56,9 @@ These are candidates for evaluation. No adapter is authorized solely by appearin
 ### TASK-160 Discovery snapshots
 
 The engine collects absolute UTF-8 POSIX paths, file bytes and raw link targets. Failed enumeration or unknown file types must stop collection. Unreadable file contents are reported when the path is selected. Core follows physical targets while separately retaining lexical bindings for fingerprints. It uses first-party XML and reads static Gradle declarations without running project builds. Replace the literal reader only after InputParity and the malformed, missing, scoped and relocated input cases pass. Unbound XML namespaces and dynamic Gradle expressions need special attention during adapter work.
+
+### TASK-161 Canonical object encoding
+
+For engine builds, use the selector. The simple manual build above applies to packages without native libraries. The verification builder copies the engine into a temporary workspace and compiles the encoder there. Populate the locked Cargo cache before going offline. The builder checks the zstd-sys 2.1.3+zstd.1.5.7 archive checksum against the pinned value and builds only compression and common sources. Zstandard is copyright Meta Platforms, Inc. and affiliates. Include the BSD terms from zstd/LICENSE inside that archive in any redistribution of the linked library.
+
+The engine exposes two Zstandard symbols. Core owns the canonical split, BLAKE3, manifest validation, standard Zstandard decompression and round-trip checks. Blood 0.0.25 does not expose the required compression level and streaming frame settings through the standard encoder. Remove the adapter, build step and manifest exceptions together when ArtifactParity reproduces Rust level 9 bytes, both readers agree on manifests and payloads, and corrupted inputs fail at the same boundaries.

@@ -1,0 +1,34 @@
+namespace ccn_core
+
+priv fn manifest_fixture() -> GraphManifest {
+    let part = GraphPart { digest: graph_digest("data"), compressed_bytes: 7, uncompressed_bytes: 4 }
+    GraphManifest { schema: MANIFEST_SCHEMA, structure: part.clone(), flows: part }
+}
+
+test "manifest rejects invalid lengths duplicate keys and unsafe object names" {
+    let base = manifest_fixture()
+    let wire = std.json.encode(base)
+    assert read_manifest(wire)? == base
+    assert (try read_manifest("{\"schema\":\"extra\",${wire[1..]}")).is_err()
+    assert (try read_manifest(std.text.repeat(" ", 65537))).is_err()
+    base.flows.compressed_bytes = 0
+    assert (try read_manifest(std.json.encode(base))).is_err()
+    base.flows.compressed_bytes = 12
+    base.flows.digest = "../../object"
+    assert (try object_location(base.flows, true)).is_err()
+}
+
+test "part decoding checks both sizes digest frame validity and exact decoded bytes" {
+    let raw = "source text with π"
+    let bytes = std.compress.zstd.compress(raw)
+    let part = seal_part(raw, bytes)?
+    assert read_graph_part(part, bytes)? == raw
+    assert (try seal_part("source text with λ", bytes)).is_err()
+    part.uncompressed_bytes += 1
+    assert (try read_graph_part(part, bytes)).is_err()
+    part.uncompressed_bytes -= 1
+    part.digest = graph_digest("bad")
+    assert (try read_graph_part(part, bytes)).is_err()
+    part.compressed_bytes = 3
+    assert (try read_graph_part(part, "bad")).is_err()
+}

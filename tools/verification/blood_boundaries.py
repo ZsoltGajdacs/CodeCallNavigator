@@ -25,6 +25,8 @@ def _package_spec(member):
     dependency = DEPENDENCY[member]
     fields = f'name: "{name}" entry: "{name}.main" caps: []'
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
+    if member == 'engine':
+        fields += ' ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd"] } }'
     if member == 'core' and not dependency:
         dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }'
     return f'Package {{ {fields} deps: [{dep}] }}'
@@ -79,6 +81,8 @@ def _local_sources(root):
     _require_local(root)
     for path in root.rglob('*'):
         _require_local(path)
+        if path == root / 'engine' / 'codec.c':
+            continue
         if path.suffix.lower() in {'.c', '.m', '.mm', '.cpp', '.h', '.metal', '.swift', '.a', '.dylib', '.so'}:
             raise ValueError(f'Unreviewed native binding inside Blood workspace: {path}')
         if path.suffix == '.blood':

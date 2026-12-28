@@ -1,0 +1,8 @@
+namespace ccn_engine
+
+pub fn encode_artifact(text: str) -> ccn_core.EncodedArtifact needs { Codec } fails { ccn_core.ArtifactError } {
+    let parts = ccn_core.split_artifact(text)?
+    let structure = compress_object(ccn_core.structure_text(parts))?
+    let flows = compress_object(ccn_core.inventory_text(parts))?
+    ccn_core.seal_graph(parts, structure, flows)?
+}

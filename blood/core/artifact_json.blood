@@ -1,0 +1,113 @@
+namespace ccn_core
+
+pub struct ArtifactError { message: str }
+// Only split_artifact constructs these canonical, validated inputs.
+pub struct ObjectTexts { priv structure: str, priv flows: str }
+
+pub fn structure_text(parts: ObjectTexts) -> [u8] from { parts } { parts.structure }
+pub fn inventory_text(parts: ObjectTexts) -> [u8] from { parts } { parts.flows }
+
+priv fn artifact_document(text: str) -> std.json.Doc fails { ArtifactError } {
+    std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) ??
+        fail ArtifactError { message: "Invalid graph artifact JSON" }
+}
+
+priv struct GraphSlot { key: str = "", value: str = "" }
+priv struct WireMember { key: str, value: str }
+
+priv fn object_wire(move members: Vec<WireMember>) -> str fails { ArtifactError } {
+    members.sort_by { left, right => left.key.cmp(right.key) }
+    let out = "{"
+    for i in 0..members.len() {
+        if i > 0 {
+            if members[i - 1].key == members[i].key {
+                fail ArtifactError { message: "Duplicate graph property: ${members[i].key}" }
+            }
+            out.push(",")
+        }
+        out.push(std.json.encode(members[i].key))
+        out.push(":")
+        out.push(members[i].value)
+    }
+    out.push("}")
+    out
+}
+
+priv fn canonical_object(n: std.json.DocNode, role: JsonRole, slot: GraphSlot) -> str fails { ArtifactError } {
+    let kind = ""
+    if (role == .Statement || role == .Expression) && n.get("kind") is .Some(tag) {
+        kind = tag.as_str() ?? ""
+    }
+    let members = Vec.new<WireMember>()
+    let replacing = role == .Graph && !slot.key.is_empty()
+    let fields = n.fields()
+    while fields.next(n) is .Some(field) {
+        let key = field.key_str()
+        if replacing && (key == "flow_inventory" || key == "flow_catalogue") { continue }
+        let order = field_order(role, kind, key, field.value)
+        let value = canonical_node(field.value, order, slot)?
+        members.push(WireMember { key, value })
+    }
+    if replacing { members.push(WireMember { key: slot.key.clone(), value: slot.value.clone() }) }
+    object_wire(move members)?
+}
+
+// serde_json sorts object fields by the decoded key, whereas canonical
+// collection elements compare by the compact serialized value, including
+// quotes and escapes. Preserve duplicates and all ordered arrays.
+priv fn canonical_node(n: std.json.DocNode, order: FieldOrder, slot: GraphSlot) -> str fails { ArtifactError } {
+    if n.is_object() { return canonical_object(n, order.role, slot)? }
+    if n.is_array() {
+        let elements = Vec.new<str>()
+        let items = n.elems()
+        while items.next(n) is .Some(item) {
+            elements.push(canonical_node(item, FieldOrder { role: order.role }, slot)?)
+        }
+        if order.sorted { elements.sort() }
+        return "[${std.text.join(elements, ",")}]"
+    }
+    if n.as_str() is .Some(value) { return std.json.encode(value) }
+    n.encode()
+}
+
+pub fn canonical_artifact(text: str) -> str fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    validate_artifact(doc.root())?
+    let wire = canonical_object(doc.root(), .Envelope, GraphSlot {})?
+    wire.push("\n")
+    wire
+}
+
+pub fn split_artifact(text: str) -> ObjectTexts fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    validate_artifact(doc.root())?
+    let graph = saved_field(doc.root(), "graph")?
+    let catalogue = FlowCatalogue {}
+    let flows = "null"
+    if graph.get("flow_inventory") is .Some(inventory) {
+        catalogue = inventory_catalogue(inventory)?
+        flows = canonical_node(inventory, FieldOrder { role: .Inventory }, GraphSlot {})?
+    }
+    let slot = GraphSlot { key: "flow_catalogue", value: std.json.encode(catalogue) }
+    ObjectTexts { structure: canonical_object(doc.root(), .Envelope, slot)?, flows }
+}
+
+pub fn validate_structure(text: str) fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let _catalogue = structure_catalogue(doc.root())?
+}
+
+pub fn complete_artifact(structure: str, flows: str) -> str fails { ArtifactError } {
+    let doc = artifact_document(structure)?
+    let recorded = structure_catalogue(doc.root())?
+    let inventory = artifact_document(flows)?
+    if recorded != inventory_catalogue(inventory.root())? {
+        fail ArtifactError { message: "Flow inventory does not match structural catalogue" }
+    }
+    let value = canonical_node(inventory.root(), FieldOrder { role: .Inventory }, GraphSlot {})?
+    let complete = canonical_object(doc.root(), .Envelope, GraphSlot { key: "flow_inventory", value })?
+    let combined = artifact_document(complete)?
+    validate_artifact(combined.root())?
+    complete.push("\n")
+    complete
+}

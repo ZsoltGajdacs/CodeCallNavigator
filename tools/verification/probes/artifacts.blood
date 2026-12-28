@@ -1,0 +1,17 @@
+namespace differential
+
+@derive(std.Json)
+priv struct ArtifactBundle { manifest: str, structure: Vec<u8>, flows: Vec<u8> }
+
+priv fn artifact_probe(input: str) -> str needs { ccn_engine.Codec } fails { ccn_core.ArtifactError, std.json.Bad, std.NotFound } {
+    if input.starts_with("read:") {
+        let bundle = std.json.decode<ArtifactBundle>(input.strip_prefix("read:")?)?
+        return ccn_core.read_saved_graph(bundle.manifest, bundle.structure, bundle.flows)?
+    }
+    let bundle = ccn_engine.encode_artifact(input)?
+    let manifest = std.json.encode(ccn_core.manifest_text(bundle))
+    let generation = std.json.encode(ccn_core.generation_id(bundle))
+    let structure = std.json.encode(ccn_core.structure_bytes(bundle).to_vec())
+    let flows = std.json.encode(ccn_core.inventory_bytes(bundle).to_vec())
+    "[$manifest,$generation,$structure,$flows]"
+}

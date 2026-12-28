@@ -655,3 +655,59 @@ class ExpansionParity(PairedQueries):
         deferred = expansion_choice('child', path=ir_path('body', 0, 'body', 0, 'value'))
         result = self.expanded(dict(root=[callback], child=[]), [[deferred]])
         self.assertEqual(result['occurrences'][1]['outcome']['reason']['kind'], 'ineligible')
+
+
+class ArtifactParity(PairedQueries):
+    """Use Rust publication and both real encoders, comparing every compressed byte."""
+
+    @staticmethod
+    def fixture():
+        return Path(__file__).resolve().parents[1] / 'fixtures'
+
+    def read(self, manifest, structure, flows, status=0):
+        return self.paired(b'artifact:read:', dict(manifest=manifest, structure=structure, flows=flows), status)
+
+    def test_exact_published_generation_and_both_read_directions(self):
+        semantic = json.loads((self.fixture() / 'graph.semantic.json').read_bytes())
+        minimal = dict(schema='codecallnavigator.graph.v2', graph=dict(nodes=[], edges=[], roots=[], diagnostics=[]))
+        for value in (minimal, semantic):
+            manifest, digest, structure, flows = self.paired(b'artifact:', value)
+            self.assertEqual(len(digest), 64)
+            self.assertTrue(manifest.endswith('\n'))
+            restored = self.read(manifest, structure, flows)
+            self.assertEqual(self.paired(b'artifact:', restored), [manifest, digest, structure, flows])
+
+    def test_read_frozen_objects_and_reject_corruption(self):
+        directory = self.fixture() / '.codecallnavigator'
+        text = (directory / 'graph.json').read_text()
+        parts = json.loads(text)
+
+        def data(kind):
+            name = parts[kind]['digest'] + '.' + kind + '.json.zst'
+            return list((directory / 'objects' / name).read_bytes())
+
+        structure, flows = data('structure'), data('flows')
+        artifact = self.read(text, structure, flows)
+        self.assertEqual(len(artifact['graph']['flow_inventory']['functions']), 104)
+        self.read(text, structure[:-1], flows, 2)
+        self.read(text, structure, flows[:-1], 2)
+        self.read(text, structure, [flows[0] ^ 1, *flows[1:]], 2)
+        self.read(text.replace('.v2', '.v9'), structure, flows, 2)
+        self.read(text.replace('{', '{"extra":true,', 1), structure, flows, 2)
+        parts['flows']['uncompressed_bytes'] -= 1
+        self.read(json.dumps(parts), structure, flows, 2)
+
+    def test_invalid_portable_references_are_never_published(self):
+        for bad in ('duplicate', 'path', 'endpoint', 'version'):
+            value = json.loads((self.fixture() / 'graph.semantic.json').read_bytes())
+            graph = value['graph']
+            if bad == 'duplicate':
+                graph['nodes'].append(graph['nodes'][0])
+            elif bad == 'path':
+                graph['nodes'][0]['file'] = '@repo/../escape'
+            elif bad == 'endpoint':
+                graph['edges'][0]['from'] = 'absent-id'
+            else:
+                graph['flow_inventory']['version'] = 999
+            with self.subTest(case=bad):
+                self.paired(b'artifact:', value, 2)

@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T12:33:11Z'
+updated_date: '2026-12-28T13:08:19Z'
 ---
 ## TASK-150 reference and restore
 
@@ -369,3 +369,7 @@ ExpansionParity compares dispatch, expansion replay, caller paths, owned source 
 ## TASK-160 Discovery and input fingerprints
 
 InputParity compares real filesystem discovery, ordered build targets and content hashes with captured input trees. Blood tests cover scoped and legacy observations, unavailable sources, stale reasons, relocation, exclusions and repeated lexical symlinks. The engine supplies sparse POSIX snapshots. See doc-38 for XML and Gradle boundaries. Offline Linux passed 11/11. Mac passed 62/65 with only the three live desktop journeys deferred.
+
+## TASK-161 Canonical graph objects
+
+ArtifactParity checks the committed 104-function bundle and exact Rust publication bytes, canonical ordering, both readers, corruption, malformed references and unsupported versions. Core constructs validated parts and verifies every compressed frame. Only the engine calls native Zstandard. See doc-38 for the pin and removal criteria. Duplicate JSON properties are rejected. Numeric extension spellings outside the corpus remain unqualified. Mac passed 64/67, with only live windows deferred. Linux passed 11/11 offline.

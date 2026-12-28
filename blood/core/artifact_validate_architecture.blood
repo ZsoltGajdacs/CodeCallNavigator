@@ -1,0 +1,96 @@
+namespace ccn_core
+
+priv fn saved_identities(n: std.json.DocNode, key: str, required: bool) -> Vec<str> fails { ArtifactError } {
+    let ids = saved_texts(n, key, required)?
+    for id in ids { if id.is_empty() { fail invalid_field(key) } }
+    ids
+}
+
+priv fn effect_sites(n: std.json.DocNode, key: str) -> Vec<EffectSite> fails { ArtifactError } {
+    let result = Vec.new<EffectSite>()
+    let sites = saved_array(n, key)?
+    let items = sites.elems()
+    while items.next(sites) is .Some(item) {
+        let site = EffectSite { reason: saved_text(item, "reason")?, line: saved_u32(item, "line")?, column: saved_u32(item, "column")? }
+        if site.reason.is_empty() || site.line == 0 || site.column == 0 { fail invalid_field(key) }
+        result.push(site)
+    }
+    result
+}
+
+priv fn saved_effect(n: std.json.DocNode) -> MethodEffect fails { ArtifactError } {
+    closed_record(n, ["known_effects", "unknowns", "project_symbols", "submitted_symbols"])?
+    let effect = MethodEffect { known_effects: effect_sites(n, "known_effects")?, unknowns: effect_sites(n, "unknowns")?,
+        project_symbols: saved_identities(n, "project_symbols", true)?, submitted_symbols: saved_identities(n, "submitted_symbols", true)? }
+    for id in effect.submitted_symbols {
+        if !effect.project_symbols.contains(id) { fail invalid_field("submitted_symbols") }
+    }
+    effect
+}
+
+priv fn saved_method(n: std.json.DocNode) -> MethodDeclaration fails { ArtifactError } {
+    let method = MethodDeclaration { name: saved_text(n, "name")?, symbol: nullable_text(n, "symbol")?,
+        parameter_types: saved_identities(n, "parameter_types", false)?, return_type: nullable_text(n, "return_type")?,
+        referenced_types: saved_identities(n, "referenced_types", false)?, called_types: saved_identities(n, "called_types", false)?,
+        called_symbols: saved_identities(n, "called_symbols", false)? }
+    if method.name.is_empty() || method.symbol == .Some("") || method.return_type == .Some("") {
+        fail invalid_field("architecture method identity")
+    }
+    if present_field(n, "effect") is .Some(effect) {
+        if method.symbol.is_none() { fail invalid_field("method effect symbol") }
+        method.effect = .Some(saved_effect(effect)?)
+    }
+    method
+}
+
+priv fn saved_type(n: std.json.DocNode) -> TypeDeclaration fails { ArtifactError } {
+    let decl = TypeDeclaration { name: saved_text(n, "name")?, implemented_types: saved_identities(n, "implemented_types", true)?,
+        referenced_types: saved_identities(n, "referenced_types", true)?, kind: nullable_text(n, "kind")?,
+        visibility: saved_visibility(n, "visibility")?, exported: nullable_flag(n, "exported")? }
+    if decl.kind is .Some(kind) && kind != "class" && kind != "interface" && kind != "other" {
+        fail invalid_field("type kind")
+    }
+    if n.get("methods").is_some() {
+        let methods = saved_array(n, "methods")?
+        let items = methods.elems()
+        while items.next(methods) is .Some(item) { decl.methods.push(saved_method(item)?) }
+    }
+    decl
+}
+
+priv fn saved_file_facts(n: std.json.DocNode) -> FileFacts fails { ArtifactError } {
+    if !n.is_object() { fail invalid_field("architecture file") }
+    let file = FileFacts {
+        build: default_text(n, "build")?, project: default_text(n, "project")?,
+        file: default_text(n, "file")?, language: default_text(n, "language")?,
+        namespaces: saved_texts(n, "namespaces", false)?, names: saved_texts(n, "names", false)?,
+        kinds: saved_texts(n, "kinds", false)?, annotations: saved_texts(n, "annotations", false)?,
+        method_annotations: saved_texts(n, "method_annotations", false)?, base_types: saved_texts(n, "base_types", false)?,
+        annotated_interfaces: saved_texts(n, "annotated_interfaces", false)?, package_annotations: saved_texts(n, "package_annotations", false)?,
+        application_module_open: nullable_flag(n, "application_module_open")?, is_interface: saved_flag(n, "is_interface", false)?,
+        content: default_text(n, "content")?, is_test: saved_flag(n, "is_test", false)?
+    }
+    validation_path(file.file)?
+    validation_path(file.build)?
+    if n.get("type_declarations").is_some() {
+        let decls = saved_array(n, "type_declarations")?
+        let items = decls.elems()
+        let names = Set.new<str>()
+        while items.next(decls) is .Some(item) {
+            let decl = saved_type(item)?
+            if decl.name.is_empty() || !names.insert(decl.name.clone()) {
+                fail ArtifactError { message: "Missing or duplicate architecture type declaration in ${file.file}" }
+            }
+            file.type_declarations.push(decl)
+        }
+    }
+    file
+}
+
+priv fn saved_architecture(n: std.json.DocNode) -> ArchitectureFacts fails { ArtifactError } {
+    let facts = ArchitectureFacts { version: saved_u32(n, "version")? }
+    let files = saved_array(n, "files")?
+    let items = files.elems()
+    while items.next(files) is .Some(item) { facts.files.push(saved_file_facts(item)?) }
+    facts
+}

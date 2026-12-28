@@ -1,0 +1,113 @@
+namespace ccn_core
+
+priv fn invalid_field(key: str) -> ArtifactError {
+    ArtifactError { message: "Invalid or missing graph artifact field: $key" }
+}
+
+priv fn saved_field(n: std.json.DocNode, key: str) -> std.json.DocNode from { n } fails { ArtifactError } {
+    n.get(key) ?? fail invalid_field(key)
+}
+
+priv fn present_field(n: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { n } {
+    if n.get(key) is .Some(field) && !field.is_null() { return .Some(field) }
+    .None
+}
+
+priv fn saved_array(n: std.json.DocNode, key: str) -> std.json.DocNode from { n } fails { ArtifactError } {
+    let field = saved_field(n, key)?
+    if !field.is_array() { fail invalid_field(key) }
+    field
+}
+
+priv fn saved_text(n: std.json.DocNode, key: str) -> str fails { ArtifactError } {
+    saved_field(n, key)?.as_str() ?? fail invalid_field(key)
+}
+
+priv fn default_text(n: std.json.DocNode, key: str) -> str fails { ArtifactError } {
+    if n.get(key).is_none() { return "" }
+    saved_text(n, key)?
+}
+
+priv fn nullable_text(n: std.json.DocNode, key: str) -> Option<str> fails { ArtifactError } {
+    if present_field(n, key) is .Some(field) { return .Some(field.as_str() ?? fail invalid_field(key)) }
+    .None
+}
+
+priv fn saved_flag(n: std.json.DocNode, key: str, required: bool) -> bool fails { ArtifactError } {
+    if !required && n.get(key).is_none() { return false }
+    saved_field(n, key)?.as_bool() ?? fail invalid_field(key)
+}
+
+priv fn nullable_flag(n: std.json.DocNode, key: str) -> Option<bool> fails { ArtifactError } {
+    if present_field(n, key) is .Some(field) { return .Some(field.as_bool() ?? fail invalid_field(key)) }
+    .None
+}
+
+priv fn saved_number(n: std.json.DocNode, key: str) -> u64 fails { ArtifactError } {
+    saved_field(n, key)?.as_u64() ?? fail invalid_field(key)
+}
+
+priv fn saved_u32(n: std.json.DocNode, key: str) -> u32 fails { ArtifactError } {
+    let value = saved_number(n, key)?
+    if value > std.u32.MAX.to_u64() { fail invalid_field(key) }
+    value.to_u32()
+}
+
+priv fn saved_texts(n: std.json.DocNode, key: str, required: bool) -> Vec<str> fails { ArtifactError } {
+    if !required && n.get(key).is_none() { return [] }
+    let array = saved_array(n, key)?
+    let result = Vec.new<str>()
+    let items = array.elems()
+    while items.next(array) is .Some(item) { result.push(item.as_str() ?? fail invalid_field(key)) }
+    result
+}
+
+priv fn saved_visibility(n: std.json.DocNode, key: str) -> Option<Visibility> fails { ArtifactError } {
+    let .Some(value) = nullable_text(n, key)? else { return .None }
+    match value {
+        "public" => .Some(.Public),
+        "private" => .Some(.Private),
+        "protected" => .Some(.Protected),
+        "package" => .Some(.Package),
+        "internal" => .Some(.Internal),
+        "protected_internal" => .Some(.ProtectedInternal),
+        "private_protected" => .Some(.PrivateProtected),
+        _ => fail invalid_field(key),
+    }
+}
+
+// Most artifact objects have open extension fields. Only closed records use this check.
+priv fn closed_record(n: std.json.DocNode, allowed: [str]) fails { ArtifactError } {
+    if !n.is_object() { fail invalid_field("record") }
+    let fields = n.fields()
+    while fields.next(n) is .Some(field) {
+        let known = false
+        for key in allowed {
+            if field.key_eq(key) { known = true
+                break }
+        }
+        if !known { fail invalid_field(field.key_str()) }
+    }
+}
+
+priv fn validation_path(text: str) fails { ArtifactError } {
+    if text.is_empty() { return }
+    let slash = text.find("/") ?? fail ArtifactError { message: "Graph path must use a logical root" }
+    if slash < 2 || !text.starts_with("@") { fail ArtifactError { message: "Invalid portable logical root" } }
+    for i in 1..slash {
+        if !root_char(text.byte(i)) { fail ArtifactError { message: "Invalid portable logical root" } }
+    }
+    check_relative(text[slash + 1..].clone()) ?? fail ArtifactError { message: "Portable graph path escapes its root" }
+}
+
+priv fn saved_path(n: std.json.DocNode, key: str) -> str fails { ArtifactError } {
+    let value = saved_text(n, key)?
+    validation_path(value)?
+    value
+}
+
+priv fn saved_paths(n: std.json.DocNode, key: str, required: bool) -> Vec<str> fails { ArtifactError } {
+    let paths = saved_texts(n, key, required)?
+    for path in paths { validation_path(path)? }
+    paths
+}

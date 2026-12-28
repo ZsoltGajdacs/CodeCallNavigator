@@ -159,7 +159,9 @@ priv fn evaluate(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_cor
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
         let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-        let output = if input.starts_with("flows:") { flow_probe(input.strip_prefix("flows:")?)? }
+        let output = if input.starts_with("artifact:") {
+            provide { ccn_engine.Codec } { artifact_probe(input.strip_prefix("artifact:")?)? }
+        } else if input.starts_with("flows:") { flow_probe(input.strip_prefix("flows:")?)? }
             else if input.starts_with("inputs:") { inputs_probe(input.strip_prefix("inputs:")?)? }
             else if input.starts_with("layers:") { layer_probe(input.strip_prefix("layers:")?)? }
             else if input.starts_with("styles:") { style_probe(input.strip_prefix("styles:")?)? }
@@ -174,7 +176,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         0
     } catch {
         std.sys.IoError { .. } => 1,
-        ccn_core.FlowError { .. } | ccn_core.InputError { .. } | ccn_core.LayerError { .. } | std.json.Bad { .. } | ccn_core.InvalidPath { .. } | ccn_core.InvalidGraph { .. } => 2,
+        ccn_core.ArtifactError { .. } | ccn_core.FlowError { .. } | ccn_core.InputError { .. } | ccn_core.LayerError { .. } | std.json.Bad { .. } | ccn_core.InvalidPath { .. } | ccn_core.InvalidGraph { .. } => 2,
         std.NotFound { .. } | std.Malformed { .. } | std.Overflow { .. } | ccn_core.QueryError { .. } => 2,
     }
 }

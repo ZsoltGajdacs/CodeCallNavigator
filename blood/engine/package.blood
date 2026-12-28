@@ -2,5 +2,9 @@ Package {
     name: "ccn_engine"
     entry: "ccn_engine.main"
     caps: []
+    ffi: Ffi {
+        symbols: ["ccn_zstd_bound", "ccn_zstd_compress"]
+        common: Link { lib_dirs: ["native"], libs: ["ccn_zstd"] }
+    }
     deps: [Dep { name: "ccn_core" }]
 }

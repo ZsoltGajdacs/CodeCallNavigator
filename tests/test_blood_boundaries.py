@@ -10,12 +10,14 @@ from verification.blood_boundaries import check_manifest, check_source, check_wo
 
 def manifest(member, dependency='', extra=''):
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
+    native = 'ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd"] } }' if member == 'engine' else ''
     if member == 'core' and not dependency:
         dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }'
     return f'''Package {{
         name: "ccn_{member}"
         entry: "ccn_{member}.main"
         caps: []
+        {native}
         deps: [{dep}]
         {extra}
     }}'''
@@ -27,6 +29,11 @@ class BloodBoundary(unittest.TestCase):
                                     ('mcp', ''), ('ui', 'desktop')]:
             with self.subTest(member=member):
                 check_manifest(member, manifest(member, dependency))
+
+        engine = manifest('engine', 'core')
+        for change in (engine.replace('ccn_zstd_bound', '*'), engine.replace('ccn_zstd"', 'other"')):
+            with self.assertRaises(ValueError):
+                check_manifest('engine', change)
 
         core = manifest('core')
         for change in (core.replace('regex', 'http'), core.replace('.Blood', '.Path'),

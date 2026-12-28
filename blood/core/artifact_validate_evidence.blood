@@ -1,0 +1,60 @@
+namespace ccn_core
+
+priv fn saved_site(n: std.json.DocNode) -> SourceSite fails { ArtifactError } {
+    let site = SourceSite { file: saved_path(n, "file")?, line: saved_u32(n, "line")? }
+    if present_field(n, "column").is_some() { site.column = .Some(saved_u32(n, "column")?) }
+    if present_field(n, "span") is .Some(span) {
+        site.span = .Some(SourceSpan { start: saved_number(span, "start")?, end: saved_number(span, "end")? })
+    }
+    site
+}
+
+priv fn saved_evidence(n: std.json.DocNode) -> RelationshipEvidence fails { ArtifactError } {
+    let fact = RelationshipEvidence { rule: saved_text(n, "rule")?, version: saved_u32(n, "version")?,
+        invocation: saved_site(saved_field(n, "invocation")?)?, supporting_symbols: saved_texts(n, "supporting_symbols", false)?,
+        channel: nullable_text(n, "channel")?, semantics: saved_text(n, "semantics")? }
+    if present_field(n, "registration") is .Some(site) { fact.registration = .Some(saved_site(site)?) }
+    if n.get("qualifiers") is .Some(values) {
+        if !values.is_object() { fail invalid_field("qualifiers") }
+        let fields = values.fields()
+        while fields.next(values) is .Some(field) {
+            fact.qualifiers.insert(field.key_str(), field.value.as_str() ?? fail invalid_field("qualifiers"))
+        }
+    }
+    fact
+}
+
+priv fn saved_route(n: std.json.DocNode) -> RouteFact fails { ArtifactError } {
+    let route = RouteFact { symbol: nullable_text(n, "symbol")?, build: saved_path(n, "build")?,
+        application: saved_text(n, "application")?, framework: saved_text(n, "framework")?, kind: saved_text(n, "kind")?,
+        path: nullable_text(n, "path")?, methods: saved_texts(n, "methods", false)?,
+        site: saved_site(saved_field(n, "site")?)?, restrictions: saved_texts(n, "restrictions", false)? }
+    if present_field(n, "order") is .Some(field) {
+        let order = field.as_i64() ?? fail invalid_field("order")
+        if order < -2147483648 || order > 2147483647 { fail invalid_field("order") }
+        route.order = .Some(order.to_i32())
+    }
+    route
+}
+
+priv fn saved_usage(n: std.json.DocNode) -> BoundaryUse fails { ArtifactError } {
+    BoundaryUse { symbol: saved_text(n, "symbol")?, build: saved_path(n, "build")?,
+        application: saved_text(n, "application")?, kind: saved_text(n, "kind")?, path: saved_text(n, "path")?,
+        method: nullable_text(n, "method")?, site: saved_site(saved_field(n, "site")?)?,
+        rule: saved_text(n, "rule")?, flow: saved_flag(n, "flow", true)? }
+}
+
+priv fn saved_boundaries(n: std.json.DocNode) -> BoundaryInventory fails { ArtifactError } {
+    let inventory = BoundaryInventory { version: saved_u32(n, "version")? }
+    if n.get("routes").is_some() {
+        let routes = saved_array(n, "routes")?
+        let items = routes.elems()
+        while items.next(routes) is .Some(route) { inventory.routes.push(saved_route(route)?) }
+    }
+    if n.get("uses").is_some() {
+        let uses = saved_array(n, "uses")?
+        let items = uses.elems()
+        while items.next(uses) is .Some(usage) { inventory.uses.push(saved_usage(usage)?) }
+    }
+    inventory
+}

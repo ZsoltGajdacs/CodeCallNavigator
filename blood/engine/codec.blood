@@ -1,0 +1,18 @@
+namespace ccn_engine
+
+pub extern service Codec {
+    fn bound(size: u64) -> u64 = "ccn_zstd_bound"
+    fn compress(source: [u8], mut destination: [u8]) -> u64 = "ccn_zstd_compress"
+}
+
+/// The artifact digest covers the exact compressed frame produced by Rust.
+pub fn compress_object(bytes: [u8]) -> Vec<u8> needs { Codec } fails { ccn_core.ArtifactError } {
+    let capacity = Codec.bound(bytes.len())
+    if capacity == 0 { fail ccn_core.ArtifactError { message: "Graph object too large to compress" } }
+    let output = Vec.filled<u8>(capacity, 0)
+    let destination = output.slice_mut(0, capacity)
+    let size = Codec.compress(bytes, mut destination)
+    if size == 0 || size > capacity { fail ccn_core.ArtifactError { message: "Graph object compression failed" } }
+    output.truncate(size)
+    output
+}
