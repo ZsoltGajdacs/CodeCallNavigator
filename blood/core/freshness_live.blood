@@ -1,0 +1,121 @@
+namespace ccn_core
+
+@derive(std.Json)
+priv struct RevisionValue {
+    kind: Option<str> = .None
+    hash: str
+    link: Option<str> = .None
+}
+
+priv struct RevisionRow { path: str, children: Vec<str>, value: RevisionValue }
+
+priv struct LiveRevision {
+    active: bool
+    complete: bool
+    rows: Vec<RevisionRow> = []
+    seen: Set<str> = Set.new()
+    scopes: Set<str> = Set.new()
+    groups: Map<str, Vec<str>> = Map.new()
+    exclusions: Map<str, Vec<str>> = Map.new()
+}
+
+priv fn live_value(tree: Snapshot, local: str, current: ContentObservation) -> RevisionValue {
+    let kind = match current.kind { .File => "file", .Directory => "directory", .Missing => "missing" }
+    let value = RevisionValue { kind: .Some(kind), hash: current.hash.clone() }
+    if (lexical_entry(tree, local) ?? .None) is .Some(i) && tree.entries[i].kind == .Link {
+        value.link = .Some(input_digest(tree.entries[i].target))
+    }
+    value
+}
+
+priv fn revision_key(path: str, children: [str]) -> str {
+    "${std.json.encode(path)}:${std.json.encode(children.to_vec())}"
+}
+
+priv fn save_revision(mut revision: LiveRevision, path: str, children: [str], move value: RevisionValue) {
+    if revision.seen.insert(revision_key(path, children)) {
+        revision.rows.push(RevisionRow { path: path.clone(), children: children.to_vec(), value })
+    }
+}
+
+/// A traversal can share work only when its absolute exclusions are identical.
+priv fn add_scope(mut revision: LiveRevision, local: str, children: [str]) {
+    let _ = revision.scopes.insert(local.clone())
+    let outputs = Vec.new<str>()
+    for child in children { outputs.push(std.path.join(local, child)) }
+    let key = std.json.encode(outputs)
+    revision.groups.push_entry(key.clone(), local.clone())
+    revision.exclusions.insert(key, outputs)
+}
+
+priv fn live_children(local: str, outputs: [str], ignored: [str]) -> Vec<str> {
+    let children = excluded_children(local, outputs)
+    for output in ignored {
+        if (std.path.parent(output) ?? "") == local && (try std.path.file_name(output)).ok() is .Some(name) {
+            children.push(name.clone())
+        }
+    }
+    children.sort()
+    children.dedup()
+    children
+}
+
+priv fn record_descendant(tree: Snapshot, owners: Roots, local: str, children: [str], policy: InputPolicy, mut revision: LiveRevision, mut report: VerificationReport) fails { InputError } {
+    let path = portable(owners, local) ?? fail InputError { message: "Unmapped input: $local" }
+    if !revision.scopes.contains(local) && (lexical_entry(tree, local) ?? .None) is .Some(i) &&
+        tree.entries[i].kind == .Link && (try input_kind(tree, local)).ok() == .Some(.Directory) {
+        report.reasons.push(reason("unfollowed_directory_link", .Some(path.clone())))
+        revision.complete = false
+    }
+    if revision.seen.contains(revision_key(path, children)) { return }
+    let current = try observe_content(tree, local, children, policy)
+    if current is .Ok(item) {
+        save_revision(mut revision, path, children, live_value(tree, local, item))
+    } else {
+        report.reasons.push(reason("unreadable_input", .Some(path.clone())))
+        revision.complete = false
+        save_revision(mut revision, path, children, RevisionValue { hash: "unreadable_input" })
+    }
+}
+
+priv fn compare_revision(a: RevisionRow, b: RevisionRow) -> Ordering {
+    a.path.cmp(b.path).then(compare_children(a.children, b.children))
+}
+
+priv fn compare_children(a: [str], b: [str]) -> Ordering {
+    for i in 0..a.len() {
+        if i >= b.len() { return .Greater }
+        if a[i] != b[i] { return a[i].cmp(b[i]) }
+    }
+    a.len().cmp(b.len())
+}
+
+priv fn finish_revision(tree: Snapshot, owners: Roots, policy: InputPolicy, ignored: [str], mut revision: LiveRevision, mut report: VerificationReport) -> str fails { InputError } {
+    for key in revision.groups.keys() {
+        let paths = revision.groups.take_or(key, [])
+        paths.sort()
+        paths.dedup()
+        let outputs = revision.exclusions.take_or(key, [])
+        let all = outputs.clone()
+        for path in ignored { all.push(path.clone()) }
+        match try observation_paths(tree, paths, all, policy) {
+            .Ok(locals) => {
+                for local in locals {
+                    let children = live_children(local, outputs, ignored)
+                    record_descendant(tree, owners, local, children, policy, mut revision, mut report)?
+                }
+            },
+            .Err(error) => {
+                revision.complete = false
+                let first = (try portable(owners, paths[0])).ok()
+                report.reasons.push(input_failure("unreadable_scope", move first, "Traverse required input scope", error.message))
+            }
+        }
+    }
+    revision.rows.sort_by { a, b => compare_revision(a, b) }
+    let bytes = Vec.new<u8>()
+    for row in revision.rows {
+        bytes.push_str("[${std.json.encode(row.path)},${std.json.encode(row.children)},${std.json.encode(row.value)}]")
+    }
+    input_digest(bytes)
+}

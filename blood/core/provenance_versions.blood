@@ -1,0 +1,44 @@
+namespace ccn_core
+
+priv fn version_key(key: str, owners: Roots) -> Option<str> {
+    if key == "compile_contexts" || key == "classpath_order_hash" { return .None }
+    let colon = key.find(":") ?? key.len()
+    if colon < key.len() && key[colon + 1..].starts_with("/") {
+        let .Some(path) = (try portable(owners, key[colon + 1..].clone())).ok() else { return .None }
+        if colon == 0 { return .Some(path) }
+        return .Some("${key[..colon]}:$path")
+    }
+    if key.starts_with("/") { return (try portable(owners, key)).ok() }
+    .Some(key.clone())
+}
+
+priv fn sanitize_versions(node: std.json.DocNode, owners: Roots) -> str {
+    let parts = Vec.new<str>()
+    if node.is_object() {
+        let members = Map.new<str, str>()
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            if version_key(field.key_str(), owners) is .Some(key) {
+                members.insert(key, sanitize_versions(field.value, owners))
+            }
+        }
+        let keys = members.keys()
+        keys.sort()
+        for key in keys {
+            if members.get_view(key) is .Some(value) { parts.push("${std.json.encode(key)}:$value") }
+        }
+        return "{${std.text.join(parts, ",")}}"
+    }
+    if node.is_array() {
+        let items = node.elems()
+        while items.next(node) is .Some(item) { parts.push(sanitize_versions(item, owners)) }
+        return "[${std.text.join(parts, ",")}]"
+    }
+    node.encode()
+}
+
+pub fn portable_versions(text: str, owners: Roots) -> str fails { InputError } {
+    if text.is_empty() { return "" }
+    let doc = std.json.Doc.parse(text) ?? fail InputError { message: "Invalid runtime version report" }
+    sanitize_versions(doc.root(), owners)
+}

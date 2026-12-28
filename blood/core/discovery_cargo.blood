@@ -1,0 +1,57 @@
+namespace ccn_core
+
+priv fn valid_feature(feature: str) -> bool {
+    if feature.is_empty() || feature.starts_with("-") { return false }
+    for c in feature.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || std.text.is_whitespace(c) || c == 44 { return false }
+    }
+    true
+}
+
+priv fn valid_target_triple(triple: str) -> bool {
+    if triple.is_empty() || triple.starts_with("-") || triple.starts_with(".") ||
+        triple.ends_with(".") || triple.ends_with(".json") { return false }
+    for i in 0..triple.len() {
+        let c = triple.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '.' && c != '_' { return false }
+    }
+    true
+}
+
+pub fn normalize_cargo(mut options: CargoOptions) fails { InputError } {
+    for feature in options.features {
+        if !valid_feature(feature) {
+            fail InputError { message: "Expected one Cargo feature name, found ${std.json.encode(feature)}" }
+        }
+    }
+    if options.target_triple is .Some(triple) && !valid_target_triple(triple) {
+        fail InputError { message: "Invalid Cargo target triple: ${std.json.encode(triple)}" }
+    }
+    options.features.sort()
+    options.features.dedup()
+}
+
+priv fn target_options(target: BuildTarget, requested: Option<CargoOptions>) -> Option<CargoOptions> fails { InputError } {
+    if !is_cargo(target) {
+        if target.cargo.is_some() { fail InputError { message: "Cargo options require a Cargo build" } }
+        return .None
+    }
+    let configured = if requested.is_some() { requested.clone() } else { target.cargo.clone() }
+    if configured is .Some(options) {
+        normalize_cargo(mut options)?
+        if options != (CargoOptions {}) { return .Some(options) }
+    }
+    .None
+}
+
+// Validate every saved target before replacing any options.
+pub fn configure_cargo(mut targets: [BuildTarget], requested: Option<CargoOptions>) fails { InputError } {
+    if requested.is_some() {
+        let found = false
+        for target in targets { if is_cargo(target) { found = true } }
+        if !found { fail InputError { message: "Cargo options require at least one selected Cargo build" } }
+    }
+    let normalized = Vec.new<Option<CargoOptions>>()
+    for target in targets { normalized.push(target_options(target, requested)?) }
+    for i in 0..targets.len() { targets[i].cargo = normalized[i].take() }
+}

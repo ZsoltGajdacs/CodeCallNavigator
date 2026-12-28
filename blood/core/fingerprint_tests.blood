@@ -1,0 +1,138 @@
+namespace ccn_core
+
+priv fn input_file(path: str) -> SnapshotEntry {
+    SnapshotEntry { path: path.clone(), kind: .File, bytes: [97, 98, 99] }
+}
+
+test "selection preserves required hidden and generated roots and explicit missing paths" {
+    let tree = snapshot([
+        input_file("/p/.hidden/Hidden.java"), input_file("/p/.generated/G.java"), input_file("/p/.env"),
+        input_file("/p/out/classes/A.class"), input_file("/p/out/sources/A.java"), input_file("/p/Main.java"),
+        input_file("/p/.codecallnavigator/graph.json"), input_file("/p/.codecallnavigator/layers.yml"),
+        input_file("/p/bin/B.java"), input_file("/p/rules.conf")
+    ])?
+    let roots: Vec<ScanRoot> = [
+        .Broad("/p"), .Broad("/p/.hidden"), .Required("/p/.generated"), .Required("/p/out/sources"),
+        .Required("/p/.codecallnavigator/layers.yml"), .Required("/p/.codecallnavigator/graph.json"), .Required("/p/missing")
+    ]
+    let paths = collect_inputs(tree, roots, ["/p/out"], true)?
+    assert paths == ["/p", "/p/.codecallnavigator/layers.yml", "/p/.generated", "/p/.generated/G.java",
+                     "/p/Main.java", "/p/missing", "/p/out/sources", "/p/out/sources/A.java"]
+    let all = collect_inputs(tree, [.Broad("/p")], ["/p/out"], false)?
+    assert all == ["/p", "/p/.env", "/p/Main.java", "/p/rules.conf"]
+    let saved = capture_excluding(tree, paths, ["/p/out/classes", "/p/out/other"])?
+    assert saved[0].excluded_children == ["out"]
+    assert saved[5].missing && saved[5].kind == .Missing && saved[5].hash == ""
+    assert !is_stale(tree, saved)?
+}
+
+test "file fingerprints use exact bytes and directory membership uses sorted names" {
+    let tree = snapshot([input_file("/p/a"), input_file("/p/b"), input_file("/p/.hidden/file")])?
+    let saved = capture_excluding(tree, ["/p/a", "/p", "/p/a"], [])?
+    assert saved.len() == 2 && saved[0].kind == .Directory && saved[1].size == 3
+    assert saved[0].hash == input_digest([97, 0, 98])
+    assert saved[1].hash == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    require_captured_bytes(tree, saved[1], "abc")?
+    assert (try require_captured_bytes(tree, saved[1], "abcd")).is_err()
+    let old = observe_content(tree, "/p", [], .Legacy)?
+    assert old.hash != saved[0].hash
+    let changed = input_file("/p/a")
+    changed.modified_ns = 11
+    let touched = snapshot([changed.clone(), input_file("/p/b")])?
+    assert !is_stale(touched, saved)?
+    changed.bytes[0] = 100
+    let edited = snapshot([changed, input_file("/p/b")])?
+    assert is_stale(edited, saved)?
+}
+
+priv fn aliases(target: str) -> Snapshot fails { InputError } {
+    snapshot([
+        SnapshotEntry { path: "/p/linked", kind: .Link, target: "/other" },
+        SnapshotEntry { path: "/other", kind: .Link, target: target.clone() },
+        SnapshotEntry { path: "/p/broken", kind: .Link, target: "missing" },
+        input_file("/one/App.java"), input_file("/two/App.java")
+    ])?
+}
+
+test "incidental links are skipped while required aliases bind every target in their chain" {
+    let first = aliases("/one")?
+    let next = aliases("/two")?
+    let incidental = collect_inputs(first, [.Broad("/p")], [], false)?
+    assert incidental == ["/p"]
+    let paths = collect_inputs(first, [.Required("/p/linked")], [], false)?
+    assert paths == ["/p/linked", "/p/linked/App.java"]
+    let saved = capture_excluding(first, paths, [])?
+    assert !is_stale(first, saved)? && is_stale(next, saved)?
+    assert is_stale(next, saved[1..])?
+    assert (try capture_excluding(first, ["/p/broken"], [])).is_err()
+}
+
+test "explicit configuration remains observable while generated metadata and transient repositories do not" {
+    let before = snapshot([input_file("/p/App.java")])?
+    let config = "/p/.codecallnavigator/functional-core.yml"
+    let saved = capture_excluding(before, ["/p", config.clone()], [])?
+    let generated = snapshot([
+        input_file("/p/App.java"), input_file("/p/.codecallnavigator/graph.json"),
+        input_file("/p/.codecallnavigator/refresh.lock"), input_file("/p/.codecallnavigator/objects/a.zst"),
+        input_file("/p/.mvn/target/project-local-repo/output.pom")
+    ])?
+    require_unchanged(generated, saved, "Analysis rejected")?
+    assert observation_paths(generated, ["/p"], [], .Legacy)? == ["/p", "/p/App.java"]
+    let authored = snapshot([
+        input_file("/p/App.java"), input_file(config), input_file("/p/.codecallnavigator/graph.json"),
+        input_file("/p/.codecallnavigator/inference.sqlite3.authored"), input_file("/p/.mvn/maven.config")
+    ])?
+    let change = first_changed(authored, saved)?.get()?
+    assert change.path == config && change.change == "created"
+    let rejected: Option<()> = try require_unchanged(authored, saved, "Analysis rejected")
+    assert rejected.is_none()
+    let inputs = collect_inputs(authored, [.Required("/p/.codecallnavigator")], [], false)?
+    assert inputs == ["/p/.codecallnavigator", config.clone(), "/p/.codecallnavigator/inference.sqlite3.authored"]
+    let observed = observation_paths(authored, ["/p"], [], .Legacy)?
+    assert observed.contains("/p/.mvn/maven.config") && observed.contains(config)
+}
+
+test "equal empty hashes retain file versus directory identity and distinguish deletion from read errors" {
+    let original = snapshot([SnapshotEntry { path: "/p/empty", kind: .File }])?
+    let saved = capture(original, ["/p/empty"])?
+    let directory = snapshot([SnapshotEntry { path: "/p/empty", kind: .Directory }])?
+    assert first_changed(directory, saved)?.get()?.change == "input kind changed"
+    let deleted = snapshot([SnapshotEntry { path: "/p", kind: .Directory }])?
+    assert first_changed(deleted, saved)?.get()?.change == "removed"
+    assert (try capture(deleted, ["/p/empty"])).is_err()
+    let denied = snapshot([SnapshotEntry { path: "/p/empty", kind: .Unreadable }])?
+    assert (try first_changed(denied, saved)).is_err()
+}
+
+test "legacy parser bytes remain independent of current links and scoped parser bytes require valid bindings" {
+    let tree = aliases("/one")?
+    let item = FileFingerprint { path: "/p/broken", kind: .File, hash: input_digest("abc"), observation_policy: .Legacy }
+    require_captured_bytes(tree, item, "abc")?
+    assert (try require_captured_bytes(tree, item, "xyz")).is_err()
+    item.observation_policy = .ScopedV1
+    assert (try require_captured_bytes(tree, item, "abc")).is_err()
+}
+
+test "required linked directory membership applies graph output policy to its lexical owner" {
+    let tree = snapshot([
+        SnapshotEntry { path: "/p/.codecallnavigator", kind: .Link, target: "/config" },
+        input_file("/config/layers.yml"), input_file("/config/graph.json"), input_file("/config/objects/a")
+    ])?
+    assert observe_content(tree, "/p/.codecallnavigator", [], .Legacy)?.hash == input_digest("layers.yml")
+    let files = collect_inputs(tree, [.Required("/p/.codecallnavigator")], [], false)?
+    assert files == ["/p/.codecallnavigator", "/p/.codecallnavigator/layers.yml"]
+}
+
+test "selected unreadable files reach capture while unselected source inputs stay excluded" {
+    let tree = snapshot([
+        SnapshotEntry { path: "/p/Main.java", kind: .Unreadable },
+        SnapshotEntry { path: "/p/readme.txt", kind: .Unreadable },
+        SnapshotEntry { path: "/p/out/Other.java", kind: .Unreadable }
+    ])?
+    let sources = collect_inputs(tree, [.Broad("/p")], ["/p/out"], true)?
+    assert sources == ["/p", "/p/Main.java"]
+    assert (try capture(tree, sources)).is_err()
+    let inputs = collect_inputs(tree, [.Required("/p")], ["/p/out"], false)?
+    assert inputs == ["/p", "/p/Main.java", "/p/readme.txt"]
+    assert (try capture(tree, inputs[2..])).is_err()
+}

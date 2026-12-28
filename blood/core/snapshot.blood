@@ -1,0 +1,175 @@
+namespace ccn_core
+
+pub struct InputError { message: str }
+
+// Unreadable records a file whose contents could not be opened. Unknown
+// file types or failed directory enumeration must fail the I/O capture itself.
+@derive(Copy, Eq)
+pub enum SnapshotKind { File, Directory, Missing, Link, Unreadable, Other }
+
+/// Entries describe one captured filesystem observation. The engine owns I/O;
+/// preserve literal link spellings and binary files without UTF-8 conversion.
+pub struct SnapshotEntry {
+    path: str
+    kind: SnapshotKind
+    bytes: Vec<u8> = []
+    target: str = ""
+    modified_ns: u64 = 0
+}
+
+pub struct Snapshot {
+    entries: Vec<SnapshotEntry>
+    index: Map<str, u64> = Map.new()
+    children: Map<str, Vec<u64>> = Map.new()
+}
+
+priv fn checked_snapshot_path(path: str) -> str fails { InputError } {
+    let clean = std.path.normalize(path)
+    if !path.starts_with("/") || path.contains("\0") || (path != clean && path != "$clean/") {
+        fail InputError { message: "Invalid absolute snapshot path: $path" }
+    }
+    clean
+}
+
+pub fn snapshot(move entries: Vec<SnapshotEntry>) -> Snapshot fails { InputError } {
+    let tree = Snapshot { entries }
+    for i in 0..tree.entries.len() {
+        let path = checked_snapshot_path(tree.entries[i].path)?
+        if tree.index.contains(path) { fail InputError { message: "Duplicate snapshot path: $path" } }
+        if path == "/" && tree.entries[i].kind != .Directory {
+            fail InputError { message: "Snapshot root must be a directory" }
+        }
+        tree.index.insert(path.clone(), i)
+        tree.entries[i].path = path
+    }
+    // A flat listing can omit ordinary parent directories, but cannot
+    // manufacture children below a file, missing path or symlink.
+    let i: u64 = 0
+    while i < tree.entries.len() {
+        let path = tree.entries[i].path.clone()
+        if path != "/" {
+            let parent = std.path.parent(path) ?? fail InputError { message: "Missing parent for $path" }
+            if tree.index.lookup(parent) is .Some(index) {
+                if tree.entries[index].kind != .Directory {
+                    fail InputError { message: "Not a directory: $parent" }
+                }
+            } else {
+                tree.index.insert(parent.clone(), tree.entries.len())
+                tree.entries.push(SnapshotEntry { path: parent.clone(), kind: .Directory })
+            }
+            if tree.entries[i].kind != .Missing { tree.children.push_entry(parent, i) }
+        }
+        i += 1
+    }
+    tree
+}
+
+pub fn snapshot_kind(tree: Snapshot, path: str) -> SnapshotKind {
+    if tree.index.lookup(path) is .Some(index) { tree.entries[index].kind } else { .Missing }
+}
+
+// Match symlink_metadata: follow any aliases in the parent directory but
+// inspect the final entry itself, including its original link spelling.
+priv fn lexical_entry(tree: Snapshot, root: str) -> Option<u64> fails { InputError } {
+    let path = checked_snapshot_path(root)?
+    if tree.index.lookup(path) is .Some(i) { return .Some(i) }
+    let parent = std.path.parent(path) ?? return .None
+    let name = std.path.file_name(path) ?? return .None
+    tree.index.lookup(std.path.join(resolved_path(tree, parent)?, name))
+}
+
+pub fn incidental_entry(entry: SnapshotEntry) -> bool {
+    entry.kind == .Link || (entry.kind == .Directory && (std.path.file_name(entry.path) ?? "").starts_with("."))
+}
+
+pub fn snapshot_text(tree: Snapshot, path: str) -> str fails { InputError } {
+    let actual = resolved_path(tree, path)?
+    let i = tree.index.lookup(actual) ?? fail InputError { message: "Missing file: $path" }
+    if tree.entries[i].kind != .File { fail InputError { message: "Cannot read file: $path" } }
+    std.text.from_utf8(tree.entries[i].bytes) ?? fail InputError { message: "Invalid UTF-8: $path" }
+}
+
+@derive(Eq)
+pub struct LinkBinding { path: str, target: str }
+
+priv struct LinkWalk {
+    links: Vec<LinkBinding> = []
+    active: Set<str> = Set.new()
+    require_targets: bool = true
+}
+
+// Follow target components in order. Normalizing '..' before resolving an
+// intervening link could select a different owner. A missing leaf is allowed
+// only after the required links themselves have been resolved successfully.
+priv fn walk_snapshot(tree: Snapshot, move base: str, path: str, mut walk: LinkWalk) -> str fails { InputError } {
+    let lexical = base.clone()
+    walk_components(tree, base, lexical, path, mut walk)?
+}
+
+// Resolve using the physical directory, retaining lexical ancestors for the
+// fingerprint. Repeated visits through different aliases are distinct bindings.
+priv fn walk_components(tree: Snapshot, move base: str, move lexical: str, path: str, mut walk: LinkWalk) -> str fails { InputError } {
+    if path.starts_with("/") {
+        base = "/"
+        lexical = "/"
+    }
+    for component in path.split("/") {
+        if component.is_empty() { continue }
+        let parent_kind = snapshot_kind(tree, base)
+        if parent_kind == .File || parent_kind == .Other {
+            fail InputError { message: "Not a directory: $base" }
+        }
+        if parent_kind == .Missing && walk.active.len() > 0 { return base }
+        if component == "." { continue }
+        lexical = if lexical == "/" { "/$component" } else { "$lexical/$component" }
+        if component == ".." {
+            base = std.path.parent(base) ?? "/"
+            continue
+        }
+        base = std.path.join(base, component)
+        let .Some(index) = tree.index.lookup(base) else { continue }
+        if tree.entries[index].kind == .Link {
+            base = follow_snapshot_link(tree, tree.entries[index], lexical, mut walk)?
+        } else if tree.entries[index].kind == .Unreadable {
+            fail InputError { message: "Cannot inspect required input $base" }
+        }
+    }
+    base
+}
+
+priv fn follow_snapshot_link(tree: Snapshot, entry: SnapshotEntry, lexical: str, mut walk: LinkWalk) -> str fails { InputError } {
+    if entry.target.is_empty() || entry.target.contains("\0") || walk.active.len() >= 40 || !walk.active.insert(entry.path.clone()) {
+        fail InputError { message: "Cannot resolve required link ${entry.path}" }
+    }
+    let link = LinkBinding { path: lexical.clone(), target: entry.target.clone() }
+    if !walk.links.contains(link) { walk.links.push(link) }
+    let parent = std.path.parent(entry.path) ?? "/"
+    let lexical_parent = std.path.parent(lexical) ?? "/"
+    let actual = walk_components(tree, parent, lexical_parent, entry.target, mut walk)?
+    if walk.require_targets && snapshot_kind(tree, actual) == .Missing {
+        fail InputError { message: "Cannot resolve required link ${entry.path}" }
+    }
+    let _removed = walk.active.remove(entry.path)
+    actual
+}
+
+pub fn required_link_bindings(tree: Snapshot, path: str) -> Vec<LinkBinding> fails { InputError } {
+    let walk = LinkWalk {}
+    let _actual = walk_snapshot(tree, "/", checked_snapshot_path(path)?, mut walk)?
+    walk.links
+}
+
+pub fn resolved_path(tree: Snapshot, path: str) -> str fails { InputError } {
+    let walk = LinkWalk {}
+    walk_snapshot(tree, "/", checked_snapshot_path(path)?, mut walk)?
+}
+
+pub fn input_kind(tree: Snapshot, path: str) -> InputKind fails { InputError } {
+    let actual = resolved_path(tree, path)?
+    match snapshot_kind(tree, actual) {
+        .File => .File,
+        .Directory => .Directory,
+        .Missing => .Missing,
+        _ => fail InputError { message: "Unsupported nonregular analysis input $path" },
+    }
+}

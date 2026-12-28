@@ -246,6 +246,74 @@ class PairedQueries(unittest.TestCase):
         return reference
 
 
+class InputParity(PairedQueries):
+    """Use actual directory listings and link spellings as Blood inputs and Rust's filesystem as oracle."""
+
+    def inspect(self, root, *, status=0, **changes):
+        entries = []
+        for path in [root, *root.rglob('*')]:
+            row = dict(path=str(path), kind='directory', bytes=[], target='')
+            if path.is_symlink():
+                row.update(kind='link', target=os.readlink(path))
+            elif path.is_file():
+                row.update(kind='file', bytes=list(path.read_bytes()))
+            entries.append(row)
+        request_data = dict(root=str(root), entries=list(reversed(entries)), broad=[str(root)],
+                            explicit=None, required=[], outputs=[], probes=[], sources_only=False, cargo=None)
+        request_data.update(changes)
+        return self.paired(b'inputs:', request_data, status)
+
+    def test_mixed_discovery_and_ordered_input_hashes(self):
+        import tempfile
+        files = {
+            'app.slnx': '', 'c/App.csproj': '<Project><PropertyGroup><AssemblyName>Test</AssemblyName></PropertyGroup></Project>',
+            'c/Main.cs': 'class Main {}', 'c/bin/ignore.cs': 'generated',
+            'api/pom.xml': '<project><name>Test &amp; Tools</name></project>', 'api/sub/pom.xml': '<project/>',
+            'j/settings.gradle.kts': 'rootProject.name = "Service"', 'j/build.gradle': '',
+            'j/sub/build.gradle': '', 'j/child/settings.gradle': 'rootProject.name = build()',
+            'web/tsconfig.app.json': '{}', 'web/tsconfig.json': '{}', 'web/dist/tsconfig.json': '{}',
+            'web/src/a.ts': 'const π = 3', 'rs/Cargo.toml': '[package]\nname = "a"',
+            '.codecallnavigator/graph.json': '{}', '.codecallnavigator/layers.yml': 'version: 1',
+            '.hidden/x.csproj': '', 'out/classes/skip.bin': '', '.env': 'synthetic',
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for name, value in files.items():
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(value)
+            options = dict(features=['b', 'a', 'a'], no_default_features=True, target_triple='x86_64-unknown-linux-gnu')
+            for only in (False, True):
+                result, paths, observations = self.inspect(root, sources_only=only, cargo=options,
+                    outputs=[str(root / 'out')], probes=[str(root / 'missing')],
+                    required=[str(root / '.codecallnavigator/layers.yml')])
+                self.assertGreater(len(result['targets']), len(result['default_selection']))
+                self.assertNotIn(str(root / 'out/classes/skip.bin'), paths)
+                self.assertTrue(any(row[-1] for row in observations))
+            self.inspect(root, explicit=str(root / '.hidden/x.csproj'))
+            options['features'] = ['bad feature']
+            self.inspect(root, cargo=options, status=2)
+
+    def test_explicit_links_bind_literal_target_and_missing_inputs(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for name in ('one', 'two'):
+                (root / name).mkdir()
+                (root / name / 'Main.java').write_bytes(b'abc')
+            link = root / 'selected'
+            digests = []
+            for name in ('one', 'two'):
+                link.symlink_to(name, target_is_directory=True)
+                path = str(link / 'Main.java')
+                _, _, items = self.inspect(root, required=[path])
+                digests.append(next(item[2] for item in items if item[0] == path))
+                link.unlink()
+            self.assertNotEqual(*digests)
+            link.symlink_to('selected')
+            self.inspect(root, required=[str(link)], status=2)
+
+
 class RegionParity(PairedQueries):
     ids = ['web', 'jobs', 'gateway', 'store', 'mapper', 'shared', 'isolated']
     links = [[0, 2], [1, 2], [2, 3], [2, 4], [3, 5], [0, 5], [2, 2], [2, 2], [0, 2]]

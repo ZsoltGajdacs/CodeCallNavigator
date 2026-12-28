@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-28T11:05:09Z'
+updated_date: '2026-12-28T12:33:01Z'
 ---
 ## TASK-151 workspace
 
@@ -11,7 +11,7 @@ Use the Rust reference in doc-37 and the planning commit on develop. Keep the tw
 
 ### Apple Silicon build
 
-Use the official arm64 Blood 0.0.25 distribution with bundled standard store e480e909 and Clang 16 or newer. The reference compiler SHA-256 is 50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6 and the bundled std-store/sysroot.k2 SHA-256 is ec7992c5dc738493bd6a5e23d82da63645cf621a8634bfd6c4d57615edd0e84c. The workspace pins the compiler. Core uses the first-party regex and yaml packages from the v0.0.25 release with no capabilities or FFI. The lock pins the source commit and hashes. While online run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)` to populate and verify the external cache. Set BLOOD_PKG_CACHE before fetching if using a nondefault cache. The selector defaults to $HOME/.cache/blood/v1/pkgs and isolates compiler stores per run. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
+Use the official arm64 Blood 0.0.25 distribution with bundled standard store e480e909 and Clang 16 or newer. The reference compiler SHA-256 is 50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6 and the bundled std-store/sysroot.k2 SHA-256 is ec7992c5dc738493bd6a5e23d82da63645cf621a8634bfd6c4d57615edd0e84c. The workspace pins the compiler. Core uses the first-party regex, yaml and xml packages from the v0.0.25 release with no capabilities or FFI. The lock pins the source commit and hashes. While online run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)` to populate and verify the external cache. Set BLOOD_PKG_CACHE before fetching if using a nondefault cache. The selector defaults to $HOME/.cache/blood/v1/pkgs and isolates compiler stores per run. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
 
 For a manual development build use a new directory per run. Substitute any of core, engine, desktop, mcp or ui for the member. The selector performs independent frozen builds in owned category scratch directories.
 
@@ -52,3 +52,7 @@ These are candidates for evaluation. No adapter is authorized solely by appearin
 | TASK-190 | Graphviz layout and text measurement for shared geometry | Compare routes, anchors, clipping and hit results across scales with timeouts and stale jobs |
 | TASK-195 | Native UI controls and text shaping for Rune parity | Compare both themes, glyph metrics, keyboard focus, accessibility and reduced motion |
 | TASK-199 and TASK-215 | Metal drawing only if standard drawing misses fidelity or frame budgets | Replay identical 300-card, 6000-edge scenes at both scales plus saved projects. Compare primitive counts, paired captures, frame times and memory before substitution |
+
+### TASK-160 Discovery snapshots
+
+The engine collects absolute UTF-8 POSIX paths, file bytes and raw link targets. Failed enumeration or unknown file types must stop collection. Unreadable file contents are reported when the path is selected. Core follows physical targets while separately retaining lexical bindings for fingerprints. It uses first-party XML and reads static Gradle declarations without running project builds. Replace the literal reader only after InputParity and the malformed, missing, scoped and relocated input cases pass. Unbound XML namespaces and dynamic Gradle expressions need special attention during adapter work.

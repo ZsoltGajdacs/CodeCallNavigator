@@ -1,0 +1,96 @@
+namespace ccn_core
+
+@derive(std.Json, Eq)
+pub struct SavedSelection {
+    version: u32 = 1
+    complete: bool = false
+    targets: Vec<SavedTarget> = []
+}
+
+@derive(std.Json, Eq)
+pub struct SavedTarget {
+    path: str
+    kind: str
+    language: str
+    cargo: Option<CargoOptions> = .None
+}
+
+priv fn cargo_order(a: Option<CargoOptions>, b: Option<CargoOptions>) -> Ordering {
+    let .Some(left) = a else { return if b.is_none() { .Equal } else { .Less } }
+    let .Some(right) = b else { return .Greater }
+    let n = if left.features.len() < right.features.len() { left.features.len() } else { right.features.len() }
+    for i in 0..n {
+        let order = left.features[i].cmp(right.features[i])
+        if order != .Equal { return order }
+    }
+    let size = left.features.len().cmp(right.features.len())
+    if size != .Equal { return size }
+    if left.no_default_features != right.no_default_features {
+        return if left.no_default_features { .Greater } else { .Less }
+    }
+    if left.target_triple is .Some(first) {
+        if right.target_triple is .Some(second) { return first.cmp(second) }
+        return .Greater
+    }
+    if right.target_triple.is_none() { .Equal } else { .Less }
+}
+
+priv fn saved_target_order(a: SavedTarget, b: SavedTarget) -> Ordering {
+    let owner = a.path.cmp(b.path).then(a.kind.cmp(b.kind)).then(a.language.cmp(b.language))
+    if owner != .Equal { return owner }
+    cargo_order(a.cargo, b.cargo)
+}
+
+pub fn capture_selection(targets: [BuildTarget], owners: Roots) -> SavedSelection {
+    let selection = SavedSelection { complete: true }
+    for target in targets {
+        let mapped: Option<str> = try portable(owners, target.path)
+        if mapped is .Some(path) {
+            selection.targets.push(SavedTarget { path, kind: target.kind.clone(),
+                language: target.language.clone(), cargo: target.cargo.clone() })
+        } else { selection.complete = false }
+    }
+    selection.targets.sort_by { a, b => saved_target_order(a, b) }
+    selection.targets.dedup()
+    selection
+}
+
+// Only the selected version has a known schema. Future metadata can be
+// retained during ordinary graph loading but cannot drive a refresh.
+pub fn validate_selection(selection: SavedSelection, roots: [str]) fails { InputError } {
+    if selection.version != 1 { return }
+    for target in selection.targets {
+        let name = saved_root(target.path, roots)?
+        for i in 0..name.len() {
+            if !root_char(name.byte(i)) { fail InputError { message: "Invalid portable logical root" } }
+        }
+        if target.kind.is_empty() || target.language.is_empty() {
+            fail InputError { message: "Selected target omitted its identity" }
+        }
+    }
+}
+
+pub fn resolve_selection(selection: Option<SavedSelection>, owners: Roots) -> Vec<BuildTarget> fails { InputError } {
+    let .Some(saved) = selection else {
+        fail InputError { message: "Exact target selection is unavailable; run an explicit manual refresh" }
+    }
+    if saved.version != 1 { fail InputError { message: "Unsupported automatic-refresh target selection version" } }
+    if !saved.complete || saved.targets.is_empty() {
+        fail InputError { message: "Exact target selection is incomplete or empty; run an explicit manual refresh" }
+    }
+    let targets = Vec.new<BuildTarget>()
+    let identities = Set.new<BuildIdentity>()
+    for target in saved.targets {
+        if !supported_build_kind(target.language, target.kind) {
+            fail InputError { message: "Unsupported automatic-refresh target ${target.language}/${target.kind}" }
+        }
+        let owner = BuildIdentity { path: target.path.clone(), kind: target.kind.clone() }
+        if !identities.insert(owner) { fail InputError { message: "Duplicate exact target selection" } }
+        let path = local_path(owners, target.path) ?? fail InputError { message: "Invalid selected target path" }
+        let label = std.path.file_name(path) ?? ""
+        targets.push(BuildTarget { path, label, kind: target.kind.clone(),
+            language: target.language.clone(), cargo: target.cargo.clone() })
+    }
+    configure_cargo(mut targets, .None)?
+    targets
+}

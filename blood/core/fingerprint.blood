@@ -1,0 +1,179 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum InputKind { File, Directory, Missing }
+
+@derive(Copy, Eq)
+pub enum InputPolicy { Legacy, ScopedV1 }
+
+pub enum ScanRoot { Broad { path: str }, Required { path: str } }
+
+@derive(Eq)
+pub struct ContentObservation { kind: InputKind, hash: str }
+
+@derive(Eq)
+pub struct FileFingerprint {
+    path: str
+    kind: InputKind = .Missing
+    observation_policy: InputPolicy = .Legacy
+    hash: str = ""
+    size: u64 = 0
+    modified_ns: u64 = 0
+    excluded_children: Vec<str> = []
+    missing: bool = false
+}
+
+pub fn input_digest(bytes: [u8]) -> str {
+    std.enc.hex_str_in(std.hash.blake3(bytes), .Lower)
+}
+
+priv fn bound_digest(hash: str, links: [LinkBinding], policy: InputPolicy) -> str {
+    if policy == .Legacy || links.is_empty() { return hash.clone() }
+    // Rust binds the hex text, not the digest's binary representation.
+    let bytes = Vec.new<u8>()
+    bytes.push_str(hash)
+    for link in links {
+        bytes.push_u64_le(link.target.len())
+        bytes.push_str(link.target)
+    }
+    input_digest(bytes)
+}
+
+pub fn directory_names_hash(move names: Vec<str>) -> str {
+    names.sort()
+    names.dedup()
+    input_digest(std.text.join(names, "\0"))
+}
+
+priv fn directory_digest(tree: Snapshot, path: str, actual: str, excluded: [str], policy: InputPolicy) -> str {
+    let names = Vec.new<str>()
+    if tree.children.get_view(actual) is .Some(children) {
+        for i in children {
+            if policy == .ScopedV1 && incidental_entry(tree.entries[i]) { continue }
+            let name = std.path.file_name(tree.entries[i].path) ?? ""
+            if excluded_directory(name) || generated_graph_output(std.path.join(path, name)) { continue }
+            if generated_marker(tree, tree.entries[i], name) { continue }
+            let skip = false
+            for child in excluded {
+                if child == name {
+                    skip = true
+                    break
+                }
+            }
+            if !skip { names.push(name) }
+        }
+    }
+    directory_names_hash(move names)
+}
+
+pub fn observe_content(tree: Snapshot, path: str, excluded_children: [str], policy: InputPolicy) -> ContentObservation fails { InputError } {
+    let walk = LinkWalk { require_targets: policy == .ScopedV1 }
+    let actual = walk_snapshot(tree, "/", checked_snapshot_path(path)?, mut walk)?
+    let missing = ContentObservation { kind: .Missing, hash: "" }
+    let .Some(index) = tree.index.lookup(actual) else { return missing }
+    match tree.entries[index].kind {
+        .Missing => missing,
+        .File => {
+            let hash = input_digest(tree.entries[index].bytes)
+            ContentObservation { kind: .File, hash: bound_digest(hash, walk.links, policy) }
+        },
+        .Directory => {
+            let hash = directory_digest(tree, path, actual, excluded_children, policy)
+            ContentObservation { kind: .Directory, hash: bound_digest(hash, walk.links, policy) }
+        },
+        _ => fail InputError { message: "Unsupported nonregular analysis input $path" },
+    }
+}
+
+pub fn excluded_children(path: str, outputs: [str]) -> Vec<str> {
+    let names = Vec.new<str>()
+    let prefix = directory_prefix(path)
+    for output in outputs {
+        if output.starts_with(prefix) && output.len() > prefix.len() {
+            let parts = output[prefix.len()..].clone().split("/")
+            names.push(parts[0].clone())
+        }
+    }
+    names.sort()
+    names.dedup()
+    names
+}
+
+priv fn capture_paths(tree: Snapshot, paths: [str], outputs: [str], allow_missing: bool) -> Vec<FileFingerprint> fails { InputError } {
+    let ordered = paths.to_vec()
+    ordered.sort_by { a, b => path_order(a, b) }
+    ordered.dedup()
+    let items = Vec.new<FileFingerprint>()
+    for path in ordered {
+        if generated_graph_output(path) { continue }
+        let excluded = excluded_children(path, outputs)
+        let current = observe_content(tree, path, excluded, .ScopedV1)?
+        if !allow_missing && current.kind == .Missing {
+            fail InputError { message: "Cannot fingerprint $path" }
+        }
+        let item = FileFingerprint {
+            path: path.clone(), kind: current.kind, hash: current.hash, missing: current.kind == .Missing,
+            excluded_children: excluded, observation_policy: .ScopedV1
+        }
+        if current.kind == .File {
+            let actual = resolved_path(tree, path)?
+            let i = tree.index.lookup(actual) ?? fail InputError { message: "Cannot fingerprint $path" }
+            item.size = tree.entries[i].bytes.len()
+            item.modified_ns = tree.entries[i].modified_ns
+        }
+        items.push(item)
+    }
+    items
+}
+
+pub fn capture(tree: Snapshot, paths: [str]) -> Vec<FileFingerprint> fails { InputError } {
+    capture_paths(tree, paths, [], false)?
+}
+
+pub fn capture_excluding(tree: Snapshot, paths: [str], outputs: [str]) -> Vec<FileFingerprint> fails { InputError } {
+    capture_paths(tree, paths, outputs, true)?
+}
+
+pub fn require_captured_bytes(tree: Snapshot, input: FileFingerprint, bytes: [u8]) fails { InputError } {
+    let hash = input_digest(bytes)
+    if input.observation_policy == .ScopedV1 {
+        hash = bound_digest(hash, required_link_bindings(tree, input.path)?, input.observation_policy)
+    }
+    if input.kind != .File || input.hash != hash {
+        fail InputError { message: "Input changed while reading ${input.path}" }
+    }
+}
+
+pub fn reobserve(tree: Snapshot, item: FileFingerprint) -> ContentObservation fails { InputError } {
+    observe_content(tree, item.path, item.excluded_children, item.observation_policy)?
+}
+
+pub fn classify_change(before: FileFingerprint, current: ContentObservation) -> Option<str> {
+    if !before.missing && current.kind == .Missing { return .Some("removed") }
+    if before.missing && current.kind != .Missing { return .Some("created") }
+    if current.kind != before.kind { return .Some("input kind changed") }
+    if current.hash == before.hash { return .None }
+    if current.kind == .Directory { .Some("directory membership or link target changed") }
+    else { .Some("content or link target changed") }
+}
+
+pub struct InputsChanged { message: str = "", path: str, change: str }
+
+pub fn first_changed(tree: Snapshot, items: [FileFingerprint]) -> Option<InputsChanged> fails { InputError } {
+    for item in items {
+        if classify_change(item, reobserve(tree, item)?) is .Some(change) {
+            return .Some(InputsChanged { path: item.path.clone(), change })
+        }
+    }
+    .None
+}
+
+pub fn is_stale(tree: Snapshot, items: [FileFingerprint]) -> bool fails { InputError } {
+    first_changed(tree, items)?.is_some()
+}
+
+pub fn require_unchanged(tree: Snapshot, items: [FileFingerprint], message: str) fails { InputError, InputsChanged } {
+    if first_changed(tree, items)? is .Some(change) {
+        fail InputsChanged { message: message.clone(), path: change.path.clone(), change: change.change.clone() }
+    }
+}

@@ -1,0 +1,80 @@
+namespace ccn_core
+
+priv fn build_file(path: str, text: str) -> SnapshotEntry {
+    let bytes = Vec.new<u8>()
+    for i in 0..text.len() { bytes.push(text.byte(i)) }
+    SnapshotEntry { path: path.clone(), kind: .File, bytes }
+}
+
+test "gradle grouping, solution ownership, Maven and TypeScript defaults keep distinct target identities" {
+    let files = Vec.new<SnapshotEntry>()
+    for name in [
+        "pom.xml", "build.gradle", "settings.gradle.kts", "App.csproj", "App.slnx",
+        "module/pom.xml", "module/build.gradle", "module/tool/settings.gradle", "module/tool/build.gradle.kts",
+        "module-tools/pom.xml", "tsconfig.json", "tsconfig.dev.json", "other/tsconfig.app.json",
+        "vendor/Hidden.csproj", "bin/Hidden.csproj", ".hidden/Hidden.sln", "dist/tsconfig.json",
+        "node_modules/tsconfig.json", "target/Cargo.toml", "coverage/tsconfig.app.json", "Cargo.toml"
+    ] { files.push(build_file("/billing/$name", "")) }
+    let tree = snapshot(move files)?
+    let result = build_discovery(discover(tree, "/billing")?)
+    let labels = Vec.new<str>()
+    for target in result.targets {
+        labels.push(target.label.clone())
+        assert rediscover_exact(tree, target)? == target
+    }
+    assert labels == ["billing / billing (Maven)", "billing / billing (Gradle)",
+        "billing / App (C# project)", "billing / App (Solution)", "billing / Cargo.toml",
+        "module / module (Maven)", "tool / tool (Gradle)", "module-tools / module-tools (Maven)",
+        "other / tsconfig.app.json", "billing / tsconfig.dev.json", "billing / tsconfig.json"]
+    let selected = Vec.new<str>()
+    for target in default_targets(move result) { selected.push(target.kind.clone()) }
+    assert selected == ["gradle", "solution", "cargo", "gradle", "typescript", "typescript"]
+    assert target_from_file(tree, "/billing/dist/tsconfig.json")?.kind == "typescript"
+    assert (try target_from_file(tree, "/billing/build.gradle")).is_err()
+}
+
+test "explicit paths resolve links but scans skip aliases and exact rediscovery never substitutes another kind" {
+    let tree = snapshot([
+        build_file("/project/pom.xml", ""), build_file("/project/build.gradle", ""),
+        SnapshotEntry { path: "/project/link", kind: .Link, target: "/external" },
+        SnapshotEntry { path: "/alias", kind: .Link, target: "/project" },
+        build_file("/external/App.sln", "")
+    ])?
+    assert discover(tree, "/alias")?.len() == 2
+    assert target_from_file(tree, "/project/link/App.sln")?.path == "/external/App.sln"
+    let pom = target_from_file(tree, "/project/pom.xml")?
+    let changed = snapshot([build_file("/project/build.gradle", ""), build_file("/project/sub/pom.xml", "")])?
+    assert (try rediscover_exact(changed, pom)).is_err()
+    assert (try target_from_file(changed, "/project/pom.xml")).is_err()
+    assert (try discover(changed, "/project/build.gradle")).is_err()
+    assert (try discover(changed, "/missing")).is_err()
+    assert generated_graph_output("/project/.codecallnavigator/objects/a/pom.xml")
+    assert generated_graph_output("/project/.codecallnavigator/refresh.lock")
+    assert !generated_graph_output("/project/.codecallnavigator/layers.yml")
+    assert !generated_graph_output("/project/objects/graph.json")
+}
+
+test "Cargo settings are normalized atomically and exact discovery retains invocation options" {
+    let tree = snapshot([build_file("/p/Cargo.toml", ""), build_file("/p/pom.xml", "")])?
+    let targets = discover(tree, "/p")?
+    let options = CargoOptions { features: ["crate/x", "a", "a"], no_default_features: true,
+        target_triple: .Some("thumbv8m.main-none-eabi") }
+    configure_cargo(mut targets, .Some(options))?
+    assert targets[0].cargo.is_none()
+    assert targets[1].cargo is .Some(saved) && saved.features == ["a", "crate/x"]
+    assert rediscover_exact(tree, targets[1])? == targets[1]
+    let before = targets.clone()
+    for feature in ["--release", "one,two", "", "a　b", "a\tb"] {
+        let invalid = CargoOptions { features: [feature.clone()] }
+        assert (try configure_cargo(mut targets, .Some(invalid))).is_err()
+        assert targets == before
+    }
+    for triple in ["-target", ".foo", "a.", "foo.json", "targets/a", "a b"] {
+        let invalid = CargoOptions { target_triple: .Some(triple.clone()) }
+        assert (try normalize_cargo(mut invalid)).is_err()
+    }
+    configure_cargo(mut targets, .Some(CargoOptions {}))?
+    assert targets[1].cargo.is_none()
+    let java = discover(snapshot([build_file("/p/pom.xml", "")])?, "/p")?
+    assert (try configure_cargo(mut java, .Some(CargoOptions {}))).is_err()
+}

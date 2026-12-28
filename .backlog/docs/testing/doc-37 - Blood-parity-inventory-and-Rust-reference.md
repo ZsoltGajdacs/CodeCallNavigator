@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T11:47:08Z'
+updated_date: '2026-12-28T12:33:11Z'
 ---
 ## TASK-150 reference and restore
 
@@ -365,3 +365,7 @@ FlowParity compares saved inventories and checked charts against Rust across Typ
 ## TASK-159 Bounded flow expansion
 
 ExpansionParity compares dispatch, expansion replay, caller paths, owned source and budget stops with Rust. Typed occurrence paths are stamped only on requested flow copies. Replace stamping when stable borrowed identities preserve recursive stops, repeated and sibling sites, cleanup replay and independent collapse. Cancellation of external work remains with the engine. Headless Mac 14/14 and Linux 11/11.
+
+## TASK-160 Discovery and input fingerprints
+
+InputParity compares real filesystem discovery, ordered build targets and content hashes with captured input trees. Blood tests cover scoped and legacy observations, unavailable sources, stale reasons, relocation, exclusions and repeated lexical symlinks. The engine supplies sparse POSIX snapshots. See doc-38 for XML and Gradle boundaries. Offline Linux passed 11/11. Mac passed 62/65 with only the three live desktop journeys deferred.

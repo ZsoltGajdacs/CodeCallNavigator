@@ -1,0 +1,62 @@
+namespace differential
+
+@derive(std.Json)
+priv struct InputEntry {
+    path: str
+    kind: str
+    bytes: Vec<u8>
+    target: str
+}
+
+@derive(std.Json)
+priv struct InputRequest {
+    root: str
+    entries: Vec<InputEntry>
+    explicit: Option<str>
+    cargo: Option<ccn_core.CargoOptions>
+    broad: Vec<str>
+    required: Vec<str>
+    outputs: Vec<str>
+    probes: Vec<str>
+    sources_only: bool
+}
+
+priv fn input_snapshot(move entries: Vec<InputEntry>) -> ccn_core.Snapshot fails { ccn_core.InputError, std.Malformed } {
+    let rows = Vec.new<ccn_core.SnapshotEntry>()
+    for entry in move entries {
+        let kind: ccn_core.SnapshotKind = match entry.kind {
+            "file" => .File,
+            "directory" => .Directory,
+            "link" => .Link,
+            _ => fail std.Malformed { at: 0 },
+        }
+        rows.push(ccn_core.SnapshotEntry { path: move entry.path, kind, bytes: move entry.bytes, target: move entry.target })
+    }
+    ccn_core.snapshot(rows)?
+}
+
+priv fn inputs_probe(input: str) -> str fails { std.json.Bad, ccn_core.InputError, std.Malformed } {
+    let q = std.json.decode<InputRequest>(input)?
+    let tree = input_snapshot(move q.entries)?
+    let targets = Vec.new<ccn_core.BuildTarget>()
+    if q.explicit is .Some(path) {
+        targets.push(ccn_core.target_from_file(tree, path)?)
+    } else {
+        targets = ccn_core.discover(tree, q.root)?
+    }
+    ccn_core.configure_cargo(mut targets, q.cargo)?
+    let result = ccn_core.build_discovery(targets)
+    let roots = Vec.new<ccn_core.ScanRoot>()
+    for path in q.broad { roots.push(.Broad(path.clone())) }
+    for path in q.required { roots.push(.Required(path.clone())) }
+    let paths = ccn_core.collect_inputs(tree, roots, q.outputs, q.sources_only)?
+    let collected = std.json.encode(paths)
+    paths.append_move(move q.probes)
+    let observations = Vec.new<str>()
+    for f in ccn_core.capture_excluding(tree, paths, q.outputs)? {
+        let kind = match f.kind { .File => "file", .Directory => "directory", .Missing => "missing" }
+        observations.push("[${std.json.encode(f.path)},${std.json.encode(kind)},${std.json.encode(f.hash)},${std.json.encode(f.excluded_children)},${f.missing}]")
+    }
+    let rows = std.text.join(observations, ",")
+    "[${std.json.encode(result)},$collected,[$rows]]"
+}

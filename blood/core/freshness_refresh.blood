@@ -1,0 +1,65 @@
+namespace ccn_core
+
+priv fn validate_refresh(metadata: RefreshInputs, analysis: Analysis) fails { InputError } {
+    if metadata.version != 1 { return }
+    for path in metadata.owned_bytecode_directories { let _ = saved_root(path, analysis.roots)? }
+    let overridden = Set.new<str>()
+    for directory in metadata.directories {
+        validate_saved_input(directory, analysis.roots)?
+        if directory.kind != .Directory { fail InputError { message: "Refresh override must be directory membership" } }
+        if !overridden.insert(revision_key(directory.path, directory.excluded_children)) {
+            fail InputError { message: "Duplicate refresh directory override" }
+        }
+        let found = false
+        for item in analysis.inputs {
+            if item.path == directory.path && item.kind == .Directory &&
+                refresh_exclusions(item, metadata.owned_bytecode_directories) == directory.excluded_children {
+                found = true
+                break
+            }
+        }
+        if !found { fail InputError { message: "Refresh directory override has no recorded input" } }
+    }
+}
+
+priv fn refresh_manifest(analysis: Analysis, metadata: RefreshInputs) -> Analysis fails { InputError } {
+    let filtered = analysis.clone()
+    filtered.inputs = []
+    for item in analysis.inputs {
+        if beneath_output(item.path, metadata.owned_bytecode_directories) { continue }
+        let expected = refresh_exclusions(item, metadata.owned_bytecode_directories)
+        if expected == item.excluded_children {
+            filtered.inputs.push(item.clone())
+            continue
+        }
+        let found = false
+        for entry in metadata.directories {
+            if entry.path == item.path && entry.excluded_children == expected {
+                filtered.inputs.push(entry.clone())
+                found = true
+                break
+            }
+        }
+        if !found { fail InputError { message: "Missing saved refresh directory membership" } }
+    }
+    filtered
+}
+
+/// Exclude certified compiler outputs only from scheduling. The ordinary
+/// verification report continues to cover every saved compiler input.
+pub fn observe_refresh_trigger(tree: Snapshot, owners: Roots, analysis: Analysis, nodes: [Node], digest: str) -> InputObservation fails { InputError } {
+    validate_provenance(analysis)?
+    let .Some(metadata) = analysis.refresh_inputs else { fail InputError { message: "Missing compiler-output ownership" } }
+    if metadata.version != 1 || !metadata.complete || metadata.binding_policy != .Some("direct.v1") {
+        fail InputError { message: "Compiler-output ownership is incomplete or unsupported; use manual refresh" }
+    }
+    let outputs = Vec.new<str>()
+    for path in metadata.owned_bytecode_directories {
+        let local = input_path(owners, path)?
+        if !direct_output(tree, local, owners) {
+            fail InputError { message: "Compiler-output binding became a symlink or is unreadable; use manual refresh" }
+        }
+        outputs.push(local)
+    }
+    inspect_inputs(tree, owners, .Some(refresh_manifest(analysis, metadata)?), nodes, digest, true, outputs)?
+}

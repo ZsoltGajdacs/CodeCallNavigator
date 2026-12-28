@@ -25049,6 +25049,34 @@
         "rust-reference"
       ],
       "purpose": "Compare complete expanded flow charts, origins, boundaries, dispatch, retry limits and exact owned sources"
+    },
+    {
+      "id": "tests/test_blood_parity.py::InputParity.test_mixed_discovery_and_ordered_input_hashes",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.InputParity.test_mixed_discovery_and_ordered_input_hashes",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real fixture discovery and content hashes with lexical snapshots including explicit symlinks"
+    },
+    {
+      "id": "tests/test_blood_parity.py::InputParity.test_explicit_links_bind_literal_target_and_missing_inputs",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.InputParity.test_explicit_links_bind_literal_target_and_missing_inputs",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare real fixture discovery and content hashes with lexical snapshots including explicit symlinks"
     }
   ],
   "gates": [

@@ -1,0 +1,108 @@
+namespace ccn_core
+
+// The scanner validates individual tokens. Keep a stack for element
+// boundaries and collect text only from the metadata owned by this build.
+priv struct BuildElement {
+    name: str
+    group: bool = false
+    property: str = ""
+    nested: bool = false
+    text: str = ""
+}
+
+priv struct BuildDocument {
+    stack: Vec<BuildElement> = []
+    opened: bool = false
+    names: Map<str, str> = Map.new()
+}
+
+priv fn open_build_element(mut doc: BuildDocument, token: xml.Token, bytes: [u8], maven: bool) -> bool {
+    let name = std.text.from_utf8_lossy(token.qualified(bytes))
+    let tag = std.text.from_utf8_lossy(token.local(bytes))
+    let depth = doc.stack.len()
+    let node = BuildElement { name }
+    if depth == 0 {
+        if doc.opened || tag != (if maven { "project" } else { "Project" }) { return false }
+        doc.opened = true
+    } else {
+        doc.stack[depth - 1].nested = true
+        if maven {
+            if depth == 1 && (tag == "name" || tag == "artifactId") { node.property = tag }
+        } else if token.attr_qualified(bytes, "Condition").is_none() {
+            if depth == 1 && tag == "PropertyGroup" { node.group = true }
+            if depth == 2 && doc.stack[1].group && (tag == "ProjectName" || tag == "AssemblyName") {
+                node.property = tag
+            }
+        }
+    }
+    doc.stack.push(node)
+    true
+}
+
+priv fn close_build_element(mut doc: BuildDocument, token: xml.Token, bytes: [u8], maven: bool) -> bool {
+    let node = doc.stack.pop() ?? return false
+    if node.name != std.text.from_utf8_lossy(token.qualified(bytes)) { return false }
+    // Maven takes the first direct property. MSBuild uses the last
+    // unconditional value even when that value turns out to be computed.
+    if node.property != "" && (!maven || !doc.names.contains(node.property)) {
+        doc.names.insert(node.property, if node.nested { "" } else { node.text })
+    }
+    true
+}
+
+priv fn build_xml_text(mut doc: BuildDocument, token: xml.Token, bytes: [u8]) -> bool {
+    let content = token.content(bytes)
+    if doc.stack.is_empty() {
+        let outside = std.text.from_utf8_lossy(content)
+        return token.kind == .Text && (outside.trim() == "" || (!doc.opened && outside.trim() == "\u{feff}"))
+    }
+    let top = doc.stack.len() - 1
+    if doc.stack[top].property != "" {
+        if token.kind == .Cdata { doc.stack[top].text.push(std.text.from_utf8_lossy(content)) }
+        else { doc.stack[top].text.push(xml.decode(content)) }
+    }
+    true
+}
+
+priv fn parse_build_xml(bytes: [u8], maven: bool) -> Option<str> fails { xml.Error } {
+    let scanner = xml.Scanner.new()
+    scanner.try_push(bytes)?
+    scanner.finish()
+    let doc = BuildDocument {}
+    loop {
+        match scanner.next()? {
+            .Eof => { break },
+            .NeedMore => { return .None },
+            .Token(token) => {
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        if !open_build_element(mut doc, token, bytes, maven) { return .None }
+                        if token.kind == .EmptyTag && !close_build_element(mut doc, token, bytes, maven) { return .None }
+                    },
+                    .EndTag => {
+                        if !close_build_element(mut doc, token, bytes, maven) { return .None }
+                    },
+                    .Text | .Cdata => {
+                        if !build_xml_text(mut doc, token, bytes) { return .None }
+                    },
+                    .Declaration => { return .None },
+                    .Comment | .Pi => {},
+                }
+            },
+        }
+    }
+    if !doc.stack.is_empty() { return .None }
+    let first = if maven { "name" } else { "ProjectName" }
+    let second = if maven { "artifactId" } else { "AssemblyName" }
+    for key in [first, second] {
+        if doc.names.lookup(key) is .Some(text) && display_literal(text) is .Some(name) { return .Some(name) }
+    }
+    .None
+}
+
+priv fn xml_build_name(tree: Snapshot, path: str, maven: bool) -> Option<str> {
+    let actual = resolved_path(tree, path) ?? return .None
+    let index = tree.index.lookup(actual) ?? return .None
+    if tree.entries[index].kind != .File { return .None }
+    parse_build_xml(tree.entries[index].bytes, maven) ?? .None
+}

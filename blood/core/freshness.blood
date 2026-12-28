@@ -1,0 +1,131 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum InputStatus { Match, Stale, Unverifiable }
+
+pub struct VerificationReport {
+    version: u32 = 1
+    contract_valid: bool = true
+    input_status: InputStatus = .Match
+    digest: str
+    reasons: Vec<InputReason> = []
+}
+
+pub struct InputObservation {
+    report: VerificationReport
+    input_revision: Option<str> = .None
+    complete: bool = false
+}
+
+pub fn verification_exit_code(report: VerificationReport) -> i32 {
+    if !report.contract_valid { return 2 }
+    if report.input_status == .Match { return 0 }
+    1
+}
+
+priv fn legacy_csharp(saved: Analysis, nodes: [Node]) -> bool {
+    let applies = false
+    for target in saved.targets {
+        let ext = std.text.lower(std.path.extension(target) ?? "")
+        if ext == "csproj" || ext == "sln" || ext == "slnx" { applies = true
+            break }
+    }
+    if !applies {
+        for node in nodes {
+            if node.language == "csharp" { applies = true
+                break }
+        }
+    }
+    if !applies { return false }
+    let doc = std.json.Doc.parse(saved.engine_versions) ?? return true
+    let field = doc.root().get("csharp_input_policy") ?? return true
+    field.as_str() != .Some("msbuild-preprocess.v2")
+}
+
+priv fn report_limitations(saved: Analysis, nodes: [Node], mut report: VerificationReport) {
+    if saved.observation_policy == .Legacy { report.reasons.push(reason("legacy_input_policy", .None)) }
+    if legacy_csharp(saved, nodes) { report.reasons.push(reason("legacy_csharp_input_policy", .None)) }
+    for limit in saved.limitations {
+        let item = reason(limit.code, .None)
+        if limit.code == "unmapped_input" {
+            item.detail = .Some("${limit.count} required targets or input fingerprints could not be mapped when this graph was saved. Their paths were not retained in portable provenance, so the engine cannot verify them.")
+        }
+        report.reasons.push(item)
+    }
+    if saved.inputs.is_empty() { report.reasons.push(reason("no_observed_inputs", .None)) }
+}
+
+priv fn available_roots(tree: Snapshot, owners: Roots, saved: Analysis, mut report: VerificationReport, mut revision: LiveRevision) -> Set<str> {
+    let names = Set.new<str>()
+    for name in saved.roots {
+        let path = "@$name/"
+        if (try input_path(owners, path)).ok() is .Some(local) && (try input_kind(tree, local)).ok() == .Some(.Directory) {
+            let _ = names.insert(name.clone())
+        } else {
+            report.reasons.push(reason("unavailable_root", .Some(path.clone())))
+            revision.complete = false
+            if revision.active { save_revision(mut revision, path, [], RevisionValue { hash: "unavailable_root" }) }
+        }
+    }
+    names
+}
+
+priv fn verify_item(tree: Snapshot, local: str, item: AnalysisInput, policy: InputPolicy, mut report: VerificationReport, mut revision: LiveRevision) {
+    match try observe_content(tree, local, item.excluded_children, policy) {
+        .Ok(current) => {
+            if current.kind != item.kind || current.hash != item.hash {
+                let code = if current.kind == .Missing { "input_missing" } else { "input_changed" }
+                report.reasons.push(reason(code, .Some(item.path.clone())))
+                report.input_status = .Stale
+            }
+            if revision.active {
+                if current.kind == .Directory { add_scope(mut revision, local, item.excluded_children) }
+                save_revision(mut revision, item.path, item.excluded_children, live_value(tree, local, current))
+            }
+        },
+        .Err(error) => {
+            report.reasons.push(input_failure("unreadable_input", .Some(item.path.clone()), "Read required analysis input", error.message))
+            revision.complete = false
+            if revision.active { save_revision(mut revision, item.path, item.excluded_children, RevisionValue { hash: "unreadable_input" }) }
+        }
+    }
+}
+
+priv fn inspect_inputs(tree: Snapshot, owners: Roots, analysis: Option<Analysis>, nodes: [Node], digest: str, active: bool, outputs: [str]) -> InputObservation fails { InputError } {
+    let report = VerificationReport { digest: digest.clone() }
+    let .Some(saved) = analysis else {
+        report.input_status = .Unverifiable
+        report.reasons.push(reason("missing_analysis", .None))
+        return InputObservation { report }
+    }
+    report_limitations(saved, nodes, mut report)
+    let revision = LiveRevision { active, complete: active && !saved.inputs.is_empty() }
+    let available = available_roots(tree, owners, saved, mut report, mut revision)
+    for item in saved.inputs {
+        if !available.contains(saved_root(item.path, saved.roots)?) { continue }
+        verify_item(tree, input_path(owners, item.path)?, item, saved.observation_policy, mut report, mut revision)
+    }
+    let input_revision: Option<str> = .None
+    if active { input_revision = .Some(finish_revision(tree, owners, saved.observation_policy, outputs, mut revision, mut report)?) }
+    report.reasons.sort_by { a, b => reason_order(a, b) }
+    report.reasons.dedup()
+    if report.input_status == .Match && !report.reasons.is_empty() { report.input_status = .Unverifiable }
+    InputObservation { report, input_revision, complete: revision.complete }
+}
+
+priv fn checked_inputs(tree: Snapshot, owners: Roots, analysis: Option<Analysis>, nodes: [Node], digest: str, active: bool) -> InputObservation fails { InputError } {
+    if analysis is .Some(saved) { validate_provenance(saved)? }
+    inspect_inputs(tree, owners, analysis, nodes, digest, active, [])?
+}
+
+pub fn verify_inputs(tree: Snapshot, owners: Roots, analysis: Option<Analysis>, nodes: [Node], digest: str) -> VerificationReport {
+    match try checked_inputs(tree, owners, analysis, nodes, digest, false) {
+        .Ok(observed) => observed.report,
+        .Err(error) => VerificationReport { digest: digest.clone(), contract_valid: false, input_status: .Unverifiable,
+            reasons: [input_failure("invalid_contract", .None, "Validate saved graph contract and objects", error.message)] }
+    }
+}
+
+pub fn observe_inputs(tree: Snapshot, owners: Roots, analysis: Option<Analysis>, nodes: [Node], digest: str) -> InputObservation fails { InputError } {
+    checked_inputs(tree, owners, analysis, nodes, digest, true)?
+}

@@ -1,0 +1,52 @@
+namespace ccn_core
+
+priv fn saved_roots(base: str) -> Roots fails { InvalidPath } {
+    roots([LogicalRoot { name: "repo", path: base.clone() }])?
+}
+
+test "portable analysis maps deepest roots and retains captured hashes without runtime metadata" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/checkout" }, LogicalRoot { name: "lib", path: "/checkout/pkg" }])?
+    let hash = std.text.repeat("af", 32)
+    let file = FileFingerprint {
+        path: "/checkout/pkg/app.ts", hash: hash.clone(), kind: .File, observation_policy: .ScopedV1,
+        size: 10, modified_ns: 42, excluded_children: ["out", "build", "out"]
+    }
+    let unknown = FileFingerprint { path: "/private/x", kind: .Missing, observation_policy: .ScopedV1 }
+    let versions = r#"{"jdk":"17","compile_contexts":[{"local":"/host"}],"projects":[{"npm:/checkout/pkg":"5","/private/path":"hidden","classpath_order_hash":"machine","/checkout":"1"}]}"#
+    let saved = build_provenance([file.clone(), unknown, file], ["/checkout/pkg", "/other", "/checkout/pkg"], versions, owners)?
+    assert saved.targets == ["@lib/"] && saved.roots == ["lib", "repo"]
+    assert saved.inputs.len() == 1 && saved.inputs[0].path == "@lib/app.ts"
+    assert saved.inputs[0].excluded_children == ["build", "out"] && saved.inputs[0].hash == hash
+    assert saved.engine_versions == r#"{"jdk":"17","projects":[{"@repo/":"1","npm:@lib/":"5"}]}"#
+    assert saved.limitations.len() == 1 && saved.limitations[0].code == "unmapped_input" && saved.limitations[0].count == 2
+    let restored = local_inputs(saved, roots([LogicalRoot { name: "lib", path: "/moved" }])?)?
+    assert restored[0].path == "/moved/app.ts" && restored[0].hash == hash
+    assert restored[0].modified_ns == 0 && restored[0].size == 0 && !restored[0].missing
+}
+
+test "saved input validation rejects escapes mixed observation policies and malformed records" {
+    let owners = saved_roots("/repo")?
+    let missing = FileFingerprint { path: "/repo/file", kind: .Missing, observation_policy: .ScopedV1 }
+    let legacy = FileFingerprint { path: "/repo/file", kind: .Missing, observation_policy: .Legacy }
+    assert (try build_provenance([missing.clone(), legacy], [], "", owners)).is_err()
+    assert (try build_provenance([], [], "malformed", owners)).is_err()
+    let saved = build_provenance([missing], [], "", owners)?
+    assert local_inputs(saved, owners)?[0].missing
+    for invalid in ["@repo/../file", "@repo//absolute", "@other/file", "file", "/repo/file"] {
+        let copy = saved.clone()
+        copy.inputs[0].path = invalid.clone()
+        assert (try validate_provenance(copy)).is_err()
+    }
+    for invalid in ["", ".", "..", "a/b", "a\\b"] {
+        let copy = saved.clone()
+        copy.inputs[0].excluded_children = [invalid.clone()]
+        assert (try validate_provenance(copy)).is_err()
+    }
+    saved.inputs[0].hash = std.text.repeat("A", 64)
+    assert (try validate_provenance(saved)).is_err()
+    saved.inputs[0].kind = .File
+    assert (try validate_provenance(saved)).is_err()
+    saved.inputs[0].hash = std.text.repeat("a", 64)
+    saved.roots.push("repo")
+    assert (try validate_provenance(saved)).is_err()
+}

@@ -11,7 +11,7 @@ from verification.blood_boundaries import check_manifest, check_source, check_wo
 def manifest(member, dependency='', extra=''):
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
     if member == 'core' and not dependency:
-        dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }'
+        dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }'
     return f'''Package {{
         name: "ccn_{member}"
         entry: "ccn_{member}.main"

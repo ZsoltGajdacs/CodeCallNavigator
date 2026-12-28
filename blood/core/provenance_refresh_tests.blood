@@ -1,0 +1,50 @@
+namespace ccn_core
+
+priv fn compiled_tree(byte: u8, sibling: u8) -> Snapshot fails { InputError } {
+    snapshot([SnapshotEntry { path: "/repo/classes/Main.class", kind: .File, bytes: [byte] },
+              SnapshotEntry { path: "/repo/src/Main.java", kind: .File, bytes: [sibling] }])?
+}
+
+priv fn compiler_output() -> CompilerOutputs {
+    CompilerOutputs { bytecode_directories: ["/repo/classes"], raw_bytecode_directories: .Some(["/repo/classes"]),
+        source_roots: ["/repo/src"] }
+}
+
+test "refresh excludes owned bytecode only for scheduling and retains source siblings" {
+    let owners = saved_roots("/repo")?
+    let tree = compiled_tree(1, 2)?
+    let inputs = capture_excluding(tree, ["/repo", "/repo/classes", "/repo/classes/Main.class", "/repo/src/Main.java"], [])?
+    let saved = build_provenance(inputs, [], "", owners)?
+    let captured = capture_refresh(tree, saved, compiler_output(), true, owners)?
+    assert captured.value.complete && captured.validation.len() == 1
+    assert captured.value.directories[0].excluded_children == ["classes"]
+    saved.refresh_inputs = .Some(captured.value)
+    let changed = compiled_tree(2, 2)?
+    assert verify_inputs(changed, owners, .Some(saved.clone()), [], "").input_status == .Stale
+    assert observe_refresh_trigger(changed, owners, saved, [], "")?.report.input_status == .Match
+    assert observe_refresh_trigger(compiled_tree(2, 3)?, owners, saved, [], "")?.report.input_status == .Stale
+    let alias = snapshot([SnapshotEntry { path: "/repo/classes", kind: .Link, target: "/repo/src" },
+        SnapshotEntry { path: "/repo/src", kind: .Directory }])?
+    assert (try observe_refresh_trigger(alias, owners, saved, [], "")).is_err()
+    let broken = saved.refresh_inputs.get()?
+    broken.directories[0].excluded_children.push("src")
+    saved.refresh_inputs = .Some(broken)
+    assert (try validate_provenance(saved)).is_err()
+}
+
+test "ambiguous output metadata cannot authorize automatic refresh" {
+    let owners = saved_roots("/repo")?
+    let tree = compiled_tree(1, 2)?
+    let saved = build_provenance(capture_excluding(tree, ["/repo"], [])?, [], "", owners)?
+    let outputs = compiler_output()
+    assert !capture_refresh(tree, saved, outputs, false, owners)?.value.complete
+    outputs.source_roots.push("/repo/classes/sources")
+    assert !capture_refresh(tree, saved, outputs, true, owners)?.value.complete
+    outputs.source_roots = []
+    outputs.compile_classpath.push("/repo")
+    assert !capture_refresh(tree, saved, outputs, true, owners)?.value.complete
+    outputs.compile_classpath = []
+    outputs.raw_bytecode_directories = .None
+    assert !capture_refresh(tree, saved, outputs, true, owners)?.value.complete
+    assert (try capture_refresh(observed_tree("/repo", .File, 0)?, saved, outputs, true, owners)).is_err()
+}

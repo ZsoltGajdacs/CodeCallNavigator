@@ -1,0 +1,71 @@
+namespace ccn_core
+
+test "snapshot preserves lexical entries while resolving chained and relative links" {
+    let tree = snapshot([
+        SnapshotEntry { path: "/workspace/src", kind: .Link, target: "../module" },
+        SnapshotEntry { path: "/module", kind: .Link, target: "/data" },
+        SnapshotEntry { path: "/data/App.cs", kind: .File, bytes: [65] }
+    ])?
+    assert snapshot_kind(tree, "/workspace/src") == .Link
+    assert input_kind(tree, "/workspace/src")? == .Directory
+    assert resolved_path(tree, "/workspace/src/App.cs")? == "/data/App.cs"
+    assert snapshot_text(tree, "/workspace/src/App.cs")? == "A"
+    assert input_kind(tree, "/workspace/src/missing")? == .Missing
+    let links = required_link_bindings(tree, "/workspace/src/App.cs")?
+    assert links.len() == 2 && links[0].target == "../module" && links[1].target == "/data"
+}
+
+test "malformed paths, duplicate entries and descendants below files are rejected" {
+    for path in ["", "relative", "/workspace/../escape", "/workspace/./name", "/a//b"] {
+        assert (try snapshot([SnapshotEntry { path: path.clone(), kind: .File }])).is_err()
+    }
+    let file = SnapshotEntry { path: "/data", kind: .File }
+    assert (try snapshot([file.clone(), file.clone()])).is_err()
+    assert (try snapshot([file, SnapshotEntry { path: "/data/item", kind: .File }])).is_err()
+}
+
+test "linked targets must resolve while ordinary missing files remain observable" {
+    let tree = snapshot([
+        SnapshotEntry { path: "/a/broken", kind: .Link, target: "gone" },
+        SnapshotEntry { path: "/a/x", kind: .Link, target: "y" },
+        SnapshotEntry { path: "/a/y", kind: .Link, target: "x" },
+        SnapshotEntry { path: "/a/private", kind: .Unreadable },
+        SnapshotEntry { path: "/a/fifo", kind: .Other }
+    ])?
+    for path in ["/a/broken", "/a/x", "/a/private", "/a/fifo"] {
+        assert (try input_kind(tree, path)).is_err()
+    }
+    assert input_kind(tree, "/a/gone")? == .Missing
+}
+
+test "linked ancestors do not promote incidental child aliases or permit traversal through files" {
+    let tree = snapshot([
+        SnapshotEntry { path: "/p/alias", kind: .Link, target: "/module" },
+        SnapshotEntry { path: "/module/child", kind: .Link, target: "/build" },
+        SnapshotEntry { path: "/module/not-dir", kind: .File },
+        SnapshotEntry { path: "/module/broken", kind: .Link, target: "gone/../not-dir" },
+        SnapshotEntry { path: "/build/App.cs", kind: .File }
+    ])?
+    assert collect_inputs(tree, [.Broad("/p/alias/child")], [], false)?.is_empty()
+    assert collect_inputs(tree, [.Required("/p/alias/child")], [], false)? == ["/p/alias/child", "/p/alias/child/App.cs"]
+    assert (try resolved_path(tree, "/module/broken")).is_err()
+    assert (try input_kind(tree, "/module/not-dir/sub")).is_err()
+    let old = observe_content(tree, "/module/broken", [], .Legacy)?
+    assert old.kind == .Missing && old.hash == ""
+}
+
+test "each lexical alias contributes a binding even when it resolves to the same physical link" {
+    let tree = snapshot([
+        SnapshotEntry { path: "/p/self", kind: .Link, target: "." },
+        SnapshotEntry { path: "/p/src", kind: .Link, target: "self" },
+        SnapshotEntry { path: "/p/App.java", kind: .File }
+    ])?
+    let path = "/p/self/self/App.java"
+    let links = required_link_bindings(tree, path)?
+    assert links == [LinkBinding { path: "/p/self", target: "." }, LinkBinding { path: "/p/self/self", target: "." }]
+    assert resolved_path(tree, path)? == "/p/App.java"
+    let first = observe_content(tree, "/p/self/App.java", [], .ScopedV1)?
+    assert first.hash != observe_content(tree, path, [], .ScopedV1)?.hash
+    let chained = required_link_bindings(tree, "/p/self/src/App.java")?
+    assert chained.len() == 3 && chained[1].path == "/p/self/src" && chained[2].path == "/p/self/self"
+}

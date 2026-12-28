@@ -1,0 +1,133 @@
+namespace ccn_core
+
+pub struct Analysis {
+    version: u32 = 1
+    observation_policy: InputPolicy = .ScopedV1
+    targets: Vec<str> = []
+    selection: Option<SavedSelection> = .None
+    refresh_inputs: Option<RefreshInputs> = .None
+    functional_core: Option<RoleDeclaration> = .None
+    roots: Vec<str> = []
+    engine_versions: str = ""
+    inputs: Vec<AnalysisInput> = []
+    limitations: Vec<Limitation> = []
+}
+
+@derive(Eq)
+pub struct AnalysisInput {
+    path: str
+    kind: InputKind
+    hash: str
+    excluded_children: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct Limitation { code: str, count: u64 }
+
+priv fn saved_root(path: str, names: [str]) -> str fails { InputError } {
+    let slash = path.find("/") ?? fail InputError { message: "Invalid analysis input path" }
+    if slash < 2 || !path.starts_with("@") || (try check_relative(path[slash + 1..].clone())).is_err() {
+        fail InputError { message: "Invalid analysis input path" }
+    }
+    let name = path[1..slash]
+    for declared in names {
+        if declared == name { return name.clone() }
+    }
+    fail InputError { message: "Analysis input references undeclared root" }
+}
+
+priv fn valid_input_hash(kind: InputKind, hash: str) -> bool {
+    if kind == .Missing { return hash.is_empty() }
+    if hash.len() != 64 { return false }
+    for i in 0..hash.len() {
+        let c = hash.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn validate_saved_input(item: AnalysisInput, names: [str]) fails { InputError } {
+    let _ = saved_root(item.path, names)?
+    if !valid_input_hash(item.kind, item.hash) {
+        fail InputError { message: "Invalid analysis content hash" }
+    }
+    for child in item.excluded_children {
+        if child.is_empty() || child == "." || child == ".." || child.contains("/") || child.contains("\\") {
+            fail InputError { message: "Invalid analysis exclusion" }
+        }
+    }
+}
+
+pub fn validate_provenance(saved: Analysis) fails { InputError } {
+    if saved.version != 1 { fail InputError { message: "Unsupported analysis provenance version" } }
+    if saved.selection is .Some(selection) { validate_selection(selection, saved.roots)? }
+    if saved.refresh_inputs is .Some(metadata) { validate_refresh(metadata, saved)? }
+    let names = Set.new<str>()
+    for name in saved.roots {
+        if !names.insert(name.clone()) { fail InputError { message: "Duplicate analysis root" } }
+        if name.is_empty() { fail InputError { message: "Invalid analysis root" } }
+        for i in 0..name.len() {
+            if !root_char(name.byte(i)) { fail InputError { message: "Invalid analysis root" } }
+        }
+    }
+    for target in saved.targets { let _ = saved_root(target, saved.roots)? }
+    for item in saved.inputs { validate_saved_input(item, saved.roots)? }
+    for limit in saved.limitations {
+        if limit.code.is_empty() || limit.count == 0 { fail InputError { message: "Invalid analysis limitation" } }
+    }
+}
+
+priv fn input_path(owners: Roots, path: str) -> str fails { InputError } {
+    let local = local_path(owners, path) ?? fail InputError { message: "Unavailable root for $path" }
+    std.path.normalize(local)
+}
+
+pub fn local_inputs(analysis: Analysis, owners: Roots) -> Vec<FileFingerprint> fails { InputError } {
+    validate_provenance(analysis)?
+    let result = Vec.new<FileFingerprint>()
+    for item in analysis.inputs {
+        result.push(FileFingerprint { path: input_path(owners, item.path)?, kind: item.kind,
+            hash: item.hash.clone(), excluded_children: item.excluded_children.clone(),
+            observation_policy: analysis.observation_policy, missing: item.kind == .Missing })
+    }
+    result
+}
+
+/// Preserve the bytes observed at analysis time. A later check must never replace their digest.
+pub fn build_provenance(fingerprints: [FileFingerprint], targets: [str], engine_versions: str, owners: Roots) -> Analysis fails { InputError } {
+    let saved = Analysis { engine_versions: portable_versions(engine_versions, owners)? }
+    if !fingerprints.is_empty() { saved.observation_policy = fingerprints[0].observation_policy }
+    for owner in owners.entries { saved.roots.push(owner.name.clone()) }
+    for target in targets {
+        if (try portable(owners, target)).ok() is .Some(path) { saved.targets.push(path) }
+    }
+    for item in fingerprints {
+        if item.observation_policy != saved.observation_policy {
+            fail InputError { message: "Mixed analysis input-observation policies" }
+        }
+        let .Some(path) = (try portable(owners, item.path)).ok() else { continue }
+        let children = item.excluded_children.clone()
+        children.sort()
+        children.dedup()
+        saved.inputs.push(AnalysisInput { path, kind: item.kind, hash: item.hash.clone(), excluded_children: children })
+    }
+    let unmapped = targets.len() - saved.targets.len() + fingerprints.len() - saved.inputs.len()
+    if unmapped > 0 { saved.limitations.push(Limitation { code: "unmapped_input", count: unmapped }) }
+    if fingerprints.is_empty() { saved.limitations.push(Limitation { code: "no_observed_inputs", count: 1 }) }
+    saved.targets.sort()
+    saved.targets.dedup()
+    saved.roots.sort()
+    saved.inputs.sort_by { a, b => a.path.cmp(b.path) }
+    saved.inputs.dedup()
+    validate_provenance(saved)?
+    saved
+}
+
+pub fn build_selected(fingerprints: [FileFingerprint], targets: [BuildTarget], engine_versions: str, owners: Roots) -> Analysis fails { InputError } {
+    let paths = Vec.new<str>()
+    for target in targets { paths.push(target.path.clone()) }
+    let result = build_provenance(fingerprints, paths, engine_versions, owners)?
+    result.selection = .Some(capture_selection(targets, owners))
+    validate_provenance(result)?
+    result
+}

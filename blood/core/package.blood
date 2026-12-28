@@ -2,5 +2,5 @@ Package {
     name: "ccn_core"
     entry: "ccn_core.main"
     caps: []
-    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }]
+    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }]
 }

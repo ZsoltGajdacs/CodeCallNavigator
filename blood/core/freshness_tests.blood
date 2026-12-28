@@ -1,0 +1,93 @@
+namespace ccn_core
+
+priv fn observed_tree(base: str, kind: SnapshotKind, byte: u8) -> Snapshot fails { InputError } {
+    snapshot([SnapshotEntry { path: base.clone(), kind: .Directory },
+              SnapshotEntry { path: "$base/a.txt", kind, bytes: [byte] }])?
+}
+
+test "relocation keeps content valid while stale changes outrank legacy blockers" {
+    let owners = saved_roots("/repo")?
+    let original = observed_tree("/repo", .File, 1)?
+    let saved = build_provenance(capture_excluding(original, ["/repo/a.txt"], [])?, [], "{}", owners)?
+    let moved = saved_roots("/new")?
+    let tree = observed_tree("/new", .File, 1)?
+    let same = verify_inputs(tree, moved, .Some(saved.clone()), [], "generation")
+    assert same.input_status == .Match && same.contract_valid && verification_exit_code(same) == 0
+    saved.targets = ["@repo/Empty.CSPROJ"]
+    let old = verify_inputs(tree, moved, .Some(saved.clone()), [], "generation")
+    assert old.input_status == .Unverifiable && old.reasons[0].code == "legacy_csharp_input_policy"
+    let changed = verify_inputs(observed_tree("/new", .File, 2)?, moved, .Some(saved.clone()), [], "generation")
+    assert changed.input_status == .Stale && verification_exit_code(changed) == 1
+    assert changed.reasons[0].code == "legacy_csharp_input_policy" && changed.reasons[1].code == "input_changed"
+    assert changed.reasons[1].path == .Some("@repo/a.txt")
+    saved.engine_versions = r#"{"csharp_input_policy":"msbuild-preprocess.v2"}"#
+    assert verify_inputs(tree, moved, .Some(saved), [], "generation").input_status == .Match
+}
+
+test "missing metadata unavailable mappings unreadable inputs and invalid contracts remain distinct" {
+    let owners = saved_roots("/repo")?
+    let tree = observed_tree("/repo", .File, 1)?
+    let legacy = verify_inputs(tree, owners, .None, [], "saved")
+    assert legacy.input_status == .Unverifiable && legacy.reasons[0].code == "missing_analysis"
+    let empty = build_provenance([], [], "", owners)?
+    let absent = verify_inputs(tree, owners, .Some(empty), [], "saved")
+    assert absent.reasons.len() == 1 && absent.reasons[0].code == "no_observed_inputs"
+    let saved = build_provenance(capture_excluding(tree, ["/repo/a.txt"], [])?, [], "", owners)?
+    let unmapped = verify_inputs(tree, saved_roots("/moved")?, .Some(saved.clone()), [], "saved")
+    assert unmapped.reasons[0].code == "unavailable_root" && unmapped.reasons[0].path == .Some("@repo/")
+    let unreadable = verify_inputs(observed_tree("/repo", .Unreadable, 0)?, owners, .Some(saved.clone()), [], "saved")
+    assert unreadable.input_status == .Unverifiable && unreadable.reasons[0].code == "unreadable_input"
+    assert unreadable.reasons[0].operation == .Some("Read required analysis input")
+    saved.version = 2
+    let invalid = verify_inputs(tree, owners, .Some(saved), [], "saved")
+    assert !invalid.contract_valid && invalid.reasons[0].code == "invalid_contract" && verification_exit_code(invalid) == 2
+}
+
+test "live revisions observe new descendants without certifying unrecorded inputs" {
+    let owners = saved_roots("/repo")?
+    let tree = observed_tree("/repo", .File, 1)?
+    let saved = build_provenance(capture_excluding(tree, ["/repo", "/repo/a.txt"], [])?, [], "{}", owners)?
+    let removed = snapshot([SnapshotEntry { path: "/repo", kind: .Directory }])?
+    let absent = observe_inputs(removed, owners, .Some(saved.clone()), [], "gen")?
+    assert absent.complete && absent.report.input_status == .Stale
+    assert absent.report.reasons[1].code == "input_missing"
+    let added = observed_tree("/repo", .File, 1)?
+    let before = observe_inputs(added, owners, .Some(saved.clone()), [], "gen")?
+    assert before.complete && before.report.input_status == .Match
+    let revisions = Vec.new<str>()
+    for byte in [2u8, 3u8] {
+        let next = snapshot([
+            SnapshotEntry { path: "/repo", kind: .Directory },
+            SnapshotEntry { path: "/repo/a.txt", kind: .File, bytes: [1] },
+            SnapshotEntry { path: "/repo/new.txt", kind: .File, bytes: [byte] }
+        ])?
+        let after = observe_inputs(next, owners, .Some(saved.clone()), [], "gen")?
+        assert after.complete && after.report.input_status == .Stale && after.report.digest == "gen"
+        revisions.push(after.input_revision.get()?)
+    }
+    assert revisions[0] != revisions[1]
+}
+
+priv fn revision_alias(target: str) -> Snapshot fails { InputError } {
+    snapshot([
+        SnapshotEntry { path: "/p/src", kind: .Link, target: "/module" },
+        SnapshotEntry { path: "/module/data", kind: .Link, target: target.clone() },
+        SnapshotEntry { path: "/module/extra", kind: .Link, target: "/dir" },
+        SnapshotEntry { path: "/dir", kind: .Directory },
+        input_file("/first"), input_file("/second")
+    ])?
+}
+
+test "legacy revision detects retargeted file links and uncovered directory links below explicit aliases" {
+    let owners = saved_roots("/p")?
+    let first = revision_alias("/first")?
+    let current = observe_content(first, "/p/src", [], .Legacy)?
+    let saved = Analysis { roots: ["repo"], observation_policy: .Legacy,
+        inputs: [AnalysisInput { path: "@repo/src", kind: .Directory, hash: current.hash }] }
+    let before = observe_inputs(first, owners, .Some(saved.clone()), [], "generation")?
+    assert !before.complete && before.report.input_status == .Unverifiable
+    assert before.report.reasons.len() == 2 && before.report.reasons[1].code == "unfollowed_directory_link"
+    assert before.report.reasons[1].path == .Some("@repo/src/extra")
+    let next = observe_inputs(revision_alias("/second")?, owners, .Some(saved), [], "generation")?
+    assert next.input_revision != before.input_revision
+}

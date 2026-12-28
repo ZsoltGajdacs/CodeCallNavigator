@@ -1,0 +1,142 @@
+namespace ccn_core
+
+// Literal names affect display only. Never evaluate build scripts, properties
+// or expressions to infer an identity.
+priv fn display_literal(value: str) -> Option<str> {
+    if value.contains("$$") || value.contains("`") || value.contains("@(") || value.contains("%(") { return .None }
+    let text = ""
+    let space = false
+    for c in value.chars() {
+        if std.text.is_whitespace(c) {
+            space = !text.is_empty()
+        } else {
+            if space { text.push(" ") }
+            std.text.push_char(mut text, c)
+            space = false
+        }
+    }
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+priv fn discovery_label(tree: Snapshot, path: str, kind: str) -> str {
+    let file = std.path.file_name(path) ?? ""
+    if kind == "maven" || kind == "gradle" {
+        if kind == "maven" {
+            let name = xml_build_name(tree, std.path.join(path, "pom.xml"), true) ?? file
+            return "$file / $name (Maven)"
+        }
+        let name = gradle_name(tree, path) ?? file
+        return "$file / $name (Gradle)"
+    }
+    let folder = std.path.file_name(std.path.parent(path) ?? "") ?? ""
+    if kind == "typescript" || kind == "cargo" { return "$folder / $file" }
+    let suffix = file.len()
+    while suffix > 0 && file.byte(suffix - 1) != '.' { suffix -= 1 }
+    let stem = if suffix > 1 { file[0..suffix - 1].clone() } else { file.clone() }
+    if kind == "solution" { return "$folder / $stem (Solution)" }
+    let name = xml_build_name(tree, path, false) ?? stem
+    "$folder / $name (C# project)"
+}
+
+priv fn after_quote(source: str, start: u64) -> u64 {
+    let quote = source.byte(start)
+    let i = start + 1
+    while i < source.len() {
+        let c = source.byte(i)
+        i += 1
+        if c == quote { break }
+        if c == '\\' && i < source.len() { i += 1 }
+    }
+    i
+}
+
+priv fn strip_gradle_comments(source: str) -> str {
+    let out = ""
+    let i = 0u64
+    let start = 0u64
+    while i < source.len() {
+        let c = source.byte(i)
+        if c == 39 || c == '"' {
+            i = after_quote(source, i)
+            continue
+        }
+        if c == '/' && i + 1 < source.len() {
+            if source.byte(i + 1) == '/' {
+                out.push(source[start..i])
+                while i < source.len() && source.byte(i) != '\n' { i += 1 }
+                start = i
+                continue
+            }
+            if source.byte(i + 1) == '*' {
+                out.push(source[start..i])
+                out.push(" ")
+                i += 2
+                while i < source.len() {
+                    if source.byte(i) == '*' && i + 1 < source.len() && source.byte(i + 1) == '/' {
+                        i += 2
+                        break
+                    }
+                    if source.byte(i) == '\n' { out.push("\n") }
+                    i += 1
+                }
+                start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(source[start..])
+    out
+}
+
+priv fn gradle_depth(line: str, mut depth: u64) {
+    let i = 0u64
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == 39 || c == '"' {
+            i = after_quote(line, i)
+            continue
+        }
+        if c == '{' { depth += 1 }
+        if c == '}' && depth > 0 { depth -= 1 }
+        i += 1
+    }
+}
+
+priv fn gradle_literal(value: str) -> Option<str> {
+    let end = if value.ends_with(";") { value[0..value.len() - 1].trim_end().len() } else { value.len() }
+    if end < 2 { return .None }
+    let quote = value.byte(0)
+    if (quote != 39 && quote != '"') || value.byte(end - 1) != quote { return .None }
+    for i in 1..end - 1 {
+        if value.byte(i) == '\\' || value.byte(i) == quote { return .None }
+    }
+    display_literal(value[1..end - 1])
+}
+
+priv fn gradle_assignment(line: str) -> Option<str> {
+    let remaining = line.trim()
+    for part in ["rootProject", ".", "name", "="] {
+        if !remaining.starts_with(part) { return .None }
+        remaining = remaining[part.len()..].trim_start()
+    }
+    .Some(remaining)
+}
+
+priv fn gradle_name(tree: Snapshot, root: str) -> Option<str> {
+    for name in ["settings.gradle", "settings.gradle.kts"] {
+        let raw: Option<str> = try snapshot_text(tree, std.path.join(root, name))
+        let .Some(source) = raw else { continue }
+        if source.contains("\"\"\"") || source.contains("'''") { continue }
+        let depth = 0u64
+        let result: Option<str> = .None
+        for line in strip_gradle_comments(source).lines() {
+            if depth == 0 && gradle_assignment(line) is .Some(value) {
+                result = gradle_literal(value)
+            }
+            gradle_depth(line, mut depth)
+        }
+        if result.is_some() { return result }
+    }
+    .None
+}

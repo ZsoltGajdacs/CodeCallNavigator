@@ -1,0 +1,115 @@
+namespace ccn_core
+
+pub struct CompilerOutputs {
+    bytecode_directories: Vec<str> = []
+    raw_bytecode_directories: Option<Vec<str>> = .None
+    compile_classpath: Vec<str> = []
+    source_roots: Vec<str> = []
+    generated_source_directories: Vec<str> = []
+    build_inputs: Vec<str> = []
+}
+
+pub struct RefreshInputs {
+    version: u32 = 1
+    complete: bool
+    binding_policy: Option<str> = .None
+    owned_bytecode_directories: Vec<str> = []
+    directories: Vec<AnalysisInput> = []
+}
+
+pub struct CapturedRefresh { value: RefreshInputs, validation: Vec<FileFingerprint> = [] }
+
+priv fn overlaps(a: str, b: str) -> bool {
+    a == b || a.starts_with(directory_prefix(b)) || b.starts_with(directory_prefix(a))
+}
+
+// The checkout root can be a link. An output component below it cannot.
+priv fn direct_output(tree: Snapshot, path: str, owners: Roots) -> bool {
+    let spelling = portable(owners, path) ?? return false
+    let i = spelling.find("/") ?? return false
+    let root = input_path(owners, spelling[..i + 1].clone()) ?? return false
+    let current = resolved_path(tree, root) ?? return false
+    for part in spelling[i + 1..].clone().split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." || snapshot_kind(tree, current) == .File || snapshot_kind(tree, current) == .Other { return false }
+        current = std.path.join(current, part)
+        let kind = snapshot_kind(tree, current)
+        if kind == .Link || kind == .Unreadable { return false }
+    }
+    true
+}
+
+priv fn owned_outputs_safe(tree: Snapshot, outputs: CompilerOutputs, owners: Roots) -> bool {
+    let .Some(raw) = outputs.raw_bytecode_directories else { return false }
+    let actual = raw.clone()
+    actual.sort()
+    actual.dedup()
+    let expected = outputs.bytecode_directories.clone()
+    expected.sort()
+    expected.dedup()
+    if actual != expected { return false }
+    for output in actual {
+        if !direct_output(tree, output, owners) { return false }
+        for source in outputs.source_roots { if overlaps(output, source) { return false } }
+        for dep in outputs.compile_classpath {
+            if !expected.contains(dep) && overlaps(output, dep) { return false }
+        }
+        for item in outputs.build_inputs {
+            if item == output || item.starts_with(directory_prefix(output)) { return false }
+        }
+    }
+    true
+}
+
+priv fn refresh_exclusions(item: AnalysisInput, outputs: [str]) -> Vec<str> {
+    let names = item.excluded_children.clone()
+    let prefix = directory_prefix(item.path)
+    for output in outputs {
+        if !output.starts_with(prefix) { continue }
+        let child = output[prefix.len()..]
+        if !child.is_empty() && !child.contains("/") { names.push(child.clone()) }
+    }
+    names.sort()
+    names.dedup()
+    names
+}
+
+priv fn capture_directory(tree: Snapshot, owners: Roots, item: AnalysisInput, mut captured: CapturedRefresh) fails { InputError } {
+    let excluded = refresh_exclusions(item, captured.value.owned_bytecode_directories)
+    if excluded == item.excluded_children { return }
+    let local = input_path(owners, item.path)?
+    let current = observe_content(tree, local, item.excluded_children, .ScopedV1)?
+    if current.kind != item.kind || current.hash != item.hash {
+        fail InputError { message: "Input membership changed before refresh policy capture" }
+    }
+    let outputs = Vec.new<str>()
+    for child in excluded { outputs.push(std.path.join(local, child)) }
+    let observed = capture_excluding(tree, [local], outputs)?
+    if observed.is_empty() { fail InputError { message: "Directory override was not captured" } }
+    captured.value.directories.push(AnalysisInput { path: item.path.clone(), kind: .Directory,
+        hash: observed[0].hash.clone(), excluded_children: excluded })
+    captured.validation.push(observed[0].clone())
+}
+
+pub fn capture_refresh(tree: Snapshot, analysis: Analysis, outputs: CompilerOutputs, safe: bool, owners: Roots) -> CapturedRefresh fails { InputError } {
+    let owned = Vec.new<str>()
+    let complete = safe && owned_outputs_safe(tree, outputs, owners)
+    for local in outputs.bytecode_directories {
+        if (try portable(owners, local)).ok() is .Some(path) { owned.push(path) }
+        else { complete = false }
+    }
+    owned.sort()
+    owned.dedup()
+    let captured = CapturedRefresh { value: RefreshInputs { complete, binding_policy: .Some("direct.v1"), owned_bytecode_directories: owned.clone() } }
+    for item in analysis.inputs {
+        if beneath_output(item.path, owned) {
+            if item.kind == .Directory || (item.kind == .Missing && owned.contains(item.path)) { continue }
+            if (std.path.extension(item.path) ?? "") != "class" { captured.value.complete = false }
+        } else if item.kind == .Directory { capture_directory(tree, owners, item, mut captured)? }
+    }
+    captured.value.directories.sort_by { a, b =>
+        a.path.cmp(b.path).then(compare_children(a.excluded_children, b.excluded_children)).then(a.hash.cmp(b.hash))
+    }
+    captured.value.directories.dedup()
+    captured
+}

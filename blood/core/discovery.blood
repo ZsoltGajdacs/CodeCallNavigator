@@ -1,0 +1,102 @@
+namespace ccn_core
+
+@derive(std.Json, Eq)
+pub struct CargoOptions {
+    features: Vec<str> = []
+    no_default_features: bool = false
+    target_triple: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct BuildTarget {
+    path: str
+    language: str
+    kind: str
+    label: str = ""
+    cargo: Option<CargoOptions> = .None
+}
+
+@derive(std.Json, Eq, Hash)
+pub struct BuildIdentity { path: str, kind: str }
+
+@derive(std.Json, Eq)
+pub struct BuildDiscovery { targets: Vec<BuildTarget>, default_selection: Vec<BuildIdentity> }
+
+pub fn build_identity(target: BuildTarget) -> BuildIdentity {
+    BuildIdentity { path: target.path.clone(), kind: target.kind.clone() }
+}
+
+pub fn is_cargo(target: BuildTarget) -> bool {
+    target.language == "rust" && target.kind == "cargo"
+}
+
+pub fn supported_build_kind(language: str, kind: str) -> bool {
+    match language {
+        "csharp" => kind == "project" || kind == "solution",
+        "java" => kind == "maven" || kind == "gradle",
+        "typescript" => kind == "typescript",
+        "rust" => kind == "cargo",
+        _ => false,
+    }
+}
+
+// Compare normalized paths by components as Rust Path::cmp does. At a
+// component boundary "lib/a" precedes "lib-tools", even though '-' < '/'.
+priv fn path_order(a: str, b: str) -> Ordering {
+    let count = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..count {
+        if a.byte(i) == b.byte(i) { continue }
+        if a.byte(i) == '/' { return .Less }
+        if b.byte(i) == '/' { return .Greater }
+        return a.byte(i).cmp(b.byte(i))
+    }
+    a.len().cmp(b.len())
+}
+
+priv fn outer_build(roots: Set<str>, path: str) -> bool {
+    let directory = std.path.parent(path) ?? ""
+    while directory != "" {
+        if roots.contains(directory) { return true }
+        if directory == "/" { break }
+        directory = std.path.parent(directory) ?? ""
+    }
+    false
+}
+
+pub fn default_selection(targets: [BuildTarget]) -> Vec<BuildIdentity> {
+    let solution = false
+    let maven = Set.new<str>()
+    let gradle = Set.new<str>()
+    let configs = Set.new<str>()
+    for target in targets {
+        if target.kind == "solution" { solution = true }
+        if target.kind == "maven" { let _ = maven.insert(target.path.clone()) }
+        if target.kind == "gradle" { let _ = gradle.insert(target.path.clone()) }
+        if target.kind == "typescript" && (std.path.file_name(target.path) ?? "") == "tsconfig.json" {
+            let _ = configs.insert(std.path.parent(target.path) ?? "")
+        }
+    }
+    let identities = Vec.new<BuildIdentity>()
+    for target in targets {
+        if target.kind == "project" && solution { continue }
+        if target.kind == "maven" && (gradle.contains(target.path) || outer_build(maven, target.path)) { continue }
+        if target.kind == "typescript" && (std.path.file_name(target.path) ?? "") != "tsconfig.json" &&
+            configs.contains(std.path.parent(target.path) ?? "") { continue }
+        identities.push(build_identity(target))
+    }
+    identities.sort_by { a, b => path_order(a.path, b.path).then(a.kind.cmp(b.kind)) }
+    identities.dedup()
+    identities
+}
+
+pub fn build_discovery(move targets: Vec<BuildTarget>) -> BuildDiscovery {
+    let selected = default_selection(targets)
+    BuildDiscovery { targets, default_selection: selected }
+}
+
+pub fn default_targets(move discovery: BuildDiscovery) -> Vec<BuildTarget> {
+    let selected = Set.new<BuildIdentity>()
+    for identity in move discovery.default_selection { let _ = selected.insert(identity) }
+    discovery.targets.retain { target => selected.contains(build_identity(target)) }
+    discovery.targets
+}

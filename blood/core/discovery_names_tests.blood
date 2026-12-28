@@ -1,0 +1,54 @@
+namespace ccn_core
+
+priv fn named_file(file: str, content: str) -> str fails { InputError } {
+    let path = "/billing/$file"
+    let tree = snapshot([build_file(path, content)])?
+    let direct = target_from_file(tree, path)?
+    let scanned = discover(tree, "/billing")?
+    assert scanned.len() == 1 && direct == scanned[0]
+    direct.label
+}
+
+test "Maven names use only direct literal children and decode entities and comments" {
+    let source = r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><name>Catalog &amp; <!--note--> Search</name></project>"#
+    assert named_file("pom.xml", source)? == "billing / Catalog & Search (Maven)"
+    let fallback = r#"<project><parent><name>Wrong</name></parent><name>${computed}</name><artifactId>good</artifactId></project>"#
+    assert named_file("pom.xml", fallback)? == "billing / good (Maven)"
+    for invalid in ["malformed", "<project><name>a<b/>c</name></project>", "<project><name>bad</name></wrong>",
+                    "<project><name> </name></project>", "<project><name>bad</name>"] {
+        assert named_file("pom.xml", invalid)? == "billing / billing (Maven)"
+    }
+}
+
+test "C sharp names prefer last unconditional ProjectName then literal AssemblyName" {
+    let source = r#"<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><PropertyGroup><ProjectName>Earlier</ProjectName><ProjectName>Billing　 API</ProjectName><AssemblyName>Billing.Assembly</AssemblyName></PropertyGroup></Project>"#
+    assert named_file("App.csproj", source)? == "billing / Billing API (C# project)"
+    let fallback = r#"<Project><PropertyGroup Condition="true"><ProjectName>Wrong</ProjectName></PropertyGroup><PropertyGroup><ProjectName Condition="true">Wrong</ProjectName><AssemblyName>Assembly</AssemblyName></PropertyGroup></Project>"#
+    assert named_file("App.csproj", fallback)? == "billing / Assembly (C# project)"
+    let invalid = r#"<Project><PropertyGroup><ProjectName>$(Name)</ProjectName></PropertyGroup></Project>"#
+    assert named_file("App.csproj", invalid)? == "billing / App (C# project)"
+    assert named_file("App.Mobile.sln", "")? == "billing / App.Mobile (Solution)"
+}
+
+priv fn gradle_label(code: str) -> str fails { InputError } {
+    let tree = snapshot([build_file("/billing/build.gradle", "rootProject.name = 'Wrong'"),
+                         build_file("/billing/settings.gradle.kts", code)])?
+    let targets = discover(tree, "/billing")?
+    assert targets.len() == 1
+    targets[0].label.clone()
+}
+
+test "Gradle display metadata accepts only top level literal settings assignments" {
+    for valid in ["// rootProject.name = 'Wrong'\nrootProject.name = 'Billing // API'; // comment",
+                  "/* rootProject.name = 'Wrong' */\nrootProject . name = \"Billing // API\"",
+                  "val s = \"{\"\nrootProject.name = 'Billing // API'"] {
+        assert gradle_label(valid)? == "billing / Billing // API (Gradle)"
+    }
+    for computed in [r#"rootProject.name = "${computed}""#, "rootProject.name = 'Billing' + suffix",
+                     "rootProject.name = 'Earlier'\nrootProject.name = elsewhere",
+                     "if (enabled) {\nrootProject.name = 'Conditional'\n}",
+                     "val example = '''\nrootProject.name = 'Wrong'\n'''",
+                     "val example = \"\"\"\nrootProject.name = 'Wrong'\n\"\"\""] {
+        assert gradle_label(computed)? == "billing / billing (Gradle)"
+    }
+}

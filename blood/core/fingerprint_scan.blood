@@ -1,0 +1,142 @@
+namespace ccn_core
+
+priv enum ScanMode { Sources, BuildInputs, ObservedScopes }
+
+priv fn generated_marker(tree: Snapshot, entry: SnapshotEntry, name: str) -> bool {
+    if entry.kind != .Directory || (name != ".mvn" && name != ".codecallnavigator") { return false }
+    if tree.children.get_view(entry.path) is .Some(children) {
+        for index in children {
+            if name == ".codecallnavigator" {
+                if !generated_graph_output(tree.entries[index].path) { return false }
+            } else if tree.entries[index].kind != .Directory || (std.path.file_name(tree.entries[index].path) ?? "") != "target" {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn relevant_file(path: str) -> bool {
+    let name = std.path.file_name(path) ?? ""
+    if (name == "layers.yml" || name == "functional-core.yml") &&
+        (std.path.file_name(std.path.parent(path) ?? "") ?? "") == ".codecallnavigator" { return true }
+    match std.path.extension(path) ?? "" {
+        "cs" | "java" | "csproj" | "sln" | "slnx" | "props" | "targets" | "gradle" | "kts" => true,
+        _ => match std.text.lower(name) {
+            "global.json" | "nuget.config" | "lombok.config" | "gradle.properties" |
+            "gradle-wrapper.properties" | "gradle-wrapper.jar" | "pom.xml" |
+            "maven.config" | "jvm.config" | "extensions.xml" | "settings.xml" |
+            "toolchains.xml" | "maven-wrapper.properties" | "maven-wrapper.jar" | "mvnw" | "mvnw.cmd" => true,
+            _ => false,
+        },
+    }
+}
+
+pub fn includes_scoped_tree_entry(path: str, directory: bool, link: bool) -> bool {
+    let name = std.path.file_name(path) ?? ""
+    !link && !(directory && name.starts_with(".")) && !excluded_directory(name) && !generated_graph_output(path)
+}
+
+priv fn beneath_output(path: str, outputs: [str]) -> bool {
+    for output in outputs {
+        if path == output || path.starts_with(directory_prefix(output)) { return true }
+    }
+    false
+}
+
+priv struct ScanDirectory { path: str, actual: str }
+
+priv struct InputScan {
+    mode: ScanMode
+    policy: InputPolicy
+    paths: Set<str> = Set.new()
+    visited: Set<str> = Set.new()
+    pending: Vec<ScanDirectory> = []
+}
+
+priv fn collect_entry(tree: Snapshot, entry: SnapshotEntry, directory: str, outputs: [str], mut scan: InputScan) {
+    if scan.policy == .ScopedV1 && incidental_entry(entry) { return }
+    let name = std.path.file_name(entry.path) ?? ""
+    let path = std.path.join(directory, name)
+    if generated_graph_output(path) || beneath_output(path, outputs) { return }
+    if entry.kind == .Directory {
+        if excluded_directory(name) { return }
+        if scan.mode is .ObservedScopes && generated_marker(tree, entry, name) { return }
+        scan.pending.push(ScanDirectory { path, actual: entry.path.clone() })
+        return
+    }
+    if scan.mode is .ObservedScopes {
+        if entry.kind == .Link && excluded_directory(name) && (input_kind(tree, path) ?? .Missing) == .Directory {
+            return
+        }
+    } else {
+        // Select paths before opening files. Capture must report read failures
+        // for selected files, without attempting unrelated source-tree files.
+        if entry.kind != .File && entry.kind != .Unreadable { return }
+        if scan.mode is .Sources && !relevant_file(path) { return }
+    }
+    let _ = scan.paths.insert(path)
+}
+
+priv fn scan_input_directory(tree: Snapshot, outputs: [str], mut scan: InputScan) {
+    let exclusion_key = std.json.encode(outputs.to_vec())
+    while scan.pending.try_pop() is .Some(directory) {
+        // Only a descendant output changes traversal. A later explicit root
+        // inside an output must be allowed to visit its generated sources.
+        let key = if outputs.is_empty() { directory.path.clone() }
+                  else { "${directory.path}\0$exclusion_key" }
+        if !scan.visited.insert(key) { continue }
+        let _ = scan.paths.insert(directory.path.clone())
+        if tree.children.get_view(directory.actual) is .Some(children) {
+            for i in children { collect_entry(tree, tree.entries[i], directory.path, outputs, mut scan) }
+        }
+    }
+}
+
+priv fn collect_root(tree: Snapshot, root: str, outputs: [str], mut scan: InputScan) fails { InputError } {
+    let path = checked_snapshot_path(root)?
+    if generated_graph_output(path) { return }
+    let actual = resolved_path(tree, path)?
+    if snapshot_kind(tree, actual) != .Directory {
+        let _ = scan.paths.insert(path)
+        return
+    }
+    let descendants = Vec.new<str>()
+    for output in outputs {
+        if output != path && output.starts_with(directory_prefix(path)) { descendants.push(output.clone()) }
+    }
+    scan.pending.push(ScanDirectory { path, actual })
+    scan_input_directory(tree, descendants, mut scan)
+}
+
+priv fn ordered_paths(paths: Set<str>) -> Vec<str> {
+    let result = Vec.new<str>()
+    for path in paths.items_view() { result.push(path.clone()) }
+    result.sort_by { a, b => path_order(a, b) }
+    result
+}
+
+priv fn broad_incidental(tree: Snapshot, root: str) -> bool fails { InputError } {
+    let .Some(index) = lexical_entry(tree, root)? else { return false }
+    incidental_entry(tree.entries[index])
+}
+
+pub fn collect_inputs(tree: Snapshot, roots: [ScanRoot], outputs: [str], sources_only: bool) -> Vec<str> fails { InputError } {
+    let scan = InputScan { mode: if sources_only { .Sources } else { .BuildInputs }, policy: .ScopedV1 }
+    for root in roots {
+        match root {
+            .Broad(path) => {
+                if broad_incidental(tree, path)? { continue }
+                collect_root(tree, path, outputs, mut scan)?
+            },
+            .Required(path) => collect_root(tree, path, outputs, mut scan)?,
+        }
+    }
+    ordered_paths(scan.paths)
+}
+
+pub fn observation_paths(tree: Snapshot, roots: [str], outputs: [str], policy: InputPolicy) -> Vec<str> fails { InputError } {
+    let scan = InputScan { mode: .ObservedScopes, policy }
+    for path in roots { collect_root(tree, path, outputs, mut scan)? }
+    ordered_paths(scan.paths)
+}

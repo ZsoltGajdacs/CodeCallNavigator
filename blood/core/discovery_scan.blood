@@ -1,0 +1,149 @@
+namespace ccn_core
+
+pub fn excluded_directory(name: str) -> bool {
+    match name {
+        ".git" | ".gradle" | ".idea" | ".serena" | ".backlog" | "vendor" | "node_modules" |
+        "build" | "obj" | "bin" | "target" | ".godot" => true,
+        _ => false,
+    }
+}
+
+pub fn generated_graph_output(path: str) -> bool {
+    if !path.contains(".codecallnavigator") { return false }
+    let parts = path.split("/")
+    for i in 1..parts.len() {
+        if parts[i - 1] != ".codecallnavigator" { continue }
+        let name = parts[i]
+        if name == "objects" { return true }
+        if i + 1 == parts.len() {
+            return match name {
+                "refresh.lock" | "graph.json" | "graph.manifest.schema.json" | "graph.schema.json" |
+                "README.md" | "graph.lock" | "publication.lock" | "previous.json" |
+                "inference.sqlite3" | "inference.sqlite3-wal" | "inference.sqlite3-shm" |
+                "inference.sqlite3-journal" => true,
+                _ => name.starts_with(".graph-publish-"),
+            }
+        }
+    }
+    false
+}
+
+priv fn typescript_output(path: str) -> bool {
+    for component in path.split("/") {
+        if component == ".next" || component == "dist" || component == "coverage" { return true }
+    }
+    false
+}
+
+priv fn gradle_file(name: str) -> bool {
+    match name {
+        "settings.gradle" | "settings.gradle.kts" | "build.gradle" | "build.gradle.kts" => true,
+        _ => false,
+    }
+}
+
+priv fn has_settings(tree: Snapshot, root: str) -> bool {
+    for name in ["settings.gradle", "settings.gradle.kts"] {
+        let path = std.path.join(root, name)
+        let actual: Option<str> = try resolved_path(tree, path)
+        if actual is .Some(file) && snapshot_kind(tree, file) == .File { return true }
+    }
+    false
+}
+
+priv fn discovered_target(tree: Snapshot, path: str, language: str, kind: str) -> BuildTarget {
+    BuildTarget { path: path.clone(), language: language.clone(), kind: kind.clone(),
+        label: discovery_label(tree, path, kind) }
+}
+
+priv fn file_target(tree: Snapshot, path: str, explicit: bool) -> Option<BuildTarget> {
+    let name = std.path.file_name(path) ?? ""
+    if name == "Cargo.toml" { return .Some(discovered_target(tree, path, "rust", "cargo")) }
+    if name == "pom.xml" { return .Some(discovered_target(tree, std.path.parent(path) ?? ".", "java", "maven")) }
+    if name.starts_with("tsconfig.") && name.ends_with(".json") && (explicit || !typescript_output(path)) {
+        return .Some(discovered_target(tree, path, "typescript", "typescript"))
+    }
+    if name.ends_with(".csproj") && name != ".csproj" {
+        return .Some(discovered_target(tree, path, "csharp", "project"))
+    }
+    if (name.ends_with(".sln") && name != ".sln") || (name.ends_with(".slnx") && name != ".slnx") {
+        return .Some(discovered_target(tree, path, "csharp", "solution"))
+    }
+    .None
+}
+
+pub fn target_from_file(tree: Snapshot, path: str) -> BuildTarget fails { InputError } {
+    let actual = resolved_path(tree, path)?
+    if snapshot_kind(tree, actual) == .Missing { fail InputError { message: "Cannot open selected build file" } }
+    file_target(tree, actual, true) ?? fail InputError { message: "Unsupported build file: $actual" }
+}
+
+priv struct BuildScan {
+    targets: Vec<BuildTarget> = []
+    gradle: Set<str> = Set.new()
+    settings: Set<str> = Set.new()
+}
+
+priv fn scan_directory(tree: Snapshot, root: str, recursive: bool) -> Vec<BuildTarget> fails { InputError } {
+    let scan = BuildScan {}
+    let pending: Vec<str> = [root.clone()]
+    while !pending.is_empty() {
+        let folder = pending.pop() ?? break
+        let .Some(children) = tree.children.get_view(folder) else { continue }
+        for i in children {
+            let item = tree.entries[i]
+            if recursive && (incidental_entry(item) || generated_graph_output(item.path)) { continue }
+            let name = std.path.file_name(item.path) ?? ""
+            if item.kind == .Unreadable { fail InputError { message: "Cannot read ${item.path}" } }
+            if item.kind == .Directory && recursive && !excluded_directory(name) { pending.push(item.path.clone()) }
+            if item.kind != .File { continue }
+            if gradle_file(name) {
+                if scan.gradle.insert(folder.clone()) && has_settings(tree, folder) {
+                    let _ = scan.settings.insert(folder.clone())
+                }
+            } else if file_target(tree, item.path, false) is .Some(target) {
+                scan.targets.push(target)
+            }
+        }
+    }
+    for path in scan.gradle.items_view() {
+        if scan.settings.contains(path) || !outer_build(scan.settings, path) {
+            scan.targets.push(discovered_target(tree, path, "java", "gradle"))
+        }
+    }
+    // Stable sort leaves Maven before Gradle for a shared directory.
+    scan.targets.sort_by { a, b => path_order(a.path, b.path) }
+    scan.targets
+}
+
+pub fn discover(tree: Snapshot, root: str) -> Vec<BuildTarget> fails { InputError } {
+    let actual = resolved_path(tree, root)?
+    if snapshot_kind(tree, actual) == .Missing { fail InputError { message: "Cannot open the selected project folder" } }
+    if snapshot_kind(tree, actual) != .Directory { fail InputError { message: "Select a project folder" } }
+    scan_directory(tree, actual, true)?
+}
+
+// Recorded selections keep their own Cargo options and are never replaced
+// by descendants, a different build tool in the same folder, or defaults.
+pub fn rediscover_exact(tree: Snapshot, selected: BuildTarget) -> BuildTarget fails { InputError } {
+    let actual = resolved_path(tree, selected.path)?
+    let found: Vec<BuildTarget> = match snapshot_kind(tree, actual) {
+        .File => [target_from_file(tree, selected.path)?],
+        .Directory => scan_directory(tree, actual, false)?,
+        _ => fail InputError { message: "Cannot open recorded target" },
+    }
+    for target in move found {
+        if target.kind != selected.kind || target.language != selected.language { continue }
+        // Directory iteration preserves the recorded lexical owner, including
+        // a root slash from hydrating "@repo/". File selection canonicalizes.
+        if target.path == actual && snapshot_kind(tree, actual) == .Directory {
+            target.path = selected.path.clone()
+            target.label = discovery_label(tree, std.path.normalize(selected.path), target.kind)
+        }
+        if target.path == selected.path {
+            target.cargo = selected.cargo.clone()
+            return target
+        }
+    }
+    fail InputError { message: "The exact recorded target is no longer available; run a manual refresh" }
+}

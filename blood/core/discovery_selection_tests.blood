@@ -1,0 +1,45 @@
+namespace ccn_core
+
+test "exact target capture preserves co-located build kinds and relocates Cargo manifests under linked roots" {
+    let source = roots([LogicalRoot { name: "repo", path: "/checkout" },
+                        LogicalRoot { name: "lib", path: "/checkout/lib" }])?
+    let options = CargoOptions { features: ["x", "a", "x"] }
+    let cargo = BuildTarget { path: "/checkout/lib/Cargo.toml", kind: "cargo", language: "rust", cargo: .Some(options) }
+    let maven = BuildTarget { path: "/checkout", kind: "maven", language: "java" }
+    let gradle = BuildTarget { path: "/checkout", kind: "gradle", language: "java" }
+    let saved = capture_selection([maven.clone(), gradle, cargo, maven], source)
+    assert saved.complete && saved.targets.len() == 3 && saved.targets[0].path == "@lib/Cargo.toml"
+    assert saved.targets[1].kind == "gradle" && saved.targets[2].kind == "maven"
+    validate_selection(saved, ["repo", "lib"])?
+    let moved = roots([LogicalRoot { name: "repo", path: "/next" }, LogicalRoot { name: "lib", path: "/library" }])?
+    let selected = resolve_selection(.Some(saved), moved)?
+    assert selected[0].path == "/library/Cargo.toml" && selected[0].label == "Cargo.toml"
+    assert selected[0].cargo is .Some(settings) && settings.features == ["a", "x"]
+    assert selected[1].path == "/next/" && selected[2].path == "/next/"
+    let tree = snapshot([build_file("/next/pom.xml", ""), build_file("/next/build.gradle", "")])?
+    assert rediscover_exact(tree, selected[1])?.kind == "gradle"
+    assert rediscover_exact(tree, selected[2])?.kind == "maven"
+}
+
+test "partial legacy future duplicate and escaping build selections never trigger guessed rediscovery" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/p" }])?
+    let outside = BuildTarget { path: "/other", kind: "maven", language: "java" }
+    let partial = capture_selection([outside], owners)
+    assert !partial.complete && partial.targets.is_empty()
+    assert (try resolve_selection(.Some(partial), owners)).is_err()
+    assert (try resolve_selection(.None, owners)).is_err()
+    let future = SavedSelection { version: 2 }
+    validate_selection(future, [])?
+    assert (try resolve_selection(.Some(future), owners)).is_err()
+    let target = SavedTarget { path: "@repo/", kind: "maven", language: "java" }
+    let duplicate = SavedSelection { complete: true, targets: [target.clone(), target.clone()] }
+    assert (try resolve_selection(.Some(duplicate), owners)).is_err()
+    for path in ["@repo/../away", "@repo//absolute", "@other/sub", "file"] {
+        let saved = SavedSelection { complete: true, targets: [target.clone()] }
+        saved.targets[0].path = path.clone()
+        assert (try validate_selection(saved, ["repo"])).is_err()
+        assert (try resolve_selection(.Some(saved), owners)).is_err()
+    }
+    target.language = "rust"
+    assert (try resolve_selection(.Some(SavedSelection { complete: true, targets: [target] }), owners)).is_err()
+}
