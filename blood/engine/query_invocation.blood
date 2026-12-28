@@ -1,0 +1,45 @@
+namespace ccn_engine
+
+priv fn region_wire(g: ccn_core.GraphIndex, area: ccn_core.InvocationBoundaryRegion) -> str {
+    let edges = Vec.new<str>()
+    for edge in area.edges {
+        edges.push("{\"from_class\":${std.json.encode(edge.from_class)},\"to_class\":${std.json.encode(edge.to_class)},\"relationship\":${navigation_edge(g, edge.relationship)}}")
+    }
+    let result = "{\"gateway\":${std.json.encode(area.gateway)},\"members\":${std.json.encode(area.members)},\"edges\":${query_list(edges)}"
+    if !area.within_class_edges.is_empty() {
+        let internal = Vec.new<str>()
+        for edge in area.within_class_edges {
+            internal.push("{\"class\":${std.json.encode(edge.class)},\"classification\":${navigation_classification(edge.classification)},\"count\":${edge.count}}")
+        }
+        result.push(",\"within_class_edges\":${query_list(internal)}")
+    }
+    "$result,\"total_members\":${area.total_members},\"omitted_members\":${area.omitted_members},\"omitted_edges\":${area.omitted_edges},\"more\":${area.more}}"
+}
+
+priv fn query_invocation(q: std.json.DocNode, g: ccn_core.GraphIndex) -> str fails { QueryReply } {
+    let f: Option<ccn_core.Filter> = if q.get("filter").is_some() { .Some(query_filter(q)?) } else { .None }
+    let s = query_field(q, "selection")?
+    let offset = query_page_number(s, "offset", 0)
+    let limit = query_page_number(s, "limit", 0)
+    let kind = query_string(s, "kind")?
+    if kind == "overview" {
+        return std.json.encode(ccn_core.invocation_overview(g, overview_depth(s), f) ?? fail invalid_query("Invalid boundary depth"))
+    }
+    if kind == "catalog" {
+        let page = ccn_core.invocation_catalog(g, offset, limit, f) ?? fail invalid_query("Invalid boundary catalog page")
+        let areas = Vec.new<str>()
+        for area in page.regions { areas.push(region_wire(g, area)) }
+        return "{\"regions\":${query_list(areas)},\"total_regions\":${page.total_regions},\"more\":${page.more}}"
+    }
+    let key = query_field(s, "gateway")?
+    let gateway = ccn_core.ClassIdentity { build: query_string(key, "build")?, project: query_string(key, "project")?, container: query_string(key, "container")? }
+    if kind == "detail" {
+        let detail = ccn_core.invocation_detail(g, gateway, offset, limit, f) ?? fail invalid_query("Invalid boundary detail page")
+        let area = if detail.r#region is .Some(a) { region_wire(g, a) } else { "null" }
+        return "{\"region\":$area}"
+    }
+    let page = ccn_core.invocation_neighborhood(g, gateway, query_number(s, "depth")?.to_u32(), offset, limit, f)
+        ?? fail invalid_query("Invalid boundary neighborhood")
+    let area = if page.r#region is .Some(a) { region_wire(g, a) } else { "null" }
+    "{\"region\":$area,\"eligible_members\":${page.eligible_members}}"
+}

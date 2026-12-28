@@ -1,10 +1,10 @@
 namespace ccn_engine
 
-pub struct QueryReply { json: str, failed: bool }
+pub struct QueryReply { json: str, failed: bool, error: str = "null" }
 
 pub fn query_error(code: str, message: str) -> QueryReply {
     let error = "{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}"
-    QueryReply { json: "{\"version\":2,\"generation\":null,\"freshness\":null,\"result\":null,\"error\":$error}", failed: true }
+    QueryReply { json: "{\"version\":2,\"generation\":null,\"freshness\":null,\"result\":null,\"error\":$error}", failed: true, error }
 }
 
 priv fn invalid_query(message: str) -> QueryReply { query_error("invalid_request", message) }
@@ -79,15 +79,7 @@ priv fn mapped_query_roots(project: str, move roots: Vec<ccn_core.LogicalRoot>) 
     ccn_core.roots(roots) ?? fail invalid_query("Invalid or duplicate logical root")
 }
 
-priv fn query_catalog(library: str, project: str) -> ccn_core.CatalogEntry needs { Storage, Database } fails { StoreError } {
-    let guard = history_reader(library)?
-    defer store_close(guard)
-    let db = history_database(library, false)?
-    defer history_close(db)
-    history_working(db, ccn_core.graph_digest(project))?
-}
-
-priv fn query_dispatch(move request: QueryEnvelope, query: std.json.DocNode) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, query: std.json.DocNode) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
     let unavailable = query_error("unsupported_operation", "Query operation not available: ${request.kind}")
     // Saved revision and unbound live queries bypass the working catalog.
     match request.kind {
@@ -100,40 +92,28 @@ priv fn query_dispatch(move request: QueryEnvelope, query: std.json.DocNode) -> 
         _ => {},
     }
     let project = project_canonical(request.project) ?? fail query_error("project_unavailable", "Cannot open project")
-    let _roots = mapped_query_roots(project, move request.roots)?
+    let key = query_mapping(project, request.roots)
+    let roots = mapped_query_roots(project, move request.roots)?
     if request.expected.is_none() && (request.kind == "explorer" || request.kind == "live_source") {
         query_limit_values(query, request.kind)?
-        return unavailable
+        return query_result("null", "null", live_files(query, request.kind, roots)?)
     }
     let library = match try project_library() {
         .Ok(root) => root,
         .Err(error) => fail query_error("graph_unavailable", error.message),
     }
-    let entry = match try query_catalog(library, project) {
-        .Err(error) => {
-            if error.message == "Local graph library missing" || error.message == "Missing working graph" {
-                fail query_error("graph_missing", "No saved working graph in the local library")
-            }
-            fail query_error("graph_unavailable", error.message)
-        },
-        .Ok(value) => value,
-    }
-    if request.expected is .Some(expected) && expected != ccn_core.graph_digest(entry.manifest) {
-        fail query_error("generation_mismatch", "The saved graph changed; reload before combining results")
-    }
-    query_limit_values(query, request.kind)?
-    unavailable
+    saved_query(mut session, library, project, move key, move roots, request.expected, query, request.kind)?
 }
 
-priv fn query_document(input: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+priv fn query_document(mut session: QuerySession, input: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
     if input.len() > 4194304 { fail invalid_query("Query request exceeds 4 MiB") }
     let doc = std.json.Doc.parse_with(input, std.json.ParseOptions { surrogates: .Reject }) ?? fail invalid_query("Invalid query JSON")
     let request = query_envelope(doc.root())?
-    query_dispatch(move request, query_field(doc.root(), "query")?)?
+    query_dispatch(mut session, move request, query_field(doc.root(), "query")?)?
 }
 
-pub fn query_response(input: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } {
-    match try query_document(input) {
+priv fn query_response(mut session: QuerySession, input: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } {
+    match try query_document(mut session, input) {
         .Ok(reply) => reply,
         .Err(reply) => reply,
     }

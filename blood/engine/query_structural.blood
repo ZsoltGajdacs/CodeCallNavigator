@@ -1,0 +1,57 @@
+namespace ccn_engine
+
+priv fn query_page_number(q: std.json.DocNode, key: str, fallback: u64) -> u64 {
+    if q.get(key) is .Some(value) { value.as_u64() ?? fallback } else { fallback }
+}
+
+priv fn query_search_page(index: ccn_core.NameSearchIndex, q: std.json.DocNode) -> str fails { QueryReply } {
+    let category: ccn_core.SearchCategory = match query_string(q, "category") ?? "all" {
+        "classes" => .Classes, "methods" => .Methods, _ => .All,
+    }
+    let request = ccn_core.NameSearchQuery { text: query_string(q, "text")?, category,
+        offset: query_page_number(q, "offset", 0), limit: query_page_number(q, "limit", 50) }
+    let page = ccn_core.query_search(index, request) ?? fail invalid_query("Invalid search limits")
+    let hits = Vec.new<str>()
+    for hit in page.hits {
+        let target = match hit.target {
+            .Class { identity, members, file_container } =>
+                "{\"kind\":\"class\",\"build\":${std.json.encode(identity.build)},\"project\":${std.json.encode(identity.project)},\"container\":${std.json.encode(identity.container)},\"file_container\":$file_container,\"member_count\":${members.len()}}",
+            .Method { identity, .. } => "{\"kind\":\"method\",\"symbol\":${std.json.encode(identity)}}",
+        }
+        hits.push("{\"name\":${std.json.encode(hit.name)},\"detail\":${std.json.encode(hit.detail)},\"target\":$target}")
+    }
+    "{\"hits\":[${std.text.join(hits, ",")}],\"more\":${page.more},\"offset\":${request.offset},\"limit\":${request.limit}}"
+}
+
+priv fn query_status(graph: ccn_core.GraphData, metadata: str) -> str {
+    let out = "{\"nodes\":${graph.nodes.len()},\"edges\":${graph.edges.len()}"
+    query_diagnostics(mut out, graph.diagnostics)
+    if metadata != "null" && !metadata.is_empty() { out.push(",\"effective_analysis\":$metadata") }
+    "$out}"
+}
+
+priv fn structural_query(mut loaded: QueryGeneration, project: str, metadata: str, q: std.json.DocNode, kind: str) -> str needs { Storage, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    query_limit_values(q, kind)?
+    if kind == "search" {
+        if loaded.search.is_none() { loaded.search = .Some(ccn_core.name_index(loaded.graph.data)) }
+        if loaded.search is .Some(index) { return query_search_page(index, q)? }
+    }
+    let graph = loaded.graph
+    match kind {
+        "status" => query_status(graph.data, metadata),
+        "snapshot" => ccn_core.runtime_snapshot(graph.data),
+        "symbol" => {
+            let symbol = query_string(q, "symbol")?
+            let id = ccn_core.node_index(graph, symbol) ?? fail query_error("symbol_missing", "No symbol $symbol in this generation")
+            ccn_core.runtime_node(graph.data.nodes[id.to_u64()])
+        },
+        "source" => saved_source(q, graph, loaded.roots)?,
+        "explorer" | "live_source" => live_files(q, kind, loaded.roots)?,
+        "selection" | "render_selection" | "inspect" | "neighbors" => query_navigation(q, kind, graph)?,
+        "entry_points" => query_entries(q, graph)?,
+        "invocation_boundaries" => query_invocation(q, graph)?,
+        "architecture" => query_layers(mut loaded.layers, q, project, graph.data)?,
+        "architecture_boundaries" => query_style(mut loaded.style, q, project, graph, loaded.analysis)?,
+        _ => fail query_error("unsupported_operation", "Query operation not available: $kind"),
+    }
+}

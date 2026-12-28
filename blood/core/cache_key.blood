@@ -2,30 +2,10 @@ namespace ccn_core
 
 pub const INFERENCE_FORMAT: u32 = 1
 
-// Cache keys use declaration-order serde JSON, not the alphabetically sorted
-// portable graph encoding. Omitted source coordinates stay absent.
-priv fn cache_site(mut out: str, site: SourceSite) {
-    wire_key(mut out, "site")
-    out.push("{")
-    wire_value(mut out, "file", site.file)
-    wire_value(mut out, "line", site.line)
-    if site.column is .Some(column) { wire_value(mut out, "column", column) }
-    if site.span is .Some(span) { wire_span(mut out, span) }
-    out.push("}")
-}
-
+// Cache keys use the same declaration-order serde fields as runtime snapshots.
 priv fn route_digest(route: RouteFact) -> str {
     let out = "{"
-    wire_value(mut out, "symbol", route.symbol)
-    wire_value(mut out, "build", route.build)
-    wire_value(mut out, "application", route.application)
-    wire_value(mut out, "framework", route.framework)
-    wire_value(mut out, "kind", route.kind)
-    wire_value(mut out, "path", route.path)
-    wire_value(mut out, "methods", route.methods)
-    cache_site(mut out, route.site)
-    wire_value(mut out, "restrictions", route.restrictions)
-    wire_value(mut out, "order", route.order)
+    runtime_route(mut out, route)
     out.push("}")
     graph_digest(out)
 }
@@ -33,15 +13,7 @@ priv fn route_digest(route: RouteFact) -> str {
 priv fn cache_usage(mut out: str, usage: BoundaryUse) {
     wire_key(mut out, "usage")
     out.push("{")
-    wire_value(mut out, "symbol", usage.symbol)
-    wire_value(mut out, "build", usage.build)
-    wire_value(mut out, "application", usage.application)
-    wire_value(mut out, "kind", usage.kind)
-    wire_value(mut out, "path", usage.path)
-    wire_value(mut out, "method", usage.method)
-    cache_site(mut out, usage.site)
-    wire_value(mut out, "rule", usage.rule)
-    wire_value(mut out, "flow", usage.flow)
+    runtime_usage(mut out, usage)
     out.push("}")
 }
 

@@ -1,0 +1,112 @@
+namespace ccn_core
+
+priv fn wire_style_candidate(mut out: str, candidate: Candidate) {
+    wire_row(mut out)
+    wire_value(mut out, "style", style_tag(candidate.style))
+    wire_value(mut out, "score", candidate.score)
+    wire_value(mut out, "supporting", candidate.supporting)
+    wire_value(mut out, "conflicting", candidate.conflicting)
+    wire_value(mut out, "unclassified", candidate.unclassified)
+    wire_value(mut out, "distinguishing_evidence", candidate.distinguishing_evidence)
+    if candidate.auto_assessment is .Some(auto) {
+        wire_key(mut out, "auto_assessment")
+        out.push("{")
+        wire_value(mut out, "signature_complete", auto.signature_complete)
+        wire_value(mut out, "covered_entries", auto.covered_entries)
+        wire_value(mut out, "total_entries", auto.total_entries)
+        wire_value(mut out, "violations", auto.violations)
+        wire_value(mut out, "missing", auto.missing)
+        wire_value(mut out, "observations", auto.observations)
+        wire_value(mut out, "qualification", auto.qualification)
+        out.push("}")
+    }
+    out.push("}")
+}
+
+priv fn wire_style_group(mut out: str, group: Group) {
+    wire_value(mut out, "id", group.id)
+    wire_value(mut out, "label", group.label)
+    wire_value(mut out, "members", group.members)
+    wire_value(mut out, "entries", group.entries)
+    wire_array(mut out, "roles")
+    for item in group.roles {
+        wire_row(mut out)
+        wire_value(mut out, "class", item.class)
+        wire_value(mut out, "role", item.role)
+        out.push("}")
+    }
+    out.push("]}")
+}
+
+priv fn wire_style_evidence(mut out: str, evidence: [Connection]) {
+    wire_array(mut out, "evidence")
+    for item in evidence {
+        wire_row(mut out)
+        wire_value(mut out, "from", item.from)
+        wire_value(mut out, "to", item.to)
+        let kind = match item.kind {
+            .Call => "call", .Implementation => "implementation", .TypeDependency => "type_dependency",
+        }
+        let assessment = match item.assessment {
+            .Supporting => "supporting", .Conflicting => "conflicting", .Unclassified => "unclassified",
+        }
+        wire_value(mut out, "kind", kind)
+        wire_value(mut out, "assessment", assessment)
+        wire_value(mut out, "reason", item.reason)
+        wire_value(mut out, "provenance", item.provenance)
+        let resolutions = Vec.new<str>()
+        for resolution in item.resolutions {
+            resolutions.push(match resolution {
+                .Direct => "direct", .VirtualDispatch => "virtual_dispatch",
+                .Possible => "possible", .Other => "other",
+            })
+        }
+        wire_value(mut out, "resolutions", resolutions)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+pub fn encode_style_overview(page: ArchitectureOverview) -> str {
+    let report = page.report
+    let out = "{"
+    wire_value(mut out, "ruleset_version", report.ruleset_version)
+    let selected: Option<str> = .None
+    if report.selected is .Some(style) { selected = .Some(style_tag(style)) }
+    wire_value(mut out, "selected", selected)
+    wire_array(mut out, "candidates")
+    for candidate in report.candidates { wire_style_candidate(mut out, candidate) }
+    out.push("]")
+    wire_array(mut out, "groups")
+    for group in report.groups {
+        wire_row(mut out)
+        wire_style_group(mut out, group)
+    }
+    out.push("]")
+    wire_style_evidence(mut out, report.evidence)
+    wire_value(mut out, "gaps", report.gaps)
+    wire_value(mut out, "message", report.message)
+    wire_value(mut out, "auto_available", report.auto_available)
+    wire_value(mut out, "total_evidence", page.total_evidence)
+    out.push("}")
+    out
+}
+
+// A missing group on a detail page is explicit null. Global evidence pages
+// omit both group-specific fields even when their page happens to be empty.
+pub fn encode_style_detail(page: ArchitectureBoundaryDetail, grouped: bool) -> str {
+    let out = "{"
+    if grouped {
+        wire_key(mut out, "group")
+        if page.group is .Some(group) {
+            out.push("{")
+            wire_style_group(mut out, group)
+        } else { out.push("null") }
+    }
+    wire_style_evidence(mut out, page.evidence)
+    if grouped { wire_value(mut out, "total_members", page.total_members) }
+    wire_value(mut out, "total_evidence", page.total_evidence)
+    wire_value(mut out, "more", page.more)
+    out.push("}")
+    out
+}

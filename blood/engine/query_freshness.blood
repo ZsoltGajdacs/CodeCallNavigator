@@ -1,0 +1,45 @@
+namespace ccn_engine
+
+priv fn bounded_reason(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = limit
+    while !std.text.is_char_boundary(text, end) { end -= 1 }
+    "${text[..end]} … [truncated; run verify for full text]"
+}
+
+priv fn reason_wire(item: ccn_core.InputReason) -> str {
+    let reason = ccn_core.InputReason { code: bounded_reason(item.code, 128) }
+    if item.path is .Some(path) { reason.path = .Some(bounded_reason(path, 1024)) }
+    if item.operation is .Some(operation) { reason.operation = .Some(bounded_reason(operation, 256)) }
+    if item.detail is .Some(detail) { reason.detail = .Some(bounded_reason(detail, 1536)) }
+    if item.recovery is .Some(recovery) { reason.recovery = .Some(bounded_reason(recovery, 768)) }
+    std.json.encode(reason)
+}
+
+// Bound serialized bytes including JSON escapes, commas and both brackets.
+// Core has already sorted blockers first and removed duplicate diagnostics.
+priv fn freshness_summary(report: ccn_core.VerificationReport) -> str {
+    let reasons = "["
+    let retained = 0u64
+    for reason in report.reasons {
+        if retained == 50 { break }
+        let wire = reason_wire(reason)
+        let separator = if retained == 0 { "" } else { "," }
+        if reasons.len() + separator.len() + wire.len() + 1 > 8192 { break }
+        reasons.push(separator)
+        reasons.push(wire)
+        retained += 1
+    }
+    reasons.push("]")
+    let status = match report.input_status { .Match => "match", .Stale => "stale", .Unverifiable => "unverifiable" }
+    let total = report.reasons.len()
+    let result = "{\"version\":${report.version},\"contract_valid\":${report.contract_valid},\"input_status\":\"$status\""
+    result.push(",\"digest\":${std.json.encode(report.digest)},\"reasons\":$reasons,\"reasons_total\":$total,\"omitted_reasons\":${total - retained}}")
+    result
+}
+
+priv fn query_freshness(analysis: Option<ccn_core.Analysis>, roots: ccn_core.Roots,
+                        nodes: [ccn_core.Node], digest: str) -> str needs { Storage, std.sys.Fs, std.sys.Env } fails { QueryReply } {
+    let tree = recorded_snapshot(analysis, roots)?
+    freshness_summary(ccn_core.verify_inputs(tree, roots, analysis, nodes, digest))
+}

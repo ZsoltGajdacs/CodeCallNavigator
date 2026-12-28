@@ -1,0 +1,116 @@
+namespace ccn_engine
+
+// Rust counts Unicode scalars, including the ellipsis in the character budget.
+// Snapshots intentionally retain the original unbounded strings.
+priv fn query_diagnostics(mut out: str, diagnostics: [str]) {
+    let remaining = 8192u64
+    let shortened = 0u64
+    let messages = Vec.new<str>()
+    for original in diagnostics {
+        if remaining == 0 || messages.len() == 50 { break }
+        let limit = std.num.min(remaining, 1024u64)
+        let count = 0u64
+        let text = ""
+        for c in original.chars() {
+            count += 1
+            let previous = text.len()
+            std.text.push_char(mut text, c)
+            if count == limit && original.len() > text.len() {
+                shortened += 1
+                text = text[..previous].clone()
+                text.push("…")
+                break
+            }
+        }
+        remaining -= count
+        messages.push(text)
+    }
+    out.push(",\"diagnostics_total\":${diagnostics.len()},\"omitted_diagnostics\":${diagnostics.len()-messages.len()}")
+    out.push(",\"shortened_diagnostics\":$shortened,\"diagnostics\":${std.json.encode(messages)}")
+}
+
+priv fn navigation_classification(fact: ccn_core.RelationshipClassification) -> str {
+    let kind = match fact.kind {
+        .Call => "call",
+        .FunctionReference => "function_reference",
+        .FrameworkLifecycle => "framework_lifecycle",
+        .HttpNavigation => "http_navigation",
+        .Other => "other",
+    }
+    let resolution = match fact.resolution {
+        .Direct => "direct",
+        .Possible => "possible",
+        .VirtualDispatch => "virtual_dispatch",
+        .Other => "other",
+    }
+    "{\"kind\":\"$kind\",\"resolution\":\"$resolution\"}"
+}
+
+priv fn navigation_edge(graph: ccn_core.GraphIndex, id: u32) -> str {
+    let edge = graph.data.edges[id.to_u64()]
+    let source = std.json.encode(graph.data.nodes[edge.source.to_u64()].id)
+    let target = std.json.encode(graph.data.nodes[edge.target.to_u64()].id)
+    let kind = std.json.encode(edge.kind)
+    let certainty = std.json.encode(ccn_core.certainty_tag(edge.certainty))
+    let out = "{\"from\":$source,\"to\":$target,\"kind\":$kind,\"certainty\":$certainty"
+    out.push(",\"provenance\":${std.json.encode(edge.provenance)},\"count\":${edge.count}")
+    out.push(",\"evidence\":${ccn_core.runtime_evidence(edge)}")
+    out.push(",\"classification\":${navigation_classification(graph.classifications[id.to_u64()])}}")
+    out
+}
+
+priv fn navigation_symbols(graph: ccn_core.GraphIndex, indices: [u32]) -> str {
+    let out = "["
+    for index in indices {
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(graph.data.nodes[index.to_u64()].id))
+    }
+    out.push("]")
+    out
+}
+
+priv fn navigation_edges(mut out: str, graph: ccn_core.GraphIndex, indices: [u32]) {
+    out.push("[")
+    for i in 0..indices.len() {
+        if i > 0 { out.push(",") }
+        out.push(navigation_edge(graph, indices[i]))
+    }
+    out.push("]")
+}
+
+priv fn navigation_inspection(graph: ccn_core.GraphIndex, details: ccn_core.Inspection) -> str {
+    let out = "{\"incoming\":${navigation_symbols(graph, details.incoming)}"
+    out.push(",\"outgoing\":${navigation_symbols(graph, details.outgoing)},\"relationships\":")
+    navigation_edges(mut out, graph, details.edges)
+    out.push(",\"snapshot_edges\":${std.json.encode(details.edges)}")
+    query_diagnostics(mut out, graph.data.diagnostics)
+    out.push("}")
+    out
+}
+
+priv fn navigation_section(graph: ccn_core.GraphIndex, selection: ccn_core.Selection, filter: ccn_core.Filter, render: bool) -> str {
+    let out = "{\"nodes\":["
+    for i in 0..selection.nodes.len() {
+        if i > 0 { out.push(",") }
+        out.push(ccn_core.runtime_node(graph.data.nodes[selection.nodes[i].to_u64()]))
+    }
+    out.push("],\"edges\":")
+    navigation_edges(mut out, graph, selection.edges)
+    out.push(",\"roots\":${navigation_symbols(graph, selection.roots)}")
+    out.push(",\"omitted_nodes\":${selection.omitted_nodes},\"omitted_edges\":${selection.omitted_edges}")
+    let truncated = selection.omitted_nodes > 0 || selection.omitted_edges > 0
+    out.push(",\"truncated\":${std.json.encode(truncated)}")
+    if render {
+        out.push(",\"snapshot_nodes\":${std.json.encode(selection.nodes)},\"snapshot_edges\":${std.json.encode(selection.edges)}")
+        let summary = ccn_core.filter_summary(graph, filter)
+        let cyclic = Vec.new<u32>()
+        for i in 0..summary.cyclic.len() {
+            if summary.cyclic[i] { cyclic.push(i.to_u32()) }
+        }
+        out.push(",\"summary\":{\"cyclic_symbols\":${navigation_symbols(graph, cyclic)}")
+        out.push(",\"hidden_nodes\":${summary.hidden_nodes},\"hidden_edges\":${summary.hidden_edges}}")
+    }
+    query_diagnostics(mut out, graph.data.diagnostics)
+    out.push("}")
+    out
+}

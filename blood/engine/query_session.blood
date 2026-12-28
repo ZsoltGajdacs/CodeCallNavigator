@@ -1,0 +1,95 @@
+namespace ccn_engine
+
+// The transport owns one generation. Never keep a borrowed JSON view, lock
+// or descriptor between frames. Failed replacements leave the old index intact.
+priv struct QuerySession { loaded: Option<QueryGeneration> = .None }
+priv struct QueryGeneration {
+    digest: str
+    mapping: str
+    roots: ccn_core.Roots
+    graph: ccn_core.GraphIndex
+    analysis: Option<ccn_core.Analysis>
+    layers: QueryLayerCache = QueryLayerCache {}
+    style: QueryStyleCache = QueryStyleCache {}
+    search: Option<ccn_core.NameSearchIndex> = .None
+}
+
+priv fn query_mapping(project: str, roots: [ccn_core.LogicalRoot]) -> str {
+    let key = std.json.encode(project)
+    for root in roots {
+        let path = if std.path.is_abs(root.path) { root.path.clone() } else { "$project/${root.path}" }
+        key.push(std.json.encode(root.name))
+        key.push(std.json.encode(path))
+    }
+    key
+}
+
+priv fn query_result(generation: str, freshness: str, result: str) -> QueryReply {
+    QueryReply { json: "{\"version\":2,\"generation\":$generation,\"freshness\":$freshness,\"result\":$result,\"error\":null}", failed: false }
+}
+
+priv fn inspect_current(library: str, project: str, expected: Option<str>) -> Captured needs { Storage, Database } fails { QueryReply } {
+    let guard = match try history_reader(library) {
+        .Ok(fd) => fd,
+        .Err(error) => fail catalog_problem(error.message),
+    }
+    defer store_close(guard)
+    let db = history_database(library, false) ?? fail query_error("graph_unavailable", "Cannot open catalog")
+    defer history_close(db)
+    let entry = match try history_working(db, ccn_core.graph_digest(project)) {
+        .Ok(value) => value,
+        .Err(error) => fail catalog_problem(error.message),
+    }
+    if expected is .Some(wanted) && wanted != ccn_core.graph_digest(entry.manifest) {
+        fail query_error("generation_mismatch", "The saved graph changed; reload before combining results")
+    }
+    match try history_capture(library, entry) {
+        .Ok(value) => move value,
+        .Err(error) => fail query_error("invalid_graph", error.message),
+    }
+}
+
+priv fn load_query_graph(capture: Captured, move digest: str, move mapping: str, move roots: ccn_core.Roots) -> QueryGeneration needs { Storage } fails { QueryReply } {
+    let text = captured_structure(capture) ?? fail query_error("invalid_graph", "Cannot read graph structure")
+    let doc = std.json.Doc.parse(text) ?? fail query_error("invalid_graph", "Invalid structure JSON")
+    let artifact = ccn_core.decode_artifact(doc.root()) ?? fail query_error("invalid_graph", "Invalid graph structure")
+    let analysis = artifact.analysis.take()
+    if analysis is .Some(saved) { artifact.graph.engine_versions = saved.engine_versions.clone() }
+    let data = ccn_core.hydrate_graph(move artifact, roots) ?? fail query_error("invalid_graph", "Cannot resolve graph paths")
+    let graph = ccn_core.graph_index(move data) ?? fail query_error("invalid_graph", "Cannot index graph")
+    QueryGeneration { digest, mapping, roots, graph, analysis }
+}
+
+priv fn saved_query(mut session: QuerySession, library: str, project: str, move mapping: str, move roots: ccn_core.Roots,
+                    expected: Option<str>, q: std.json.DocNode, kind: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let capture = inspect_current(library, project, expected)?
+    defer release_capture(move capture)
+    let digest = ccn_core.graph_digest(capture.manifest)
+    let reuse = if session.loaded is .Some(previous) {
+        previous.digest == digest && previous.mapping == mapping
+    } else { false }
+    if !reuse { session.loaded = .Some(load_query_graph(capture, move digest, move mapping, move roots)?) }
+    let loaded = session.loaded.take() ?? fail query_error("invalid_graph", "Missing generation")
+    let reply = try bound_query(mut loaded, project, capture.metadata, q, kind)
+    session.loaded = .Some(move loaded)
+    match reply { .Ok(value) => value, .Err(error) => fail error }
+}
+
+priv fn bound_query(mut loaded: QueryGeneration, project: str, metadata: str, q: std.json.DocNode, kind: str) -> QueryReply needs { Storage, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let freshness = query_freshness(loaded.analysis, loaded.roots, loaded.graph.data.nodes, loaded.digest)?
+    let generation = std.json.encode(loaded.digest)
+    match try structural_query(mut loaded, project, metadata, q, kind) {
+        .Ok(result) => query_result(generation, freshness, result),
+        .Err(problem) => QueryReply {
+            json: "{\"version\":2,\"generation\":$generation,\"freshness\":$freshness,\"result\":null,\"error\":${problem.error}}",
+            failed: true, error: problem.error.clone()
+        },
+    }
+}
+
+priv fn catalog_problem(message: str) -> QueryReply {
+    if message == "Local graph library missing" || message == "Missing working graph" {
+        return query_error("graph_missing", "No saved working graph in the local library")
+    }
+    query_error("graph_unavailable", message)
+}

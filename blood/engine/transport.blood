@@ -39,6 +39,7 @@ priv fn read_frame(mut frames: Frames, whole: bool, interruptible: bool) -> Opti
 
 priv fn query_stream(session: bool) -> u8 needs { std.sys.Stdio, Processes, Storage, Database, std.sys.Env, std.sys.Fs } fails { CliError } {
     let frames = Frames {}
+    let executor = QuerySession {}
     loop {
         let data = read_frame(mut frames, !session, false)?
         if data.is_none() && session { return 0 }
@@ -47,7 +48,7 @@ priv fn query_stream(session: bool) -> u8 needs { std.sys.Stdio, Processes, Stor
         let reply = if large {
             query_error("invalid_request", "Query request exceeds 4 MiB")
         } else if (try std.bytes.to_str(bytes)) is .Ok(text) {
-            query_response(text)
+            query_response(mut executor, text)
         } else { query_error("invalid_request", "Invalid request encoding") }
         emit_line(reply.json)?
         if large || !session { return if reply.failed { 2 } else { 0 } }

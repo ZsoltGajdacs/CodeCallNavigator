@@ -83,7 +83,14 @@ class EngineCli(unittest.TestCase):
         reference = json.loads(self.invoke(self.rust, 'capabilities'))
         supported = ('query_version', 'analysis_failure_version', 'default_limits', 'maximum_limits')
         features = {key: reference[key] for key in supported}
-        features['operations'] = []
+        for kind in ('entry_points', 'invocation_boundaries', 'architecture_boundaries'):
+            features[kind] = reference[kind]
+        features['operations'] = (
+            'status snapshot inspect live_source architecture search entry_points '
+            'invocation_boundaries architecture_boundaries symbol source explorer selection '
+            'render_selection neighbors'
+        ).split()
+        self.assertTrue(set(features['operations']).issubset(reference['operations']))
         self.assertEqual(json.loads(self.invoke(self.blood, 'capabilities')), features)
 
     def test_build_discovery(self):

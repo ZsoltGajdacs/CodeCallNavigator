@@ -24596,6 +24596,230 @@
       "purpose": "Prove timeout reaps the stalled subprocess before category cleanup"
     },
     {
+      "id": "tests/test_blood_query_boundaries.py::BoundaryQueries.test_entry_points",
+      "runner": "python",
+      "file": "tests/test_blood_query_boundaries.py",
+      "test_name": "test_blood_query_boundaries.BoundaryQueries.test_entry_points",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood entry points using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_boundaries.py::BoundaryQueries.test_invocation_boundaries",
+      "runner": "python",
+      "file": "tests/test_blood_query_boundaries.py",
+      "test_name": "test_blood_query_boundaries.BoundaryQueries.test_invocation_boundaries",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood invocation boundaries using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_files.py::QueryFiles.test_saved_source_and_live_retry",
+      "runner": "python",
+      "file": "tests/test_blood_query_files.py",
+      "test_name": "test_blood_query_files.QueryFiles.test_saved_source_and_live_retry",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood saved source and live retry using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_files.py::QueryFiles.test_confined_explorer_and_source_limits",
+      "runner": "python",
+      "file": "tests/test_blood_query_files.py",
+      "test_name": "test_blood_query_files.QueryFiles.test_confined_explorer_and_source_limits",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood confined explorer and source limits using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_files.py::QueryFiles.test_freshness_changes_and_reason_budget",
+      "runner": "python",
+      "file": "tests/test_blood_query_files.py",
+      "test_name": "test_blood_query_files.QueryFiles.test_freshness_changes_and_reason_budget",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood freshness changes and reason budget using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_layers.py::QueryLayers.test_presets_and_native_precedence",
+      "runner": "python",
+      "file": "tests/test_blood_query_layers.py",
+      "test_name": "test_blood_query_layers.QueryLayers.test_presets_and_native_precedence",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood presets and native precedence using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_layers.py::QueryLayers.test_readonly_imports_and_configuration_root",
+      "runner": "python",
+      "file": "tests/test_blood_query_layers.py",
+      "test_name": "test_blood_query_layers.QueryLayers.test_readonly_imports_and_configuration_root",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood readonly imports and configuration root using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_navigation.py::NavigationQueries.test_selection_shapes_and_limits",
+      "runner": "python",
+      "file": "tests/test_blood_query_navigation.py",
+      "test_name": "test_blood_query_navigation.NavigationQueries.test_selection_shapes_and_limits",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood selection shapes and limits using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_navigation.py::NavigationQueries.test_render_filter_and_inspector",
+      "runner": "python",
+      "file": "tests/test_blood_query_navigation.py",
+      "test_name": "test_blood_query_navigation.NavigationQueries.test_render_filter_and_inspector",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood render filter and inspector using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_navigation.py::NavigationQueries.test_navigation_errors",
+      "runner": "python",
+      "file": "tests/test_blood_query_navigation.py",
+      "test_name": "test_blood_query_navigation.NavigationQueries.test_navigation_errors",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood navigation errors using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_session.py::GraphQueries.test_graph_queries",
+      "runner": "python",
+      "file": "tests/test_blood_query_session.py",
+      "test_name": "test_blood_query_session.GraphQueries.test_graph_queries",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood graph queries using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_session.py::GraphQueries.test_session_replacement",
+      "runner": "python",
+      "file": "tests/test_blood_query_session.py",
+      "test_name": "test_blood_query_session.GraphQueries.test_session_replacement",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood session replacement using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_style.py::StyleQueries.test_style_modes_and_saved_roles",
+      "runner": "python",
+      "file": "tests/test_blood_query_style.py",
+      "test_name": "test_blood_query_style.StyleQueries.test_style_modes_and_saved_roles",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood style modes and saved roles using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_style.py::StyleQueries.test_module_evidence_and_detail_pages",
+      "runner": "python",
+      "file": "tests/test_blood_query_style.py",
+      "test_name": "test_blood_query_style.StyleQueries.test_module_evidence_and_detail_pages",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood module evidence and detail pages using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_style.py::StyleQueries.test_style_contract_errors",
+      "runner": "python",
+      "file": "tests/test_blood_query_style.py",
+      "test_name": "test_blood_query_style.StyleQueries.test_style_contract_errors",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood style contract errors using real engine processes and saved artifacts"
+    },
+    {
+      "id": "tests/test_blood_query_navigation.py::NavigationQueries.test_complete_render_and_inspection_above_edge_limit",
+      "runner": "python",
+      "file": "tests/test_blood_query_navigation.py",
+      "test_name": "test_blood_query_navigation.NavigationQueries.test_complete_render_and_inspection_above_edge_limit",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood complete render and inspection above edge limit using real engine processes and saved artifacts"
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

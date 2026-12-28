@@ -1,0 +1,123 @@
+namespace ccn_engine
+
+priv fn navigation_flag(node: std.json.DocNode, key: str) -> bool fails { QueryReply } {
+    let value = node.get(key) ?? return false
+    value.as_bool() ?? fail invalid_query("Invalid $key")
+}
+
+// The contract validator checks the explicit version before dispatch. Preserve
+// empty selections and deduplicate tags as the Rust filter's sets do.
+priv fn query_filter(q: std.json.DocNode) -> ccn_core.Filter fails { QueryReply } {
+    let node = q.get("filter") ?? return ccn_core.Filter {}
+    let filter = ccn_core.Filter {
+        include_tests: navigation_flag(node, "include_tests")?,
+        include_generated: navigation_flag(node, "include_generated")?,
+        include_unavailable: navigation_flag(node, "include_unavailable")?,
+        relationship_kinds: [], target_resolutions: []
+    }
+    let kinds = query_field(node, "relationship_kinds")?
+    let it = kinds.elems()
+    while it.next(kinds) is .Some(item) {
+        let kind: ccn_core.RelationshipKind = match item.as_str() ?? "" {
+            "call" => .Call,
+            "function_reference" => .FunctionReference,
+            "framework_lifecycle" => .FrameworkLifecycle,
+            "http_navigation" => .HttpNavigation,
+            "other" => .Other,
+            _ => fail invalid_query("Invalid relationship_kinds"),
+        }
+        if !filter.relationship_kinds.contains(kind) { filter.relationship_kinds.push(kind) }
+    }
+    let resolutions = query_field(node, "target_resolutions")?
+    let values = resolutions.elems()
+    while values.next(resolutions) is .Some(item) {
+        let resolution: ccn_core.TargetResolution = match item.as_str() ?? "" {
+            "direct" => .Direct,
+            "virtual_dispatch" => .VirtualDispatch,
+            "possible" => .Possible,
+            "other" => .Other,
+            _ => fail invalid_query("Invalid target_resolutions"),
+        }
+        if !filter.target_resolutions.contains(resolution) { filter.target_resolutions.push(resolution) }
+    }
+    filter
+}
+
+priv fn navigation_limits(q: std.json.DocNode) -> ccn_core.Limits fails { QueryReply } {
+    let node = q.get("limits") ?? return ccn_core.Limits {}
+    ccn_core.Limits { nodes: query_number(node,"nodes")?, edges: query_number(node,"edges")? }
+}
+
+priv fn navigation_selection(q: std.json.DocNode) -> ccn_core.SelectionKind fails { QueryReply } {
+    let node = query_field(q, "selection")?
+    let kind = query_string(node, "kind")?
+    match kind {
+        "overview" => return .Overview,
+        "class" => return .Class { build: query_string(node, "build")?, project: query_string(node, "project")?,
+            container: query_string(node, "container")? },
+        "file" => return .File { file: query_string(node, "file")? },
+        "path" => return .Path { from: query_string(node, "from")?, to: query_string(node, "to")? },
+        "entry_points" | "neighborhood" => {},
+        _ => fail invalid_query("Invalid graph selection"),
+    }
+    let depth = query_number(node, "depth")?.to_u32()
+    let direction: ccn_core.Direction = match query_string(node, "direction")? {
+        "Incoming" => .Incoming,
+        "Outgoing" => .Outgoing,
+        "Both" => .Both,
+        _ => fail invalid_query("Unknown direction"),
+    }
+    if kind == "entry_points" { return .EntryPoints { direction, depth } }
+    let list = query_field(node, "symbols")?
+    let symbols = Vec.new<str>()
+    let it = list.elems()
+    while it.next(list) is .Some(item) { symbols.push(item.as_str() ?? fail invalid_query("Invalid symbols")) }
+    .Neighborhood { symbols, direction, depth }
+}
+
+priv fn navigation_missing(symbol: str) -> QueryReply {
+    query_error("symbol_missing", "No symbol $symbol in this generation")
+}
+
+priv fn navigation_failure(graph: ccn_core.GraphIndex, selection: ccn_core.SelectionKind, problem: ccn_core.QueryError) -> QueryReply {
+    // Core reports the category. Recover the exact failing symbol only on
+    // this error path so successful traversals need no second lookup pass.
+    if problem.code == "symbol_missing" {
+        match selection {
+            .Path { from, to } => {
+                if ccn_core.node_index(graph, from).is_none() { return navigation_missing(from) }
+                return navigation_missing(to)
+            },
+            .Neighborhood { symbols, .. } => {
+                for symbol in symbols {
+                    if ccn_core.node_index(graph, symbol).is_none() { return navigation_missing(symbol) }
+                }
+            },
+            _ => {},
+        }
+    }
+    query_error(problem.code, "Maximum traversal depth is 64")
+}
+
+priv fn query_navigation(q: std.json.DocNode, kind: str, graph: ccn_core.GraphIndex) -> str fails { QueryReply } {
+    let filter = query_filter(q)?
+    if kind == "inspect" {
+        let symbol = query_string(q, "symbol")?
+        let details = ccn_core.inspect(graph, symbol, filter) ?? fail navigation_missing(symbol)
+        return navigation_inspection(graph, details)
+    }
+    let limits = navigation_limits(q)?
+    if kind == "neighbors" {
+        let symbol = query_string(q, "symbol")?
+        let section = ccn_core.query_neighbors(graph, symbol, filter, limits) ?? fail navigation_missing(symbol)
+        return navigation_section(graph, section, filter, false)
+    }
+    let selection = navigation_selection(q)?
+    let render = kind == "render_selection"
+    let result = if render { try ccn_core.select_render(graph, selection, filter) }
+        else { try ccn_core.select(graph, selection, filter, limits) }
+    match result {
+        .Ok(section) => navigation_section(graph, section, filter, render),
+        .Err(problem) => fail navigation_failure(graph, selection, problem),
+    }
+}

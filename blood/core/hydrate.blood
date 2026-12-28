@@ -1,0 +1,128 @@
+namespace ccn_core
+
+priv fn hydrated_path(owners: Roots, path: str) -> str fails { InvalidGraph } {
+    if (try local_path(owners, path)) is .Ok(local) { return local }
+    let slash = path.find("/") ?? 0
+    let name = if slash > 1 { path[1..slash].clone() } else { path.clone() }
+    fail InvalidGraph { message: "Missing local mapping for logical root $name" }
+}
+
+priv fn display_parent(path: str) -> str {
+    if std.bytes.rfind_byte(path, '/') is .Some(i) {
+        if i == 0 { return "/" }
+        return path[..i].clone()
+    }
+    "."
+}
+
+priv fn display_relative(directory: str, file: str) -> str {
+    let from = directory.split("/")
+    let target = file.split("/")
+    let shared = 0u64
+    while shared < from.len() && shared < target.len() && from[shared] == target[shared] { shared += 1 }
+    let parts = Vec.new<str>()
+    for i in shared..from.len() { if !from[i].is_empty() && from[i] != "." { parts.push("..") } }
+    for i in shared..target.len() { if !target[i].is_empty() && target[i] != "." { parts.push(target[i].clone()) } }
+    if parts.is_empty() { "." } else { std.text.join(parts, "/") }
+}
+
+priv struct HydratedOwner { build: str, project: str, file: str }
+
+priv fn hydrate_owner(owners: Roots, folders: Set<str>, build: str, project: str, file: str,
+                      language: str) -> HydratedOwner fails { InvalidGraph } {
+    let result = HydratedOwner { build: hydrated_path(owners, build)?, file: hydrated_path(owners, file)?, project: project.clone() }
+    let folder = folders.contains(build)
+    if build.is_empty() || (!folder && language != "typescript") { return result }
+    let local = if folder { std.path.normalize(result.build) } else { display_parent(result.build) }
+    let basename = std.path.file_name(local) ?? return result
+    let marker = if folder { std.path.normalize(build) } else { display_parent(build) }
+    if project == marker { result.project = basename.clone() }
+    else if project.starts_with("$marker:") { result.project = "$basename${project[marker.len()..]}" }
+    result
+}
+
+priv fn hydrate_node(mut node: Node, owners: Roots, folders: Set<str>) fails { InvalidGraph } {
+    let owner = hydrate_owner(owners, folders, node.build, node.project, node.file, node.language)?
+    // Only adapter-created display strings change. Explicit namespace and
+    // container declarations, source text and stable symbol IDs stay literal.
+    if node.language == "typescript" && !node.file.is_empty() && !node.build.is_empty() {
+        let display = display_relative(display_parent(owner.build), owner.file)
+        if node.container == node.file { node.container = display.clone() }
+        if node.r#namespace == display_parent(node.file) { node.r#namespace = display_parent(display) }
+    }
+    node.build = move owner.build
+    node.file = move owner.file
+    node.project = move owner.project
+}
+
+priv fn hydrate_edge(mut edge: Edge, owners: Roots) fails { InvalidGraph } {
+    for i in 0..edge.evidence.len() {
+        let file = hydrated_path(owners, edge.evidence[i].invocation.file)?
+        edge.evidence[i].invocation.file = move file
+        if edge.evidence[i].registration.take() is .Some(site) {
+            site.file = hydrated_path(owners, site.file)?
+            edge.evidence[i].registration = .Some(site)
+        }
+    }
+}
+
+priv fn hydrate_boundary(mut inventory: BoundaryInventory, owners: Roots) fails { InvalidGraph } {
+    for i in 0..inventory.routes.len() {
+        let build = hydrated_path(owners, inventory.routes[i].build)?
+        let file = hydrated_path(owners, inventory.routes[i].site.file)?
+        inventory.routes[i].build = move build
+        inventory.routes[i].site.file = move file
+    }
+    for i in 0..inventory.uses.len() {
+        let build = hydrated_path(owners, inventory.uses[i].build)?
+        let file = hydrated_path(owners, inventory.uses[i].site.file)?
+        inventory.uses[i].build = move build
+        inventory.uses[i].site.file = move file
+    }
+}
+
+priv fn hydrate_paths(mut paths: Vec<str>, owners: Roots) fails { InvalidGraph } {
+    for i in 0..paths.len() {
+        let path = hydrated_path(owners, paths[i])?
+        paths[i] = move path
+    }
+}
+
+/// Consume the validated portable structure, retaining its exact node and
+/// edge offsets. Folder membership is keyed by the original portable build.
+pub fn hydrate_graph(move artifact: PortableArtifact, roots: Roots) -> GraphData fails { InvalidGraph } {
+    let graph = move artifact.graph
+    let folders = Set.new<str>()
+    for build in graph.folder_project_builds { let _ = folders.insert(build.clone()) }
+    if artifact.analysis is .Some(analysis) { graph.engine_versions = analysis.engine_versions.clone() }
+    for i in 0..graph.nodes.len() { hydrate_node(mut graph.nodes[i], roots, folders)? }
+    for i in 0..graph.edges.len() { hydrate_edge(mut graph.edges[i], roots)? }
+    if graph.boundaries.take() is .Some(inventory) {
+        hydrate_boundary(mut inventory, roots)?
+        graph.boundaries = .Some(inventory)
+    }
+    if graph.architecture.take() is .Some(facts) {
+        for i in 0..facts.files.len() {
+            let item = facts.files[i]
+            let owner = hydrate_owner(roots, folders, item.build, item.project, item.file, item.language)?
+            facts.files[i].build = move owner.build
+            facts.files[i].file = move owner.file
+            facts.files[i].project = move owner.project
+        }
+        graph.architecture = .Some(facts)
+    }
+    if graph.flow_inventory.take() is .Some(inventory) {
+        for i in 0..inventory.functions.len() {
+            let item = inventory.functions[i]
+            let owner = hydrate_owner(roots, folders, item.build, item.project, item.file, item.language)?
+            inventory.functions[i].build = move owner.build
+            inventory.functions[i].file = move owner.file
+            inventory.functions[i].project = move owner.project
+        }
+        graph.flow_inventory = .Some(inventory)
+    }
+    hydrate_paths(mut graph.roots, roots)?
+    hydrate_paths(mut graph.identity_roots, roots)?
+    hydrate_paths(mut graph.folder_project_builds, roots)?
+    graph
+}

@@ -1,0 +1,78 @@
+namespace ccn_engine
+
+priv fn query_list(items: Vec<str>) -> str {
+    let body = std.text.join(items, ",")
+    "[$body]"
+}
+
+priv fn entry_wire(e: ccn_core.EntryPointDescriptor) -> str {
+    let kind = match e.kind { .ApplicationStart => "application_start", .Http => "http", .Framework => "framework" }
+    "{\"symbol\":${std.json.encode(e.symbol)},\"name\":${std.json.encode(e.name)},\"handler\":${std.json.encode(e.handler)},\"kind\":\"$kind\",\"routes\":${std.json.encode(e.routes)}}"
+}
+
+priv fn entry_hits(page: ccn_core.EntryPointSearch) -> str {
+    let hits = Vec.new<str>()
+    for hit in page.hits {
+        let path = if hit.witness is .Some(w) {
+            let tag = if w.certainty == .Direct { "direct" } else { "possible" }
+            "{\"class\":${std.json.encode(w.class)},\"symbols\":${std.json.encode(w.symbols)},\"certainty\":\"$tag\",\"truncated\":${w.truncated}}"
+        } else { "null" }
+        hits.push("{\"entry\":${entry_wire(hit.entry)},\"witness\":$path}")
+    }
+    "{\"metadata_available\":${page.metadata_available},\"hits\":${query_list(hits)},\"more\":${page.more},\"complete\":${page.complete}}"
+}
+
+priv fn entry_rows(graph: ccn_core.GraphIndex, page: ccn_core.EntryPointCatalog) -> str {
+    let rows = Vec.new<str>()
+    for row in page.rows {
+        let classes = Vec.new<str>()
+        for item in row.classes {
+            let value = "{\"identity\":${std.json.encode(item.identity)},\"edges\":"
+            navigation_edges(mut value, graph, item.edges)
+            classes.push("$value}")
+        }
+        rows.push("{\"entry\":${entry_wire(row.entry)},\"classes\":${query_list(classes)},\"omitted_classes\":${row.omitted_classes},\"omitted_edges\":${row.omitted_edges}}")
+    }
+    "{\"metadata_available\":${page.metadata_available},\"rows\":${query_list(rows)},\"total_rows\":${page.total_rows},\"more\":${page.more}}"
+}
+
+priv fn entry_focused(graph: ccn_core.GraphIndex, selection: std.json.DocNode, filter: ccn_core.Filter) -> str fails { QueryReply } {
+    let witness = Vec.new<str>()
+    if selection.get("witness") is .Some(items) {
+        let iter = items.elems()
+        while iter.next(items) is .Some(item) { witness.push(item.as_str() ?? fail invalid_query("Invalid witness")) }
+    }
+    let symbol = query_string(selection, "symbol")?
+    let depth = query_number(selection, "depth")?.to_u32()
+    let focus = ccn_core.entry_focus(graph, symbol, depth, witness, filter) ?? fail invalid_query("Invalid entry point depth or witness")
+    let .Some(f) = focus else { return "{\"focus\":null}" }
+    let members = Vec.new<str>()
+    for m in f.members { members.push("{\"symbol\":${std.json.encode(m.symbol)},\"depth\":${m.depth}}") }
+    let out = "{\"focus\":{\"entry\":${entry_wire(f.entry)},\"members\":${query_list(members)},\"edges\":"
+    navigation_edges(mut out, graph, f.edges)
+    "$out,\"omitted_nodes\":${f.omitted_nodes},\"omitted_edges\":${f.omitted_edges}}}"
+}
+
+priv fn overview_depth(s: std.json.DocNode) -> Option<u32> {
+    if s.get("depth") is .Some(n) && n.as_u64() is .Some(depth) { return .Some(depth.to_u32()) }
+    .None
+}
+
+priv fn query_entries(q: std.json.DocNode, g: ccn_core.GraphIndex) -> str fails { QueryReply } {
+    let f = query_filter(q)?
+    let s = query_field(q, "selection")?
+    let offset = query_page_number(s, "offset", 0)
+    let limit = query_page_number(s, "limit", 0)
+    match query_string(s, "kind")? {
+        "overview" => {
+            let page = ccn_core.entry_overview(g, overview_depth(s), f) ?? fail invalid_query("Invalid entry depth")
+            let entries = Vec.new<str>()
+            for item in page.entries { entries.push(entry_wire(item)) }
+            "{\"metadata_available\":${page.metadata_available},\"entries\":${query_list(entries)},\"snapshot_nodes\":${std.json.encode(page.snapshot_nodes)},\"snapshot_edges\":${std.json.encode(page.snapshot_edges)}}"
+        },
+        "focus" => entry_focused(g, s, f)?,
+        "catalog" => entry_rows(g, ccn_core.entry_catalog(g, offset, limit, f) ?? fail invalid_query("Invalid entry page")),
+        "search" => entry_hits(ccn_core.entry_search(g, query_string(s, "text")?, offset, limit, f) ?? fail invalid_query("Invalid entry search")),
+        _ => fail invalid_query("Invalid entry selection"),
+    }
+}

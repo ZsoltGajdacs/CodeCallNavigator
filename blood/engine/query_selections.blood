@@ -1,6 +1,6 @@
 namespace ccn_engine
 
-priv fn query_filter(node: std.json.DocNode) fails { QueryReply } {
+priv fn validate_query_filter(node: std.json.DocNode) fails { QueryReply } {
     if !node.is_object() || query_number(node, "version")? != 2 {
         fail invalid_query("Explicit query filters require version 2 and both relationship selections")
     }
@@ -88,7 +88,7 @@ priv fn query_filtered(node: std.json.DocNode, kind: str) fails { QueryReply } {
         _ => query_fields(node, ["kind", "selection"], ["filter"])?,
     }
     if node.get("limits") is .Some(limits) { query_fields(limits, ["nodes", "edges"], [])? }
-    if node.get("filter") is .Some(filter) { query_filter(filter)? }
+    if node.get("filter") is .Some(filter) { validate_query_filter(filter)? }
     if node.get("selection") is .Some(selection) {
         match kind {
             "entry_points" | "invocation_boundaries" => query_boundary_selection(selection, kind == "entry_points")?,

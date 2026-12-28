@@ -3,9 +3,13 @@ namespace ccn_core
 pub struct InputError { message: str }
 
 // Unreadable records a file whose contents could not be opened. Unknown
-// file types or failed directory enumeration must fail the I/O capture itself.
+// file types remain distinct from directories whose listing failed.
 @derive(Copy, Eq)
 pub enum SnapshotKind { File, Directory, Missing, Link, Unreadable, Other }
+
+/// A complete streamed BLAKE3 observation. This keeps verification memory
+/// proportional to the number of inputs, independent of source file sizes.
+pub struct ContentDigest { hash: [u8; 32], size: u64 }
 
 /// Entries describe one captured filesystem observation. The engine owns I/O;
 /// preserve literal link spellings and binary files without UTF-8 conversion.
@@ -13,6 +17,9 @@ pub struct SnapshotEntry {
     path: str
     kind: SnapshotKind
     bytes: Vec<u8> = []
+    content_digest: Option<ContentDigest> = .None
+    // An execute-only directory can still have readable recorded children.
+    listing_error: Option<str> = .None
     target: str = ""
     modified_ns: u64 = 0
 }
@@ -35,6 +42,12 @@ pub fn snapshot(move entries: Vec<SnapshotEntry>) -> Snapshot fails { InputError
     let tree = Snapshot { entries }
     for i in 0..tree.entries.len() {
         let path = checked_snapshot_path(tree.entries[i].path)?
+        if tree.entries[i].listing_error.is_some() && tree.entries[i].kind != .Directory {
+            fail InputError { message: "Invalid directory observation: $path" }
+        }
+        if tree.entries[i].content_digest.is_some() && (tree.entries[i].kind != .File || !tree.entries[i].bytes.is_empty()) {
+            fail InputError { message: "Invalid streamed file observation: $path" }
+        }
         if tree.index.contains(path) { fail InputError { message: "Duplicate snapshot path: $path" } }
         if path == "/" && tree.entries[i].kind != .Directory {
             fail InputError { message: "Snapshot root must be a directory" }
@@ -86,6 +99,7 @@ pub fn snapshot_text(tree: Snapshot, path: str) -> str fails { InputError } {
     let actual = resolved_path(tree, path)?
     let i = tree.index.lookup(actual) ?? fail InputError { message: "Missing file: $path" }
     if tree.entries[i].kind != .File { fail InputError { message: "Cannot read file: $path" } }
+    if tree.entries[i].content_digest.is_some() { fail InputError { message: "Source bytes not captured: $path" } }
     std.text.from_utf8(tree.entries[i].bytes) ?? fail InputError { message: "Invalid UTF-8: $path" }
 }
 

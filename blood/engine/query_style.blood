@@ -1,0 +1,71 @@
+namespace ccn_engine
+
+// Lives inside one hydrated generation. Only node visibility affects Build
+// Modules. Other styles always use their own production evidence criteria.
+@derive(Copy, Eq)
+priv struct StyleRequest {
+    mode: ccn_core.Mode
+    tests: bool
+    generated: bool
+    unavailable: bool
+}
+
+priv struct QueryStyleCache {
+    key: Option<StyleRequest> = .None
+    report: Option<ccn_core.Report> = .None
+}
+
+priv fn query_style_mode(q: std.json.DocNode) -> ccn_core.Mode fails { QueryReply } {
+    let mode = q.get("mode") ?? return .Auto
+    match query_string(mode, "kind")? {
+        "calls" => return .Calls,
+        "auto" => return .Auto,
+        "explicit" => {},
+        _ => fail invalid_query("Invalid architecture mode"),
+    }
+    let name = query_string(mode, "style")?
+    let styles: Vec<ccn_core.Style> = [.BuildModules, .Hexagonal, .CleanOnion, .Layered,
+        .VerticalSlice, .BoundedContext, .ModularMonolith, .FunctionalCoreImperativeShell]
+    for style in styles { if ccn_core.style_tag(style) == name { return .Explicit { style } } }
+    fail invalid_query("Unknown style")
+}
+
+priv fn style_inputs(project: str, analysis: Option<ccn_core.Analysis>) -> ccn_core.SavedAnalysis {
+    let saved = ccn_core.SavedAnalysis { root: project.clone() }
+    if analysis is .Some(value) {
+        saved.functional_core = value.functional_core.clone()
+        if value.selection is .Some(selection) && selection.version == 1 && selection.complete {
+            saved.selected_sources = .Some(selection.targets.len())
+        }
+    }
+    saved
+}
+
+priv fn query_style_page(report: ccn_core.Report, selection: std.json.DocNode) -> str fails { QueryReply } {
+    let kind = query_string(selection, "kind")?
+    if kind == "overview" { return ccn_core.encode_style_overview(ccn_core.architecture_overview(report)) }
+    let group: Option<str> = .None
+    if kind == "detail" { group = .Some(query_string(selection, "group")?) }
+    let offset = query_number(selection, "offset")?
+    let limit = query_number(selection, "limit")?
+    let page = ccn_core.architecture_detail(report, group, offset, limit) ??
+        fail invalid_query("Architecture detail limit must be 1..=200")
+    ccn_core.encode_style_detail(page, kind == "detail")
+}
+
+priv fn query_style(mut cache: QueryStyleCache, q: std.json.DocNode, project: str,
+                    graph: ccn_core.GraphIndex, analysis: Option<ccn_core.Analysis>) -> str fails { QueryReply } {
+    let requested = query_filter(q)?
+    let key = StyleRequest { mode: query_style_mode(q)?, tests: requested.include_tests,
+        generated: requested.include_generated, unavailable: requested.include_unavailable }
+    if cache.key != .Some(key) {
+        let filter = ccn_core.Filter { include_tests: key.tests, include_generated: key.generated,
+            include_unavailable: key.unavailable }
+        cache.report = .Some(ccn_core.evaluate_saved(graph, key.mode, filter, style_inputs(project, analysis)))
+        cache.key = .Some(key)
+    }
+    if cache.report is .Some(report) {
+        return query_style_page(report, query_field(q, "selection")?)?
+    }
+    fail query_error("architecture_unavailable", "Missing architecture report")
+}

@@ -41,9 +41,29 @@ priv fn inherit_languages(mut target: Map<str, LanguageRules>, parent: LoadedLay
     }
 }
 
+priv fn review_fields(doc: yaml.Doc, id: yaml.NodeId) -> Map<str, yaml.NodeId> fails { LayerError } {
+    yaml_map(doc, id, ["extends", "repositories", "java", "ts", "coverage"])?
+}
+
+/// The engine resolves these paths relative to the importing file's physical
+/// directory. Built-in presets are supplied by core and require no I/O.
+pub fn layer_imports(text: str) -> Vec<str> fails { LayerError } {
+    let doc = yaml_document(text)?
+    let id = doc.root_id() ?? fail LayerError { message: "Empty review configuration" }
+    let fields = review_fields(doc, id)?
+    let names = string_values(doc, fields.lookup("extends"), false)?
+    names.retain { name => name != "spring" && name != "react" }
+    names
+}
+
+/// Resolve an import by its declaring file and the literal extends value.
+/// Two symlinks in one directory can refer to distinct trees of imports.
+@derive(Eq, Hash)
+pub struct LayerImport { origin: str, name: str }
+
 priv fn review_languages(doc: yaml.Doc, id: yaml.NodeId, origin: str, sources: Map<str, str>,
-                         mut stack: Vec<str>) -> Map<str, LanguageRules> fails { LayerError } {
-    let fields = yaml_map(doc, id, ["extends", "repositories", "java", "ts", "coverage"])?
+                         imports: Map<LayerImport, str>, mut stack: Vec<str>) -> Map<str, LanguageRules> fails { LayerError } {
+    let fields = review_fields(doc, id)?
     if fields.lookup("coverage") is .Some(value) && !doc.is_null(value) {
         fail LayerError { message: "Review coverage configuration is not supported by layer import" }
     }
@@ -53,9 +73,10 @@ priv fn review_languages(doc: yaml.Doc, id: yaml.NodeId, origin: str, sources: M
         let path = match parent {
             "spring" => "Spring preset",
             "react" => "React preset",
-            _ => layer_path(layer_parent(origin), parent),
+            _ => imports.lookup(LayerImport { origin: origin.clone(), name: parent.clone() }) ??
+                 layer_path(layer_parent(origin), parent),
         }
-        let inherited = load_layer_source("", path, true, sources, mut stack)?
+        let inherited = load_layer_source("", path, true, sources, imports, mut stack)?
         inherit_languages(mut rules, inherited)
     }
     for key in ["java", "ts"] {
@@ -101,7 +122,7 @@ priv fn prepare_layers(move config: LoadedLayers) -> LoadedLayers fails { LayerE
 }
 
 priv fn load_layer_source(root: str, origin: str, review: bool, sources: Map<str, str>,
-                          mut stack: Vec<str>) -> LoadedLayers fails { LayerError } {
+                          imports: Map<LayerImport, str>, mut stack: Vec<str>) -> LoadedLayers fails { LayerError } {
     if stack.contains(origin) { fail LayerError { message: "Layer configuration inheritance cycle at $origin" } }
     let text = match origin {
         "Spring preset" => SPRING_LAYERS,
@@ -111,7 +132,7 @@ priv fn load_layer_source(root: str, origin: str, review: bool, sources: Map<str
     let doc = yaml_document(text)?
     let id = doc.root_id() ?? fail LayerError { message: "Empty layer configuration: $origin" }
     stack.push(origin.clone())
-    let languages = if review { review_languages(doc, id, origin, sources, mut stack)? } else { native_languages(doc, id)? }
+    let languages = if review { review_languages(doc, id, origin, sources, imports, mut stack)? } else { native_languages(doc, id)? }
     stack.truncate(stack.len() - 1)
     prepare_layers(LoadedLayers { root: root.clone(), origin: origin.clone(), languages })?
 }
@@ -122,22 +143,27 @@ priv fn review_location(root: str) -> str { layer_path(root, ".interactive-revie
 /// The caller supplies canonical absolute paths and immutable file contents.
 /// Review conversion is in memory only. An invalid native file always fails.
 pub fn load_layers(root: str, selection: LayerSelection, sources: Map<str, str>) -> LoadedLayers fails { LayerError } {
+    load_resolved_layers(root, selection, sources, Map.new())?
+}
+
+pub fn load_resolved_layers(root: str, selection: LayerSelection, sources: Map<str, str>,
+                            imports: Map<LayerImport, str>) -> LoadedLayers fails { LayerError } {
     let directory = std.path.normalize(root)
     let stack = Vec.new<str>()
     match selection {
         .None => prepare_layers(LoadedLayers {
             root: directory, origin: "None · choose a preset or add .codecallnavigator/layers.yml"
         })?,
-        .Spring => load_layer_source(directory, "Spring preset", true, sources, mut stack)?,
-        .React => load_layer_source(directory, "React preset", true, sources, mut stack)?,
+        .Spring => load_layer_source(directory, "Spring preset", true, sources, imports, mut stack)?,
+        .React => load_layer_source(directory, "React preset", true, sources, imports, mut stack)?,
         .Repository => {
             let native = native_location(directory)
             let review = review_location(directory)
-            if sources.contains(native) { return load_layer_source(directory, native, false, sources, mut stack)? }
+            if sources.contains(native) { return load_layer_source(directory, native, false, sources, imports, mut stack)? }
             if !sources.contains(review) {
                 fail LayerError { message: "Add .codecallnavigator/layers.yml or select Spring or React to configure layers" }
             }
-            load_layer_source(directory, review, true, sources, mut stack)?
+            load_layer_source(directory, review, true, sources, imports, mut stack)?
         },
     }
 }

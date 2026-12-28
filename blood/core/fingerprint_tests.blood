@@ -136,3 +136,19 @@ test "selected unreadable files reach capture while unselected source inputs sta
     assert inputs == ["/p", "/p/Main.java", "/p/readme.txt"]
     assert (try capture(tree, inputs[2..])).is_err()
 }
+
+test "streamed observations preserve exact file size and link-bound hashes without claiming source bytes" {
+    let link = SnapshotEntry { path: "/p/alias", kind: .Link, target: "source" }
+    let raw = input_file("/p/source")
+    let ordinary = snapshot([link.clone(), raw.clone()])?
+    let hasher = std.hash.Blake3.new()
+    hasher.update(raw.bytes[..1])
+    hasher.update(raw.bytes[1..])
+    let digest = ContentDigest { hash: hasher.finish(), size: raw.bytes.len() }
+    let streamed = snapshot([link, SnapshotEntry { path: "/p/source", kind: .File, content_digest: .Some(digest.clone()) }])?
+    let paths = ["/p/source", "/p/alias"]
+    assert capture(ordinary, paths)? == capture(streamed, paths)?
+    assert (try snapshot_text(streamed, "/p/alias")).is_err()
+    raw.content_digest = .Some(digest)
+    assert (try snapshot([raw])).is_err()
+}

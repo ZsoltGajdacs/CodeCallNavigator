@@ -1,0 +1,120 @@
+namespace ccn_engine
+
+// Require existing canonical paths and compare complete directory components.
+priv fn confined_file(roots: ccn_core.Roots, path: str) -> str needs { Storage, std.sys.Fs } fails { QueryReply } {
+    if path.is_empty() { fail query_error("path_unavailable", "Missing live path") }
+    let raw = if std.path.is_abs(path) { path.clone() } else {
+        let cwd = std.sys.Fs.resolve(".") ?? fail query_error("path_unavailable", "Cannot resolve working directory")
+        "$cwd/$path"
+    }
+    let actual = store_realpath(raw) ?? fail query_error("path_unavailable", "Cannot resolve live path")
+    for owner in ccn_core.configured_paths(roots) {
+        let root = store_realpath(owner) ?? continue
+        if actual == root || root == "/" || actual.starts_with("$root/") { return actual }
+    }
+    fail query_error("outside_project", "Live filesystem access requires a configured project root")
+}
+
+priv fn close_query_file(move fd: std.os.Fd) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.close(move fd)
+}
+
+priv fn preview_content(path: str) -> str needs { Storage, std.sys.Fs } fails { QueryReply } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? fail query_error("source_unavailable", "Cannot open live source")
+    defer close_query_file(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? fail query_error("source_unavailable", "Cannot inspect live source")
+    if info.kind != .File { fail query_error("source_unavailable", "Source is not a regular file") }
+    // A rename during open must not turn a confined path into an outside read.
+    if (store_realpath(path) ?? "") != path { fail query_error("path_unavailable", "Live source moved") }
+    let current = std.sys.Fs.stat(path) ?? fail query_error("path_unavailable", "Live source moved")
+    if current.dev != info.dev || current.inode != info.inode || current.inode_hi != info.inode_hi {
+        fail query_error("path_unavailable", "Live source changed during open")
+    }
+    let limit = 16777216u64
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() <= limit {
+        let count = std.sys.Fs.read_some_max(fd, mut bytes, limit + 1 - bytes.len()) ??
+            fail query_error("source_unavailable", "Cannot read live source")
+        if count == 0 { break }
+    }
+    if bytes.len() > limit { fail query_error("source_too_large", "Source exceeds 16 MiB preview limit") }
+    let text = bytes.to_str() ?? fail query_error("source_encoding", "Source is not UTF-8")
+    text.replace("\r\n", "\n")
+}
+
+@derive(std.Json)
+priv struct SourcePreview {
+    origin: str
+    file: str
+    content: str
+    @std.Json(omit_empty)
+    symbol: Option<str> = .None
+    @std.Json(omit_empty)
+    line: Option<u32> = .None
+}
+
+priv fn live_preview(roots: ccn_core.Roots, path: str) -> SourcePreview needs { Storage, std.sys.Fs } fails { QueryReply } {
+    let file = confined_file(roots, path)?
+    let content = preview_content(file)?
+    SourcePreview { origin: "live", file, content }
+}
+
+priv fn saved_source(q: std.json.DocNode, graph: ccn_core.GraphIndex, roots: ccn_core.Roots) -> str needs { Storage, std.sys.Fs, std.sys.Env } fails { QueryReply } {
+    let symbol = query_string(q, "symbol")?
+    let live = q.get("origin").is_some() && query_string(q, "origin")? == "live"
+    let .Some(index) = ccn_core.node_index(graph, symbol) else {
+        let message = if live { "No symbol in this graph generation" } else { "No symbol $symbol in this generation" }
+        fail query_error("symbol_missing", message)
+    }
+    let node = graph.data.nodes[index.to_u64()]
+    if live {
+        let result = live_preview(roots, node.file)?
+        result.line = .Some(node.line)
+        result.symbol = .Some(symbol)
+        return std.json.encode(result)
+    }
+    // The same physical file may belong to several projects. Only source
+    // captured by this exact owner describes the saved declaration.
+    if graph.data.architecture is .Some(facts) {
+        for file in facts.files {
+            if file.file == node.file && file.build == node.build && file.project == node.project {
+                return std.json.encode(SourcePreview { origin: "analyzed", file: node.file.clone(),
+                    content: file.content.clone(), line: .Some(node.line), symbol: .Some(symbol) })
+            }
+        }
+    }
+    fail query_error("source_unavailable", "Refresh to collect analyzed source for this declaration")
+}
+
+@derive(std.Json)
+priv struct ExplorerItem { label: str, kind: str, path: str }
+
+priv fn directory_page(q: std.json.DocNode, roots: ccn_core.Roots) -> str needs { Storage, std.sys.Fs } fails { QueryReply } {
+    let limit = if q.get("limit").is_some() { query_number(q, "limit")? } else { 1000 }
+    let offset = if q.get("offset").is_some() { query_number(q, "offset")? } else { 0 }
+    if limit == 0 || limit > 10000 { fail invalid_query("Directory limit must be 1..=10000") }
+    let path = confined_file(roots, query_string(q, "path")?)?
+    let listing = std.sys.Fs.list_lossless(path) ?? fail query_error("directory_unavailable", "Cannot list directory")
+    if !listing.invalid.is_empty() { fail query_error("directory_unavailable", "Invalid UTF-8 directory entry") }
+    let entries = Vec.new<ExplorerItem>()
+    for file in listing.entries {
+        let kind = match file.kind { .Dir => "directory", .Symlink => "symlink", _ => "file" }
+        entries.push(ExplorerItem { label: file.name.clone(), kind, path: std.path.join(path, file.name) })
+    }
+    entries.sort_by { a, b =>
+        if a.kind == "directory" && b.kind != "directory" { .Less }
+        else if b.kind == "directory" && a.kind != "directory" { .Greater }
+        else { a.label.cmp(b.label) }
+    }
+    let total = entries.len()
+    let start = if offset < total { offset } else { total }
+    let more = total - start > limit
+    let end = if more { start + limit } else { total }
+    let items = std.json.encode(entries[start..end].to_vec())
+    "{\"origin\":\"live\",\"path\":${std.json.encode(path)},\"total\":$total,\"more\":$more,\"limit\":$limit,\"offset\":$offset,\"entries\":$items}"
+}
+
+priv fn live_files(q: std.json.DocNode, kind: str, roots: ccn_core.Roots) -> str needs { Storage, std.sys.Fs, std.sys.Env } fails { QueryReply } {
+    if kind == "explorer" { return directory_page(q, roots)? }
+    std.json.encode(live_preview(roots, query_string(q, "path")?)?)
+}

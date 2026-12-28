@@ -1,0 +1,43 @@
+namespace ccn_core
+
+test "runtime snapshot has numeric endpoints and serde omission rules" {
+    let edge = Edge { source: 0, target: 0, count: 2, certainty: .VirtualDispatch }
+    assert runtime_edge(edge) == "{\"provenance\":\"\",\"from\":0,\"to\":0,\"kind\":\"call\",\"certainty\":\"dispatch\",\"count\":2}"
+    assert runtime_evidence(edge) == "[]"
+    let node = Node { id: "x", visibility: .Some(.ProtectedInternal) }
+    assert runtime_node(node).contains("\"visibility\":\"protected_internal\"")
+    let text = runtime_snapshot(GraphData { nodes: [node], edges: [edge] })
+    assert text.contains("\"architecture\":null") && text.contains("\"entry_points\":null")
+    assert !text.contains("flow_inventory") && !text.contains("identity_roots") && !text.contains("container_visibility")
+    let restored = store_payload(text)?
+    assert restored.nodes[0].id == "x" && restored.edges[0].target == 0
+}
+
+test "runtime declaration and evidence metadata round trip through storage" {
+    let effect = MethodEffect { known_effects: [EffectSite { reason: "io", line: 3, column: 7 }] }
+    let declaration = TypeDeclaration { name: "A", methods: [MethodDeclaration { name: "f", symbol: .Some("a"), effect: .Some(effect) }] }
+    let facts = FileFacts { type_declarations: [declaration], application_module_open: .Some(false) }
+    let site = SourceSite { file: "/repo/main", line: 3, span: .Some(SourceSpan { start: 5, end: 9 }) }
+    let route = RouteFact { build: "/repo", application: "web", framework: "next", kind: "http", site: site.clone() }
+    let evidence = RelationshipEvidence { rule: "r", version: 1, semantics: "http", invocation: site }
+    evidence.qualifiers.insert("channel", "one")
+    let text = runtime_snapshot(GraphData { nodes: [Node { id: "a" }], boundaries: .Some(BoundaryInventory { routes: [route] }),
+        edges: [Edge { source: 0, target: 0, count: 1, certainty: .Direct, evidence: [evidence] }],
+        architecture: .Some(ArchitectureFacts { files: [facts] }) })
+    let payload = store_payload(text)?
+    assert payload.metadata.contains("\"reason\":\"io\"")
+    assert payload.metadata.contains("\"application_module_open\":false")
+    assert payload.edges[0].evidence[0].qualifiers.lookup("channel") == .Some("one")
+}
+
+test "inference digests preserve the exact route and usage bytes" {
+    let site = SourceSite { file: "a", line: 1, column: .Some(2) }
+    let route = RouteFact { build: "b", application: "app", framework: "next", kind: "http", site: site.clone() }
+    let expected = "{\"symbol\":null,\"build\":\"b\",\"application\":\"app\",\"framework\":\"next\",\"kind\":\"http\",\"path\":null,\"methods\":[],\"site\":{\"file\":\"a\",\"line\":1,\"column\":2},\"restrictions\":[],\"order\":null}"
+    assert route_digest(route) == graph_digest(expected)
+    let usage = BoundaryUse { symbol: "s", build: "b", application: "app", kind: "http", path: "/", site, rule: "r", flow: false }
+    let out = "{"
+    cache_usage(mut out, usage)
+    out.push("}")
+    assert out == "{\"usage\":{\"symbol\":\"s\",\"build\":\"b\",\"application\":\"app\",\"kind\":\"http\",\"path\":\"/\",\"method\":null,\"site\":{\"file\":\"a\",\"line\":1,\"column\":2},\"rule\":\"r\",\"flow\":false}}"
+}

@@ -1,0 +1,104 @@
+namespace ccn_engine
+
+priv fn layer_problem(message: str) -> QueryReply {
+    query_error("architecture_unavailable", message)
+}
+
+priv fn layer_file_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let actual = std.sys.Fs.resolve(path) ?? return .None
+    let stat = std.sys.Fs.stat(actual) ?? return .None
+    .Some(stat.kind)
+}
+
+priv fn read_layer_file(path: str) -> str needs { std.sys.Fs } fails { QueryReply } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? fail layer_problem("Cannot open $path")
+    defer close_query_file(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) ?? fail layer_problem("Cannot inspect $path")
+    if stat.kind != .File { fail layer_problem("Layer configuration is not a regular file: $path") }
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let count = std.sys.Fs.read_some(fd, mut bytes) ?? fail layer_problem("Cannot read $path")
+        if count == 0 { break }
+    }
+    bytes.to_str() ?? fail layer_problem("Layer configuration is not UTF-8: $path")
+}
+
+priv struct LayerInputs {
+    texts: Map<str, str> = Map.new()
+    imports: Map<ccn_core.LayerImport, str> = Map.new()
+    active: Set<str> = Set.new()
+}
+
+// Keep the configured name as the public origin. A symlinked review file's
+// own imports resolve from the canonical parent, as in the Rust loader.
+priv fn read_review_layers(mut inputs: LayerInputs, key: str, actual: str) needs { std.sys.Fs } fails { QueryReply } {
+    if !inputs.active.insert(actual.clone()) { fail layer_problem("Layer configuration inheritance cycle at $actual") }
+    let text = read_layer_file(actual)?
+    let imports = match try ccn_core.layer_imports(text) {
+        .Ok(names) => names,
+        .Err(error) => fail layer_problem(error.message),
+    }
+    let directory = std.path.parent(actual) ?? fail layer_problem("Missing review directory")
+    for name in imports {
+        let path = std.path.join(directory, name)
+        let next = std.sys.Fs.resolve(path) ?? fail layer_problem("Cannot resolve review configuration $path")
+        inputs.imports.insert(ccn_core.LayerImport { origin: key.clone(), name: name.clone() }, next.clone())
+        if !inputs.texts.contains(next) { read_review_layers(mut inputs, next, next)? }
+    }
+    inputs.texts.insert(key.clone(), text)
+    let _ = inputs.active.remove(actual)
+}
+
+priv fn layer_sources(root: str, selection: Option<ccn_core.LayerSelection>) -> LayerInputs needs { std.sys.Fs } fails { QueryReply } {
+    let inputs = LayerInputs {}
+    if selection.is_some() && selection != .Some(.Repository) { return inputs }
+    let native = std.path.join(root, ".codecallnavigator/layers.yml")
+    let review = std.path.join(root, ".interactive-review/layers.yml")
+    let kind = layer_file_kind(native)
+    if selection.is_none() && kind != .Some(.File) && layer_file_kind(review) != .Some(.File) {
+        return inputs
+    }
+    if kind.is_some() {
+        let actual = std.sys.Fs.resolve(native) ?? fail layer_problem("Cannot resolve $native")
+        inputs.texts.insert(native, read_layer_file(actual)?)
+    } else if layer_file_kind(review) == .Some(.File) {
+        let actual = std.sys.Fs.resolve(review) ?? fail layer_problem("Cannot resolve $review")
+        read_review_layers(mut inputs, review, actual)?
+    }
+    inputs
+}
+
+// Owned by one hydrated generation. Re-read imports on each request, but
+// classify the graph only if the resulting rules, origin or root changed.
+priv struct QueryLayerCache { signature: str = "", response: str = "" }
+
+priv fn query_layers(mut cache: QueryLayerCache, q: std.json.DocNode, project: str, data: ccn_core.GraphData) -> str needs { Storage, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let selection: Option<ccn_core.LayerSelection> = match query_string(q, "selection") ?? "" {
+        "None" => .Some(.None), "Spring" => .Some(.Spring), "React" => .Some(.React),
+        "Repository" => .Some(.Repository), _ => .None,
+    }
+    let none = r#"{"selection":"None","signature":"None","assignments":null}"#
+    if selection == .Some(.None) { return none }
+    let configured = query_string(q, "configuration_root") ?? project.clone()
+    let root = std.sys.Fs.resolve(configured) ?? fail layer_problem("Cannot resolve configuration root")
+    let sources = layer_sources(root, selection)?
+    if selection.is_none() && sources.texts.is_empty() { return none }
+    let chosen = selection ?? .Repository
+    let loaded = match try ccn_core.load_resolved_layers(root, chosen, sources.texts, sources.imports) {
+        .Ok(result) => result,
+        .Err(error) => fail layer_problem(error.message),
+    }
+    let signature = ccn_core.layer_signature(chosen, loaded)
+    if signature == cache.signature { return cache.response.clone() }
+    let assignments = match try ccn_core.classify_layers(data, loaded) {
+        .Ok(result) => result,
+        .Err(error) => fail layer_problem(error.message),
+    }
+    let name = match chosen {
+        .None => "None", .Spring => "Spring", .React => "React", .Repository => "Repository",
+    }
+    let response = "{\"selection\":\"$name\",\"signature\":${std.json.encode(signature)},\"assignments\":${std.json.encode(assignments)}}"
+    cache.signature = signature
+    cache.response = response.clone()
+    response
+}

@@ -1,0 +1,131 @@
+namespace ccn_engine
+
+// Structural queries verify only recorded inputs. Materialize the metadata
+// needed by core, without scanning unrelated subtrees or retaining file bytes.
+priv struct RecordedInputs {
+    entries: Vec<ccn_core.SnapshotEntry> = []
+    index: Map<str, u64> = Map.new()
+    listed: Set<str> = Set.new()
+}
+
+priv fn streamed_digest(path: str) -> ccn_core.ContentDigest needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer close_query_file(move fd)
+    if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.IoError { path: path.clone(), kind: .Invalid } }
+    let bytes = std.bytes.Bytes.new()
+    let content = std.hash.Blake3.new()
+    let size = 0u64
+    loop {
+        bytes.clear()
+        let count = std.sys.Fs.read_some_max(fd, mut bytes, 65536)?
+        if count == 0 { break }
+        content.update(bytes.view_of())
+        size += count
+    }
+    ccn_core.ContentDigest { hash: content.finish(), size }
+}
+
+priv fn recorded_kind(kind: std.sys.FileKind) -> ccn_core.SnapshotKind {
+    match kind { .Dir => .Directory, .File => .File, .Symlink => .Link, .Other => .Other }
+}
+
+priv fn remember_entry(mut state: RecordedInputs, path: str, kind: ccn_core.SnapshotKind) -> u64 {
+    if state.index.lookup(path) is .Some(i) { return i }
+    let i = state.entries.len()
+    state.index.insert(path.clone(), i)
+    state.entries.push(ccn_core.SnapshotEntry { path: path.clone(), kind })
+    i
+}
+
+priv fn recorded_entry(mut state: RecordedInputs, path: str) -> u64 needs { std.sys.Fs } {
+    if state.index.lookup(path) is .Some(i) { return i }
+    let kind: ccn_core.SnapshotKind = match try std.sys.Fs.lstat(path) {
+        .Ok(stat) => recorded_kind(stat.kind),
+        .Err(error) => if error.kind == .NotFound { .Missing } else { .Unreadable },
+    }
+    remember_entry(mut state, path, kind)
+}
+
+// Retain each literal link and the entries it refers to. The core walk then
+// computes lexical bindings and distinguishes broken links from absent files.
+priv fn recorded_path(mut state: RecordedInputs, move base: str, path: str, depth: u64) -> Option<str> needs { std.sys.Fs } {
+    if path.starts_with("/") { base = "/" }
+    for component in path.split("/") {
+        if component.is_empty() || component == "." { continue }
+        if component == ".." {
+            base = std.path.parent(base) ?? "/"
+            continue
+        }
+        let parent = recorded_entry(mut state, base)
+        if state.entries[parent].kind != .Directory { return .None }
+        let location = std.path.join(base, component)
+        let i = recorded_entry(mut state, location)
+        if state.entries[i].kind == .Link {
+            if depth >= 40 { return .None }
+            if state.entries[i].target.is_empty() {
+                let target = std.sys.Fs.read_link(location) ?? return .None
+                state.entries[i].target = target
+            }
+            let target = state.entries[i].target.clone()
+            base = recorded_path(mut state, base, target, depth + 1) ?? return .None
+            let index = recorded_entry(mut state, base)
+            if state.entries[index].kind == .Missing { return .None }
+        } else {
+            if state.entries[i].kind == .Missing || state.entries[i].kind == .Unreadable { return .None }
+            base = move location
+        }
+    }
+    .Some(base)
+}
+
+priv fn recorded_directory(mut state: RecordedInputs, folder: str, markers: bool) needs { std.sys.Fs } fails { QueryReply } {
+    if !state.listed.insert(folder.clone()) { return }
+    let listing = match try std.sys.Fs.list_lossless(folder) {
+        .Ok(result) => move result,
+        .Err(error) => {
+            let index = recorded_entry(mut state, folder)
+            let message = match error.kind {
+                .Denied => "Permission denied (os error 13)",
+                .NotPermitted => "Operation not permitted (os error 1)",
+                _ => "Cannot read input directory $folder",
+            }
+            state.entries[index].listing_error = .Some(message)
+            return
+        },
+    }
+    if !listing.invalid.is_empty() { fail query_error("verification_failed", "Non UTF-8 entry in $folder") }
+    for file in listing.entries {
+        let path = std.path.join(folder, file.name)
+        let _ = remember_entry(mut state, path, recorded_kind(file.kind))
+        if markers && file.kind == .Dir && (file.name == ".mvn" || file.name == ".codecallnavigator") {
+            recorded_directory(mut state, path, false)?
+        }
+    }
+}
+
+priv fn recorded_snapshot(analysis: Option<ccn_core.Analysis>, roots: ccn_core.Roots) -> ccn_core.Snapshot needs { std.sys.Fs } fails { QueryReply } {
+    let state = RecordedInputs {}
+    if analysis is .Some(saved) {
+        for name in saved.roots {
+            let path = ccn_core.local_path(roots, "@$name/") ?? continue
+            let _ = recorded_path(mut state, "/", path, 0)
+        }
+        for item in saved.inputs {
+            let path = ccn_core.local_path(roots, item.path) ?? continue
+            let actual = recorded_path(mut state, "/", path, 0) ?? continue
+            let index = recorded_entry(mut state, actual)
+            if state.entries[index].kind == .Directory {
+                recorded_directory(mut state, actual, saved.observation_policy == .Legacy)?
+            } else if state.entries[index].kind == .File && state.entries[index].content_digest.is_none() {
+                match try streamed_digest(actual) {
+                    .Ok(digest) => { state.entries[index].content_digest = .Some(digest) },
+                    .Err(_) => { state.entries[index].kind = .Unreadable },
+                }
+            }
+        }
+    }
+    match try ccn_core.snapshot(state.entries) {
+        .Ok(tree) => tree,
+        .Err(error) => fail query_error("verification_failed", error.message),
+    }
+}

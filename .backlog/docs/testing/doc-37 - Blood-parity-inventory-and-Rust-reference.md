@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T18:43:42Z'
+updated_date: '2026-12-28T19:50:24Z'
 ---
 ## TASK-150 reference and restore
 
@@ -426,3 +426,11 @@ Blood 0.0.25 IoChild.abort cannot report verified descendant cleanup. Replace th
 EngineCli compares the Rust ccnavigator and internal entrypoint contract with Blood argument handling, discovery, graph paths and cache ownership. EngineTransport exercises the query and machine protocols in docs/standalone-engine.md with real child processes, including partial UTF-8, mixed frames, explicit EOF, cancellation, typed and legacy failures, relocation through PATH and a changed analyzer lock. The development executable pins analyzer inputs during staging. Shipping a standalone distribution remains separate. Only working commands appear in help. Graph operations will enter capabilities as their implementations land from TASK-167 onward. Analysis requests currently support validation and failure reporting.
 
 Apple Silicon verification from 643232f passed all seven development stages, all nine new integration cases and all 345 Python integration cases. The final selector passed 63 of 66 stages including performance and cleanup. C# desktop, flow comparison and flow expansion acceptance await an unlocked Mac. Linux was not exercised. Replace process signal and stdin polling helpers when Blood can interrupt idle reads and detect cancellation without blocking. Preserve EngineTransport interactive and EOF coverage.
+
+## TASK-167 Saved graph sessions
+
+The Rust entrypoints/query_executor.rs and core query operations are the references for GraphQueries, NavigationQueries, QueryFiles, QueryLayers, BoundaryQueries and StyleQueries. The fixtures publish through the local catalog and compare real query responses with Rust, including generation, freshness, results and error codes. Error wording remains implementation-specific. All 15 structural operations are advertised. Flow inventory, observer, analysis and comparison protocols are separate tasks.
+
+The session checks the catalog and opens the current structure on every request. It reuses one hydrated index and its search, layer and style projections only for matching manifest bytes and ordered root mappings. Source and input checks run again when needed. Unbound live navigation bypasses the catalog. Keep the explicit JSON projections until a standard serializer can preserve omitted fields, enum tags, nulls and original snapshot offsets under the same paired tests.
+
+Apple Silicon from 643232f through the TASK-167 changes passed all 257 core cases and all 361 Python integration cases, including 16 paired saved graph cases. Coverage includes canonical offset retention above 6,000 edges, corruption and recovery, publication metadata updates, root changes, input edits, symlink containment, live versus saved ownership and configuration invalidation. The final selector passed 70 of 73 stages including performance and cleanup. C# desktop, flow comparison and flow expansion acceptance still require an unlocked Mac.

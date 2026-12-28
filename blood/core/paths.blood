@@ -2,7 +2,14 @@ namespace ccn_core
 
 pub struct InvalidPath { path: str }
 pub struct LogicalRoot { name: str, path: str }
-pub struct Roots { priv entries: Vec<LogicalRoot> }
+pub struct Roots {
+    priv entries: Vec<LogicalRoot>
+    priv configured: Vec<str>
+}
+
+// Authorize filesystem reads against the original spelling. Collapsing
+// a symlink followed by ".." can otherwise grant access to another parent.
+pub fn configured_paths(owners: Roots) -> [str] from { owners } { owners.configured }
 
 priv fn root_char(c: u8) -> bool {
     std.text.is_ascii_alnum(c) || c == '_' || c == '-'
@@ -25,6 +32,7 @@ priv fn root_depth(path: str) -> u64 {
 /// entering core. Stable depth order lets nested checkouts own their files.
 pub fn roots(entries: [LogicalRoot]) -> Roots fails { InvalidPath } {
     let ordered = Vec.new<LogicalRoot>()
+    let configured = Vec.new<str>()
     if entries.is_empty() { fail InvalidPath { path: "" } }
     for entry in entries {
         let name = entry.name
@@ -36,6 +44,7 @@ pub fn roots(entries: [LogicalRoot]) -> Roots fails { InvalidPath } {
             if prior.name == name { fail InvalidPath { path: name.clone() } }
         }
         if !entry.path.starts_with("/") { fail InvalidPath { path: entry.path.clone() } }
+        configured.push(entry.path.clone())
         let path = std.path.normalize(entry.path)
         let depth = root_depth(path)
         let i = ordered.len()
@@ -45,7 +54,7 @@ pub fn roots(entries: [LogicalRoot]) -> Roots fails { InvalidPath } {
             i -= 1
         }
     }
-    Roots { entries: ordered }
+    Roots { entries: ordered, configured }
 }
 
 priv fn directory_prefix(path: str) -> str {

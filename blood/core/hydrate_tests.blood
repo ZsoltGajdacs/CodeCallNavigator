@@ -1,0 +1,41 @@
+namespace ccn_core
+
+test "hydration relocates owners and sites but preserves IDs and source text" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/checkout/app" }])?
+    let file = "@repo/src/index.ts"
+    let build = "@repo/tsconfig.json"
+    let node = Node { id: "@repo/original", language: "typescript", project: "@repo:ui", build: build.clone(),
+        file: file.clone(), container: file.clone(), r#namespace: "@repo/src" }
+    let source = FileFacts { file: file.clone(), build: build.clone(), language: "typescript", project: "@repo:ui", content: "@repo/src/index.ts" }
+    let site = SourceSite { file: file.clone(), line: 1 }
+    let fact = RelationshipEvidence { rule: "r", version: 1, semantics: "reference", invocation: site.clone(), registration: .Some(site.clone()) }
+    let route = RouteFact { build: build.clone(), application: "web", framework: "next", kind: "http", site }
+    let data = GraphData { nodes: [node], edges: [Edge { source: 0, target: 0, certainty: .Possible, count: 1, evidence: [fact] }],
+        architecture: .Some(ArchitectureFacts { files: [source] }), boundaries: .Some(BoundaryInventory { routes: [route] }),
+        roots: ["@repo/"], diagnostics: ["@repo/src/index.ts"] }
+    let artifact = PortableArtifact { graph: data, analysis: .Some(Analysis { engine_versions: "v1" }) }
+    let g = hydrate_graph(move artifact, owners)?
+    assert g.nodes[0].id == "@repo/original" && g.nodes[0].project == "app:ui"
+    assert g.nodes[0].container == "src/index.ts" && g.nodes[0].r#namespace == "src"
+    assert g.nodes[0].build == "/checkout/app/tsconfig.json" && g.nodes[0].file == "/checkout/app/src/index.ts"
+    assert g.diagnostics[0] == file && g.engine_versions == "v1" && g.roots[0] == "/checkout/app/"
+    assert g.edges[0].evidence[0].invocation.file == g.nodes[0].file
+    assert g.edges[0].evidence[0].registration is .Some(reg) && reg.file == g.nodes[0].file
+    assert g.boundaries is .Some(b) && b.routes[0].site.file == g.nodes[0].file
+    assert g.architecture is .Some(a) && a.files[0].project == "app:ui" && a.files[0].content == file
+}
+
+test "hydration respects folder projects and cross-root TypeScript display paths" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/work/app" }, LogicalRoot { name: "shared", path: "/work/lib" }])?
+    let data = GraphData { nodes: [
+        Node { id: "a", build: "@repo/", project: "@repo" },
+        Node { id: "b", build: "@repo/config.json", project: "literal", language: "typescript",
+            file: "@shared/file.ts", container: "@shared/file.ts", r#namespace: "@shared" }],
+        folder_project_builds: ["@repo/"], identity_roots: ["@shared/"] }
+    let g = hydrate_graph(PortableArtifact { graph: data }, owners)?
+    assert g.nodes[0].project == "app"
+    assert g.nodes[1].container == "../lib/file.ts" && g.nodes[1].r#namespace == "../lib" && g.nodes[1].project == "literal"
+    assert g.identity_roots[0] == "/work/lib/"
+    let bad = PortableArtifact { graph: GraphData { nodes: [Node { id: "bad", build: "@missing/config" }] } }
+    assert (try hydrate_graph(move bad, owners)).is_err()
+}

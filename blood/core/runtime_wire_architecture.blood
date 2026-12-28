@@ -1,0 +1,84 @@
+namespace ccn_core
+
+priv fn runtime_effect_sites(mut out: str, key: str, sites: [EffectSite]) {
+    wire_array(mut out, key)
+    for site in sites {
+        wire_row(mut out)
+        wire_value(mut out, "reason", site.reason)
+        wire_value(mut out, "line", site.line)
+        wire_value(mut out, "column", site.column)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn runtime_methods(mut out: str, methods: [MethodDeclaration]) {
+    if methods.is_empty() { return }
+    wire_array(mut out, "methods")
+    for item in methods {
+        wire_row(mut out)
+        wire_value(mut out, "name", item.name)
+        if item.symbol is .Some(symbol) { wire_value(mut out, "symbol", symbol) }
+        if !item.parameter_types.is_empty() { wire_value(mut out, "parameter_types", item.parameter_types) }
+        if item.return_type is .Some(name) { wire_value(mut out, "return_type", name) }
+        if !item.referenced_types.is_empty() { wire_value(mut out, "referenced_types", item.referenced_types) }
+        if !item.called_types.is_empty() { wire_value(mut out, "called_types", item.called_types) }
+        if !item.called_symbols.is_empty() { wire_value(mut out, "called_symbols", item.called_symbols) }
+        if item.effect is .Some(effect) {
+            wire_key(mut out, "effect")
+            out.push("{")
+            runtime_effect_sites(mut out, "known_effects", effect.known_effects)
+            runtime_effect_sites(mut out, "unknowns", effect.unknowns)
+            wire_value(mut out, "project_symbols", effect.project_symbols)
+            wire_value(mut out, "submitted_symbols", effect.submitted_symbols)
+            out.push("}")
+        }
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn runtime_declarations(mut out: str, declarations: [TypeDeclaration]) {
+    if declarations.is_empty() { return }
+    wire_array(mut out, "type_declarations")
+    for item in declarations {
+        wire_row(mut out)
+        wire_value(mut out, "name", item.name)
+        wire_value(mut out, "implemented_types", item.implemented_types)
+        wire_value(mut out, "referenced_types", item.referenced_types)
+        if item.kind is .Some(kind) { wire_value(mut out, "kind", kind) }
+        if item.visibility is .Some(v) { wire_value(mut out, "visibility", store_visibility_tag(v)) }
+        if item.exported is .Some(exported) { wire_value(mut out, "exported", exported) }
+        runtime_methods(mut out, item.methods)
+        out.push("}")
+    }
+    out.push("]")
+}
+
+priv fn runtime_architecture(mut out: str, facts: ArchitectureFacts) {
+    out.push("{")
+    wire_value(mut out, "version", facts.version)
+    wire_array(mut out, "files")
+    for file in facts.files {
+        wire_row(mut out)
+        wire_value(mut out, "build", file.build)
+        wire_value(mut out, "project", file.project)
+        wire_value(mut out, "file", file.file)
+        wire_value(mut out, "language", file.language)
+        wire_value(mut out, "namespaces", file.namespaces)
+        wire_value(mut out, "names", file.names)
+        wire_value(mut out, "kinds", file.kinds)
+        wire_value(mut out, "annotations", file.annotations)
+        wire_value(mut out, "method_annotations", file.method_annotations)
+        wire_value(mut out, "base_types", file.base_types)
+        wire_value(mut out, "annotated_interfaces", file.annotated_interfaces)
+        if !file.package_annotations.is_empty() { wire_value(mut out, "package_annotations", file.package_annotations) }
+        if file.application_module_open is .Some(open) { wire_value(mut out, "application_module_open", open) }
+        runtime_declarations(mut out, file.type_declarations)
+        wire_value(mut out, "is_interface", file.is_interface)
+        wire_value(mut out, "content", file.content)
+        wire_value(mut out, "is_test", file.is_test)
+        out.push("}")
+    }
+    out.push("]}")
+}

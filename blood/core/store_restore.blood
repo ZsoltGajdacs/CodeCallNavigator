@@ -9,22 +9,7 @@ priv fn restore_nodes(mut out: str, nodes: [Node]) {
     wire_array(mut out, "nodes")
     for node in nodes {
         wire_row(mut out)
-        wire_value(mut out, "id", node.id)
-        wire_value(mut out, "project", node.project)
-        wire_value(mut out, "build", node.build)
-        wire_value(mut out, "language", node.language)
-        wire_value(mut out, "kind", node.kind)
-        wire_value(mut out, "label", node.label)
-        wire_value(mut out, "signature", node.signature)
-        if node.visibility is .Some(v) { wire_value(mut out, "visibility", store_visibility_tag(v)) }
-        if node.container_visibility is .Some(v) { wire_value(mut out, "container_visibility", store_visibility_tag(v)) }
-        wire_value(mut out, "namespace", node.r#namespace)
-        wire_value(mut out, "container", node.container)
-        wire_value(mut out, "file", node.file)
-        wire_value(mut out, "line", node.line)
-        wire_value(mut out, "is_test", node.is_test)
-        wire_value(mut out, "is_generated", node.is_generated)
-        wire_value(mut out, "body_unavailable", node.body_unavailable)
+        runtime_node_fields(mut out, node)
         out.push("}")
     }
     out.push("]")

@@ -1,0 +1,160 @@
+namespace ccn_core
+
+priv fn runtime_node_fields(mut out: str, node: Node) {
+    wire_value(mut out, "id", node.id)
+    wire_value(mut out, "project", node.project)
+    wire_value(mut out, "build", node.build)
+    wire_value(mut out, "language", node.language)
+    wire_value(mut out, "kind", node.kind)
+    wire_value(mut out, "label", node.label)
+    wire_value(mut out, "signature", node.signature)
+    if node.visibility is .Some(v) { wire_value(mut out, "visibility", store_visibility_tag(v)) }
+    if node.container_visibility is .Some(v) { wire_value(mut out, "container_visibility", store_visibility_tag(v)) }
+    wire_value(mut out, "namespace", node.r#namespace)
+    wire_value(mut out, "container", node.container)
+    wire_value(mut out, "file", node.file)
+    wire_value(mut out, "line", node.line)
+    wire_value(mut out, "is_test", node.is_test)
+    wire_value(mut out, "is_generated", node.is_generated)
+    wire_value(mut out, "body_unavailable", node.body_unavailable)
+}
+
+pub fn runtime_node(node: Node) -> str {
+    let out = "{"
+    runtime_node_fields(mut out, node)
+    out.push("}")
+    out
+}
+
+priv fn runtime_site(mut out: str, key: str, site: SourceSite) {
+    wire_key(mut out, key)
+    out.push("{")
+    wire_value(mut out, "file", site.file)
+    wire_value(mut out, "line", site.line)
+    if site.column is .Some(column) { wire_value(mut out, "column", column) }
+    if site.span is .Some(span) { wire_span(mut out, span) }
+    out.push("}")
+}
+
+priv fn runtime_route(mut out: str, route: RouteFact) {
+    wire_value(mut out, "symbol", route.symbol)
+    wire_value(mut out, "build", route.build)
+    wire_value(mut out, "application", route.application)
+    wire_value(mut out, "framework", route.framework)
+    wire_value(mut out, "kind", route.kind)
+    wire_value(mut out, "path", route.path)
+    wire_value(mut out, "methods", route.methods)
+    runtime_site(mut out, "site", route.site)
+    wire_value(mut out, "restrictions", route.restrictions)
+    wire_value(mut out, "order", route.order)
+}
+
+priv fn runtime_usage(mut out: str, usage: BoundaryUse) {
+    wire_value(mut out, "symbol", usage.symbol)
+    wire_value(mut out, "build", usage.build)
+    wire_value(mut out, "application", usage.application)
+    wire_value(mut out, "kind", usage.kind)
+    wire_value(mut out, "path", usage.path)
+    wire_value(mut out, "method", usage.method)
+    runtime_site(mut out, "site", usage.site)
+    wire_value(mut out, "rule", usage.rule)
+    wire_value(mut out, "flow", usage.flow)
+}
+
+priv fn runtime_boundaries(mut out: str, inventory: BoundaryInventory) {
+    wire_key(mut out, "boundaries")
+    out.push("{")
+    wire_value(mut out, "version", inventory.version)
+    wire_array(mut out, "routes")
+    for route in inventory.routes {
+        wire_row(mut out)
+        runtime_route(mut out, route)
+        out.push("}")
+    }
+    out.push("]")
+    wire_array(mut out, "uses")
+    for usage in inventory.uses {
+        wire_row(mut out)
+        runtime_usage(mut out, usage)
+        out.push("}")
+    }
+    out.push("]}")
+}
+
+pub fn runtime_evidence(edge: Edge) -> str {
+    let out = "["
+    for fact in edge.evidence {
+        wire_row(mut out)
+        wire_value(mut out, "rule", fact.rule)
+        wire_value(mut out, "version", fact.version)
+        runtime_site(mut out, "invocation", fact.invocation)
+        if fact.registration is .Some(site) { runtime_site(mut out, "registration", site) }
+        wire_value(mut out, "supporting_symbols", fact.supporting_symbols)
+        if fact.channel is .Some(channel) { wire_value(mut out, "channel", channel) }
+        if fact.qualifiers.len() > 0 { wire_value(mut out, "qualifiers", fact.qualifiers) }
+        wire_value(mut out, "semantics", fact.semantics)
+        out.push("}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn runtime_edge_fields(mut out: str, edge: Edge) {
+    if !edge.evidence.is_empty() {
+        wire_key(mut out, "evidence")
+        out.push(runtime_evidence(edge))
+    }
+    wire_value(mut out, "provenance", edge.provenance)
+    wire_value(mut out, "from", edge.source)
+    wire_value(mut out, "to", edge.target)
+    wire_value(mut out, "kind", edge.kind)
+    wire_value(mut out, "certainty", certainty_tag(edge.certainty))
+    wire_value(mut out, "count", edge.count)
+}
+
+pub fn runtime_edge(edge: Edge) -> str {
+    let out = "{"
+    runtime_edge_fields(mut out, edge)
+    out.push("}")
+    out
+}
+
+/// The saved snapshot is structural. Input fingerprints are runtime-only
+/// observations and do not travel with a portable generation.
+pub fn runtime_snapshot(graph: GraphData) -> str {
+    let out = "{"
+    if !graph.identity_roots.is_empty() { wire_value(mut out, "identity_roots", graph.identity_roots) }
+    if !graph.folder_project_builds.is_empty() { wire_value(mut out, "folder_project_builds", graph.folder_project_builds) }
+    if graph.boundaries is .Some(inventory) { runtime_boundaries(mut out, inventory) }
+    if graph.export_identities.len() > 0 { wire_value(mut out, "export_identities", graph.export_identities) }
+    if graph.flow_inventory is .Some(flows) {
+        wire_key(mut out, "flow_inventory")
+        out.push(encode_flow_inventory(flows))
+    }
+    wire_key(mut out, "architecture")
+    if graph.architecture is .Some(facts) { runtime_architecture(mut out, facts) }
+    else { out.push("null") }
+    restore_nodes(mut out, graph.nodes)
+    wire_array(mut out, "edges")
+    for edge in graph.edges {
+        wire_row(mut out)
+        runtime_edge_fields(mut out, edge)
+        out.push("}")
+    }
+    out.push("]")
+    wire_value(mut out, "diagnostics", graph.diagnostics)
+    wire_value(mut out, "roots", graph.roots)
+    wire_key(mut out, "fingerprints")
+    out.push("[]")
+    wire_value(mut out, "engine_versions", graph.engine_versions)
+    wire_key(mut out, "entry_points")
+    if graph.entry_points is .Some(entries) {
+        out.push("{")
+        wire_value(mut out, "framework_entries", entries.framework_entries)
+        wire_value(mut out, "candidates", entries.candidates)
+        wire_value(mut out, "application_starts", entries.application_starts)
+        out.push("}")
+    } else { out.push("null") }
+    out.push("}")
+    out
+}

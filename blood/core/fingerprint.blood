@@ -74,10 +74,13 @@ pub fn observe_content(tree: Snapshot, path: str, excluded_children: [str], poli
     match tree.entries[index].kind {
         .Missing => missing,
         .File => {
-            let hash = input_digest(tree.entries[index].bytes)
+            let hash = if tree.entries[index].content_digest is .Some(digest) {
+                std.enc.hex_str_in(digest.hash, .Lower)
+            } else { input_digest(tree.entries[index].bytes) }
             ContentObservation { kind: .File, hash: bound_digest(hash, walk.links, policy) }
         },
         .Directory => {
+            if tree.entries[index].listing_error is .Some(message) { fail InputError { message: message.clone() } }
             let hash = directory_digest(tree, path, actual, excluded_children, policy)
             ContentObservation { kind: .Directory, hash: bound_digest(hash, walk.links, policy) }
         },
@@ -118,7 +121,8 @@ priv fn capture_paths(tree: Snapshot, paths: [str], outputs: [str], allow_missin
         if current.kind == .File {
             let actual = resolved_path(tree, path)?
             let i = tree.index.lookup(actual) ?? fail InputError { message: "Cannot fingerprint $path" }
-            item.size = tree.entries[i].bytes.len()
+            item.size = if tree.entries[i].content_digest is .Some(digest) { digest.size }
+                        else { tree.entries[i].bytes.len() }
             item.modified_ns = tree.entries[i].modified_ns
         }
         items.push(item)
