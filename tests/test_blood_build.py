@@ -5,6 +5,7 @@ import subprocess
 import unittest
 
 from verification.blood_boundaries import check_workspace
+from verification.blood_linkage import inspect_binary
 
 
 WORKSPACE = Path(__file__).resolve().parents[1] / 'blood'
@@ -35,3 +36,17 @@ class BloodBuild(unittest.TestCase):
 
     def test_ui(self):
         self.build('ui')
+
+    def test_desktop_is_headless(self):
+        for mode in ('cold', 'warm'):
+            binary = Path(os.environ['CARGO_TARGET_DIR']) / mode / 'desktop'
+            inspect_binary(binary)
+            subprocess.run([binary], check=True, env={}, timeout=10)
+
+    def test_ui_consumes_the_desktop_contract(self):
+        # The minimal entry checks the real desktop decision across both package
+        # edges. It currently has no window capability or service grants.
+        for mode in ('cold', 'warm'):
+            binary = Path(os.environ['CARGO_TARGET_DIR']) / mode / 'ui'
+            inspect_binary(binary)
+            subprocess.run([binary], check=True, env={}, timeout=10)

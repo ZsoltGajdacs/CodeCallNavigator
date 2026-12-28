@@ -21914,10 +21914,13 @@
       "file": "tools/test_freshness.py",
       "test_name": "test_freshness.CompilerJourneyTests.test_saved_edit_refresh_and_failure_recovery",
       "ignored": false,
-      "component": "tooling",
+      "component": "engine",
       "category": "integration",
-      "requirements": [],
-      "purpose": "test saved edit refresh and failure recovery"
+      "requirements": [
+        "cli",
+        "typescript"
+      ],
+      "purpose": "Exercise real CLI refresh, equivalent output and recovery after failed TypeScript edits"
     },
     {
       "id": "tools/test_freshness.py::MeasurementTests.test_edits_are_saved_and_reset_removes_added_membership",
@@ -24683,6 +24686,89 @@
         "process-table"
       ],
       "purpose": "Prove headless deferral prevents launch and retains offscreen checks and cleanup"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_public_views_do_not_expose_core_types_or_handles",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_public_views_do_not_expose_core_types_or_handles",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Protect headless public types, capabilities and toolkit boundaries"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_presentation_cannot_start_processes_or_access_stores",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_presentation_cannot_start_processes_or_access_stores",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Protect headless public types, capabilities and toolkit boundaries"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_only_ui_can_require_window_services",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_only_ui_can_require_window_services",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Protect headless public types, capabilities and toolkit boundaries"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_ui_rejects_direct_and_interpolated_bypasses",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_ui_rejects_direct_and_interpolated_bypasses",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Prevent UI imports and indirect toolkit linkage"
+    },
+    {
+      "id": "tests/test_blood_boundaries.py::BloodBoundary.test_indirect_toolkit_and_unknown_bridges_are_rejected",
+      "runner": "python",
+      "file": "tests/test_blood_boundaries.py",
+      "test_name": "test_blood_boundaries.BloodBoundary.test_indirect_toolkit_and_unknown_bridges_are_rejected",
+      "ignored": false,
+      "component": "blood-boundaries",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Prevent UI imports and indirect toolkit linkage"
+    },
+    {
+      "id": "tests/test_blood_build.py::BloodBuild.test_desktop_is_headless",
+      "runner": "python",
+      "file": "tests/test_blood_build.py",
+      "test_name": "test_blood_build.BloodBuild.test_desktop_is_headless",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "binary-inspection"
+      ],
+      "purpose": "Check compiled package contracts without a window or inherited host configuration"
+    },
+    {
+      "id": "tests/test_blood_build.py::BloodBuild.test_ui_consumes_the_desktop_contract",
+      "runner": "python",
+      "file": "tests/test_blood_build.py",
+      "test_name": "test_blood_build.BloodBuild.test_ui_consumes_the_desktop_contract",
+      "ignored": false,
+      "component": "blood-ui",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "binary-inspection"
+      ],
+      "purpose": "Check compiled package contracts without a window or inherited host configuration"
     }
   ],
   "gates": [

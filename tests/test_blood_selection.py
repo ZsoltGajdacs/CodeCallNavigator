@@ -91,7 +91,7 @@ class BloodSelection(unittest.TestCase):
 
     def test_manifests_locks_and_unknown_paths_preserve_full_plan(self):
         paths = ('blood/workspace.blood', 'blood/core/package.blood',
-                 'blood/package.lock', 'blood/unregistered.extension')
+                 'blood/package.lock', 'blood/desktop/bindings/bridge.m', 'blood/unregistered.extension')
         for path in paths:
             with self.subTest(path=path):
                 self.assertTrue(self.context(path).decision.full)

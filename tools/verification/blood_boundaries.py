@@ -2,6 +2,8 @@
 from pathlib import Path
 import re
 
+from verification.blood_views import check_view_source, code_only
+
 DEPENDENCY = {'core': None, 'engine': 'core', 'mcp': None, 'desktop': 'core', 'ui': 'desktop'}
 
 
@@ -35,7 +37,9 @@ def check_manifest(member, text):
 def check_source(member, text):
     # Blood names public definitions by qualified namespace. Test files and
     # string interpolation can reference the same definitions as production.
+    check_view_source(member, text)
     allowed = {member, DEPENDENCY[member]}
+    text = code_only(text)
     names = set(re.findall(r'\bccn_(\w+)\b', text))
     forbidden = names.intersection(DEPENDENCY) - allowed
     if forbidden:
@@ -73,6 +77,8 @@ def _local_sources(root):
     _require_local(root)
     for path in root.rglob('*'):
         _require_local(path)
+        if path.suffix.lower() in {'.c', '.m', '.mm', '.cpp', '.h', '.metal', '.swift', '.a', '.dylib', '.so'}:
+            raise ValueError(f'Unreviewed native binding inside Blood workspace: {path}')
         if path.suffix == '.blood':
             yield path
 

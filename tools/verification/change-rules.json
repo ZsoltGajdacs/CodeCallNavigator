@@ -125,6 +125,8 @@
       "id": "blood-architecture",
       "patterns": [
         "tools/verification/blood_boundaries.py",
+        "tools/verification/blood_views.py",
+        "tools/verification/blood_linkage.py",
         "tools/verification/blood_build.py",
         "tools/verification/blood_parity.py"
       ],

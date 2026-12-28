@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T06:23:24Z'
+updated_date: '2026-12-28T10:19:20Z'
 ---
 ## TASK-150 reference and restore
 
@@ -303,3 +303,16 @@ These are build measurements, not application performance comparisons. Native
 unit test startup is included in test time. Mutation checks rejected certainty,
 link, ordering, output and exit changes. The stalled build timed out and cleanup
 verified process exit and reclamation. CodeScene has no Blood coverage.
+
+## TASK-212 desktop and UI boundaries
+
+The saved-query version check exercises ui → desktop → core without a window.
+Both fresh and warm desktop and UI executables passed library inspection before
+running with an empty environment on macOS and Linux ARM64. The runtime allowlist
+rejects unknown intermediary libraries. Source checks cover public core leaks,
+native handles, process and store access, interpolation, includes and binding
+drift. Tests in test_blood_selection.py verify full fallback for a native binding.
+Keep these checks until compiler dependency and public signature inspection can
+detect the same negative cases. Replace the minimal UI launch with a dedicated
+headless consumer before granting real UI window capabilities. No visual parity
+is implied.

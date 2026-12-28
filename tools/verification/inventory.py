@@ -23,7 +23,7 @@ TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'native', 'profi
 RETIRED_REQUIREMENTS = frozenset(('private',))
 REQUIREMENTS = TOOLCHAINS | frozenset(('git', 'sqlite', 'graphviz', 'process-table', 'release',
                                      'maven', 'gradle', 'packaged', 'query-project', 'cli', 'jdk',
-                                     'rust-analyzer'))
+                                     'rust-analyzer', 'binary-inspection'))
 SOURCE_FIELDS = ('id', 'runner', 'file', 'test_name', 'ignored', 'package', 'target_kind', 'target')
 ENVIRONMENT_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 

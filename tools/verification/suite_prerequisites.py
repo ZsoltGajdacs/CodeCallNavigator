@@ -32,6 +32,8 @@ def requirements_for(rows, gates):
 def tools_for(requirements, runners):
     # Even a Python-only category creates an owned scratch workspace to clean.
     tools = {lsof_path()}
+    if 'binary-inspection' in requirements:
+        tools.add('otool' if sys.platform == 'darwin' else 'readelf')
     mapping = {'blood': ('blood',), 'git': ('git',), 'node': ('node',), 'dotnet': ('dotnet',),
                'java': ('java', 'javac'), 'jdk': ('java', 'javac'), 'maven': ('mvn',), 'graphviz': ('dot',),
                'native': ('/usr/sbin/screencapture', '/usr/bin/osascript'),

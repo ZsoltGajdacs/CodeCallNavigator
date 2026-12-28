@@ -64,3 +64,60 @@ class BloodBoundary(unittest.TestCase):
             check_workspace_manifest(workspace.replace('"ui"', '"ui", "other"'))
         with self.assertRaises(ValueError):
             check_workspace_manifest(workspace.replace('0.0.25', '0.0.26'))
+
+    def test_public_views_do_not_expose_core_types_or_handles(self):
+        for declaration in (
+            'pub fn edges() -> Vec<ccn_core.Edge> { [] }',
+            'fn accept(\n e: ccn_core.Edge\n) {}',
+            'pub type ResultEdge = ccn_core.Edge',
+            'fn current() {} pub const sample: ccn_core.Edge = make()',
+            'pub struct Preview { links: Vec<ccn_core.Edge> }',
+            'pub enum State { Ready { source: ccn_core.Edge } }',
+            'pub struct Surface { texture: std.ffi.Ptr<u8> }',
+            'pub struct Surface { window: NativeHandle }',
+            'pub struct Surface { window_handle: u64 }',
+            'pub struct FileView { file: std.os.BorrowedFd }',
+            'pub fn job() -> std.sys.Child {}',
+            'pub struct Card { image: ui.Image }',
+        ):
+            with self.subTest(declaration=declaration), self.assertRaises(ValueError):
+                check_source('desktop', declaration)
+
+    def test_presentation_cannot_start_processes_or_access_stores(self):
+        for operation in ('std.sys.Process.run(cmd)', 'std.sys.Fs.read_text(path)',
+                          'std.sys.spawn_io(cmd)', 'std.os.Libc', 'sqlite.open(path)',
+                          'provide { std.sys.Host } {}', 'std.ffi.Ptr<u8>'):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                check_source('ui', operation)
+        check_source('desktop', 'priv fn invoke() { std.sys.Process.run(cmd) }')
+        check_source('mcp', 'priv fn invoke() { std.sys.Process.run(cmd) }')
+
+    def test_only_ui_can_require_window_services(self):
+        for member in ('desktop', 'core'):
+            for service in ('ui.WindowHost', 'AppKit', 'Metal', 'objc.ObjcBlock'):
+                with self.subTest(member=member, service=service), self.assertRaises(ValueError):
+                    check_source(member, f'fn run() needs {{ {service} }} {{}}')
+        check_source('ui', 'pub fn main() { ccn_desktop.supports_query(2) }')
+        check_source('desktop', 'pub fn current() -> u32 { ccn_core.query_version() }')
+        check_source('desktop', '// ui.WindowHost\nfn label() -> str { "Metal" }')
+
+    def test_ui_rejects_direct_and_interpolated_bypasses(self):
+        for text in ('ccn_core.query_version()', 'ccn_engine.main()', 'ccn_mcp.main()',
+                     'include("../engine/run.blood")', '"${std.sys.Process.run(cmd)}"',
+                     """let ch = '}' ; std.sys.Fs.read_text(path)""",
+                     """let ch = '"' ; std.sys.Fs.read_text(path)""",
+                     'std.sys.run_batch(commands)', 'std.sys.exec_replace(cmd)',
+                     'std.sys.ProcSys', 'bsqlite.Database.open(path)'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check_source('ui', text)
+
+    def test_indirect_toolkit_and_unknown_bridges_are_rejected(self):
+        from verification.blood_linkage import check_libraries
+        check_manifest('desktop', manifest('desktop', 'core'))
+        with self.assertRaises(ValueError):
+            check_manifest('core', manifest('core', extra='ffi: Ffi { macos: Link { frameworks: ["Metal"] } }'))
+        for dependency in ('@rpath/Bridge.dylib', 'libgtk-4.so.1', '/System/Library/Frameworks/AppKit.framework/AppKit'):
+            with self.subTest(dependency=dependency), self.assertRaises(ValueError):
+                check_libraries([dependency])
+        check_libraries(['/usr/lib/libSystem.B.dylib'])
+        check_libraries(['libc.so.6', 'libm.so.6'])
