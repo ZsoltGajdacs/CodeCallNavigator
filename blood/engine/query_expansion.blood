@@ -1,0 +1,67 @@
+namespace ccn_engine
+
+// This is only the wire check. The core validates structural ownership,
+// ancestry, duplicated requests and hard expansion budgets against saved IR.
+priv fn query_ir_path(path: std.json.DocNode) fails { QueryReply } {
+    if !path.is_array() { fail invalid_query("Invalid IR path") }
+    let parts = path.elems()
+    while parts.next(path) is .Some(part) {
+        if part.get("field").is_some() {
+            query_fields(part, ["field"], [])?
+            query_enum(part, "field", ["body", "value", "condition", "then_branch", "else_branch", "update", "subject",
+                "cases", "resources", "catches", "finally", "cleanup", "regions", "items", "left", "right", "when_true",
+                "when_false", "test", "calls"])?
+        } else { query_fields(part, ["index"], [])? }
+    }
+}
+
+priv fn query_cleanup(node: std.json.DocNode) fails { QueryReply } {
+    if !node.is_array() { fail invalid_query("Invalid cleanup list") }
+    let items = node.elems()
+    while items.next(node) is .Some(copy) {
+        let site = query_field(copy, "site")?
+        let route = query_field(copy, "route")?
+        match query_string(site, "kind")? {
+            "resource" => query_ir_path(query_field(site, "resource")?)?,
+            "finally" | "cleanup" => query_ir_path(query_field(site, "block")?)?,
+            _ => fail invalid_query("Invalid cleanup site"),
+        }
+        match query_string(route, "kind")? {
+            "normal" | "return" | "throw" | "yield" => {},
+            "break" | "continue" => {
+                if route.get("label") is .Some(value) && !value.is_null() && !value.is_str() { fail invalid_query("Invalid pending label") }
+            },
+            _ => fail invalid_query("Invalid pending route"),
+        }
+    }
+}
+
+priv fn query_choice(choice: std.json.DocNode) fails { QueryReply } {
+    let site = query_field(choice, "site")?
+    query_ir_path(query_field(site, "path")?)?
+    let _ = query_number(site, "call_slot")?
+    query_cleanup(query_field(site, "cleanup")?)?
+    let target = query_field(choice, "target")?
+    if !target.is_object() { fail invalid_query("Invalid call target") }
+    for name in ["symbol", "certainty", "provenance"] {
+        if target.get(name).is_some() { let _ = query_string(target, name)? }
+    }
+    if target.get("kind").is_some() { query_enum(target, "kind", ["call", "navigation", "http"])? }
+}
+
+priv fn query_expansion(node: std.json.DocNode) fails { QueryReply } {
+    query_fields(node, ["kind", "expansion_version", "symbol"], ["selections", "limits"])?
+    if node.get("limits") is .Some(limits) { query_fields(limits, [], ["depth", "requests", "steps", "links", "source_bytes"])? }
+    if node.get("selections") is .Some(choices) {
+        if !choices.is_array() { fail invalid_query("Invalid expansion selections") }
+        let items = choices.elems()
+        while items.next(choices) is .Some(selection) {
+            query_fields(selection, ["caller", "choice"], [])?
+            let caller = query_field(selection, "caller")?
+            if !caller.is_array() { fail invalid_query("Invalid occurrence path") }
+            let parents = caller.elems()
+            while parents.next(caller) is .Some(parent) { query_choice(parent)? }
+            query_choice(query_field(selection, "choice")?)?
+        }
+    }
+}

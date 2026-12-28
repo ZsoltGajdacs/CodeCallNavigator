@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T17:02:36Z'
+updated_date: '2026-12-28T18:43:42Z'
 ---
 ## TASK-150 reference and restore
 
@@ -420,3 +420,9 @@ The Rust references are core process_ownership and engine analyzers/process, ana
 On Apple Silicon from 5485bb4 with TASK-165 applied, both EngineProcesses cases and all three ResourceDiscovery cases passed in the full selector's 336-test Python integration stage. Coverage includes closed stdin, simultaneous large writes, early pipe closure, output limits, stderr tails, exit errors, worker budgets, pre-start and live cancellation, busy children, disconnect, deadlines, separate groups and observed detached sessions, unrelated process survival, development patch and lock mismatches, relocated resources, overrides, missing files, unlisted modules and links.
 
 Blood 0.0.25 IoChild.abort cannot report verified descendant cleanup. Replace the POSIX adapter when the standard API can preserve process identities across leader exit, track separate groups and sessions and report failed cleanup to the caller. Re-run EngineProcesses before removal. Like the Rust sampler, this cannot prove containment of a descendant that leaves the session and loses its parent before observation. The package checks compare file digests with release metadata and the pinned analyzer lock. Signature authentication remains a distribution responsibility. The launcher supplies trusted build pins. Persistent worker framing and analyzer-specific execution are covered by later engine tasks.
+
+## TASK-166 Standalone engine and versioned transport
+
+EngineCli compares the Rust ccnavigator and internal entrypoint contract with Blood argument handling, discovery, graph paths and cache ownership. EngineTransport exercises the query and machine protocols in docs/standalone-engine.md with real child processes, including partial UTF-8, mixed frames, explicit EOF, cancellation, typed and legacy failures, relocation through PATH and a changed analyzer lock. The development executable pins analyzer inputs during staging. Shipping a standalone distribution remains separate. Only working commands appear in help. Graph operations will enter capabilities as their implementations land from TASK-167 onward. Analysis requests currently support validation and failure reporting.
+
+Apple Silicon verification from 643232f passed all seven development stages, all nine new integration cases and all 345 Python integration cases. The final selector passed 63 of 66 stages including performance and cleanup. C# desktop, flow comparison and flow expansion acceptance await an unlocked Mac. Linux was not exercised. Replace process signal and stdin polling helpers when Blood can interrupt idle reads and detect cancellation without blocking. Preserve EngineTransport interactive and EOF coverage.

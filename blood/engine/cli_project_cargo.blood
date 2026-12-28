@@ -1,0 +1,86 @@
+namespace ccn_engine
+
+@derive(std.Json)
+priv struct CargoMember { id: str, manifest_path: str }
+@derive(std.Json)
+priv struct WorkspaceMetadata { workspace_root: str, workspace_members: Vec<str>, packages: Vec<CargoMember> }
+
+priv fn cargo_search_path() -> str needs { std.sys.Env } {
+    // Never let an empty or relative search component resolve cargo inside
+    // the project selected for discovery.
+    let paths = Vec.new<str>()
+    let inherited = std.sys.Env.var("PATH") ?? ""
+    for item in inherited.split(":") {
+        if std.path.is_abs(item) { paths.push(item.clone()) }
+    }
+    let home = std.sys.Env.var("CARGO_HOME") ?? ""
+    if home.is_empty() && std.sys.Env.var("HOME") is .Some(user) { home = std.path.join(user, ".cargo") }
+    if std.path.is_abs(home) && !home.contains(":") { paths.push("$home/bin") }
+    paths.push("/opt/homebrew/bin")
+    paths.push("/usr/local/bin")
+    std.text.join(paths, ":")
+}
+
+priv fn inspect_manifest(path: str, search: str, limit: u64) -> Option<WorkspaceMetadata> needs { Processes } fails { CliError } {
+    let cwd = std.path.parent(path) ?? return .None
+    let job = CompilerJob {
+        cwd, timeout_ms: limit,
+        argv: ["/usr/bin/env", "RUSTUP_AUTO_INSTALL=0", "PATH=$search", "cargo", "metadata",
+            "--format-version", "1", "--no-deps", "--offline", "--locked", "--manifest-path", path.clone()]
+    }
+    match try run_compilers([job], false, { => false }) {
+        .Err(error) => {
+            // Invalid manifests and missing toolchains remain selectable.
+            // Neither cancellation nor unverifiable cleanup is recoverable.
+            if error.message.ends_with("Descendant cleanup unverified") || engine_cancelled() {
+                fail CliError { message: error.message }
+            }
+            .None
+        },
+        .Ok(outputs) => {
+            let text = std.bytes.to_str(outputs[0].stdout) ?? return .None
+            let metadata = std.json.decode<WorkspaceMetadata>(text) ?? return .None
+            if !metadata.workspace_root.starts_with("/") { return .None }
+            .Some(metadata)
+        },
+    }
+}
+
+priv fn apply_membership(metadata: WorkspaceMetadata, candidates: Set<str>, mut inspected: Set<str>, mut suppressed: Set<str>) {
+    let workspace = std.path.join(metadata.workspace_root, "Cargo.toml")
+    let present = candidates.contains(workspace)
+    let members = Set.new<str>()
+    for id in metadata.workspace_members { let _ = members.insert(id.clone()) }
+    for package in metadata.packages {
+        if !members.contains(package.id) { continue }
+        let _ = inspected.insert(package.manifest_path.clone())
+        if present && package.manifest_path != workspace { let _ = suppressed.insert(package.manifest_path.clone()) }
+    }
+    let _ = inspected.insert(workspace)
+}
+
+priv fn inspect_cargo_workspaces(mut builds: ccn_core.BuildDiscovery) needs { std.sys.Env, Processes } fails { CliError } {
+    let manifests: Vec<str> = []
+    let candidates = Set.new<str>()
+    for target in builds.targets {
+        if ccn_core.is_cargo(target) && candidates.insert(target.path.clone()) { manifests.push(target.path.clone()) }
+    }
+    if manifests.is_empty() { return }
+    // Preserve the component-sorted target order within each depth.
+    manifests.sort_by { a, b => a.split("/").len().cmp(b.split("/").len()) }
+    let inspected = Set.new<str>()
+    let suppressed = Set.new<str>()
+    let search = cargo_search_path()
+    let start = std.perf.now_ns()
+    for path in manifests {
+        if engine_cancelled() { fail CliError { message: "Analysis cancelled" } }
+        if inspected.contains(path) { continue }
+        let elapsed = (std.perf.now_ns() - start) / 1000000
+        if elapsed >= 20000 { break }
+        let limit = if elapsed > 15000 { 20000 - elapsed } else { 5000 }
+        if inspect_manifest(path, search, limit)? is .Some(metadata) {
+            apply_membership(metadata, candidates, mut inspected, mut suppressed)
+        }
+    }
+    builds.default_selection.retain { target => target.kind != "cargo" || !suppressed.contains(target.path) }
+}

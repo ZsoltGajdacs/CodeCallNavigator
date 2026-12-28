@@ -1,0 +1,100 @@
+namespace ccn_engine
+
+priv fn query_filter(node: std.json.DocNode) fails { QueryReply } {
+    if !node.is_object() || query_number(node, "version")? != 2 {
+        fail invalid_query("Explicit query filters require version 2 and both relationship selections")
+    }
+    query_tags(node, "relationship_kinds", ["call", "function_reference", "framework_lifecycle", "http_navigation", "other"])?
+    query_tags(node, "target_resolutions", ["direct", "virtual_dispatch", "possible", "other"])?
+    for key in ["include_tests", "include_generated", "include_unavailable"] {
+        if node.get(key) is .Some(value) && !value.is_bool() { fail invalid_query("Invalid $key") }
+    }
+}
+
+priv fn query_depth(node: std.json.DocNode) fails { QueryReply } {
+    if node.get("depth") is .Some(depth) && !depth.is_null() && query_number(node, "depth")? > std.u32.MAX.to_u64() {
+        fail invalid_query("Invalid depth")
+    }
+}
+
+priv fn query_comparison(node: std.json.DocNode, flow: bool) fails { QueryReply } {
+    let kind = query_string(node, "kind")?
+    if flow && kind == "catalog" { query_fields(node, ["kind"], ["text", "offset", "limit"])? }
+    else if flow && kind == "detail" { query_fields(node, ["kind", "symbol"], ["head_symbol"])? }
+    else if !flow && kind == "list" { query_fields(node, ["kind"], ["offset", "limit"])? }
+    else if !flow && kind == "source_diff" { query_fields(node, ["kind", "id"], [])? }
+    else { fail invalid_query("Invalid comparison selection") }
+}
+
+priv fn query_graph_selection(node: std.json.DocNode) fails { QueryReply } {
+    match query_string(node, "kind")? {
+        "overview" => query_fields(node, ["kind"], [])?,
+        "path" => query_fields(node, ["kind", "from", "to"], [])?,
+        "file" => query_fields(node, ["kind", "file"], [])?,
+        "class" => query_fields(node, ["kind", "build", "project", "container"], [])?,
+        "entry_points" => query_fields(node, ["kind", "direction", "depth"], [])?,
+        "neighborhood" => {
+            query_fields(node, ["kind", "symbols", "direction", "depth"], [])?
+            query_tags(node, "symbols", [])?
+        },
+        _ => fail invalid_query("Invalid graph selection"),
+    }
+    if node.get("direction").is_some() { query_enum(node, "direction", ["Incoming", "Outgoing", "Both"])? }
+}
+
+priv fn query_architecture_selection(node: std.json.DocNode, selection: std.json.DocNode) fails { QueryReply } {
+    if node.get("mode") is .Some(mode) {
+        match query_string(mode, "kind")? {
+            "auto" | "calls" => query_fields(mode, ["kind"], [])?,
+            "explicit" => {
+                query_fields(mode, ["kind", "style"], [])?
+                query_enum(mode, "style", ["hexagonal", "clean_onion", "layered", "vertical_slice", "bounded_context",
+                    "modular_monolith", "build_modules", "functional_core_imperative_shell"])?
+            },
+            _ => fail invalid_query("Invalid architecture mode"),
+        }
+    }
+    match query_string(selection, "kind")? {
+        "overview" => query_fields(selection, ["kind"], [])?,
+        "detail" => query_fields(selection, ["kind", "group", "offset", "limit"], [])?,
+        "evidence" => query_fields(selection, ["kind", "offset", "limit"], [])?,
+        _ => fail invalid_query("Invalid architecture selection"),
+    }
+}
+
+priv fn query_boundary_selection(node: std.json.DocNode, entries: bool) fails { QueryReply } {
+    let kind = query_string(node, "kind")?
+    if kind == "overview" { query_fields(node, ["kind"], ["depth"])? }
+    else if kind == "catalog" { query_fields(node, ["kind", "offset", "limit"], [])? }
+    else if entries && kind == "focus" {
+        query_fields(node, ["kind", "symbol", "depth"], ["witness"])?
+        if node.get("witness").is_some() { query_tags(node, "witness", [])? }
+    } else if entries && kind == "search" {
+        query_fields(node, ["kind", "text", "offset", "limit"], [])?
+    } else if !entries && (kind == "detail" || kind == "neighborhood") {
+        if kind == "detail" { query_fields(node, ["kind", "gateway", "offset", "limit"], [])? }
+        else { query_fields(node, ["kind", "gateway", "offset", "limit", "depth"], [])? }
+        let gateway = query_field(node, "gateway")?
+        for field in ["build", "project", "container"] { let _ = query_string(gateway, field)? }
+    } else { fail invalid_query("Invalid boundary selection") }
+}
+
+priv fn query_filtered(node: std.json.DocNode, kind: str) fails { QueryReply } {
+    match kind {
+        "neighbors" => query_fields(node, ["kind", "symbol"], ["filter", "limits"])?,
+        "inspect" => query_fields(node, ["kind", "symbol"], ["filter"])?,
+        "selection" => query_fields(node, ["kind", "selection"], ["filter", "limits"])?,
+        "architecture_boundaries" => query_fields(node, ["kind", "selection"], ["filter", "mode"])?,
+        _ => query_fields(node, ["kind", "selection"], ["filter"])?,
+    }
+    if node.get("limits") is .Some(limits) { query_fields(limits, ["nodes", "edges"], [])? }
+    if node.get("filter") is .Some(filter) { query_filter(filter)? }
+    if node.get("selection") is .Some(selection) {
+        match kind {
+            "entry_points" | "invocation_boundaries" => query_boundary_selection(selection, kind == "entry_points")?,
+            "architecture_boundaries" => query_architecture_selection(node, selection)?,
+            _ => query_graph_selection(selection)?,
+        }
+        query_depth(selection)?
+    }
+}

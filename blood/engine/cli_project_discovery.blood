@@ -1,0 +1,72 @@
+namespace ccn_engine
+
+// This projection is for discovery alone. Source contents and timestamps
+// are deliberately absent and must not be used for freshness observations.
+priv fn discovery_listing(root: str) -> ccn_core.Snapshot needs { std.sys.Fs, Processes } fails { CliError } {
+    let entries: Vec<ccn_core.SnapshotEntry> = []
+    let pending: Vec<str> = [root.clone()]
+    while pending.try_pop() is .Some(folder) {
+        if engine_cancelled() { fail CliError { message: "Analysis cancelled" } }
+        entries.push(ccn_core.SnapshotEntry { path: folder.clone(), kind: .Directory })
+        let listing = std.sys.Fs.list_lossless(folder) ?? fail CliError { message: "Cannot read $folder" }
+        if !listing.invalid.is_empty() { fail CliError { message: "Non UTF-8 project entry in $folder" } }
+        for item in listing.entries {
+            let path = std.path.join(folder, item.name)
+            if ccn_core.generated_graph_output(path) { continue }
+            if item.kind == .Dir {
+                if !item.name.starts_with(".") && !ccn_core.excluded_directory(item.name) { pending.push(path) }
+                continue
+            }
+            if item.kind != .File { continue }
+            let entry = ccn_core.SnapshotEntry { path, kind: .File }
+            // Only literal project names require bytes. An unreadable label
+            // falls back to the file name, as in discovery/names.rs.
+            if item.name == "pom.xml" || item.name.ends_with(".csproj") ||
+                item.name == "settings.gradle" || item.name == "settings.gradle.kts" {
+                entry.bytes = std.sys.Fs.read(entry.path) ?? []
+            }
+            entries.push(entry)
+        }
+    }
+    match try ccn_core.snapshot(entries) {
+        .Ok(tree) => tree,
+        .Err(error) => fail CliError { message: error.message },
+    }
+}
+
+priv fn project_builds(project: str) -> ccn_core.BuildDiscovery needs { std.sys.Fs, Processes } fails { CliError } {
+    let location = resolve_project(project, "Cannot open the selected project folder")?
+    if !location.directory { fail CliError { message: "Select a project folder" } }
+    let tree = discovery_listing(location.path)?
+    match try ccn_core.discover(tree, location.path) {
+        .Ok(targets) => ccn_core.build_discovery(targets),
+        .Err(error) => fail CliError { message: error.message },
+    }
+}
+
+// No Cargo options are configured during discovery. Older clients reject
+// unknown fields, including cargo:null and non-Cargo machine defaults.
+@derive(std.Json)
+priv struct DiscoveredTarget { path: str, language: str, kind: str, label: str }
+
+priv fn discovery_json(builds: ccn_core.BuildDiscovery, machine: bool) -> str {
+    let targets: Vec<DiscoveredTarget> = []
+    let cargo = false
+    for target in builds.targets {
+        if ccn_core.is_cargo(target) { cargo = true }
+        targets.push(DiscoveredTarget { path: target.path.clone(), language: target.language.clone(),
+            kind: target.kind.clone(), label: target.label.clone() })
+    }
+    let output = if machine { "{\"event\":\"discovered\"," } else { "{" }
+    output.push("\"targets\":${std.json.encode(targets)}")
+    if !machine || cargo { output.push(",\"default_selection\":${std.json.encode(builds.default_selection)}") }
+    output.push("}")
+    output
+}
+
+pub fn project_discovery(project: str, machine: bool) -> str needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { CliError } {
+    let builds = project_builds(project)?
+    inspect_cargo_workspaces(mut builds)?
+    if engine_cancelled() { fail CliError { message: "Analysis cancelled" } }
+    discovery_json(builds, machine)
+}

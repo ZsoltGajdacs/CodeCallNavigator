@@ -1,0 +1,39 @@
+namespace ccn_engine
+
+test "argument policy preserves root delimiters targets and unnormalized cargo options" {
+    let cmd = parse_command(["watch", "a", "--project", ".", "--root", "lib=path=tail",
+        "--cargo-feature", "b", "--cargo-feature", "a", "--cargo-no-default-features",
+        "--cargo-target", "triple", "--", "--project", "--"])?
+    assert cmd.kind == .Watch && cmd.project == "."
+    assert cmd.roots[0].name == "lib" && cmd.roots[0].path == "path=tail"
+    assert cmd.targets == ["a", "--project", "--"]
+    let cargo = cmd.cargo ?? fail CliError { message: "Expected Cargo settings" }
+    assert cargo.features == ["b", "a"] && cargo.target_triple == .Some("triple")
+    assert cargo.no_default_features
+    assert (try parse_command(["analyze", "--project", ".", "--root", "repo=x"])).is_err()
+    assert (try parse_command(["analyze", "--project", ".", "--output", "x"])).is_err()
+    assert (try parse_command(["verify", "--project", ".", "target"])).is_err()
+    assert (try parse_command(["verify", "--project", ".", "--cargo-feature", "x"])).is_err()
+}
+
+test "argument policy distinguishes explicit destinations from positional paths" {
+    assert parse_command([])?.kind == .Help
+    assert parse_command(["discover", "--project"])?.project == "--project"
+    assert parse_command(["clear-cache", "--project", "."])?.project == "."
+    assert (try parse_command(["clear-cache", "."])).is_err()
+    assert (try parse_command(["clear-cache", "--project"])).is_err()
+    assert (try parse_command(["clear-cache", "--project", ".", "--all"])).is_err()
+    assert (try parse_command(["analyze", "--project", "", "--project", "."])).is_err()
+    assert parse_command(["observe", "--auto-refresh"])?.automatic
+    assert (try parse_command(["query-session", "extra"])).is_err()
+}
+
+test "argument policy keeps preview and snapshot selection separate" {
+    let cmd = parse_command(["impact-preview", "--base", "a", "--project", ".", "--base-snapshot", "b"])?
+    assert cmd.head == "WORKTREE" && cmd.base_snapshot == .Some("b")
+    assert (try parse_command(["compare", "--base", "a", "--project", "."])).is_err()
+    assert (try parse_command(["impact-preview", "--base", "a", "--project", ".", "--head-snapshot", "b"])).is_err()
+    let snap = parse_command(["prepare-snapshot", "--revision", "r", "--target", "a", "--project", ".", "--target", "b"])?
+    assert snap.revision == "r" && snap.targets == ["a", "b"]
+    assert (try parse_command(["snapshot-status", "--revision", "r", "--project", ".", "--target", "x"])).is_err()
+}

@@ -1,10 +1,11 @@
 ---
 id: TASK-166
 title: Implement standalone CLI entry points and versioned transport
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-12-27T19:04:29Z'
-updated_date: '2026-12-27T19:22:44Z'
+updated_date: '2026-12-28T18:43:43Z'
 labels:
   - blood
   - 02-engine
@@ -27,12 +28,24 @@ Keep the public command and internal executable thin over the same Blood operati
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Compare argument handling, help, version, capabilities, discovery, graph-path, clear-cache, root mapping, layer and Cargo choices, limits and exit codes. Advertise only working features.
-- [ ] #2 Verify versioned serve-once, query and session framing with mixed valid and malformed requests, typed and legacy failures, explicit EOF, stdout isolation and cancellation.
-- [ ] #3 Exercise executable selection and analyzer resource version mismatches from outside the checkout. No desktop or Graphviz dependency for the standalone engine.
+- [x] #1 Compare argument handling, help, version, capabilities, discovery, graph-path, clear-cache, root mapping, layer and Cargo choices, limits and exit codes. Advertise only working features.
+- [x] #2 Verify versioned serve-once, query and session framing with mixed valid and malformed requests, typed and legacy failures, explicit EOF, stdout isolation and cancellation.
+- [x] #3 Exercise executable selection and analyzer resource version mismatches from outside the checkout. No desktop or Graphviz dependency for the standalone engine.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+- [x] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Share one engine dispatcher between the public CLI and internal executable. Reuse Blood discovery, Cargo selection and library operations. Keep line framing bounded with per-frame UTF-8 and JSON errors and route typed failures separately from legacy failures. Check executable and analyzer identity from outside the checkout and exercise paired CLI and protocol cases. Restrict capabilities to implemented operations.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implemented the CLI and framed transports. EngineCli and EngineTransport passed including three staged parser cases. Scope and replacement checks are in doc-37. Blood 0.0.25 selects downstream tests in core by default, so unit runs filter by package while engine tests use staged native libraries. Mac from 643232f passed 7/7 development and 63/66 final stages. Setup 14.3s, compilation 566.0s, tests and gates 1093.0s, cleanup 9.7s, other 232.7s. Desktop locked before C#, flow comparison and flow expansion acceptance. Retain base 643232f for the outstanding Mac run.
+<!-- SECTION:NOTES:END -->

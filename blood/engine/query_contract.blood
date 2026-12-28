@@ -1,0 +1,131 @@
+namespace ccn_engine
+
+priv fn query_field(node: std.json.DocNode, key: str) -> std.json.DocNode from { node } fails { QueryReply } {
+    node.get(key) ?? fail invalid_query("Missing field: $key")
+}
+
+priv fn query_string(node: std.json.DocNode, key: str) -> str fails { QueryReply } {
+    query_field(node, key)?.as_str() ?? fail invalid_query("Expected string: $key")
+}
+
+priv fn query_number(node: std.json.DocNode, key: str) -> u64 fails { QueryReply } {
+    query_field(node, key)?.as_u64() ?? fail invalid_query("Expected unsigned integer: $key")
+}
+
+priv fn query_allowed(value: str, choices: [str]) -> bool {
+    for name in choices { if name == value { return true } }
+    false
+}
+
+priv fn query_enum(node: std.json.DocNode, key: str, choices: [str]) fails { QueryReply } {
+    if !query_allowed(query_string(node, key)?, choices) { fail invalid_query("Unknown $key") }
+}
+
+priv fn query_tags(node: std.json.DocNode, key: str, choices: [str]) fails { QueryReply } {
+    let list = query_field(node, key)?
+    if !list.is_array() { fail invalid_query("Expected array: $key") }
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        let value = item.as_str() ?? fail invalid_query("Invalid $key")
+        if !choices.is_empty() && !query_allowed(value, choices) { fail invalid_query("Invalid $key") }
+    }
+}
+
+// These fields have a shared scalar type wherever the public contract uses
+// them. Nested objects and arrays are checked by their owning operation.
+priv fn query_scalar(key: str, value: std.json.DocNode, optional: bool) fails { QueryReply } {
+    let valid = match key {
+        "query" | "roots" | "limits" | "mode" | "filter" | "selection" | "selections" |
+        "gateway" | "symbols" | "witness" | "caller" | "choice" | "site" | "target" => true,
+        "version" | "expansion_version" | "observation_version" =>
+            value.as_u64().is_some() && (value.as_u64() ?? 0) <= std.u32.MAX.to_u64(),
+        "nodes" | "edges" | "offset" | "limit" | "steps" | "links" | "requests" | "source_bytes" |
+        "call_slot" | "index" | "depth" => value.as_u64().is_some(),
+        "base_snapshot" | "head_snapshot" | "expected_comparison" | "head_symbol" | "expected_generation" |
+        "configuration_root" | "label" => value.is_str() || (optional && value.is_null()),
+        _ => value.is_str(),
+    }
+    if !valid { fail invalid_query("Invalid field: $key") }
+}
+
+priv fn query_fields(node: std.json.DocNode, required: [str], optional: [str]) fails { QueryReply } {
+    if !node.is_object() { fail invalid_query("Expected query object") }
+    let seen = Set.new<str>()
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let key = field.key_str()
+        let extra = query_allowed(key, optional)
+        if !extra && !query_allowed(key, required) { fail invalid_query("Unknown field: $key") }
+        if !seen.insert(key.clone()) { fail invalid_query("Duplicate field: $key") }
+        if key == "depth" && extra && field.value.is_null() && query_string(node, "kind")? == "overview" { continue }
+        query_scalar(key, field.value, extra)?
+    }
+    for key in required {
+        if !seen.contains(key) { fail invalid_query("Missing field: $key") }
+    }
+}
+
+priv fn validate_operation(node: std.json.DocNode, kind: str) fails { QueryReply } {
+    match kind {
+        "status" | "snapshot" => query_fields(node, ["kind"], [])?,
+        "flow_resources" => {
+            query_fields(node, ["kind", "action"], [])?
+            query_enum(node, "action", ["load", "unload", "status"])?
+        },
+        "freshness" => query_fields(node, ["kind", "observation_version"], [])?,
+        "snapshot_status" => query_fields(node, ["kind", "revision"], [])?,
+        "impact_preview" => query_fields(node, ["kind", "base"], ["head", "base_snapshot"])?,
+        "compare" => query_fields(node, ["kind", "base"], ["head", "base_snapshot", "head_snapshot", "expected_comparison", "offset", "limit"])?,
+        "comparison_changes" | "git_comparison_changes" | "flow_comparison" => {
+            query_fields(node, ["kind", "base", "selection"], ["head", "base_snapshot", "head_snapshot", "expected_comparison"])?
+            query_comparison(query_field(node, "selection")?, kind == "flow_comparison")?
+        },
+        "class_flow_comparison" | "class_comparison_source" => {
+            if kind == "class_flow_comparison" {
+                query_fields(node, ["kind", "base", "expected_comparison", "id"], ["head", "base_snapshot", "head_snapshot", "depth"])?
+            } else {
+                query_fields(node, ["kind", "base", "expected_comparison", "id", "node", "side"], ["head", "base_snapshot", "head_snapshot", "depth"])?
+                query_enum(node, "side", ["before", "after"])?
+            }
+            query_depth(node)?
+        },
+        "search" => {
+            query_fields(node, ["kind", "text"], ["category", "offset", "limit"])?
+            if node.get("category").is_some() { query_enum(node, "category", ["all", "classes", "methods"])? }
+        },
+        "symbol" | "flow" => query_fields(node, ["kind", "symbol"], [])?,
+        "source" => {
+            query_fields(node, ["kind", "symbol"], ["origin"])?
+            if node.get("origin").is_some() { query_enum(node, "origin", ["analyzed", "live"])? }
+        },
+        "live_source" => query_fields(node, ["kind", "path"], [])?,
+        "explorer" => query_fields(node, ["kind", "path"], ["offset", "limit"])?,
+        "architecture" => {
+            query_fields(node, ["kind"], ["selection", "configuration_root"])?
+            if node.get("selection") is .Some(value) && !value.is_null() {
+                query_enum(node, "selection", ["None", "Spring", "React", "Repository"])?
+            }
+        },
+        "flow_expansion" => query_expansion(node)?,
+        "selection" | "render_selection" | "entry_points" | "invocation_boundaries" | "architecture_boundaries" |
+        "neighbors" | "inspect" => query_filtered(node, kind)?,
+        _ => fail invalid_query("Unknown query kind: $kind"),
+    }
+}
+
+priv fn query_limit_values(node: std.json.DocNode, kind: str) fails { QueryReply } {
+    if kind == "selection" || kind == "neighbors" {
+        if node.get("limits") is .Some(limits) {
+            let nodes = query_number(limits, "nodes")?
+            let edges = query_number(limits, "edges")?
+            if nodes < 1 || nodes > 1500 || edges < 1 || edges > 6000 {
+                fail invalid_query("Limits require 1..=1500 nodes and 1..=6000 edges")
+            }
+        }
+    }
+    if node.get("limit") is .Some(value) {
+        let limit = value.as_u64() ?? 0
+        if kind == "search" && (limit == 0 || limit > 200) { fail invalid_query("Search limit must be 1..=200") }
+        if kind == "explorer" && (limit == 0 || limit > 10000) { fail invalid_query("Directory limit must be 1..=10000") }
+    }
+}

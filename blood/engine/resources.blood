@@ -82,3 +82,9 @@ pub fn analyzer_path(resources: AnalyzerResources, kind: AnalyzerResource) -> st
     }
     path
 }
+
+priv fn verify_engine_build() needs { Storage, std.sys.Env, std.sys.Process } fails { CliError } {
+    if (try discover_resources(engine_build())) is .Err(error) {
+        fail CliError { message: error.message }
+    }
+}

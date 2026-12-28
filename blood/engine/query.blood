@@ -1,0 +1,140 @@
+namespace ccn_engine
+
+pub struct QueryReply { json: str, failed: bool }
+
+pub fn query_error(code: str, message: str) -> QueryReply {
+    let error = "{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}"
+    QueryReply { json: "{\"version\":2,\"generation\":null,\"freshness\":null,\"result\":null,\"error\":$error}", failed: true }
+}
+
+priv fn invalid_query(message: str) -> QueryReply { query_error("invalid_request", message) }
+
+priv struct QueryEnvelope {
+    project: str
+    roots: Vec<ccn_core.LogicalRoot> = []
+    expected: Option<str> = .None
+    kind: str
+}
+
+priv fn query_roots(node: std.json.DocNode) -> Vec<ccn_core.LogicalRoot> fails { QueryReply } {
+    let roots = Vec.new<ccn_core.LogicalRoot>()
+    if node.get("roots") is .Some(items) {
+        if !items.is_array() { fail invalid_query("Expected logical root pairs") }
+        let it = items.elems()
+        while it.next(items) is .Some(pair) {
+            if !pair.is_array() || pair.len() != 2 { fail invalid_query("Expected logical root pair") }
+            let name = pair.at(0) ?? fail invalid_query("Missing logical root name")
+            let path = pair.at(1) ?? fail invalid_query("Missing logical root path")
+            roots.push(ccn_core.LogicalRoot { name: name.as_str() ?? fail invalid_query("Invalid logical root name"),
+                path: path.as_str() ?? fail invalid_query("Invalid logical root path") })
+        }
+    }
+    roots
+}
+
+// Decode the entire shape before version negotiation, as serde does.
+// Invalid requests never touch the project or open a graph library.
+priv fn query_envelope(node: std.json.DocNode) -> QueryEnvelope fails { QueryReply } {
+    query_fields(node, ["version", "project", "query"], ["roots", "expected_generation"])?
+    let query = query_field(node, "query")?
+    let kind = query_string(query, "kind")?
+    validate_operation(query, kind)?
+    let request = QueryEnvelope { project: query_string(node, "project")?, roots: query_roots(node)?, kind }
+    if node.get("expected_generation") is .Some(value) && !value.is_null() {
+        request.expected = .Some(value.as_str() ?? fail invalid_query("Invalid expected_generation"))
+    }
+    if query_number(node, "version")? != 2 {
+        fail query_error("unsupported_version", "Unsupported query contract version")
+    }
+    if request.kind == "freshness" && query_number(query, "observation_version")? != 1 {
+        fail query_error("unsupported_freshness_version", "Unsupported freshness observation version")
+    }
+    if request.kind == "flow_expansion" {
+        if query_number(query, "expansion_version")? != 1 {
+            fail query_error("unsupported_expansion_version", "Unsupported flow expansion version")
+        }
+        let generation = request.expected.clone() ?? ""
+        if generation.trim().is_empty() { fail invalid_query("Flow expansion requires expected_generation from its saved snapshot") }
+    }
+    if request.expected.is_none() {
+        match request.kind {
+            "flow_resources" => fail invalid_query("Flow resource operations require expected_generation"),
+            "render_selection" | "inspect" | "entry_points" | "invocation_boundaries" | "architecture_boundaries" =>
+                fail invalid_query("Render, inspector, entry-point and boundary queries require expected_generation"),
+            _ => {},
+        }
+    }
+    request
+}
+
+priv fn mapped_query_roots(project: str, move roots: Vec<ccn_core.LogicalRoot>) -> ccn_core.Roots fails { QueryReply } {
+    for i in 0..roots.len() {
+        if roots[i].name == "repo" { fail invalid_query("Root repo is reserved for project") }
+        if !std.path.is_abs(roots[i].path) {
+            let path = "$project/${roots[i].path}"
+            roots[i].path = move path
+        }
+    }
+    roots.push(ccn_core.LogicalRoot { name: "repo", path: project.clone() })
+    ccn_core.roots(roots) ?? fail invalid_query("Invalid or duplicate logical root")
+}
+
+priv fn query_catalog(library: str, project: str) -> ccn_core.CatalogEntry needs { Storage, Database } fails { StoreError } {
+    let guard = history_reader(library)?
+    defer store_close(guard)
+    let db = history_database(library, false)?
+    defer history_close(db)
+    history_working(db, ccn_core.graph_digest(project))?
+}
+
+priv fn query_dispatch(move request: QueryEnvelope, query: std.json.DocNode) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let unavailable = query_error("unsupported_operation", "Query operation not available: ${request.kind}")
+    // Saved revision and unbound live queries bypass the working catalog.
+    match request.kind {
+        "snapshot_status" => return unavailable,
+        "impact_preview" | "compare" | "comparison_changes" | "git_comparison_changes" |
+        "flow_comparison" | "class_flow_comparison" | "class_comparison_source" => {
+            query_revision_limits(query, request.kind, request.expected.is_some())?
+            return unavailable
+        },
+        _ => {},
+    }
+    let project = project_canonical(request.project) ?? fail query_error("project_unavailable", "Cannot open project")
+    let _roots = mapped_query_roots(project, move request.roots)?
+    if request.expected.is_none() && (request.kind == "explorer" || request.kind == "live_source") {
+        query_limit_values(query, request.kind)?
+        return unavailable
+    }
+    let library = match try project_library() {
+        .Ok(root) => root,
+        .Err(error) => fail query_error("graph_unavailable", error.message),
+    }
+    let entry = match try query_catalog(library, project) {
+        .Err(error) => {
+            if error.message == "Local graph library missing" || error.message == "Missing working graph" {
+                fail query_error("graph_missing", "No saved working graph in the local library")
+            }
+            fail query_error("graph_unavailable", error.message)
+        },
+        .Ok(value) => value,
+    }
+    if request.expected is .Some(expected) && expected != ccn_core.graph_digest(entry.manifest) {
+        fail query_error("generation_mismatch", "The saved graph changed; reload before combining results")
+    }
+    query_limit_values(query, request.kind)?
+    unavailable
+}
+
+priv fn query_document(input: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    if input.len() > 4194304 { fail invalid_query("Query request exceeds 4 MiB") }
+    let doc = std.json.Doc.parse_with(input, std.json.ParseOptions { surrogates: .Reject }) ?? fail invalid_query("Invalid query JSON")
+    let request = query_envelope(doc.root())?
+    query_dispatch(move request, query_field(doc.root(), "query")?)?
+}
+
+pub fn query_response(input: str) -> QueryReply needs { Storage, Database, std.sys.Env, std.sys.Fs } {
+    match try query_document(input) {
+        .Ok(reply) => reply,
+        .Err(reply) => reply,
+    }
+}

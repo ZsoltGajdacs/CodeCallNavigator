@@ -1,0 +1,83 @@
+namespace ccn_engine
+
+priv struct EngineRequest {
+    kind: str, project: str, failure_version: u64 = 0,
+    targets: Vec<ccn_core.BuildTarget> = [], roots: Vec<ccn_core.LogicalRoot> = [],
+    cargo: Option<ccn_core.CargoOptions> = .None,
+    infer_linked_roots: bool = false, expected_generation: Option<str> = .None
+}
+
+priv fn request_fields(n: std.json.DocNode, keys: [str]) fails { CliError } {
+    let found = Set.new<str>()
+    let fields = n.fields()
+    while fields.next(n) is .Some(field) {
+        let name = field.key_str()
+        if !query_allowed(name, keys) || !found.insert(name.clone()) {
+            fail CliError { message: "Invalid engine request field $name" }
+        }
+    }
+}
+
+priv fn machine_request(input: str, session: bool) -> EngineRequest fails { CliError } {
+    let invalid = CliError { message: "Invalid engine request" }
+    let doc = std.json.Doc.parse_with(input, std.json.ParseOptions { surrogates: .Reject }) ?? fail invalid.clone()
+    let n = doc.root()
+    let kind = if session { "analysis_session" } else { query_string(n, "command") ?? fail invalid.clone() }
+    let version = query_number(n, "version") ?? fail invalid.clone()
+    let project = query_string(n, "project") ?? fail invalid.clone()
+    let result = EngineRequest { kind: kind.clone(), project }
+    match kind {
+        "discover" | "clear_cache" => request_fields(n, ["command", "version", "project"])?,
+        "analyze" | "analysis_session" => {
+            if session {
+                request_fields(n, ["version", "project", "roots", "targets", "expected_generation", "infer_linked_roots"])?
+                if n.get("infer_linked_roots").is_none() { fail invalid.clone() }
+            } else {
+                if kind != "analyze" { fail invalid.clone() }
+                request_fields(n, ["command","version","project","roots","targets","expected_generation","infer_linked_roots","cargo","failure_version"])?
+            }
+            if n.get("roots").is_none() { fail invalid.clone() }
+            result.roots = query_roots(n) ?? fail invalid.clone()
+            let targets = n.get("targets") ?? fail invalid.clone()
+            if !targets.is_array() { fail invalid.clone() }
+            let items = targets.elems()
+            while items.next(targets) is .Some(target) {
+                let _ = query_string(target, "label") ?? fail invalid.clone()
+                result.targets.push(std.json.decode<ccn_core.BuildTarget>(target.encode()) ?? fail invalid.clone())
+            }
+            if n.get("infer_linked_roots") is .Some(flag) { result.infer_linked_roots = flag.as_bool() ?? fail invalid.clone() }
+            if n.get("expected_generation") is .Some(g) && !g.is_null() {
+                result.expected_generation = .Some(g.as_str() ?? fail invalid.clone())
+            }
+            if n.get("failure_version") is .Some(f) && !f.is_null() {
+                let v = f.as_u64() ?? fail invalid.clone()
+                if v < 1 || v > 2 { fail CliError { message: "Unsupported analysis failure contract version" } }
+                result.failure_version = v
+            }
+        },
+        "prepare_snapshot" => {
+            request_fields(n, ["command","version","project","revision","targets","exact_targets","cargo"])?
+            let _ = query_string(n, "revision") ?? fail invalid.clone()
+            if n.get("targets") is .Some(paths) {
+                let _ = std.json.decode<Vec<str>>(paths.encode()) ?? fail invalid.clone()
+            }
+            if n.get("exact_targets") is .Some(items) && !items.is_null() {
+                if !items.is_array() { fail invalid.clone() }
+                let it = items.elems()
+                while it.next(items) is .Some(item) {
+                    request_fields(item, ["path","language","kind","cargo"])?
+                    result.targets.push(std.json.decode<ccn_core.BuildTarget>(item.encode()) ?? fail invalid.clone())
+                }
+            }
+            result.failure_version = 1
+        },
+        _ => fail invalid,
+    }
+    if n.get("cargo") is .Some(c) && !c.is_null() {
+        request_fields(c, ["features", "target_triple", "no_default_features"])?
+        result.cargo = .Some(std.json.decode<ccn_core.CargoOptions>(c.encode()) ?? fail invalid.clone())
+    }
+    if session && version != 1 { fail CliError { message: "Unsupported analysis session version" } }
+    if !session && version != 2 { fail CliError { message: "Unsupported engine protocol version: $version" } }
+    result
+}

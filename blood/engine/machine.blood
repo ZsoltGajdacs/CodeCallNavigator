@@ -1,0 +1,71 @@
+namespace ccn_engine
+
+priv fn initial_request(mut frames: Frames, session: bool) -> Option<EngineRequest> needs { std.sys.Stdio, Processes } fails { CliError } {
+    let line = read_frame(mut frames, false, true)?
+    let .Some(data) = line else { return .None }
+    if data.len() > FRAME_BYTES {
+        fail CliError { message: if session { "Observation request exceeds 4 MiB" } else { "Engine request exceeds 4 MiB" } }
+    }
+    let text = std.bytes.to_str(data) ?? fail CliError { message: "Invalid engine request encoding" }
+    .Some(machine_request(text, session)?)
+}
+
+priv fn perform_request(mut frames: Frames, move request: EngineRequest) -> str needs { Processes, Storage, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if request.kind == "discover" { return project_discovery(request.project, true)? }
+    if request.kind == "clear_cache" {
+        let removed = project_clear_cache(request.project)?
+        return "{\"event\":\"cache_cleared\",\"removed_files\":$removed}"
+    }
+    if request.kind != "analysis_session" && cancellation_pending(mut frames) { fail CliError { message: "Analysis cancelled" } }
+    if request.kind == "analyze" || request.kind == "analysis_session" {
+        if (try ccn_core.configure_cargo(mut request.targets, request.cargo)) is .Err(problem) {
+            fail CliError { message: problem.message }
+        }
+    }
+    let _ = project_canonical(request.project)?
+    if request.kind == "analysis_session" && session_stopped(mut frames)? { return "" }
+    fail CliError { message: "Analysis unavailable in this engine build" }
+}
+
+priv fn serve_failure(message: str, contract: u64) -> u8 needs { std.sys.Stdio } fails { CliError } {
+    let code = if message == "Analysis cancelled" { "cancelled" } else { "failed" }
+    let field = if contract == 0 { "" } else { ",\"code\":\"$code\"" }
+    emit_line("{\"event\":\"failed\",\"message\":${std.json.encode(message)}$field}")?
+    fail CliError { message: message.clone() }
+}
+
+priv fn serve_once() -> u8 needs { std.sys.Stdio, Processes, Storage, std.sys.Env, std.sys.Fs } fails { CliError } {
+    emit_line("{\"event\":\"hello\",\"version\":2}")?
+    let frames = Frames {}
+    let request = match try initial_request(mut frames, false) {
+        .Err(error) => return serve_failure(error.message, 0)?,
+        .Ok(value) => value ?? return serve_failure("No engine request received", 0)?,
+    }
+    let contract = request.failure_version
+    match try perform_request(mut frames, move request) {
+        .Err(error) => serve_failure(error.message, contract)?,
+        .Ok(output) => {
+            emit_line(output)?
+            0
+        },
+    }
+}
+
+priv fn analysis_stream() -> u8 needs { std.sys.Stdio, Processes, Storage, std.sys.Env, std.sys.Fs } fails { CliError } {
+    let frames = Frames {}
+    let message = match try initial_request(mut frames, true) {
+        .Err(error) => error.message,
+        .Ok(value) => {
+            let request = value ?? return 0
+            match try perform_request(mut frames, move request) {
+                .Err(error) => error.message,
+                .Ok(output) => {
+                    if !output.is_empty() { emit_line(output)? }
+                    return 0
+                },
+            }
+        },
+    }
+    emit_line("{\"version\":1,\"sequence\":1,\"kind\":\"failed\",\"error\":{\"code\":\"analysis_session_failed\",\"message\":${std.json.encode(message)}}}")?
+    2
+}

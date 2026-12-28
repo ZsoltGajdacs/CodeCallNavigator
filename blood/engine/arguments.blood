@@ -1,0 +1,81 @@
+namespace ccn_engine
+
+pub struct CliError { message: str }
+
+@derive(Copy, Eq)
+pub enum CommandKind {
+    Capabilities, Query, QuerySession, Observe, Help, Version, Discover,
+    ClearCache, GraphPath, Analyze, Watch, Verify, Compare, SnapshotStatus,
+    PrepareSnapshot, ImpactPreview, Serve, ServeAnalysisSession, AnalyzeNative
+}
+
+pub struct Command {
+    kind: CommandKind
+    project: str = ""
+    roots: Vec<ccn_core.LogicalRoot> = []
+    targets: Vec<str> = []
+    cargo: Option<ccn_core.CargoOptions> = .None
+    automatic: bool = false
+    base: str = ""
+    head: str = ""
+    base_snapshot: Option<str> = .None
+    head_snapshot: Option<str> = .None
+    revision: str = ""
+}
+
+priv fn no_arguments(kind: CommandKind, args: [str], message: str) -> Command fails { CliError } {
+    if !args.is_empty() { fail CliError { message: message.clone() } }
+    Command { kind }
+}
+
+priv fn explicit_project(kind: CommandKind, name: str, args: [str]) -> Command fails { CliError } {
+    if args.is_empty() || args[0] != "--project" { fail CliError { message: "$name requires --project PROJECT" } }
+    if args.len() == 1 { fail CliError { message: "--project requires a value" } }
+    if args.len() > 2 { fail CliError { message: "Unexpected $name argument" } }
+    Command { kind, project: args[1].clone() }
+}
+
+priv fn observe_arguments(args: [str]) -> Command fails { CliError } {
+    if !args.is_empty() && args[0] != "--auto-refresh" { fail CliError { message: "observe accepts only --auto-refresh" } }
+    if args.len() > 1 { fail CliError { message: "Unexpected observe argument" } }
+    Command { kind: .Observe, automatic: !args.is_empty() }
+}
+
+// Arguments exclude the executable name. Paths and features retain their
+// original spelling until the selected operation resolves project ownership.
+pub fn parse_command(args: [str]) -> Command fails { CliError } {
+    if args.is_empty() { return Command { kind: .Help } }
+    let rest = args[1..]
+    let name = args[0]
+    match name {
+        "--help" | "-h" => no_arguments(.Help, rest, "Unexpected help argument")?,
+        "--version" | "-V" => no_arguments(.Version, rest, "Unexpected version argument")?,
+        "capabilities" => no_arguments(.Capabilities, rest, "Unexpected query command argument")?,
+        "query" => no_arguments(.Query, rest, "Unexpected query command argument")?,
+        "query-session" => no_arguments(.QuerySession, rest, "query-session takes no arguments")?,
+        "serve-once" => no_arguments(.Serve, rest, "serve-once takes no arguments")?,
+        "analysis-session" => no_arguments(.ServeAnalysisSession, rest, "analysis-session takes no arguments")?,
+        "observe" => observe_arguments(rest)?,
+        "discover" => {
+            if rest.is_empty() { fail CliError { message: "discover requires PROJECT" } }
+            if rest.len() > 1 { fail CliError { message: "discover accepts one PROJECT" } }
+            Command { kind: .Discover, project: rest[0].clone() }
+        },
+        "clear-cache" => explicit_project(.ClearCache, name, rest)?,
+        "graph-path" => explicit_project(.GraphPath, name, rest)?,
+        "analyze" => analysis_arguments(.Analyze, rest)?,
+        "watch" => analysis_arguments(.Watch, rest)?,
+        "verify" => analysis_arguments(.Verify, rest)?,
+        "compare" => comparison_arguments(.Compare, rest)?,
+        "impact-preview" => comparison_arguments(.ImpactPreview, rest)?,
+        "snapshot-status" => snapshot_arguments(.SnapshotStatus, rest)?,
+        "prepare-snapshot" => snapshot_arguments(.PrepareSnapshot, rest)?,
+        "analyze-native" => {
+            if rest.is_empty() { fail CliError { message: "analyze-native requires TARGET..." } }
+            let cmd = Command { kind: .AnalyzeNative }
+            for path in rest { cmd.targets.push(path.clone()) }
+            cmd
+        },
+        _ => fail CliError { message: "Unknown engine command: $name" },
+    }
+}

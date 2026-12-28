@@ -1,0 +1,114 @@
+namespace ccn_engine
+
+priv fn take_argument(args: [str], mut cursor: u64, option: str) -> str fails { CliError } {
+    if cursor == args.len() { fail CliError { message: "$option requires a value" } }
+    cursor += 1
+    args[cursor-1].clone()
+}
+
+// Keep absence distinct from an explicitly empty path, including duplicates.
+priv fn project_option(mut project: Option<str>, move value: str) fails { CliError } {
+    if project.is_some() { fail CliError { message: "--project may only be specified once" } }
+    project = .Some(value)
+}
+
+priv fn cargo_option(mut cmd: Command, option: str, args: [str], mut cursor: u64) -> bool fails { CliError } {
+    let settings = cmd.cargo.take() ?? ccn_core.CargoOptions {}
+    match option {
+        "--cargo-feature" => settings.features.push(take_argument(args, mut cursor, option)?),
+        "--cargo-no-default-features" => { settings.no_default_features = true },
+        "--cargo-target" => {
+            if settings.target_triple.is_some() { fail CliError { message: "Repeated --cargo-target" } }
+            settings.target_triple = .Some(take_argument(args, mut cursor, option)?)
+        },
+        _ => return false,
+    }
+    cmd.cargo = .Some(settings)
+    true
+}
+
+priv fn root_argument(value: str) -> ccn_core.LogicalRoot fails { CliError } {
+    let split = value.find("=") ?? fail CliError { message: "--root requires NAME=PATH" }
+    let name = value[..split].clone()
+    if name == "repo" { fail CliError { message: "Logical root repo is reserved for --project" } }
+    ccn_core.LogicalRoot { name, path: value[split+1..].clone() }
+}
+
+priv fn analysis_arguments(kind: CommandKind, args: [str]) -> Command fails { CliError } {
+    let cmd = Command { kind }
+    let project: Option<str> = .None
+    let cursor = 0u64
+    let options = true
+    while cursor < args.len() {
+        let value = args[cursor]
+        cursor += 1
+        if !options || !value.starts_with("-") { cmd.targets.push(value.clone()) }
+        else if value == "--" { options = false }
+        else if value == "--project" { project_option(mut project, take_argument(args, mut cursor, value)?)? }
+        else if value == "--root" { cmd.roots.push(root_argument(take_argument(args, mut cursor, value)?)?) }
+        else if !cargo_option(mut cmd, value, args, mut cursor)? {
+            fail CliError { message: "Unknown analyze option: $value" }
+        }
+    }
+    cmd.project = project ?? fail CliError { message: "analyze requires --project PROJECT" }
+    if kind == .Verify {
+        if !cmd.targets.is_empty() { fail CliError { message: "verify accepts no analysis targets" } }
+        if cmd.cargo.is_some() { fail CliError { message: "verify accepts no Cargo options" } }
+    }
+    cmd
+}
+
+priv fn snapshot_arguments(kind: CommandKind, args: [str]) -> Command fails { CliError } {
+    let cmd = Command { kind }
+    let project: Option<str> = .None
+    let revision: Option<str> = .None
+    let prepare = kind == .PrepareSnapshot
+    let cursor = 0u64
+    while cursor < args.len() {
+        let option = args[cursor]
+        cursor += 1
+        if option == "--project" { project_option(mut project, take_argument(args, mut cursor, option)?)? }
+        else if option == "--revision" && revision.is_none() {
+            revision = .Some(take_argument(args, mut cursor, option)?)
+        } else if prepare && option == "--target" {
+            cmd.targets.push(take_argument(args, mut cursor, option)?)
+        } else if !prepare || !cargo_option(mut cmd, option, args, mut cursor)? {
+            fail CliError { message: "Unknown snapshot argument: $option" }
+        }
+    }
+    cmd.project = project ?? fail CliError { message: "Snapshot command requires --project" }
+    cmd.revision = revision ?? fail CliError { message: "Snapshot command requires --revision" }
+    cmd
+}
+
+priv fn comparison_arguments(kind: CommandKind, args: [str]) -> Command fails { CliError } {
+    let cmd = Command { kind }
+    let project: Option<str> = .None
+    let base: Option<str> = .None
+    let head: Option<str> = .None
+    let preview = kind == .ImpactPreview
+    let cursor = 0u64
+    while cursor < args.len() {
+        let option = args[cursor]
+        cursor += 1
+        let value = take_argument(args, mut cursor, option)?
+        if option == "--project" { project_option(mut project, value)? }
+        else if option == "--base" {
+            if base.is_some() { fail CliError { message: "Repeated --base" } }
+            base = .Some(value)
+        } else if option == "--head" {
+            if head.is_some() { fail CliError { message: "Repeated --head" } }
+            head = .Some(value)
+        } else if option == "--base-snapshot" && cmd.base_snapshot.is_none() {
+            cmd.base_snapshot = .Some(value)
+        } else if !preview && option == "--head-snapshot" && cmd.head_snapshot.is_none() {
+            cmd.head_snapshot = .Some(value)
+        } else { fail CliError { message: "Unknown compare option: $option" } }
+    }
+    let name = if preview { "impact-preview" } else { "compare" }
+    cmd.project = project ?? fail CliError { message: "$name requires --project" }
+    cmd.base = base ?? fail CliError { message: "$name requires --base" }
+    if preview && head.is_none() { head = .Some("WORKTREE") }
+    cmd.head = head ?? fail CliError { message: "compare requires --head" }
+    cmd
+}

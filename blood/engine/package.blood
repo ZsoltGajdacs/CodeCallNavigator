@@ -1,7 +1,7 @@
 Package {
     name: "ccn_engine"
     entry: "ccn_engine.main"
-    caps: []
+    caps: [.Stdio, .Env, .Process, .Fs]
     ffi: Ffi {
         symbols: ["ccn_zstd_bound", "ccn_zstd_compress",
             "ccn_file_dir",
@@ -19,7 +19,7 @@ Package {
             "ccn_sql_close",
             "ccn_sql_run",
             "ccn_sql_read",
-            "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected"]
+            "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready"]
         common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] }
     }
     deps: [Dep { name: "ccn_core" }]

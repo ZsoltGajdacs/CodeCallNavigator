@@ -1,4 +1,6 @@
 """Isolated paired builds. Keep test-only I/O grants outside the application workspace."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -27,7 +29,14 @@ def compilation_steps(context, rows):
     modes = ['cold', 'warm']
     if 'core' in members:
         modes.insert(0, 'reference')
-    return [build_step(context, mode, members) for mode in modes]
+    steps = [build_step(context, mode, members) for mode in modes]
+    # The full suite already builds the CLI. Blood-only runs must still work
+    # without Rune or any other desktop dependency in the checkout.
+    if 'engine' in members and not any('cli' in row['requirements'] for row in rows):
+        steps.append(Step('compile-engine-reference',
+                          [sys.executable, '-m', 'verification.blood_build', 'engine-reference',
+                           context.selection.profile], context.selection.timeout, context.environment()))
+    return steps
 
 
 def build_step(context, mode, members):
@@ -42,20 +51,47 @@ def packages(path):
     return {(r['name'], r['version'], r.get('source'), r.get('checksum')) for r in rows}
 
 
-def build_reference():
-    # Resolve just the real core without fetching desktop-only path dependencies.
+def build_reference(engine_profile=None):
+    # Resolve the reference crate without fetching desktop-only path dependencies.
     # Cargo prunes the workspace lock. Reject any newly resolved package or checksum.
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         crate = Path('crates/codecallnavigator-core')
         shutil.copytree(ROOT / crate, root / crate)
         shutil.copytree(ROOT / 'docs', root / 'docs')
+        if engine_profile:
+            crate = Path('crates/codecallnavigator-engine')
+            shutil.copytree(ROOT / crate, root / crate)
+            shutil.copyfile(ROOT / 'analyzers.lock.json', root / 'analyzers.lock.json')
         lock = root / crate / 'Cargo.lock'
+
         shutil.copyfile(ROOT / 'Cargo.lock', lock)
         subprocess.run(['cargo', 'tree', '--offline', '--depth', '0'], cwd=root / crate, check=True)
         if not packages(lock) <= packages(ROOT / 'Cargo.lock'):
             raise RuntimeError('Reference dependencies differ from the workspace lock')
-        subprocess.run(['cargo', 'build', '--release', '--frozen', '--example', 'incident'], cwd=root / crate, check=True)
+        args = ['--example', 'incident'] if not engine_profile else ['--bin', 'codecallnavigator-engine']
+        if engine_profile != 'debug':
+            args.append('--release')
+        subprocess.run(['cargo', 'build', '--frozen', *args], cwd=root / crate, check=True)
+
+
+def stage_build_identity(engine):
+    """Freeze local trust inputs in the disposable development executable."""
+    crate = ROOT / 'crates/codecallnavigator-engine/Cargo.toml'
+    version = tomllib.loads(crate.read_text())['package']['version']
+    pins = [ROOT / 'analyzers.lock.json', ROOT / 'tools/gradle-metadata.gradle']
+    pins.extend(sorted((ROOT / 'tools/typescript').rglob('*')))
+    lines = ['namespace ccn_engine', '', 'priv fn engine_version() -> str { ' +
+             json.dumps(os.environ.get('CODECALLNAVIGATOR_RELEASE_VERSION', version)).replace('$', '$$') + ' }',
+             'priv fn engine_build() -> AnalyzerBuild {', '    let pins = Map.new<str, str>()']
+    for path in pins:
+        if path.is_file() and not path.is_symlink():
+            name = json.dumps(str(path.relative_to(ROOT))).replace('$', '$$')
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            lines.append(f'    pins.insert({name}, "{digest}")')
+    root = json.dumps(str(ROOT), ensure_ascii=False).replace('$', '$$')
+    lines.extend([f'    AnalyzerBuild {{ repository: {root}, checksums: pins }}', '}', ''])
+    (engine / 'build_identity.blood').write_text('\n'.join(lines))
 
 
 def stage_engine(engine):
@@ -63,6 +99,7 @@ def stage_engine(engine):
     # This process builds only the disposable verification workspace.
     if sys.platform == "darwin":
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
+    stage_build_identity(engine)
     stage_native(engine)
     stage_sqlite(engine)
     stage_storage(engine)
@@ -91,8 +128,8 @@ def probe_workspace(build):
     (workspace / 'workspace.blood').write_text(
         'Workspace { toolchain: "0.0.25", members: ["core", "engine", "differential"] }\n')
     (package / 'package.blood').write_text(
-        'Package { name: "differential", entry: "differential.main", caps: [.Stdio, .Env, .Process], '
-        'deps: [Dep { name: "ccn_core" }, Dep { name: "ccn_engine", allow_ffi: true }] }\n')
+        'Package { name: "differential", entry: "differential.main", caps: [.Stdio, .Env, .Process, .Fs], '
+        'deps: [Dep { name: "ccn_core" }, Dep { name: "ccn_engine", caps: [.Stdio, .Env, .Process, .Fs], allow_ffi: true }] }\n')
     return workspace
 
 
@@ -127,7 +164,9 @@ def compile_blood(build, mode, members):
 
 
 if __name__ == '__main__':
-    if sys.argv[1] == 'reference':
+    if sys.argv[1] == 'engine-reference':
+        build_reference(sys.argv[2])
+    elif sys.argv[1] == 'reference':
         build_reference()
     else:
         compile_blood(Path(os.environ['CARGO_TARGET_DIR']), sys.argv[1], sys.argv[2:])

@@ -1,0 +1,79 @@
+namespace ccn_engine
+
+priv fn query_has(node: std.json.DocNode, key: str) -> bool {
+    if node.get(key) is .Some(value) { return !value.is_null() }
+    false
+}
+
+priv fn query_identifier(text: str) -> bool {
+    !text.trim().is_empty() && text.len() <= 16384
+}
+
+priv fn query_reference_limits(node: std.json.DocNode) fails { QueryReply } {
+    for name in ["base", "head"] {
+        if query_has(node, name) && !query_identifier(query_string(node, name)?) {
+            fail invalid_query("Comparison references must contain 1..16384 bytes")
+        }
+    }
+    for name in ["base_snapshot", "head_snapshot", "expected_comparison"] {
+        if query_has(node, name) && !ccn_core.history_digest(std.text.ascii_lower_str(query_string(node, name)?)) {
+            if name == "expected_comparison" { fail invalid_query("expected_comparison must be a 64-character hexadecimal digest") }
+            fail invalid_query("Snapshot IDs must be 64-character hexadecimal digests")
+        }
+    }
+}
+
+priv fn query_page_limit(node: std.json.DocNode, flow: bool, bound: bool) fails { QueryReply } {
+    if node.get("limit").is_some() {
+        let limit = query_number(node, "limit")?
+        if limit < 1 || limit > 500 {
+            if flow { fail invalid_query("Flow catalog limit must be 1..500") }
+            fail invalid_query("Comparison limit must be 1..500")
+        }
+    }
+    if flow && node.get("text").is_some() && query_string(node, "text")?.len() > 1024 {
+        fail invalid_query("Flow catalog text exceeds 1024 bytes")
+    }
+    if !bound && node.get("offset").is_some() && query_number(node, "offset")? > 0 {
+        if flow { fail invalid_query("Paged flow catalogs require expected_comparison") }
+        if query_string(node, "kind")? == "list" { fail invalid_query("Comparison follow-up requests require expected_comparison") }
+        fail invalid_query("Paged comparisons require expected_comparison")
+    }
+}
+
+priv fn query_revision_limits(node: std.json.DocNode, kind: str, generation: bool) fails { QueryReply } {
+    if query_string(node, "base")? == "WORKTREE" { fail invalid_query("Comparison base must resolve to a commit") }
+    let bound = query_has(node, "expected_comparison")
+    if kind == "compare" { query_page_limit(node, false, bound)? }
+    query_reference_limits(node)?
+    if kind == "impact_preview" && generation { fail invalid_query("Select an impact preview baseline with base_snapshot") }
+    if kind == "class_flow_comparison" || kind == "class_comparison_source" {
+        if node.get("depth").is_some() {
+            let depth = query_number(node, "depth")?
+            if depth == 0 || depth > 64 { fail invalid_query("Class diagram depth must be between 1 and 64") }
+        }
+        let valid = query_identifier(query_string(node, "id")?)
+        if kind == "class_comparison_source" && (!valid || !query_identifier(query_string(node, "node")?)) {
+            fail invalid_query("Class IDs must contain 1..16384 bytes")
+        }
+        if !valid { fail invalid_query("Class ID must contain 1..16384 bytes") }
+    }
+    if node.get("selection") is .Some(selection) {
+        match query_string(selection, "kind")? {
+            "source_diff" => {
+                if !query_identifier(query_string(selection, "id")?) { fail invalid_query("Change ID must contain 1..16384 bytes") }
+                if !bound { fail invalid_query("Comparison follow-up requests require expected_comparison") }
+            },
+            "detail" => {
+                for name in ["symbol", "head_symbol"] {
+                    if !query_has(selection, name) { continue }
+                    let value = query_string(selection, name)?
+                    if !query_identifier(value) || value.contains("\0") || value.contains("\n") || value.contains("\r") {
+                        fail invalid_query("Flow symbol must contain 1..16384 bytes without control line separators")
+                    }
+                }
+            },
+            _ => query_page_limit(selection, kind == "flow_comparison", bound)?,
+        }
+    }
+}

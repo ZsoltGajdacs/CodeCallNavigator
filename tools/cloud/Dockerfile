@@ -13,8 +13,13 @@ WORKDIR /workspace
 ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup PATH="/usr/local/cargo/bin:${PATH}"
 COPY --from=rust:1.100.0-slim-trixie /usr/local/cargo /usr/local/cargo
 COPY --from=rust:1.100.0-slim-trixie /usr/local/rustup /usr/local/rustup
-COPY Cargo.lock crates/codecallnavigator-core/Cargo.toml /tmp/reference/
-RUN cd /tmp/reference && mkdir src && touch src/lib.rs && cargo fetch && rm -rf /tmp/reference
+COPY Cargo.lock /tmp/reference/
+COPY crates/codecallnavigator-core/Cargo.toml /tmp/reference/crates/codecallnavigator-core/
+COPY crates/codecallnavigator-engine/Cargo.toml /tmp/reference/crates/codecallnavigator-engine/
+RUN cd /tmp/reference && mkdir -p crates/codecallnavigator-core/src crates/codecallnavigator-engine/src && \
+    touch crates/codecallnavigator-core/src/lib.rs crates/codecallnavigator-engine/src/ccnavigator.rs && \
+    cp Cargo.lock crates/codecallnavigator-engine/ && \
+    cargo fetch --manifest-path crates/codecallnavigator-engine/Cargo.toml && rm -rf /tmp/reference
 
 # Populate the verified package cache before running with --network none.
 COPY blood/ /tmp/blood-deps/

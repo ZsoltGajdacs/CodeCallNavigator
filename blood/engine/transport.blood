@@ -1,0 +1,111 @@
+namespace ccn_engine
+
+// One owner retains bytes after LF, including an incomplete UTF-8 scalar.
+// A frame budget includes its delimiter and is enforced before JSON parsing.
+priv const FRAME_BYTES: u64 = 4194304
+priv struct Frames { pending: Vec<u8> = [], cursor: u64 = 0, eof: bool = false, control: Vec<u8> = [] }
+
+priv fn emit_line(line: str) needs { std.sys.Stdio } fails { CliError } {
+    std.sys.Stdio.write_out_no_sigpipe("$line\n") ?? fail CliError { message: "Cannot write engine response" }
+}
+
+priv fn read_frame(mut frames: Frames, whole: bool, interruptible: bool) -> Option<Vec<u8>> needs { std.sys.Stdio, Processes } fails { CliError } {
+    let line = Vec.new<u8>()
+    loop {
+        while frames.cursor < frames.pending.len() {
+            let b = frames.pending[frames.cursor]
+            frames.cursor += 1
+            line.push(b)
+            if (!whole && b == 10) || line.len() > FRAME_BYTES { return .Some(move line) }
+        }
+        if frames.eof { break }
+        if interruptible {
+            if engine_cancelled() { fail CliError { message: "Engine request cancelled" } }
+            let ready = Processes.ready(50)
+            if ready < 0 { fail CliError { message: "Cannot poll engine input" } }
+            if ready == 0 { continue }
+        }
+        let bytes = std.bytes.Bytes.new()
+        let left = FRAME_BYTES + 1 - line.len()
+        let count = std.sys.Stdio.read_in_max(mut bytes, if left < 16384 { left } else { 16384 })
+            ?? fail CliError { message: "Cannot read engine input" }
+        frames.pending.truncate(0)
+        frames.cursor = 0
+        frames.pending.push_bytes(bytes.view_of())
+        frames.eof = count == 0
+    }
+    if line.is_empty() { .None } else { .Some(move line) }
+}
+
+priv fn query_stream(session: bool) -> u8 needs { std.sys.Stdio, Processes, Storage, Database, std.sys.Env, std.sys.Fs } fails { CliError } {
+    let frames = Frames {}
+    loop {
+        let data = read_frame(mut frames, !session, false)?
+        if data.is_none() && session { return 0 }
+        let bytes = data ?? Vec.new<u8>()
+        let large = bytes.len() > FRAME_BYTES
+        let reply = if large {
+            query_error("invalid_request", "Query request exceeds 4 MiB")
+        } else if (try std.bytes.to_str(bytes)) is .Ok(text) {
+            query_response(text)
+        } else { query_error("invalid_request", "Invalid request encoding") }
+        emit_line(reply.json)?
+        if large || !session { return if reply.failed { 2 } else { 0 } }
+    }
+}
+
+priv fn cancel_control(line: str) -> bool {
+    if line.trim() == "cancel" { return true }
+    let doc = std.json.Doc.parse(line) ?? return false
+    let cmd = doc.root().get("command") ?? return false
+    let version = doc.root().get("version") ?? return false
+    cmd.as_str() == .Some("cancel") && version.as_u64() == .Some(2)
+}
+
+// Retain partial control lines without blocking the caller's next work step.
+priv fn cancellation_pending(mut frames: Frames) -> bool needs { Processes, std.sys.Stdio } {
+    loop {
+        if engine_cancelled() || frames.eof { return true }
+        while frames.cursor < frames.pending.len() {
+            let b = frames.pending[frames.cursor]
+            frames.cursor += 1
+            frames.control.push(b)
+            if frames.control.len() > FRAME_BYTES { return true }
+            if b == 10 {
+                if cancel_control(std.bytes.to_str(frames.control) ?? return true) { return true }
+                frames.control.truncate(0)
+            }
+        }
+        let ready = Processes.ready(0)
+        if ready <= 0 { return ready < 0 }
+        let bytes = std.bytes.Bytes.new()
+        let count = std.sys.Stdio.read_in_max(mut bytes, 4096) ?? return true
+        if count == 0 {
+            frames.eof = true
+            return true
+        }
+        frames.pending.truncate(0)
+        frames.cursor = 0
+        frames.pending.push_bytes(bytes.view_of())
+    }
+}
+
+// Session EOF ends the stream normally. An explicit control addresses the
+// current refresh attempt and never masquerades as a new initial request.
+priv fn session_stopped(mut frames: Frames) -> bool needs { Processes, std.sys.Stdio } fails { CliError } {
+    while !frames.eof && !engine_cancelled() {
+        if frames.cursor == frames.pending.len() && Processes.ready(0) == 0 { return false }
+        let bytes = read_frame(mut frames, false, true)? ?? return true
+        let bad = CliError { message: "Invalid automatic-refresh control" }
+        if bytes.len() > 65536 { fail bad.clone() }
+        let text = std.bytes.to_str(bytes) ?? fail bad.clone()
+        if text.trim().is_empty() { continue }
+        let doc = std.json.Doc.parse(text) ?? fail bad.clone()
+        let n = doc.root()
+        request_fields(n, ["command","version"])?
+        if (query_string(n, "command") ?? "") != "cancel_refresh" || (query_number(n, "version") ?? 0) != 1 {
+            fail bad
+        }
+    }
+    true
+}

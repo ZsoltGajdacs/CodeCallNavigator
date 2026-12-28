@@ -7,6 +7,8 @@ pub extern service Processes {
     fn close(handle: u64) -> i64 = "ccn_proc_close"
     fn cpus() -> i64 = "ccn_proc_cpus"
     fn pause() = "ccn_proc_pause"
+    fn interrupt(install: u64) -> i64 = "ccn_proc_interrupt"
+    fn ready(timeout_ms: u64) -> i64 = "ccn_proc_ready"
     fn disconnected() -> i64 = "ccn_proc_disconnected"
 }
 
@@ -29,7 +31,7 @@ pub fn compiler_workers() -> u64 needs { Processes } {
 }
 
 priv fn check_job(start: u64, job: CompilerJob, watch: bool, cancelled: () -> bool) needs { Processes } fails { ProcessError } {
-    if cancelled() { fail ProcessError { message: "Analysis cancelled" } }
+    if cancelled() || engine_cancelled() { fail ProcessError { message: "Analysis cancelled" } }
     if watch && Processes.disconnected() != 0 { fail ProcessError { message: "Client disconnected" } }
     if (std.perf.now_ns() - start) / 1000000 >= job.timeout_ms {
         fail ProcessError { message: "Compiler deadline exceeded" }
@@ -132,8 +134,10 @@ pub fn run_compilers(jobs: [CompilerJob], watch: bool, cancelled: () -> bool) ->
     let outputs = Vec.new<CompilerOutput>()
     for job in jobs {
         outputs.push(run_job(job, watch, cancelled)?)
-        if cancelled() { fail ProcessError { message: "Analysis cancelled" } }
+        if cancelled() || engine_cancelled() { fail ProcessError { message: "Analysis cancelled" } }
         if watch && Processes.disconnected() != 0 { fail ProcessError { message: "Client disconnected" } }
     }
     outputs
 }
+
+pub fn engine_cancelled() -> bool needs { Processes } { Processes.interrupt(0) != 0 }

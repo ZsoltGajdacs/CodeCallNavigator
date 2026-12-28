@@ -11,7 +11,10 @@ class BloodUnits(unittest.TestCase):
     def run_member(self, member):
         with tempfile.TemporaryDirectory() as cache:
             env = blood_environment(Path(cache))
-            subprocess.run(['blood', 'test', 'ccn_' + member, '--frozen'],
+            # Blood also selects downstream tests reaching the member. Engine
+            # tests need the native libraries in the staged engine workspace.
+            package = 'ccn_' + member
+            subprocess.run(['blood', 'test', package, '-k', package + '.', '--frozen'],
                            cwd=Path(__file__).resolve().parents[1] / 'blood', env=env, check=True)
 
     def test_desktop_contract(self):

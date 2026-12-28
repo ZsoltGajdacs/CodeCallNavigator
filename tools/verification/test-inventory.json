@@ -24596,6 +24596,132 @@
       "purpose": "Prove timeout reaps the stalled subprocess before category cleanup"
     },
     {
+      "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
+      "runner": "python",
+      "file": "tests/test_blood_cli.py",
+      "test_name": "test_blood_cli.EngineCli.test_parse_choices",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Check Blood argument ownership, root and Cargo validation in the staged native engine"
+    },
+    {
+      "id": "tests/test_blood_cli.py::EngineCli.test_argument_errors",
+      "runner": "python",
+      "file": "tests/test_blood_cli.py",
+      "test_name": "test_blood_cli.EngineCli.test_argument_errors",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare actual Rust and Blood command stderr, stdout separation and process statuses"
+    },
+    {
+      "id": "tests/test_blood_cli.py::EngineCli.test_help_version_and_capabilities",
+      "runner": "python",
+      "file": "tests/test_blood_cli.py",
+      "test_name": "test_blood_cli.EngineCli.test_help_version_and_capabilities",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare executable aliases, supported help and advertised operation limits"
+    },
+    {
+      "id": "tests/test_blood_cli.py::EngineCli.test_build_discovery",
+      "runner": "python",
+      "file": "tests/test_blood_cli.py",
+      "test_name": "test_blood_cli.EngineCli.test_build_discovery",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare Rust and Blood discovery with a real nested Cargo workspace and language fixtures"
+    },
+    {
+      "id": "tests/test_blood_cli.py::EngineCli.test_graph_path_and_cache_scope",
+      "runner": "python",
+      "file": "tests/test_blood_cli.py",
+      "test_name": "test_blood_cli.EngineCli.test_graph_path_and_cache_scope",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Check both CLIs against a shared real library, writer lock and cache files"
+    },
+    {
+      "id": "tests/test_blood_transport.py::EngineTransport.test_query_frames",
+      "runner": "python",
+      "file": "tests/test_blood_transport.py",
+      "test_name": "test_blood_transport.EngineTransport.test_query_frames",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Exercise malformed and oversized query frames, versioning and roots in both processes"
+    },
+    {
+      "id": "tests/test_blood_transport.py::EngineTransport.test_machine_and_session",
+      "runner": "python",
+      "file": "tests/test_blood_transport.py",
+      "test_name": "test_blood_transport.EngineTransport.test_machine_and_session",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Verify ordered hello, explicit EOF, typed and legacy failures and cancellation over real pipes"
+    },
+    {
+      "id": "tests/test_blood_transport.py::EngineTransport.test_interactive_pipe",
+      "runner": "python",
+      "file": "tests/test_blood_transport.py",
+      "test_name": "test_blood_transport.EngineTransport.test_interactive_pipe",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Verify flushing before EOF, split UTF-8 input and cancellation while blocked in stdin"
+    },
+    {
+      "id": "tests/test_blood_transport.py::EngineTransport.test_relocated_identity",
+      "runner": "python",
+      "file": "tests/test_blood_transport.py",
+      "test_name": "test_blood_transport.EngineTransport.test_relocated_identity",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Validate executable selection and analyzer pin mismatches outside the checkout"
+    },
+    {
       "id": "tests/test_blood_process.py::EngineProcesses.test_pipes_and_schedule",
       "runner": "python",
       "file": "tests/test_blood_process.py",

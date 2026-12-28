@@ -1,0 +1,8 @@
+namespace ccn_engine
+
+// Replaced by stage_build_identity in the same disposable workspace that
+// receives native archives. An unstaged build has no trusted analyzer root.
+priv fn engine_version() -> str { "0.1.0" }
+priv fn engine_build() -> AnalyzerBuild {
+    AnalyzerBuild { repository: "", checksums: Map.new<str, str>() }
+}

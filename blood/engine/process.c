@@ -541,3 +541,23 @@ int64_t ccn_proc_close(uint64_t handle) {
     free(job);
     return result;
 }
+
+// A signal must never bypass the owner's drain/stop/reap path.
+static volatile sig_atomic_t interrupted;
+static void interrupt_job(int sig) { interrupted = sig; }
+
+int64_t ccn_proc_interrupt(uint64_t install) {
+    if (install) {
+        struct sigaction action = {.sa_handler = interrupt_job};
+        sigemptyset(&action.sa_mask);
+        if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGINT, &action, NULL)) return -1;
+    }
+    return interrupted;
+}
+
+int64_t ccn_proc_ready(uint64_t timeout_ms) {
+    if (timeout_ms > INT_MAX) return -1;
+    struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN};
+    int ready = poll(&input, 1, (int)timeout_ms);
+    return ready < 0 && errno == EINTR ? 0 : ready;
+}
