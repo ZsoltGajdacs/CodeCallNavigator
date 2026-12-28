@@ -71,8 +71,8 @@ documented process/protocol fault probes are integration tests only. Explain why
 new expensive tests cannot prove their risk at a cheaper layer. Before removing
 one, map its assertions to retained coverage and demonstrate defect detection.
 Roughly one minute of warm unit execution is aspirational, never a failure gate;
-quality and unique boundary coverage take precedence. Follow root full-verification,
-CodeScene and scoped-formatting requirements.
+quality and unique boundary coverage take precedence. Follow root full-verification
+and scoped-formatting requirements.
 
 During implementation and while fixing failures, use
 `./verify-changes.sh --phase development --run` for test execution. Keep

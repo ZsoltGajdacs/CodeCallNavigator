@@ -3,7 +3,7 @@ id: doc-14
 title: Function flowchart investigation and delivery history
 type: guide
 created_date: '2026-11-16T07:06:00Z'
-updated_date: '2026-11-16T07:07:00Z'
+updated_date: '2026-12-28T10:42:35Z'
 ---
 # Function flowchart investigation and delivery history
 
@@ -164,8 +164,7 @@ explicit unavailable state. No external provider choice is approved by this plan
   captures and package/relocation evidence where resources change.
 - Runtime work across these subsystems uses `./verify-full.sh` outside the macOS
   sandbox, with required isolated profiling inputs from the validation reference.
-  Review modified source with CodeScene, safeguard before commit, and analyze the
-  intended change set before PR. Report missing prerequisites and existing failures
+  Report missing prerequisites and existing failures
   accurately. Do not use debug-profile ignored benchmark runs.
 - This investigation changes only planning documentation and Backlog records;
   validate it with `./verify-light.sh` in documentation-only mode, task readback,

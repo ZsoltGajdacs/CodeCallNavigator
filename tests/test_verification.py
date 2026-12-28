@@ -319,7 +319,7 @@ class VerificationPlans(unittest.TestCase):
         self.assertFalse(prerequisites.graphviz_supported("dot - graphviz version 16.1.10", "16.1.1"))
 
     def args(self, mode, source=None):
-        return SimpleNamespace(mode=mode, base="HEAD", timeout=123, profile_source=source, codescene_command="cs-mcp")
+        return SimpleNamespace(mode=mode, base="HEAD", timeout=123, profile_source=source)
 
     def test_docs_light_has_no_runtime_and_runtime_light_has_no_packaging(self):
         docs = verify.plan(self.args("light"), ["README.md"], ROOT / "target/test-evidence")
@@ -333,23 +333,19 @@ class VerificationPlans(unittest.TestCase):
         self.assertIn("integration-test-rust", names)
         self.assertNotIn("acceptance-prepare", names)
         self.assertNotIn("performance-prepare", names)
-        self.assertIn("codescene", names)
+        self.assertNotIn("codescene", names)
         self.assertNotIn("package", names)
         self.assertFalse(any("--include-ignored" in step.command for step in runtime))
 
-    def test_quality_step_passes_all_existing_sources_to_language_filter(self):
+    def test_optional_review_filters_supported_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             paths = ["Example.java", "Example.cs", "Widget.jsx", "README.md", "deleted.java"]
             for path in paths[:-1]:
                 (root / path).write_text("source fixture\n")
-            with patch.object(verify, "ROOT", root):
-                step = verify.quality_step(self.args("light"), paths)
-            arguments = step.command[step.command.index("--files") + 1:]
-            self.assertEqual(arguments, paths[:-1])
-            files, skipped = quality.source_files(root, arguments)
+            files, skipped = quality.source_files(root, paths)
             self.assertEqual(files, ["Example.cs", "Example.java", "Widget.jsx"])
-            self.assertEqual(skipped, ["README.md"])
+            self.assertEqual(skipped, ["README.md", "deleted.java"])
 
     def test_python_dependency_preflight_reports_missing_and_wrong_pins(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -490,19 +486,17 @@ class VerificationPlans(unittest.TestCase):
                                  str((Path(directory) / 'custom-modules/typescript').resolve()))
             output = Path(directory) / "must-not-be-created"
             result = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), "full", "--dry-run", "--output", str(output),
-                "--profile-source", "./saved-data", "--codescene-command", "./bin/cs-mcp"], cwd=directory,
+                "--profile-source", "./saved-data"], cwd=directory,
                 capture_output=True, text=True, check=True)
             steps = json.loads(result.stdout)
             self.assertEqual(steps[0]["name"], "prerequisites")
             commands = {step["name"]: step["command"] for step in steps}
             source = str((Path(directory) / "saved-data").resolve())
-            codescene = str((Path(directory) / "bin/cs-mcp").resolve())
             preflight = commands["prerequisites"]
             self.assertEqual(preflight[preflight.index("--profile-source") + 1], source)
             self.assertEqual(commands["performance-profile-snapshot"][-2], source)
-            self.assertEqual(preflight[preflight.index("--codescene-command") + 1], codescene)
-            quality_command = commands["codescene"]
-            self.assertEqual(quality_command[quality_command.index("--command") + 1], codescene)
+            self.assertNotIn("--codescene-command", preflight)
+            self.assertNotIn("codescene", commands)
             self.assertEqual(steps[-1]["name"], "cleanup")
             self.assertTrue(steps[-1]["always"])
             self.assertNotIn("--keep-artifacts", commands["cleanup"])

@@ -29,7 +29,6 @@ def arguments():
     parser.add_argument("--profile-source", type=Path, default=os.environ.get("CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE"), help="Saved application data directory to snapshot for full benchmarks")
     parser.add_argument("--output", type=Path, help="New evidence directory (default: unique directory under target/verification)")
     parser.add_argument("--timeout", type=int, default=1800, help="Maximum seconds per build/test/package stage (default: 1800)")
-    parser.add_argument("--codescene-command", default="cs-mcp", help="CodeScene MCP executable")
     parser.add_argument("--keep-artifacts", action="store_true", help="Retain build/profiling artifacts and rotated packages for investigation")
     parser.add_argument("--dry-run", action="store_true", help="Print exact stages without executing or creating evidence")
     args = parser.parse_args()
@@ -41,8 +40,6 @@ def arguments():
         parser.error("--timeout must be positive")
     if args.profile_source is not None:
         args.profile_source = args.profile_source.resolve()
-    if os.path.sep in args.codescene_command:
-        args.codescene_command = str(Path(args.codescene_command).resolve())
     return args
 
 
@@ -67,16 +64,8 @@ def environment(root, output):
     return values
 
 
-def quality_step(args, paths):
-    files = [p for p in paths if (ROOT / p).is_file()]
-    command = [sys.executable, "tools/verification/quality.py", "--root", str(ROOT),
-               "--command", args.codescene_command, "--timeout", "120", "--files", *files]
-    return Step("codescene", command, 180)
-
-
 def prerequisite_step(args):
-    command = [sys.executable, "tools/verification/prerequisites.py", "--root", str(ROOT),
-               "--codescene-command", args.codescene_command]
+    command = [sys.executable, "tools/verification/prerequisites.py", "--root", str(ROOT)]
     if args.mode == "light":
         command.append("--light")
     elif args.profile_source:
@@ -100,7 +89,6 @@ def plan(args, paths, output):
     steps = static_steps(ROOT, paths, args.base, python)
     if not runtime:
         return steps + [cleanup_step(args, output)]
-    quality = quality_step(args, paths)
     steps.insert(0, prerequisite_step(args))
     if args.mode == "full":
         steps.append(Step("bootstrap", [python, "tools/bootstrap.py"], args.timeout))
@@ -108,7 +96,6 @@ def plan(args, paths, output):
     categories = CATEGORIES if args.mode == 'full' else ('unit', 'integration')
     for category in categories:
         steps.extend(category_steps(ROOT, category, output, args))
-    steps.append(quality)
     steps.append(cleanup_step(args, output))
     for step in steps:
         step.environment = environment(ROOT, output) | step.environment

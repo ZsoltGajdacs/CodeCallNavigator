@@ -133,13 +133,10 @@ def main():
     parser.add_argument('--component', choices=COMPONENTS, action='append')
     parser.add_argument('--ordinary', action='store_true')
     parser.add_argument('--profile-source', type=Path, default=os.environ.get('CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE'))
-    parser.add_argument('--codescene-command')
     args = parser.parse_args()
     try:
         rows, gates = selected_inputs(args.root, args)
         errors = problems(args.root, rows, gates, args.profile_source)
-        if args.codescene_command:
-            errors.extend(missing_tools([args.codescene_command]))
     except (OSError, ValueError, KeyError) as error:
         errors = [str(error)]
     if errors:

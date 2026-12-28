@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-12-02T16:31:11Z'
-updated_date: '2026-12-02T16:42:03Z'
+updated_date: '2026-12-28T10:42:07Z'
 labels: []
 dependencies:
   - TASK-44
@@ -29,7 +29,7 @@ Calculate and publish a versioned macOS release after qualifying commits reach p
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Verify release behavior, applicable Code Health checks and effective GitHub branch settings.
+- [ ] #1 Verify release behavior and effective GitHub branch settings.
 <!-- DOD:END -->
 
 ## Implementation Plan

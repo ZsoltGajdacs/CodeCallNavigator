@@ -3,7 +3,7 @@ id: doc-21
 title: Verification prerequisites and operations
 type: guide
 created_date: '2026-11-16T07:06:00Z'
-updated_date: '2026-12-01T15:47:19Z'
+updated_date: '2026-12-28T10:42:07Z'
 ---
 # Verification prerequisites and operations
 
@@ -124,10 +124,7 @@ The checkout lock prevents competing verification runs. Cleanup additionally
 checks open-file usage with native `lsof` before removing artifact directories;
 insufficient access or active users produce an explicit cleanup failure.
 
-CodeScene uses the installed `cs-mcp` executable over stdio MCP, including its
-normal authentication/license configuration. Select another executable path with
-`--codescene-command`. Missing tools, unavailable checks, quality regressions and
-incomplete results fail verification. Sonar remains a separate connected quality
+Missing required tools, unavailable checks and incomplete results fail verification. Sonar remains a separate connected quality
 gate if `.sonar/config.json` is configured; it is currently absent in this project.
 
 A checkout lock prevents competing execution runs from sharing build/package

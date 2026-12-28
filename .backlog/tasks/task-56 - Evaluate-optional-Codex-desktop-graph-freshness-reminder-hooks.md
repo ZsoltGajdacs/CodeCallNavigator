@@ -4,7 +4,7 @@ title: Evaluate optional Codex desktop graph freshness reminder hooks
 status: To Do
 assignee: []
 created_date: '2026-11-12T18:50:00Z'
-updated_date: '2026-11-16T07:11:00Z'
+updated_date: '2026-12-28T10:42:07Z'
 labels: []
 dependencies:
   - TASK-54
@@ -28,7 +28,7 @@ ordinal: 65000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Optional experimental spike, dependent on the Codex skill package. Target manually installed desktop plugin hooks only per current packaging docs; reverify official surface restrictions first. In isolation, inspect PostToolUse apply_patch input for explicit project files, ignore unknown shapes/shell/MCP calls, and emit at most a 512-character advisory reminder per turn with session deduplication metadata only. No graph injection/cache/refresh, blocking or argument rewrite. Validate exact-definition trust, changed-definition re-review, disabled/untrusted hooks, repeats, failures, timeout and removal. Compare editing with and without reminders; record host version, event delivery, usefulness and overhead. Keep CLI plugin-hook support unclaimed unless separately proven. Full verification/CodeScene for retained executable prototype.
+Optional experimental spike, dependent on the Codex skill package. Target manually installed desktop plugin hooks only per current packaging docs; reverify official surface restrictions first. In isolation, inspect PostToolUse apply_patch input for explicit project files, ignore unknown shapes/shell/MCP calls, and emit at most a 512-character advisory reminder per turn with session deduplication metadata only. No graph injection/cache/refresh, blocking or argument rewrite. Validate exact-definition trust, changed-definition re-review, disabled/untrusted hooks, repeats, failures, timeout and removal. Compare editing with and without reminders; record host version, event delivery, usefulness and overhead. Keep CLI plugin-hook support unclaimed unless separately proven. Full verification for retained executable prototype.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -43,7 +43,7 @@ Optional experimental spike, dependent on the Codex skill package. Target manual
 1. Recheck Codex desktop plugin hook distribution and trust constraints.
 2. Prototype only isolated manual-desktop PostToolUse reminders using the task bounded policy.
 3. Validate definition-hash trust/re-review, disablement, repeats, failures, timeout and removal under ordinary trust.
-4. Compare edit journeys with and without reminders, report overhead and usefulness and recommend or reject release; run applicable full verification and CodeScene.
+4. Compare edit journeys with and without reminders, report overhead and usefulness and recommend or reject release; run applicable full verification.
 
 5. Record current official schema and host versions; validate desktop support separately from CLI and record precise unavailable cases. Use disposable prototypes and keep production packages hook-free pending measured benefit.
 <!-- SECTION:PLAN:END -->
@@ -68,7 +68,7 @@ Disposable prototype findings:
 - Python 3.9.6, macOS: 30 final Codex-handler subprocess launches had median 33.668 ms, min 28.873 ms, max 44.077 ms. These include Python startup and metadata I/O. They measure neither host delivery latency nor model overhead/usefulness. Independent measurements are consistent with tens of milliseconds but do not broaden that claim.
 - No hook was loaded by either real host. No real trust, disabled/untrusted/failing/timed-out/removal behavior or with/without-reminder model journey was validated. Direct handler checks cannot establish any of those.
 - All disposable executable prototypes/test copies were removed; no production package/configuration was changed. Final handler SHA-256 was 2ee9c752fece04d3fc0f3705a9247243934ebce58f947004425de691e80686d8. Retained report is evidence/agent-integrations/hook-spikes.md, not byte-for-byte reproducible source.
-- Documentation-only ./verify-light.sh passed; no full runtime/CodeScene claim is made for a retained executable integration. Any executable prototype retained on resumption requires full verification and CodeScene per task scope.
+- Documentation-only ./verify-light.sh passed; no full runtime/CodeScene claim is made for a retained executable integration. Any executable prototype retained on resumption requires full verification per task scope.
 
 Provisional conclusion: technically feasible bounded advisory handlers, with no demonstrated agent benefit. Do not release either hook yet; this is not a completed research conclusion.
 

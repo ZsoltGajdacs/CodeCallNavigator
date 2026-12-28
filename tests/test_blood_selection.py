@@ -41,7 +41,7 @@ class BloodSelection(unittest.TestCase):
         self.assertEqual(set(report['deferred_until_final']['tests']), set(final) - units)
         components = {pair['component'] for pair in report['selections']}
         self.assertTrue({'blood-core', 'blood-desktop', 'blood-boundaries'} <= components)
-        self.assertEqual(report['unsupported_code_health_files'], context.paths)
+        self.assertNotIn('unsupported_code_health_files', report)
         self.assertIn('unit-test-python', {step.name for step in steps})
         self.assertTrue(all(step.name.startswith('unit-') for step in steps))
 
@@ -55,7 +55,7 @@ class BloodSelection(unittest.TestCase):
                 steps = build_steps(verify, context, OUTPUT)
                 report = report_plan(context, steps)
                 self.assertEqual(report['scope'], 'focused')
-                self.assertEqual(report['unsupported_code_health_files'], context.paths)
+                self.assertNotIn('unsupported_code_health_files', report)
                 self.assert_consumers(report, consumers)
                 self.assert_build_order(steps, member == 'core')
                 if member == 'desktop':

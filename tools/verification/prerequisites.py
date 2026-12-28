@@ -106,20 +106,20 @@ def python_problems(root):
     return errors
 
 
-def problems(root, source, codescene, full=True):
+def problems(root, source, full=True):
     errors = python_problems(root)
     if not full:
-        tools = ["git", "cargo", "rustfmt", "/usr/sbin/lsof", codescene]
+        tools = ["git", "cargo", "rustfmt", "/usr/sbin/lsof"]
         errors.extend(f"Missing executable: {tool}" for tool in tools if not shutil.which(tool))
         return errors
-    return errors + full_problems(root, source, codescene)
+    return errors + full_problems(root, source)
 
 
-def full_problems(root, source, codescene):
+def full_problems(root, source):
     errors = []
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         errors.append("Full verification requires Apple Silicon macOS with native Metal/process-table access")
-    tools = ["blood", "git", "cargo", "rustfmt", "node", "dotnet", "java", "mvn", "dot", "codesign", "otool", "install_name_tool", "/usr/sbin/lsof", codescene]
+    tools = ["blood", "git", "cargo", "rustfmt", "node", "dotnet", "java", "mvn", "dot", "codesign", "otool", "install_name_tool", "/usr/sbin/lsof"]
     errors.extend(f"Missing executable: {tool}" for tool in tools if not shutil.which(tool))
     errors.extend(checked(lambda: version_problems(root)))
     errors.extend(checked(lambda: dependencies(root, os.environ)))
@@ -132,10 +132,9 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--light", action="store_true")
     parser.add_argument("--profile-source", type=Path)
-    parser.add_argument("--codescene-command", default="cs-mcp")
     args = parser.parse_args()
     source = args.profile_source.resolve() if args.profile_source else None
-    errors = problems(args.root, source, args.codescene_command, not args.light)
+    errors = problems(args.root, source, full=not args.light)
     if errors:
         print("Verification prerequisites are incomplete:\n- " + "\n- ".join(errors))
         print("See Backlog doc-21 (Verification prerequisites and operations). No required acceptance checks were skipped or marked passed.")

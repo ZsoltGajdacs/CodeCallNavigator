@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-27T19:43:55Z'
+updated_date: '2026-12-28T10:42:08Z'
 ---
 ## TASK-151 workspace
 
@@ -25,7 +25,7 @@ blood --version
 blood build "ccn_$member.main" --frozen -o "$out/ccn_$member"
 ```
 
-For automated verification use doc-21 and ./verify-changes.sh from the repository root. Run the development phase while iterating and the complete selected plan after the last edit. Manifest and lock changes require full verification. CodeScene has no Blood analysis support. Treat the compiler, negative architecture cases, native tests and paired differential evidence as distinct signals.
+For automated verification use doc-21 and ./verify-changes.sh from the repository root. Run the development phase while iterating and the complete selected plan after the last edit. Manifest and lock changes require full verification. Treat the compiler, negative architecture cases, native tests and paired differential evidence as distinct signals.
 
 ### Product dependency policy
 

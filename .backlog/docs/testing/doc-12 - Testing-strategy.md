@@ -3,7 +3,7 @@ id: doc-12
 title: Testing strategy
 type: guide
 created_date: '2026-11-16T07:06:00Z'
-updated_date: '2026-12-01T05:43:40Z'
+updated_date: '2026-12-28T10:42:07Z'
 ---
 # Testing strategy
 
@@ -116,7 +116,7 @@ checks reserved for final verification from policy exclusions and execution
 failures. Existing category/component/full/light
 scripts remain compatible building blocks, not the agent workflow.
 
-Static/build/CodeScene checks remain applicable. Unavailable prerequisites and
+Static and build checks remain applicable. Unavailable prerequisites and
 unrun tests are never passing evidence. Run automatically selected full verification
 outside the macOS sandbox. See [the validation reference](<doc-21 - Verification-prerequisites-and-operations.md#validation>).
 
@@ -219,7 +219,7 @@ stage observations, not current benchmarks or attribution to individual tests. T
 older full command used `--include-ignored`, repeating ordinary Rust tests in
 release mode. Verify the current command/report before relying on those figures.
 
-A migration is complete only with reviewed coverage mappings, applicable runtime,
-native acceptance and Code Health results, truthful prerequisite/failure reporting,
+A migration is complete only with reviewed coverage mappings, applicable runtime and
+native acceptance results, truthful prerequisite/failure reporting,
 and validated cleanup on successful, failed and interrupted runs. Count/timing
 reports alone do not establish preserved verification quality.

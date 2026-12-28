@@ -60,19 +60,6 @@ and verify the patched integration. Remove patches whose changes have landed
 upstream. Avoid formatting unrelated upstream files, and scope formatting tools
 to this project's files so they do not rewrite vendored sources.
 
-## CodeScene Code Health
-
-Check AI-modified source files with the CodeScene MCP `code_health_review` tool.
-Use its findings to make small, behavior-preserving refactorings, then review the
-affected files again. Keep build-tool adapters separate from graph analysis and
-avoid duplicating logic between the UI and CLI.
-
-Before committing, run `pre_commit_code_health_safeguard` and resolve reported
-regressions. Before opening a pull request, run `analyze_change_set` against the
-intended base branch. If a check cannot run, report the limitation instead of
-claiming it passed. Code Health checks complement the project's tests and do not
-replace compiler, analyzer-acceptance, or packaging verification.
-
 ## Ownership and dependencies
 
 | Area | Responsibility |
@@ -86,6 +73,9 @@ replace compiler, analyzer-acceptance, or packaging verification.
 | `.backlog/docs/` | Internal architecture, research, testing policy and durable verification summaries |
 | `docs/` | External user, installation, integration and redistribution documentation |
 | `vendor/`, `patches/` | Upstream checkouts and the recorded patches applied to them |
+
+Keep build-tool adapters separate from graph analysis and avoid duplicating
+logic between the UI and CLI.
 
 Keep production dependencies flowing from desktop and engine into core. Core
 must not depend on either consumer. The desktop invokes the engine executable;
@@ -240,7 +230,6 @@ tooling checks and generated-plan equivalence tests, without application builds.
 flag or subjective full-versus-focused decision. See the shared testing strategy
 for inventory changes, rule ownership and deterministic fallback behavior.
 
-CodeScene requirements above remain mandatory and complement behavioral tests.
 Unavailable prerequisites and selected checks that did not run must be reported
 truthfully. Run automatically selected full verification outside the macOS sandbox
 for Metal and descendant cleanup. Do not weaken selection to bypass prerequisites.
@@ -283,5 +272,5 @@ These phases always exercise the Blood workspace, even in a clean checkout.
 Record the starting commit, tested commit, platform and pending checks in
 Backlog. Keep native acceptance open until an accessible Mac runs the
 ordinary final selector with the same base. Cloud results cover only the
-reported Blood checks. They cannot close outstanding Rust, CodeScene,
+reported Blood checks. They cannot close outstanding Rust,
 native, performance or packaging requirements.

@@ -4,7 +4,7 @@ title: Evaluate optional Claude Code graph freshness reminder hooks
 status: To Do
 assignee: []
 created_date: '2026-11-12T18:50:00Z'
-updated_date: '2026-11-16T07:11:00Z'
+updated_date: '2026-12-28T10:42:07Z'
 labels: []
 dependencies:
   - TASK-53
@@ -28,7 +28,7 @@ ordinal: 64000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Optional experimental spike, dependent on the Claude skill package. In an isolated configuration, implement a disposable PostToolUse reminder for explicit Edit/Write paths only; ignore unknown shell commands and MCP calls to prevent recursion. Emit at most a 512-character advisory reminder per turn for edited project files; do not block/rewrite tools or query/analyze graph automatically. Keep per-session deduplication metadata only, no graph cache. Validate real interactive hook trust, disablement, repeated edits, failures, removal and timeout. Compare the same editing journey with and without reminder, record delivery timing and model freshness checks, and recommend release only with measurable benefit. Run full verification/CodeScene if executable prototype is retained.
+Optional experimental spike, dependent on the Claude skill package. In an isolated configuration, implement a disposable PostToolUse reminder for explicit Edit/Write paths only; ignore unknown shell commands and MCP calls to prevent recursion. Emit at most a 512-character advisory reminder per turn for edited project files; do not block/rewrite tools or query/analyze graph automatically. Keep per-session deduplication metadata only, no graph cache. Validate real interactive hook trust, disablement, repeated edits, failures, removal and timeout. Compare the same editing journey with and without reminder, record delivery timing and model freshness checks, and recommend release only with measurable benefit. Run full verification if executable prototype is retained.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -43,7 +43,7 @@ Optional experimental spike, dependent on the Claude skill package. In an isolat
 1. Recheck Claude hook documentation and create an isolated optional reminder prototype with the bounded policy in the task description.
 2. Validate ordinary trust, disabled/untrusted/failed hooks, repeat suppression, timeout and removal.
 3. Compare identical edit journeys with and without hooks and record overhead and observable freshness-check behavior.
-4. Recommend opt-in release only with demonstrated benefit; otherwise reject hooks. Apply full verification and CodeScene to retained source.
+4. Recommend opt-in release only with demonstrated benefit; otherwise reject hooks. Apply full verification to retained source.
 
 5. Record current official schema and host versions; use disposable prototypes outside integration packages, distinguish handler probes from normal-trust host evidence, and retain no executable prototype unless full verification is completed.
 <!-- SECTION:PLAN:END -->
@@ -68,7 +68,7 @@ Disposable prototype findings:
 - Python 3.9.6, macOS: 30 final Codex-handler subprocess launches had median 33.668 ms, min 28.873 ms, max 44.077 ms. These include Python startup and metadata I/O. They measure neither host delivery latency nor model overhead/usefulness. Independent measurements are consistent with tens of milliseconds but do not broaden that claim.
 - No hook was loaded by either real host. No real trust, disabled/untrusted/failing/timed-out/removal behavior or with/without-reminder model journey was validated. Direct handler checks cannot establish any of those.
 - All disposable executable prototypes/test copies were removed; no production package/configuration was changed. Final handler SHA-256 was 2ee9c752fece04d3fc0f3705a9247243934ebce58f947004425de691e80686d8. Retained report is evidence/agent-integrations/hook-spikes.md, not byte-for-byte reproducible source.
-- Documentation-only ./verify-light.sh passed; no full runtime/CodeScene claim is made for a retained executable integration. Any executable prototype retained on resumption requires full verification and CodeScene per task scope.
+- Documentation-only ./verify-light.sh passed; no full runtime/CodeScene claim is made for a retained executable integration. Any executable prototype retained on resumption requires full verification per task scope.
 
 Provisional conclusion: technically feasible bounded advisory handlers, with no demonstrated agent benefit. Do not release either hook yet; this is not a completed research conclusion.
 

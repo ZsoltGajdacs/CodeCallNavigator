@@ -18851,10 +18851,10 @@
       ]
     },
     {
-      "id": "tests/test_change_selection.py::RepositoryPolicyTests.test_tsx_fixtures_receive_shared_source_quality_review",
+      "id": "tests/test_change_selection.py::RepositoryPolicyTests.test_tsx_fixtures_keep_preflight_without_external_review",
       "runner": "python",
       "file": "tests/test_change_selection.py",
-      "test_name": "test_change_selection.RepositoryPolicyTests.test_tsx_fixtures_receive_shared_source_quality_review",
+      "test_name": "test_change_selection.RepositoryPolicyTests.test_tsx_fixtures_keep_preflight_without_external_review",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
@@ -20920,15 +20920,15 @@
       "purpose": "test python dependency preflight reports missing and wrong pins"
     },
     {
-      "id": "tests/test_verification.py::VerificationPlans.test_quality_step_passes_all_existing_sources_to_language_filter",
+      "id": "tests/test_verification.py::VerificationPlans.test_optional_review_filters_supported_sources",
       "runner": "python",
       "file": "tests/test_verification.py",
-      "test_name": "test_verification.VerificationPlans.test_quality_step_passes_all_existing_sources_to_language_filter",
+      "test_name": "test_verification.VerificationPlans.test_optional_review_filters_supported_sources",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
       "requirements": [],
-      "purpose": "test quality step passes all existing sources to language filter"
+      "purpose": "test separate review tool filters supported sources without running a review"
     },
     {
       "id": "tests/test_verification.py::VerificationPlans.test_wrappers_help_and_external_cwd_dry_run",

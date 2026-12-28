@@ -30,7 +30,6 @@ class Options:
     timeout: int = 1800
     profile_source: Path | None = None
     output: Path | None = None
-    codescene_command: str = 'cs-mcp'
     keep_artifacts: bool = False
     mode: str = 'changes'
     component: tuple[str, ...] | None = None
@@ -51,7 +50,6 @@ def arguments():
     parser.add_argument('--timeout', type=int, default=1800)
     parser.add_argument('--profile-source', type=Path, default=os.environ.get('CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE'))
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--codescene-command', default='cs-mcp')
     parser.add_argument('--headless', action='store_true', help='Defer window stages before launch and report incomplete')
     parser.add_argument('--keep-artifacts', action='store_true')
     args = parser.parse_args()
@@ -61,13 +59,11 @@ def arguments():
 
 
 def options(args):
-    names = ('base', 'timeout', 'profile_source', 'output', 'codescene_command', 'keep_artifacts', 'phase', 'headless')
+    names = ('base', 'timeout', 'profile_source', 'output', 'keep_artifacts', 'phase', 'headless')
     values = {name: getattr(args, name) for name in names}
     for name in ('profile_source', 'output'):
         if values[name] is not None:
             values[name] = values[name].resolve()
-    if os.path.sep in values['codescene_command']:
-        values['codescene_command'] = str(Path(values['codescene_command']).resolve())
     return Options(**values)
 
 
@@ -92,8 +88,7 @@ def prepare(settings, output):
 
 
 def execution_command(settings):
-    command = [str(ROOT / 'verify-changes.sh'), '--run', '--base', settings.base, '--timeout', str(settings.timeout),
-               '--codescene-command', settings.codescene_command]
+    command = [str(ROOT / 'verify-changes.sh'), '--run', '--base', settings.base, '--timeout', str(settings.timeout)]
     if settings.phase != 'final':
         command.extend(['--phase', settings.phase])
     for flag, value in (('--profile-source', settings.profile_source), ('--output', settings.output)):

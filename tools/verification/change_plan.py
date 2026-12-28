@@ -3,9 +3,7 @@ from dataclasses import dataclass, replace
 import sys
 
 from verification.checks import static_steps
-from pathlib import Path
 from verification.inventory import SUITES
-from verification.quality import SOURCE_SUFFIXES
 from verification.runner import Step
 from verification.suite_prerequisites import requirements_for
 from verification.suites import category_steps
@@ -62,18 +60,12 @@ def rust_packages(context, paths):
                    if component in PACKAGES})
 
 
-def needs_quality(paths):
-    return any(Path(path).suffix.lower() in SOURCE_SUFFIXES for path in paths)
-
-
-def selected_prerequisite_step(root, context, paths):
+def selected_prerequisite_step(root, context):
     command = [sys.executable, str(root / 'tools/verification/suite_prerequisites.py'), '--root', str(root)]
     for category, component in context.decision.pairs:
         command.extend(['--selection', f'{category}/{component}'])
     if context.settings.profile_source:
         command.extend(['--profile-source', str(context.settings.profile_source)])
-    if needs_quality(paths):
-        command.extend(['--codescene-command', context.settings.codescene_command])
     return Step('prerequisites', command, 180)
 
 
@@ -81,14 +73,12 @@ def focused_steps(legacy, context, output, paths):
     args = context.settings
     steps = static_steps(legacy.ROOT, paths, args.base, sys.executable)
     if context.decision.pairs:
-        steps.insert(0, selected_prerequisite_step(legacy.ROOT, context, paths))
+        steps.insert(0, selected_prerequisite_step(legacy.ROOT, context))
     packages = rust_packages(context, paths)
     if packages:
         steps.extend(rust_check_steps(legacy, args, output, packages))
     categories = replace(context, settings=replace(args, suite_preflight=False))
     steps.extend(category_plan(legacy, categories, output))
-    if needs_quality(paths):
-        steps.append(legacy.quality_step(args, paths))
     for step in steps:
         step.environment = legacy.environment(legacy.ROOT, output) | step.environment
     return steps
@@ -165,13 +155,10 @@ def final_check_groups(context):
     if not context.changes:
         return []
     if context.decision.full:
-        return ['static', 'full prerequisites and bootstrap', 'Rust checks', 'CodeScene', 'full cleanup']
+        return ['static', 'full prerequisites and bootstrap', 'Rust checks', 'full cleanup']
     groups = ['static']
-    paths = context.paths
-    if rust_packages(context, paths):
+    if rust_packages(context, context.paths):
         groups.append('Rust checks')
-    if needs_quality(paths):
-        groups.append('CodeScene')
     return groups
 
 
@@ -196,7 +183,6 @@ def report_plan(context, steps):
                 resolved_base=context.revision, scope=report_scope(context),
                 changes=[dict(path=c.path, status=c.status, origin=c.origin) for c in context.changes],
                 matches=list(context.decision.matches),
-                unsupported_code_health_files=[p for p in context.paths if p.endswith('.blood')],
                 selections=[dict(category=c, component=p) for c, p in pairs],
                 **selection,
                 stages=[dict(name=s.name, command=s.command, environment=s.environment,

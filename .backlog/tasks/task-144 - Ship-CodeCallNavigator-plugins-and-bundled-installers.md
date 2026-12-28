@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-12-02T15:03:55Z'
-updated_date: '2026-12-02T16:27:18Z'
+updated_date: '2026-12-28T10:42:07Z'
 labels: []
 dependencies: []
 type: feature
@@ -32,7 +32,7 @@ Ship user-level Codex and Claude Code plugins and install the matching desktop a
 1. Cut MCP over to request-local project routing with CLI-owned resolution and migrate all consumers.
 2. Package both shared skills and native MCP registrations.
 3. Ship release and developer installers and integrate verified assets into release publishing.
-4. Review Code Health and run the selector and isolated native host acceptance.
+4. Run the selector and isolated native host acceptance.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

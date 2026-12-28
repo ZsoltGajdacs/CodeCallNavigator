@@ -77,8 +77,7 @@ Explain the unique risk of each expensive test and why a cheaper layer is
 insufficient. Removal requires assertion mappings and demonstrated defect detection.
 Preserve uncertainty, exact source ownership and byte-identical prior artifacts on
 failure/cancellation. Roughly one minute of warm unit execution is aspirational;
-never weaken verification or timeouts to meet it. Follow root CodeScene and
-scoped-formatting rules.
+never weaken verification or timeouts to meet it. Follow root scoped-formatting rules.
 
 During implementation and while fixing failures, use
 `./verify-changes.sh --phase development --run` for test execution. Keep

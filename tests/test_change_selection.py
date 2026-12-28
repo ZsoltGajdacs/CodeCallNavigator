@@ -141,12 +141,14 @@ class RepositoryPolicyTests(unittest.TestCase):
         self.assertEqual([step.environment['PATH'] for step in packaged],
                          [os.pathsep.join([str(pinned), path]) for path in original])
 
-    def test_tsx_fixtures_receive_shared_source_quality_review(self):
+    def test_tsx_fixtures_keep_preflight_without_external_review(self):
         path = 'fixtures/typescript-corpus/src/app/page.tsx'
         context = ChangePlan(verify_changes.Options(), 'HEAD', [Change(path, 'M', 'worktree')],
                              self.policy, self.selection(path), self.inventory)
         steps = build_steps(verify, context, ROOT / 'target/verification/PLAN')
-        self.assertIn('codescene', [step.name for step in steps])
+        self.assertIn('prerequisites', [step.name for step in steps])
+        self.assertNotIn('codescene', [step.name for step in steps])
+        self.assertFalse(any('--codescene-command' in step.command for step in steps))
 
     def test_development_plan_projects_final_selection_to_units(self):
         output = ROOT / 'target/verification/PLAN'

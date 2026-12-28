@@ -3,7 +3,7 @@ id: doc-34
 title: Open Canvas native design contract
 type: other
 created_date: '2026-11-16T08:14:00Z'
-updated_date: '2026-11-16T22:08:00Z'
+updated_date: '2026-12-28T10:42:08Z'
 ---
 ## Design contract
 
@@ -33,7 +33,7 @@ Follow-up fidelity work stays on codex/development. Compare native captures at m
 - Inspector orders language/kind, identity, signature, source location, source/flow actions, callers/callees with locations, Relationships, Shortest path and Analysis details. Preserve keyboard navigation, paging, certainty/provenance and secondary actions.
 - Filters use grouped headings, separators and a real changed-state dot. Production defaults remain authoritative. Source previews preserve pin/resize/copy/origin/error behavior with bounded titles.
 
-Verification is explicitly UI-only: UI unit/integration, focused native visual journeys and release UI performance, plus scoped CodeScene/format/diff checks and owned cleanup. Full/light composites, unrelated component tests and packaging are excluded by user direction. Offscreen Metal renders are identified separately from physical-window acceptance.
+Verification is explicitly UI-only: UI unit/integration, focused native visual journeys and release UI performance, plus scoped format and diff checks and owned cleanup. Full/light composites, unrelated component tests and packaging are excluded by user direction. Offscreen Metal renders are identified separately from physical-window acceptance.
 
 
 ## Panel readability and progress (TASK-75)

@@ -18,8 +18,6 @@ def display_plan(report, form):
         return
     scope = display_scope(report)
     print(f"Verification: {scope} (base {report['base']} = {report['resolved_base']})")
-    for path in report.get('unsupported_code_health_files', []):
-        print(f"  CodeScene unsupported: {path!r}")
     for match in report['matches']:
         print(f"  {match['path']!r}: {', '.join(match['rules'])}")
     for selection in report['selections']:

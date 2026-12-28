@@ -3,7 +3,7 @@ id: doc-1
 title: Repository data and documentation migration plan
 type: guide
 created_date: '2026-11-16T07:02:00Z'
-updated_date: '2026-11-16T07:15:00Z'
+updated_date: '2026-12-28T10:42:35Z'
 ---
 # Repository data and documentation migration plan
 
@@ -99,7 +99,7 @@ Update root ownership guidance and all scoped AGENTS links to actual CLI-created
 - Affected fixture-ownership and dependency-checkpoint tests, plus real C# acceptance/corpus boundaries that consume relocated inputs. No tests merely duplicating path constants.
 - Content/path/anchor/syntax/diff checks for documentation-only slices. Required runtime/compiler checks for executable default/path changes. Applicable packaging checks for public embedded documents.
 - Full verification for the combined verification/bootstrap/packaging-impacting migration, outside the macOS sandbox as required by AGENTS. Keep compilation/setup/execution/cleanup timing and limitations explicit.
-- CodeScene review modified source files; safeguard before a future commit and analyze_change_set before a future PR. No commit/PR is requested here.
+- No commit or pull request is requested here.
 - Final checks: no live reader depends on repository evidence, no required input is ignored, source document dispositions are complete, public contracts remain navigable and output is untracked.
 
 Revalidate the researched proposal when picking up its draft task. This plan does not execute the migration.

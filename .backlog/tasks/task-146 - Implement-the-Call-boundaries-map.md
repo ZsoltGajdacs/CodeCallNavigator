@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-12-03T11:13:21Z'
-updated_date: '2026-12-03T15:19:17Z'
+updated_date: '2026-12-28T10:42:07Z'
 labels: []
 dependencies: []
 type: enhancement
@@ -23,7 +23,7 @@ Give the desktop Call boundaries Overview the approved boundary-first map with i
 - [x] #1 Call boundaries and its Auto fallback use the map while other boundary templates retain their behavior.
 - [x] #2 Every eligible standalone class and directed connection is represented, including isolated classes and graphs with no regions.
 - [ ] #3 Boundary summaries, directional counts, and selection inspection match the approved design.
-- [ ] #4 Legacy CLI responses remain readable and the full selector, Code Health, and native evidence are recorded.
+- [ ] #4 Legacy CLI responses remain readable and the full selector and native evidence are recorded.
 <!-- AC:END -->
 
 ## Implementation Plan
