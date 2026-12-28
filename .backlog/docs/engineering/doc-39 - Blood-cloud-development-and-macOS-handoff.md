@@ -3,15 +3,14 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-28T11:05:09Z'
+updated_date: '2026-12-28T15:14:04Z'
 ---
 ## Start from develop
 
 Clone with Git history and save the starting revision with `git rev-parse HEAD`.
 Read AGENTS.md, blood/AGENTS.md and docs 37–38. Run `backlog instructions overview`
-and follow the task guides. Follow milestone m-1 in dependency order. The five packages
-already build. TASK-151 and TASK-216 retain the Mac acceptance work before
-TASK-164 qualification.
+and follow the task guides. Follow milestone m-1 in dependency order. The five packages build. See doc-37 for the completed Mac acceptance of
+TASK-151, TASK-216 and TASK-164.
 
 ## Linux setup
 
@@ -68,6 +67,6 @@ the three independent macOS prototypes.
 
 Record base and head, results and remaining checks. On an unlocked Mac with
 doc-21 prerequisites run `./verify-changes.sh --base "$base" --run` against
-the original base. Keep the deferred C# desktop, saved flow comparison and
-expansion checks on TASK-151 and TASK-216. Run Metal, visual and performance
+the original base. Record any deferred C# desktop, saved flow comparison or
+expansion checks on the owning task until they pass on a Mac. Run Metal, visual and performance
 acceptance on comparable hardware. A Linux pass cannot establish native parity.

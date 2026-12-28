@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T14:33:50Z'
+updated_date: '2026-12-28T15:14:04Z'
 ---
 ## TASK-150 reference and restore
 
@@ -95,7 +95,7 @@ For real projects start from clean fixture copies under fixtures/. Open a valid 
 |---|---|---|
 | 335988f vs parent | TASK-146 Call map changes | Compare separately pending design and compatibility review |
 | TASK-147 to TASK-149 | Simplified rendering and Rust CLI backed experiments | Measurement context only |
-| f6f0a3c · TASK-216 | C# build preparation for restricted GUI launches checks an absolute DOTNET_ROOT after PATH and before platform defaults | Independent code review and configured_dotnet_root_precedes_system_fallbacks passed. Track the native light Worktree replay separately. Preserve the frozen source hashes. TASK-170 should cover the configured SDK case. |
+| f6f0a3c · TASK-216 | C# build preparation for restricted GUI launches checks an absolute DOTNET_ROOT after PATH and before platform defaults | Independent code review and configured_dotnet_root_precedes_system_fallbacks passed. The native light Worktree replay passed under the restricted PATH. See the native acceptance results below. Preserve the frozen source hashes. TASK-170 should cover the configured SDK case. |
 
 For every subsequent Rust delta append commit, affected inventory IDs, observed change, decision, reviewer and replacement evidence before changing any expectation. No custom Blood code is required to freeze the reference.
 
@@ -405,6 +405,10 @@ SelectionParity and CoreQualification alternate five fresh processes per impleme
 
 The Blood dense index took about 47 microseconds longer on the Mac. Repeated traversal and codec work took less time on these inputs. Check larger project distributions before prioritizing indexing changes. These measurements do not establish renderer latency, frame rate or desktop memory.
 
-### Outstanding acceptance
+### Native acceptance for TASK-216, TASK-151 and TASK-164
 
-Keep TASK-151, TASK-216 and TASK-164 open. On an accessible Mac, run the ordinary final selector with the same base and verify the three live cases, including the restricted-PATH Worktree comparison. Do not infer native sign-off from the portable checks.
+The full Apple Silicon macOS selector passed all 106 stages at `69f10d2` with no failures or deferrals. The command `./verify-changes.sh --base 335988f --run` covers the original SDK fix and package isolation. Its plan included every command selected from the later core base `649bb7d`. The 252 Blood core cases, 331 Python integration tests, five frozen packages, installed CLI, MCP, performance checks and cleanup passed.
+
+All three packaged desktop journeys passed at 1050 × 680 in light and dark themes. C# desktop verified the relocated application. Flow comparison used the unchanged restricted Git PATH and configured .NET SDK. The light Worktree journey preserved the source-only comparison through search and cancellation, refreshed and drew the uncommitted diff, then returned to the graph. Flow expansion and collapse passed in both themes. Spaceman users can keep the app floating with a persistent rule for `dev.codecallnavigator.app`. These windows exercise the Rust reference application. Blood UI qualification belongs to a later phase.
+
+The stage totals were 8.534 s for preparation, 573.543 s for compilation, 825.916 s for test stages, 49.256 s for cleanup and 669.537 s for other checks, packaging and gates. Native gates accounted for 203.048 s of that last category. Earlier headless deferrals above describe historical runs and are resolved for this revision.

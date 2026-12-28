@@ -1,11 +1,11 @@
 ---
 id: TASK-164
 title: Qualify the standalone Blood core against Rust
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:32Z'
-updated_date: '2026-12-28T14:33:51Z'
+updated_date: '2026-12-28T15:14:04Z'
 labels:
   - blood
   - 01-core
@@ -57,4 +57,12 @@ Prepare the independent headless qualification while live acceptance remains ope
 
 <!-- SECTION:NOTES:BEGIN -->
 Headless qualification complete from 649bb7d, identical tested tree aa523761ad9f4621b2a339db63dc593721a0cc2f0ae51112224f7919ea7fc809. See doc-37 for paired release Rust and native Blood results and doc-38 for adapter review. Mac development passed. Final Mac 92 passed, 3 window checks deferred, setup 8.4s, compilation 563.2s, tests 816.4s, cleanup 49.2s, other 464.5s. Linux snapshot 91fbf4f passed 11/11 offline with setup 5.7s, compilation 58.4s, tests 44.8s and cleanup 0.3s. Both Mac builds linked without deployment-target mismatch warnings. Blocked on native completion of TASK-151 and TASK-216. Repeat ./verify-changes.sh --base 649bb7d --run on an accessible Mac before closing the phase.
+
+Native sign-off completed at 69f10d2. The selector from 335988f covered all commands selected from 649bb7d plus the original SDK and workspace changes. All 106 stages passed with no deferred gates. See doc-37 for platform, parity, timings and desktop evidence.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Qualified the standalone Blood core against Rust. The paired checks, native reference journeys and dependency prerequisites all passed. Adapter decisions and benchmark results are recorded in docs 37 and 38.
+<!-- SECTION:FINAL_SUMMARY:END -->

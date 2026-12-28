@@ -1,11 +1,11 @@
 ---
 id: TASK-151
 title: Establish isolated Blood packages and enforce dependency direction
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:16Z'
-updated_date: '2026-12-28T04:54:10Z'
+updated_date: '2026-12-28T15:14:04Z'
 labels:
   - blood
   - 01-core
@@ -55,4 +55,12 @@ Six negative and positive boundary cases passed after an initial missing-module 
 Full plan from 335988f with the TASK-216 resolver passed 65 of 68 stages. All five frozen builds, six architecture tests, compiler-backed integration, packaging, performance, CodeScene and cleanup passed. Timings in seconds were 13.346 setup, 559.570 compilation, 1002.348 tests, 48.926 cleanup and 203.107 other. Only three native checks were deferred by the locked macOS session, covering C# desktop, flow comparison and flow expansion. The earlier C# desktop run passed at 1050 × 680 in both themes with an approved temporary Spaceman float rule for dev.codecallnavigator.app. The rule has been removed. Keep this task open pending native acceptance or explicit exception. Doc-37 links the cases, SDK delta and doc-38 replacement register.
 
 Cloud implementation may proceed via TASK-217 and TASK-152. Outstanding acceptance remains mandatory before TASK-164.
+
+Full Mac selector from 335988f at 69f10d2 passed all 106 stages. All five frozen packages and the native C# desktop, saved comparison and flow expansion journeys passed. Both themes used 1050 × 680. See doc-37 for measurements.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Verified the five isolated Blood packages and dependency boundaries. Native acceptance is complete in both themes.
+<!-- SECTION:FINAL_SUMMARY:END -->
