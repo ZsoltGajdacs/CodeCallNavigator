@@ -1,0 +1,21 @@
+namespace ccn_core
+
+pub fn encode_hunks(hunks: [Hunk]) -> str {
+    let out = "["
+    for hunk in hunks {
+        wire_row(mut out)
+        wire_value(mut out, "before", hunk.before)
+        wire_value(mut out, "after", hunk.after)
+        wire_array(mut out, "lines")
+        for line in hunk.lines {
+            wire_row(mut out)
+            let name = match line.kind { .Context => "context", .Insert => "insert", .Delete => "delete" }
+            wire_value(mut out, "kind", name)
+            wire_value(mut out, "text", line.text)
+            out.push("}")
+        }
+        out.push("]}")
+    }
+    out.push("]")
+    out
+}

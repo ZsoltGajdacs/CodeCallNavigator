@@ -1,0 +1,84 @@
+namespace ccn_core
+
+priv fn git_edits(move before: SourceSide, move after: SourceSide) -> SourceChanges {
+    SourceChanges { files: [SourceFile { id: "git-file", path: "lib.rs", before, after }] }
+}
+
+test "Git attribution uses unique verified method lines while ignoring unrelated snapshot differences" {
+    let a = row_fixture()
+    let b = a.replace("abc", "def")
+    let result = compare_git_changes(git_edits(.Text("abc"), .Text("def")), .Some(a.clone()), .Some(b.clone()))?
+    assert result.rows.entry_point_search_complete && result.rows.changes.len() == 3
+    let class = result.rows.changes[0]
+    let method = result.rows.changes[1]
+    assert class.kind == .Class && class.changes_in == [.Members] && class.flow_available == .Some(true)
+    assert method.kind == .Method && method.symbol == .Some("a") && method.class_id == .Some(class.id.clone())
+    assert method.changes_in == [.Source] && method.flow_available == .Some(true)
+    assert method.entry_points[0].before == .Some(.Direct) && method.entry_points[0].after == .Some(.Direct)
+    let diff = git_source_diff(result, method.id).get()?
+    assert diff.status == .Ready && diff.file == "lib.rs" && diff.hunks.len() == 1
+    assert diff.hunks[0].lines[1].kind == .Insert && diff.hunks[0].lines[1].text == "def"
+    assert git_source_diff(result, "unknown").is_none()
+    assert compare_git_changes(SourceChanges { files: [] }, .Some(a), .Some(b))?.rows.changes.is_empty()
+}
+
+test "Git changed lines use original byte spans even when checkout and graph use different terminators" {
+    let graph = row_fixture().replace("abc", r#"Å\r\nabc\r\n"#)
+        .replace(r#""start":0,"end":3"#, r#""start":4,"end":7"#)
+    let changed = git_edits(.Text("Å\nabc\n"), .Text("Å\ndef\n"))
+    let result = compare_git_changes(move changed, .Some(graph.clone()), .Some(graph.replace("abc", "def")))?
+    assert result.rows.changes.len() == 3
+    let comment = git_edits(.Text("Å\nabc\n"), .Text("B\nabc\n"))
+    let shifted = graph.replace("Å", "B").replace(r#""start":4,"end":7"#, r#""start":3,"end":6"#)
+    assert compare_git_changes(move comment, .Some(graph), .Some(shifted))?.rows.changes.len() == 1
+}
+
+test "Git stale or missing snapshots keep file evidence and avoid unsupported additions" {
+    let a = row_fixture()
+    let stale = compare_git_changes(git_edits(.Text("x"), .Text("y")), .Some(a.clone()), .Some(a.clone()))?
+    assert stale.rows.changes.len() == 1 && stale.rows.changes[0].kind == .File
+    assert git_source_diff(stale, "git-file").get()?.hunks.len() == 1
+    let partial = compare_git_changes(git_edits(.Text("x"), .Text("abc")), .None, .Some(a.clone()))?
+    assert !partial.rows.entry_point_search_complete && partial.rows.changes.len() == 3
+    assert partial.rows.changes[1].status == .Modified && partial.rows.changes[1].flow_available == .Some(false)
+    let added = compare_git_changes(git_edits(.Absent, .Text("abc")), .None, .Some(a))?
+    assert added.rows.changes[1].status == .Added && added.rows.changes[2].status == .Added
+}
+
+test "Git source eligibility and normalization preserve unavailable reasons and the combined newline cap" {
+    let none = compare_git_changes(git_edits(.Unavailable("binary"), .Text("ok")), .None, .None)?
+    let unavailable = git_source_diff(none, "git-file").get()?
+    assert unavailable.status == .Unavailable && unavailable.reason == .Some("binary") && unavailable.hunks.is_empty()
+    let equal = compare_git_changes(git_edits(.Text("a\r\n"), .Text("a\n")), .None, .None)?
+    assert git_source_diff(equal, "git-file").get()?.hunks.is_empty()
+    let large = std.text.repeat("\n", 10000)
+    let boundary = compare_git_changes(git_edits(.Text(large.clone()), .Text(large.clone())), .None, .None)?
+    assert git_source_diff(boundary, "git-file").get()?.status == .Ready
+    let excessive = compare_git_changes(git_edits(.Text(large.clone()), .Text("$large\n")), .None, .None)?
+    assert git_source_diff(excessive, "git-file").get()?.reason == .Some("source_too_many_lines")
+}
+
+priv fn git_extra_node(source: str) -> str {
+    let node = r#"{"id":"other","project":"app","build":"@repo/","language":"rust","kind":"function","label":"B","signature":"b","namespace":"p","container":"P","file":"@repo/lib.rs","line":2,"is_test":false,"is_generated":false}"#
+    source.replace(r#""nodes":["#, "\"nodes\":[$node,")
+}
+
+test "Git attribution ignores overlapping span owners and duplicate project matches" {
+    let extra = r#"{"symbol":"other","language":"rust","build":"@repo/","project":"app","file":"@repo/lib.rs","span":{"start":1,"end":3}}"#
+    let overlap = git_extra_node(row_fixture()).replace(r#""functions":["#, "\"functions\":[$extra,")
+    let duplicate = r#"{"file":"@repo/lib.rs","project":"second","build":"@repo/","content":"abc"}"#
+    let ambiguous = row_fixture().replace(r#""files":["#, "\"files\":[$duplicate,")
+    for graph in [overlap, ambiguous] {
+        let captured = git_edits(.Text("abc"), .Text("def"))
+        let result = compare_git_changes(move captured, .Some(graph.clone()), .Some(graph.replace("abc", "def")))?
+        assert result.rows.changes.len() == 1 && result.rows.changes[0].kind == .File
+    }
+}
+
+test "Git edits keep proven methods independent of other renumbered compiler symbols" {
+    let old = git_extra_node(row_fixture()).replace("other", "compiler-1")
+    let new = old.replace("compiler-1", "compiler-8").replace("abc", "def")
+    let captured = git_edits(.Text("abc"), .Text("def"))
+    let result = compare_git_changes(move captured, .Some(old), .Some(new))?
+    assert result.rows.changes.len() == 3 && result.rows.changes[1].symbol == .Some("a")
+}

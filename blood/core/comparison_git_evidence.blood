@@ -1,0 +1,125 @@
+namespace ccn_core
+
+priv struct GitIndex {
+    snapshot: Option<ComparisonSnapshot> = .None
+    files: Map<str, Vec<RowFile>> = Map.new()
+    search: RowSearch = RowSearch {}
+}
+
+priv fn git_index(text: Option<str>) -> GitIndex fails { ArtifactError } {
+    let .Some(wire) = text else { return GitIndex {} }
+    let snapshot = comparison_snapshot(wire)?
+    let result = GitIndex { search: move snapshot.search }
+    snapshot.search = RowSearch {}
+    for file in snapshot.files.keys() {
+        if file.file.starts_with("@repo/") { result.files.push_entry(file.file[6..].clone(), file.clone()) }
+    }
+    result.snapshot = .Some(move snapshot)
+    result
+}
+
+priv struct VerifiedEdit {
+    path: str
+    old: Option<RowFile>
+    new: Option<RowFile>
+    confirmed: bool
+    paired: bool
+}
+
+priv fn git_match(side: GitIndex, path: str, text: str, present: bool) -> Option<RowFile> {
+    if !present { return .None }
+    let .Some(snapshot) = side.snapshot else { return .None }
+    let .Some(files) = side.files.get_view(path) else { return .None }
+    let matched: Option<RowFile> = .None
+    for file in files {
+        let .Some(source) = row_text(snapshot, file) else { continue }
+        if source.replace("\r\n", "\n") != text { continue }
+        if matched.is_some() { return .None }
+        matched = .Some(file.clone())
+    }
+    matched
+}
+
+priv fn git_verified(left: GitIndex, right: GitIndex, file: SourceFile, texts: GitTexts) -> VerifiedEdit {
+    let old = git_match(left, file.path, texts.old, git_present(file.before))
+    let new = git_match(right, file.path, texts.new, git_present(file.after))
+    let confirmed = (!git_present(file.before) || old.is_some()) && (!git_present(file.after) || new.is_some())
+    let paired = confirmed && left.snapshot.is_some() && right.snapshot.is_some()
+    VerifiedEdit { path: file.path.clone(), old, new, confirmed, paired }
+}
+
+priv fn edited_lines(hunks: [Hunk], old: bool) -> Vec<u64> {
+    let changed = Vec.new<u64>()
+    let target: LineKind = if old { .Delete } else { .Insert }
+    for hunk in hunks {
+        let at = if old { hunk.before.start } else { hunk.after.start }
+        for line in hunk.lines {
+            if line.kind == target { changed.push(at) }
+            if line.kind == target || line.kind == .Context { at += 1 }
+        }
+    }
+    changed.sort()
+    changed.dedup()
+    changed
+}
+
+// Diff lines use normalized text. Span offsets belong to the original saved
+// bytes, including CRs. Only a single method owning a changed line is proof.
+priv fn git_owners(index: GitIndex, matched: Option<RowFile>, hunks: [Hunk], old: bool, mut symbols: Set<str>) {
+    let .Some(side) = index.snapshot else { return }
+    let .Some(file) = matched else { return }
+    let .Some(members) = side.file_nodes.get_view(file) else { return }
+    let changed = edited_lines(hunks, old)
+    if changed.is_empty() { return }
+    let .Some(saved) = row_text(side, file) else { return }
+    let starts: Vec<u64> = [0]
+    for i in 0..saved.len() { if saved.byte(i) == 10 { starts.push(i+1) } }
+    let owners = Vec.filled<Option<u32>>(changed.len(), .None)
+    for i in members {
+        let node = side.flows.graph.nodes[i.to_u64()]
+        if !row_is_method(node) { continue }
+        let .Some(flow) = row_flow(side, node.id) else { continue }
+        let first = impact_line(starts, flow.span.start)
+        let last = impact_line(starts, flow.span.end - 1)
+        let pos = impact_line(changed, first - 1)
+        while pos < changed.len() && changed[pos] <= last {
+            // Graph positions cannot reach u32::MAX. Reserve it for collisions.
+            owners[pos] = if owners[pos].is_none() { .Some(i) } else { .Some(std.u32.MAX) }
+            pos += 1
+        }
+    }
+    for slot in owners {
+        if slot is .Some(i) && i != std.u32.MAX { let _ = symbols.insert(side.flows.graph.nodes[i.to_u64()].id.clone()) }
+    }
+}
+
+priv fn git_member(index: GitIndex, matched: Option<RowFile>, id: str) -> Vec<u32> {
+    let .Some(side) = index.snapshot else { return [] }
+    let .Some(file) = matched else { return [] }
+    let .Some(i) = row_method_node(side, id) else { return [] }
+    if row_file(side.flows.graph.nodes[i.to_u64()]) == file { return [i] }
+    []
+}
+
+priv fn git_has_flow(index: GitIndex, matched: Option<RowFile>, id: str) -> bool {
+    if matched.is_some() && index.snapshot is .Some(side) { return row_flow(side, id).is_some() }
+    false
+}
+
+priv fn git_class_in_file(index: GitIndex, key: RowClass, path: str) -> bool {
+    if index.snapshot is .Some(side) && side.classes.get_view(key) is .Some(members) {
+        let expected = "@repo/$path"
+        for i in members {
+            if side.flows.graph.nodes[i.to_u64()].file != expected { return false }
+        }
+    }
+    true
+}
+
+priv fn git_class_members(index: GitIndex, matched: Option<RowFile>, key: RowClass) -> Vec<u32> {
+    let .Some(side) = index.snapshot else { return [] }
+    let .Some(file) = matched else { return [] }
+    let members = row_members(side, key)
+    members.retain { i => row_file(side.flows.graph.nodes[i.to_u64()]) == file }
+    members
+}

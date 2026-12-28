@@ -25203,6 +25203,48 @@
         "rust-reference"
       ],
       "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ComparisonParity.test_saved_endpoints_and_absent_sides",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ComparisonParity.test_saved_endpoints_and_absent_sides",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare revision differences, rows, impact and hunk output with the Rust reference"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ComparisonParity.test_repository_comparison_and_baseline_impact",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ComparisonParity.test_repository_comparison_and_baseline_impact",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare revision differences, rows, impact and hunk output with the Rust reference"
+    },
+    {
+      "id": "tests/test_blood_parity.py::ComparisonParity.test_source_hunks_match_diffy",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.ComparisonParity.test_source_hunks_match_diffy",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare revision differences, rows, impact and hunk output with the Rust reference"
     }
   ],
   "gates": [

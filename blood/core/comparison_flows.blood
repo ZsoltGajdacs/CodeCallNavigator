@@ -1,0 +1,104 @@
+namespace ccn_core
+
+// A failed endpoint must never turn every known method into an addition.
+pub enum FlowEndpoint {
+    Available { index: FlowIndex },
+    Unavailable { message: str }
+}
+
+pub enum FlowSide {
+    Unknown { message: str },
+    Missing,
+    Unavailable { error: FlowError },
+    Recorded,
+    Ready { flow: PreparedFlow }
+}
+
+@derive(Copy, Eq)
+pub enum FlowMembership { Both, Added, Removed, Unknown }
+
+pub struct FlowPair {
+    symbol: str
+    head_symbol: str
+    manual: bool
+    before: FlowSide
+    after: FlowSide
+}
+
+priv fn flow_identity(text: str) fails { ArtifactError } {
+    if text.trim().is_empty() || text.len() > 16384 || text.contains("\0") || text.contains("\n") || text.contains("\r") {
+        fail ArtifactError { message: "Flow symbol must contain 1..16384 bytes without control line separators" }
+    }
+}
+
+priv fn flow_side(endpoint: FlowEndpoint, symbol: str, detail: bool) -> FlowSide {
+    if endpoint is .Unavailable { message } { return .Unknown { message: message.clone() } }
+    let .Available { index } = endpoint else { return .Missing }
+    if !index.nodes.contains(symbol) { return .Missing }
+    if !detail {
+        let facts = try select_flow_input(index, symbol)
+        if facts is .Err(problem) { return .Unavailable { error: problem } }
+        return .Recorded
+    }
+    let selected = try prepare_flow(index, symbol)
+    match selected {
+        .Ok(flow) => .Ready { flow },
+        .Err(error) => .Unavailable { error },
+    }
+}
+
+// Manual correspondence is local to this detail request. The catalog
+// always uses exact symbol identity, even after a manual selection.
+pub fn pair_flows(before: FlowEndpoint, after: FlowEndpoint, symbol: str, counterpart: Option<str>) -> FlowPair fails { ArtifactError } {
+    let head = counterpart ?? symbol.clone()
+    flow_identity(symbol)?
+    flow_identity(head)?
+    FlowPair { symbol: symbol.clone(), head_symbol: head.clone(), manual: head != symbol,
+        before: flow_side(before, symbol, true), after: flow_side(after, head, true) }
+}
+
+pub struct FlowCatalogRow { symbol: str, membership: FlowMembership, before: FlowSide, after: FlowSide }
+
+priv fn catalog_symbols(endpoint: FlowEndpoint, text: str, mut seen: Set<str>, mut ids: Vec<str>) {
+    let .Available { index } = endpoint else { return }
+    for node in index.graph.nodes {
+        if seen.contains(node.id) { continue }
+        let matches = text.is_empty() || std.text.ascii_lower_str(node.id).contains(text)
+        if !matches && index.nodes.lookup(node.id) != .Some(0) {
+            matches = std.text.ascii_lower_str(node.label).contains(text) ||
+                std.text.ascii_lower_str(node.signature).contains(text) ||
+                std.text.ascii_lower_str(node.project).contains(text) ||
+                std.text.ascii_lower_str(node.file).contains(text)
+        }
+        if matches && seen.insert(node.id.clone()) { ids.push(node.id.clone()) }
+    }
+}
+
+priv fn flow_membership(left: FlowSide, right: FlowSide) -> FlowMembership {
+    if left is .Unknown { .. } || right is .Unknown { .. } { return .Unknown }
+    if left is .Missing { return .Added }
+    if right is .Missing { return .Removed }
+    .Both
+}
+
+pub struct FlowCatalog { total: u64, rows: Vec<FlowCatalogRow> = [], complete: bool }
+
+pub fn flow_catalog(before: FlowEndpoint, after: FlowEndpoint, text: str, offset: u64, limit: u64) -> FlowCatalog fails { ArtifactError } {
+    if limit < 1 || limit > 500 || text.len() > 1024 { fail ArtifactError { message: "Invalid flow catalog filter or limit" } }
+    let ids: Vec<str> = []
+    let seen = Set.new<str>()
+    let query = std.text.ascii_lower_str(text)
+    catalog_symbols(before, query, mut seen, mut ids)
+    catalog_symbols(after, query, mut seen, mut ids)
+    ids.sort()
+    let complete = before is .Available { .. } && after is .Available { .. }
+    let page = FlowCatalog { total: ids.len(), complete }
+    for i in offset..ids.len() {
+        if page.rows.len() == limit { break }
+        let left = flow_side(before, ids[i], false)
+        let right = flow_side(after, ids[i], false)
+        let membership = flow_membership(left, right)
+        page.rows.push(FlowCatalogRow { symbol: ids[i].clone(), membership, before: left, after: right })
+    }
+    page
+}

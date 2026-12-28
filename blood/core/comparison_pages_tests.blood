@@ -1,0 +1,29 @@
+namespace ccn_core
+
+test "saved comparison binds real catalogue identity and stops on a stale continuation" {
+    let identity = RevisionIdentity { commit: "0123456789012345678901234567890123456789",
+        project: "app", analyzer: "v1", selection: "main" }
+    let manifest = std.json.encode(history_fixture("a", "x"))
+    let prior = revision_entry(graph_digest("repo"), identity, manifest, "{}")?
+    let current = working_entry(graph_digest("repo"), graph_digest("app"), manifest, "{}")?
+    let first = saved_endpoint("HEAD", "/library/${prior.path}", prior.id, prior.wire, manifest)?
+    let last = saved_endpoint("WORKTREE", "/library/${current.path}", current.id, current.wire, manifest)?
+    assert (try saved_endpoint("HEAD", "/invalid", prior.id, prior.wire, manifest)).is_err()
+    assert (try saved_endpoint("HEAD", "/library/${prior.path}", prior.id, prior.wire, "changed")).is_err()
+    let record = Change { scope: .Artifact, section: "metadata", entity: "", operation: .Add, path: "/a", before: .None, after: .Some("1") }
+    let diff = Difference { changes: [record.clone(), record.clone()] }
+    let request = PageRequest { envelope_bytes: 24 * 1024 * 1024 - 1025 - encode_change(record).len() }
+    let page = difference_page(diff, first, last, request)?
+    assert page.records.len() == 1 && page.next_offset == .Some(1)
+    request.envelope_bytes += 1
+    assert (try difference_page(diff, first, last, request)).is_err()
+    request.envelope_bytes = 100
+    request.offset = 1
+    assert (try difference_page(diff, first, last, request)).is_err()
+    request.expected = .Some(page.comparison_id.clone())
+    assert difference_page(diff, first, last, request)?.next_offset.is_none()
+    last.digest = graph_digest("updated")
+    assert (try difference_page(diff, first, last, request)).is_err()
+    first.commit = .Some("wrong")
+    assert (try difference_page(diff, first, last, PageRequest { envelope_bytes: 0 })).is_err()
+}

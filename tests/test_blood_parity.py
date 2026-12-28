@@ -834,3 +834,84 @@ class StorageParity(unittest.TestCase):
         os.link(target, self.library / 'README.md')
         self.invoke('publish', self.small, status=2)
         self.assertEqual(target.read_bytes(), b'untouched')
+
+
+class ComparisonParity(PairedQueries):
+    # The paired binaries exercise the actual serialized artifacts, including
+    # stable identities, extension preservation and the pinned Rust diff engine.
+    repo = Path(__file__).resolve().parents[1]
+
+    def comparison(self, op, before, after='', changes=(), status=0):
+        def wire(value):
+            return value if isinstance(value, str) else json.dumps(value, separators=(',', ':'))
+
+        return self.paired(b'comparison:', dict(op=op, before=wire(before), after=wire(after),
+                                                changes=changes), status)
+
+    def test_saved_endpoints_and_absent_sides(self):
+        from copy import deepcopy
+
+        endpoint = self.repo / 'crates/codecallnavigator-core/tests/fixtures/invocation-facts/artifact.json'
+        before = json.loads(endpoint.read_text())
+        after = deepcopy(before)
+        graph = after['graph']
+        graph['nodes'][0].update(label='Updated', visibility='private')
+        graph['architecture']['files'][0]['content'] = 'g()'
+        graph['flow_inventory']['functions'][0]['body'][0]['value']['text'] = 'g()'
+        graph['entry_points'] = dict(application_starts=[graph['nodes'][0]['id']], candidates=[])
+        edge = {'from': graph['nodes'][0]['id'], 'to': graph['nodes'][-1]['id'],
+                'kind': 'call', 'certainty': 'direct', 'provenance': 'compiler', 'count': 1}
+        graph['edges'] = [edge, dict(edge, certainty='possible', count=2)]
+        empty = dict(schema=before['schema'], graph=dict(nodes=[], edges=[], roots=[], diagnostics=[]))
+        for left, right in ((before, after), (empty, after), (after, empty)):
+            with self.subTest(left_empty=left is empty, right_empty=right is empty):
+                self.assertFalse(self.comparison('compare', left, right)['equal'])
+                self.assertFalse(self.comparison('difference', left, right)['graph_equal'])
+                self.assertTrue(self.comparison('rows', left, right)['changes'])
+        absent = deepcopy(after)
+        del absent['graph']['architecture']['files'][0]['content']
+        self.comparison('rows', absent, after)
+        metadata = dict(before, extension={'a/b~c': [None, 42]})
+        diff = self.comparison('difference', before, metadata)
+        self.assertTrue(diff['graph_equal'])
+        self.assertFalse(diff['metadata_equal'])
+        self.assertTrue(self.comparison('compare', before, metadata)['equal'])
+        self.comparison('difference', metadata, dict(before, extension=None))
+
+    def test_repository_comparison_and_baseline_impact(self):
+        from copy import deepcopy
+
+        before = json.loads((self.repo / 'fixtures/graph.semantic.json').read_text())
+        after = deepcopy(before)
+        after['graph']['edges'][0]['count'] += 1
+        after['graph']['diagnostics'].append('paired comparison')
+        self.assertFalse(self.comparison('compare', before, after)['equal'])
+        self.assertFalse(self.comparison('difference', before, after)['graph_equal'])
+        self.comparison('rows', before, after)
+        changes = [
+            dict(path='dotnet-collisions/EntryA/Program.cs', status='modified',
+                 old_start=start, old_count=count, unresolved=None)
+            for start, count in [(17, 1), (12, 14), (3, 0), (1, 200)]
+        ]
+        changes.extend([dict(changes[0], path='missing'), dict(changes[0], unresolved='binary')])
+        impact = self.comparison('impact', before, changes=changes)
+        self.assertGreater(impact['mapped_ranges'], 0)
+        self.assertGreaterEqual(impact['unmapped_ranges'], 3)
+        for start, count in ((0, 1), (4294967295, 2)):
+            self.comparison('impact', before, changes=[dict(changes[0], old_start=start, old_count=count)], status=2)
+
+    def test_source_hunks_match_diffy(self):
+        middle = ''.join(f'line {i}\n' for i in range(20))
+        for before, after in (
+            ('a\nx\n', 'x\nx\n'), ('x\nx\n', 'a\nx\n'),
+            ('x\n', middle), (middle, 'x\n'),
+            ('}\n}\n}\nz\n', 'a\n}\nb\n}\n}\n}\n'),
+            ('a\nb\nc\nb\na\n', 'b\nc\na\nc\nb\n'),
+            ('', ''), ('', 'new\n'), ('removed\n', ''), ('last\n', 'last'),
+            ('a\nb\na\nb\n', 'b\na\nb\na\n'), ('x\nx\nx\n', 'x\ny\nx\nx\n'),
+            ('Å\r\nb\nc\r\n', 'Å\nb\r\nd'), ('a\n\nb\n\n', 'a\n\n\nb\n'),
+        ):
+            with self.subTest(before=before, after=after):
+                self.comparison('hunks', before, after)
+        hunks = self.comparison('hunks', f'old\n{middle}end\n', f'new\n{middle}done\n')
+        self.assertEqual(len(hunks), 2)

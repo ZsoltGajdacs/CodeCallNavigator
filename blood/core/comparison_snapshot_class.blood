@@ -1,0 +1,120 @@
+namespace ccn_core
+
+@derive(Eq, Hash)
+priv struct RowClass {
+    owner: ClassIdentity
+    typescript_file: str = ""
+    semantic: str = ""
+}
+
+priv fn compare_row_class(a: RowClass, b: RowClass) -> Ordering {
+    compare_class(a.owner, b.owner).then(a.typescript_file.cmp(b.typescript_file)).then(a.semantic.cmp(b.semantic))
+}
+
+priv fn row_class(node: Node) -> Option<RowClass> {
+    if node.language != "typescript" {
+        if node.container.is_empty() { return .None }
+        return .Some(RowClass { owner: class_identity(node) })
+    }
+    // A TypeScript file can have many nested classes with the same label.
+    // Follow [base, occurrence] keys until reaching their precise owner.
+    let .Some(symbol) = existing_semantic(node, node.build, node.file) else { return .None }
+    let current = symbol.clone()
+    for _i in 0..64 {
+        let doc = std.json.Doc.parse(current) ?? return .None
+        let pair = doc.root()
+        if !pair.is_array() || pair.len() != 2 { return .None }
+        let occurrence = pair.at(1) ?? return .None
+        let number = occurrence.as_u64() ?? return .None
+        if number > std.u32.MAX.to_u64() { return .None }
+        let base = pair.at(0) ?? return .None
+        let text = base.as_str() ?? return .None
+        let parts = std.json.decode<Vec<str>>(text) ?? return .None
+        if parts.len() != 4 { return .None }
+        if parts[1] == "ClassDeclaration" || parts[1] == "ClassExpression" || parts[1] == "InterfaceDeclaration" {
+            if !parts[3].is_empty() { return .None }
+            let owner = ClassIdentity { build: node.build.clone(), project: node.project.clone(), container: parts[2].clone() }
+            return .Some(RowClass { owner, typescript_file: node.file.clone(), semantic: current.clone() })
+        }
+        current = parts[0].clone()
+    }
+    .None
+}
+
+priv fn row_class_name(key: RowClass) -> str { simple_class_name(key.owner.container) }
+
+priv fn row_class_id(key: RowClass) -> str {
+    let identity = if key.semantic.is_empty() { key.owner.container.clone() } else { key.semantic.clone() }
+    stable_row_id("class", [key.owner.build.clone(), key.owner.project.clone(), key.typescript_file.clone(), identity])
+}
+
+priv fn row_class_details(key: RowClass, visibility: Option<Visibility>) -> RowName {
+    let label = if key.typescript_file.is_empty() { row_class_name(key) } else { key.owner.container.clone() }
+    RowName { label, description: key.owner.container.clone(), visibility }
+}
+
+priv fn row_visibility(snapshot: ComparisonSnapshot, key: RowClass, members: [u32]) -> Option<Visibility> {
+    if !key.typescript_file.is_empty() { return .None }
+    for i in members {
+        if snapshot.flows.graph.nodes[i.to_u64()].container_visibility is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+priv fn unique_row_declaration(facts: FileFacts) -> Option<str> {
+    if facts.names.is_empty() || facts.kinds.is_empty() { return .None }
+    let short = simple_class_name(facts.names[0])
+    let qualified = ""
+    let longest = ""
+    for name in facts.names {
+        if simple_class_name(name) != short { return .None }
+        if name.contains(".") {
+            if !qualified.is_empty() && qualified != name { return .None }
+            qualified = name.clone()
+        }
+        if name.len() >= longest.len() { longest = name.clone() }
+    }
+    .Some(longest)
+}
+
+priv fn single_row_class(snapshot: ComparisonSnapshot, file: RowFile) -> Option<RowClass> {
+    let .Some(facts) = snapshot.flows.graph.architecture else { return .None }
+    let .Some(index) = snapshot.files.lookup(file) else { return .None }
+    let item = facts.files[index]
+    let .Some(declaration) = unique_row_declaration(item) else { return .None }
+    let known: Option<RowClass> = .None
+    if snapshot.file_nodes.get_view(file) is .Some(members) {
+        for i in members {
+            if row_class(snapshot.flows.graph.nodes[i.to_u64()]) is .Some(key) {
+                if known is .Some(prior) && prior != key { return .None }
+                if row_class_name(key) != simple_class_name(declaration) { return .None }
+                known = .Some(key.clone())
+            }
+        }
+    }
+    if known.is_some() { return known }
+    let owner = ClassIdentity { build: file.build.clone(), project: file.project.clone(), container: declaration.clone() }
+    .Some(RowClass { owner, typescript_file: if item.language == "typescript" { file.file.clone() } else { "" } })
+}
+
+priv fn row_confirms(a: RowClass, b: RowClass) -> bool {
+    a == b || (a.semantic.is_empty() && a.owner == b.owner && a.typescript_file == b.typescript_file)
+}
+
+priv fn row_owner(before: ComparisonSnapshot, after: ComparisonSnapshot, file: RowFile) -> Option<RowClass> {
+    let old = single_row_class(before, file)
+    let new = single_row_class(after, file)
+    if old is .Some(a) && new is .Some(b) {
+        if row_confirms(a, b) { return new }
+        if row_confirms(b, a) { return old }
+    }
+    if !after.files.contains(file) { return old }
+    if !before.files.contains(file) { return new }
+    .None
+}
+
+priv fn row_has_class(snapshot: ComparisonSnapshot, key: RowClass) -> bool {
+    if snapshot.classes.contains(key) || snapshot.declarations.contains(key) { return true }
+    let declared = RowClass { owner: key.owner.clone(), typescript_file: key.typescript_file.clone() }
+    snapshot.declarations.contains(declared)
+}

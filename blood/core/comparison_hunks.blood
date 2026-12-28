@@ -1,0 +1,154 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum LineKind { Context, Delete, Insert }
+
+@derive(Eq)
+pub struct Line { kind: LineKind, text: str }
+
+@derive(Copy, Eq, std.Json)
+pub struct LineRange { start: u64, count: u64 }
+
+@derive(Eq)
+pub struct Hunk { before: LineRange, after: LineRange, lines: Vec<Line> }
+
+priv fn source_lines(text: str) -> Vec<str> {
+    let lines = Vec.new<str>()
+    let start = 0u64
+    for i in 0..text.len() {
+        if text.byte(i) == 10 {
+            lines.push(text[start..i+1].clone())
+            start = i+1
+        }
+    }
+    if start < text.len() { lines.push(text[start..].clone()) }
+    lines
+}
+
+priv struct ChangeWindow { a: u64, b: u64, end_a: u64, end_b: u64 }
+priv struct SplitPoint { x: u64, y: u64 }
+
+// Bidirectional Myers search. Walk the descending diagonals on each side so
+// equal-cost edits around repeated declarations use the same split as Rust.
+priv fn search_half(a: [str], b: [str], mut front: [u64], opposite: [u64], d: u64,
+                    reverse: bool) -> Option<SplitPoint> {
+    let offset = front.len() / 2
+    let odd = (a.len() + b.len()) % 2 == 1
+    for i in 0..(d+1) {
+        let k = offset + d - 2*i
+        let x = if i == d || (i != 0 && front[k-1] < front[k+1]) { front[k+1] } else { front[k-1] + 1 }
+        let y = x + offset - k
+        let start = SplitPoint { x, y }
+        while x < a.len() && y < b.len() {
+            let left = if reverse { a.len()-1-x } else { x }
+            let right = if reverse { b.len()-1-y } else { y }
+            if a[left] != b[right] { break }
+            x += 1
+            y += 1
+        }
+        front[k] = x
+        if odd == reverse || x > a.len() || y > b.len() { continue }
+        // The opposite diagonal can fall outside the unsigned index space.
+        if 2*offset + a.len() < b.len() + k { continue }
+        let other = 2*offset + a.len() - (b.len() + k)
+        let delta = if other > offset { other-offset } else { offset-other }
+        if (delta < d || (reverse && delta == d)) && opposite[other] + x >= a.len() {
+            if reverse { return .Some(SplitPoint { x: a.len()-x, y: b.len()-y }) }
+            return .Some(start)
+        }
+    }
+    .None
+}
+
+priv fn middle_split(a: [str], b: [str]) -> SplitPoint {
+    let limit = (a.len()+b.len()+1)/2
+    let size = 2*(limit+2)+1
+    let f = Vec.filled<u64>(size, 0)
+    let r = Vec.filled<u64>(size, 0)
+    for d in 0..(limit+1) {
+        if search_half(a,b,mut f,r,d,false) is .Some(split) { return split }
+        if search_half(a,b,mut r,f,d,true) is .Some(split) { return split }
+    }
+    SplitPoint { x: a.len(), y: 0 }
+}
+
+priv fn change_windows(a: [str], b: [str]) -> Vec<ChangeWindow> {
+    let pending = Vec.new<ChangeWindow>()
+    pending.push(ChangeWindow { a: 0, b: 0, end_a: a.len(), end_b: b.len() })
+    let edits = Vec.new<ChangeWindow>()
+    while (try pending.pop()).ok() is .Some(item) {
+        let w = item
+        while w.a < w.end_a && w.b < w.end_b && a[w.a] == b[w.b] {
+            w.a += 1
+            w.b += 1
+        }
+        while w.a < w.end_a && w.b < w.end_b && a[w.end_a-1] == b[w.end_b-1] {
+            w.end_a -= 1
+            w.end_b -= 1
+        }
+        if w.a == w.end_a && w.b == w.end_b { continue }
+        if w.a < w.end_a && w.b < w.end_b {
+            let mid = middle_split(a[w.a..w.end_a],b[w.b..w.end_b])
+            let x = w.a + mid.x
+            let y = w.b + mid.y
+            if (x != w.a || y != w.b) && (x != w.end_a || y != w.end_b) {
+                pending.push(ChangeWindow { a: x, b: y, end_a: w.end_a, end_b: w.end_b })
+                pending.push(ChangeWindow { a: w.a, b: w.b, end_a: x, end_b: y })
+                continue
+            }
+        }
+        if w.a < w.end_a {
+            edits.push(ChangeWindow { a: w.a, b: w.b, end_a: w.end_a, end_b: w.b })
+        }
+        if w.b < w.end_b {
+            edits.push(ChangeWindow { a: w.end_a, b: w.b, end_a: w.end_a, end_b: w.end_b })
+        }
+    }
+    let deletes = align_changes(a,b,edits,true)
+    let aligned = align_changes(a,b,deletes,false)
+    let windows = Vec.new<ChangeWindow>()
+    for w in aligned {
+        if !windows.is_empty() && windows[windows.len()-1].end_a == w.a {
+            let last = windows.len()-1
+            windows[last].end_a = w.end_a
+            windows[last].end_b = w.end_b
+        } else { windows.push(w.clone()) }
+    }
+    windows
+}
+
+priv fn line_range(start: u64, end: u64) -> LineRange {
+    LineRange { start: if start < end { start+1 } else { start }, count: end-start }
+}
+
+priv fn context_start(index: u64) -> u64 { if index > 3 { index-3 } else { 0 } }
+
+pub fn source_hunks(before: str, after: str) -> Vec<Hunk> {
+    let rows = Vec.new<Hunk>()
+    if before == after { return rows }
+    let a = source_lines(before)
+    let b = source_lines(after)
+    let edits = change_windows(a,b)
+    let i = 0u64
+    while i < edits.len() {
+        let start = context_start(edits[i].a)
+        let next = context_start(edits[i].b)
+        let lines = Vec.new<Line>()
+        let at = next
+        let end = start
+        while i < edits.len() {
+            let w = edits[i]
+            if !lines.is_empty() && context_start(if w.a == a.len() && w.a > 0 { w.a-1 } else { w.a }) >= end { break }
+            for j in at..w.b { lines.push(Line { kind: .Context, text: b[j].clone() }) }
+            for j in w.a..w.end_a { lines.push(Line { kind: .Delete, text: a[j].clone() }) }
+            for j in w.b..w.end_b { lines.push(Line { kind: .Insert, text: b[j].clone() }) }
+            at = w.end_b
+            end = std.num.min(w.end_a + 3, a.len())
+            i += 1
+        }
+        let stop = std.num.min(at+3, b.len())
+        for j in at..stop { lines.push(Line { kind: .Context, text: b[j].clone() }) }
+        rows.push(Hunk { before: line_range(start,end), after: line_range(next,stop), lines })
+    }
+    rows
+}

@@ -1,0 +1,76 @@
+namespace ccn_core
+
+@derive(Copy)
+priv struct ImpactLines { first: u32, last: u32 }
+
+@derive(Copy)
+priv struct ImpactRange { index: u64, lines: ImpactLines, coverage: ImpactCoverage }
+
+priv fn impact_files(nodes: [Node]) -> Map<str, Vec<u64>> {
+    let files = Map.new<str, Vec<u64>>()
+    for i in 0..nodes.len() {
+        let path = nodes[i].file
+        if path.starts_with("@repo/") { files.push_entry(path[6..].clone(), i) }
+    }
+    for path in files.keys() {
+        let indices = files.take_or(path, [])
+        indices.sort_by { a, b => nodes[a].line.cmp(nodes[b].line).then(nodes[a].id.cmp(nodes[b].id)) }
+        files.insert(path.clone(), indices)
+    }
+    files
+}
+
+priv fn impact_line(starts: [u64], offset: u64) -> u64 {
+    let left = 0u64
+    let right = starts.len()
+    while left < right {
+        let mid = left + (right - left) / 2
+        if starts[mid] <= offset { left = mid + 1 }
+        else { right = mid }
+    }
+    left
+}
+
+// Source spans are half-open UTF-8 byte ranges. Git's old side is one-based
+// and inclusive, so a span ending at a newline excludes the next line.
+priv fn analyzed_lines(index: FlowIndex, symbol: str, mut starts: Map<u64, Vec<u64>>) -> Option<ImpactLines> {
+    let input = select_flow_input(index, symbol) ?? return .None
+    let .Some(facts) = index.graph.architecture else { return .None }
+    let .Some(inventory) = index.graph.flow_inventory else { return .None }
+    let content = facts.files[input.source].content
+    let span = inventory.functions[input.function].span
+    if span.start >= span.end || !valid_flow_span(span, content) { return .None }
+    if !starts.contains(input.source) {
+        let positions: Vec<u64> = [0]
+        for i in 0..content.len() {
+            if content.byte(i) == '\n' { positions.push(i + 1) }
+        }
+        starts.insert(input.source, positions)
+    }
+    let positions = starts.get_view(input.source) ?? return .None
+    let first = impact_line(positions[..], span.start)
+    let last = impact_line(positions[..], span.end - 1)
+    if last > std.u32.MAX.to_u64() { return .None }
+    .Some(ImpactLines { first: first.to_u32(), last: last.to_u32() })
+}
+
+priv fn impact_range(index: FlowIndex, position: u64, mut starts: Map<u64, Vec<u64>>) -> Option<ImpactRange> {
+    let node = index.graph.nodes[position]
+    if analyzed_lines(index, node.id, mut starts) is .Some(lines) {
+        return .Some(ImpactRange { index: position, lines, coverage: .AnalyzedRange })
+    }
+    if node.line == 0 { return .None }
+    .Some(ImpactRange { index: position, lines: ImpactLines { first: node.line, last: node.line }, coverage: .DeclarationLine })
+}
+
+priv fn coverage_gap(first: u32, last: u32, move covered: Vec<ImpactLines>) -> Option<str> {
+    if covered.is_empty() { return .Some("no_saved_symbol_range") }
+    covered.sort_by { a, b => a.first.cmp(b.first) }
+    let next = first
+    for lines in covered {
+        if lines.first > next { break }
+        if lines.last >= last { return .None }
+        if lines.last >= next { next = lines.last + 1 }
+    }
+    .Some("partially_mapped_range")
+}

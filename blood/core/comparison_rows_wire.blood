@@ -1,0 +1,124 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum RowKind { Class, Method, File }
+@derive(Copy, Eq)
+pub enum RowStatus { Added, Removed, Modified }
+@derive(Copy, Eq)
+pub enum RowFacet { Declaration, Members, Flow, Source }
+
+pub struct RowName {
+    label: str
+    description: str
+    visibility: Option<Visibility> = .None
+}
+
+pub struct RowEntry {
+    id: str
+    name: str
+    before: Option<EntryPointReachability>
+    after: Option<EntryPointReachability>
+}
+
+pub struct ComparisonRow {
+    id: str
+    kind: RowKind
+    name: str
+    name_details: Option<RowName> = .None
+    file: str
+    status: RowStatus
+    changes_in: Vec<RowFacet>
+    entry_points: Vec<RowEntry> = []
+    class_id: Option<str> = .None
+    symbol: Option<str> = .None
+    flow_available: Option<bool> = .None
+}
+
+priv fn row_status(before: bool, after: bool) -> RowStatus {
+    if !before && after { return .Added }
+    if before && !after { return .Removed }
+    .Modified
+}
+
+priv fn stable_row_id(kind: str, parts: [str]) -> str {
+    let bytes = Vec.new<u8>()
+    for part in parts {
+        bytes.push_u64_le(part.len())
+        bytes.push_str(part)
+    }
+    let digest = graph_digest(bytes)
+    "$kind-$digest"
+}
+
+priv fn row_order(kind: RowKind) -> u8 {
+    match kind { .Class => 0, .Method => 1, .File => 2 }
+}
+
+priv fn sort_rows(mut rows: Vec<ComparisonRow>) {
+    rows.sort_by { a, b =>
+        a.entry_points.is_empty().cmp(b.entry_points.is_empty())
+            .then(row_order(a.kind).cmp(row_order(b.kind)))
+            .then(a.file.cmp(b.file)).then(a.name.cmp(b.name)).then(a.id.cmp(b.id))
+    }
+}
+
+priv fn row_visibility_tag(visibility: Visibility) -> str {
+    match visibility {
+        .Public => "public", .Private => "private", .Protected => "protected", .Package => "package",
+        .Internal => "internal", .ProtectedInternal => "protected_internal", .PrivateProtected => "private_protected",
+    }
+}
+
+priv fn row_certainty(value: Option<EntryPointReachability>) -> Option<str> {
+    let .Some(certainty) = value else { return .None }
+    if certainty == .Direct { .Some("direct") } else { .Some("possible") }
+}
+
+pub fn encode_row(row: ComparisonRow) -> str {
+    let out = "{"
+    wire_value(mut out, "id", row.id)
+    wire_value(mut out, "kind", match row.kind { .Class => "class", .Method => "method", .File => "file" })
+    wire_value(mut out, "name", row.name)
+    if row.name_details is .Some(details) {
+        wire_key(mut out, "name_details")
+        out.push("{")
+        wire_value(mut out, "label", details.label)
+        wire_value(mut out, "description", details.description)
+        if details.visibility is .Some(v) { wire_value(mut out, "visibility", row_visibility_tag(v)) }
+        out.push("}")
+    }
+    wire_value(mut out, "file", row.file)
+    wire_value(mut out, "status", match row.status { .Added => "added", .Removed => "removed", .Modified => "modified" })
+    let facets = Vec.new<str>()
+    for facet in row.changes_in {
+        facets.push(match facet { .Declaration => "declaration", .Members => "members", .Flow => "flow", .Source => "source" })
+    }
+    wire_value(mut out, "changes_in", facets)
+    wire_array(mut out, "entry_points")
+    for entry in row.entry_points {
+        wire_row(mut out)
+        wire_value(mut out, "id", entry.id)
+        wire_value(mut out, "name", entry.name)
+        wire_value(mut out, "before", row_certainty(entry.before))
+        wire_value(mut out, "after", row_certainty(entry.after))
+        out.push("}")
+    }
+    out.push("]")
+    if row.class_id is .Some(value) { wire_value(mut out, "class_id", value) }
+    if row.symbol is .Some(value) { wire_value(mut out, "symbol", value) }
+    if row.flow_available is .Some(value) { wire_value(mut out, "flow_available", value) }
+    out.push("}")
+    out
+}
+
+pub fn encode_rows(rows: ComparisonRows) -> str {
+    let out = "{\"changes\":["
+    for row in rows.changes {
+        if !out.ends_with("[") { out.push(",") }
+        out.push(encode_row(row))
+    }
+    out.push("]")
+    wire_value(mut out, "entry_point_search_complete", rows.entry_point_search_complete)
+    out.push("}")
+    out
+}

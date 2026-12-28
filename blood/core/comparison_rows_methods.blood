@@ -1,0 +1,120 @@
+namespace ccn_core
+
+priv fn row_is_method(node: Node) -> bool {
+    match node.kind {
+        "field" | "fieldinit" | "initializer" | "inherited-reference" | "delegate" | "module" => false,
+        _ => true,
+    }
+}
+
+priv fn row_signature(node: Node) -> str {
+    let start = node.signature.find("(") ?? return node.label.clone()
+    let end = node.signature.rfind(")") ?? return node.label.clone()
+    if start >= end { return node.label.clone() }
+    let label = node.label.clone()
+    label.push(node.signature[start..end+1])
+    label
+}
+
+priv fn row_method_details(node: Node) -> RowName {
+    RowName { label: node.label.clone(), description: node.signature.clone(), visibility: node.visibility }
+}
+
+priv fn row_method_node(side: ComparisonSnapshot, id: str) -> Option<u32> {
+    let .Some(index) = side.symbols.lookup(id) else { return .None }
+    if row_is_method(side.flows.graph.nodes[index.to_u64()]) { .Some(index) } else { .None }
+}
+
+priv fn row_declaration_changed(a: Node, b: Node) -> bool {
+    a.signature != b.signature || a.label != b.label || a.kind != b.kind || a.visibility != b.visibility ||
+        a.is_test != b.is_test || a.is_generated != b.is_generated || a.body_unavailable != b.body_unavailable
+}
+
+// Compare typed IR, including ordered execution and call metadata, without
+// treating shifted byte ranges in otherwise identical bodies as edits.
+priv fn row_equal_ir(a: std.json.DocNode, b: std.json.DocNode) -> bool {
+    if a.kind() != b.kind() { return false }
+    if a.is_object() {
+        if a.len() != b.len() { return false }
+        let fields = a.fields()
+        while fields.next(a) is .Some(field) {
+            let key = field.key_str()
+            let .Some(value) = b.get(key) else { return false }
+            if key == "span" && field.value.get("start").is_some() && field.value.get("end").is_some() { continue }
+            if !row_equal_ir(field.value, value) { return false }
+        }
+        return true
+    }
+    if a.is_array() {
+        if a.len() != b.len() { return false }
+        let left = a.elems()
+        let right = b.elems()
+        while left.next(a) is .Some(item) {
+            let .Some(other) = right.next(b) else { return false }
+            if !row_equal_ir(item, other) { return false }
+        }
+        return true
+    }
+    a.encode() == b.encode()
+}
+
+priv fn row_body_ir(function: FunctionFlowIR) -> str {
+    let out = "{"
+    wire_statements(mut out, "body", function.body)
+    out.push("}")
+    out
+}
+
+priv fn row_function_changed(a: FunctionFlowIR, b: FunctionFlowIR) -> bool {
+    if a == b { return false }
+    if a.project != b.project || a.file != b.file || a.build != b.build || a.language != b.language ||
+        a.execution != b.execution || a.diagnostics != b.diagnostics { return true }
+    let left = std.json.Doc.parse(row_body_ir(a)) ?? return true
+    let right = std.json.Doc.parse(row_body_ir(b)) ?? return true
+    !row_equal_ir(left.root(), right.root())
+}
+
+priv fn row_flow_changed(before: ComparisonSnapshot, after: ComparisonSnapshot, id: str) -> bool {
+    if before.calls.get_view(id) != after.calls.get_view(id) { return true }
+    let first = before.functions.lookup(id)
+    let last = after.functions.lookup(id)
+    if first is .Some(i) && last is .Some(j) && before.flows.graph.flow_inventory is .Some(a) &&
+        after.flows.graph.flow_inventory is .Some(b) {
+        return row_function_changed(a.functions[i], b.functions[j])
+    }
+    first.is_some() != last.is_some()
+}
+
+priv fn row_body_text(side: ComparisonSnapshot, id: str) -> Option<str> {
+    let .Some(flow) = row_flow(side, id) else { return .None }
+    let .Some(facts) = side.flows.graph.architecture else { return .None }
+    .Some(facts.files[flow.source].content[flow.span.start..flow.span.end].clone())
+}
+
+priv struct RowMethod { id: str, old: Option<u32>, new: Option<u32>, facets: Vec<RowFacet> }
+
+priv fn row_methods(before: ComparisonSnapshot, after: ComparisonSnapshot) -> Vec<RowMethod> {
+    let ids = before.symbols.keys()
+    for id in after.symbols.keys() {
+        if !before.symbols.contains(id) { ids.push(id.clone()) }
+    }
+    ids.sort()
+    let methods = Vec.new<RowMethod>()
+    for id in ids {
+        let old = row_method_node(before, id)
+        let new = row_method_node(after, id)
+        if old.is_none() && new.is_none() { continue }
+        let facets = Vec.new<RowFacet>()
+        if old is .Some(i) && new is .Some(j) {
+            if row_declaration_changed(before.flows.graph.nodes[i.to_u64()], after.flows.graph.nodes[j.to_u64()]) {
+                facets.push(.Declaration)
+            }
+            if row_flow_changed(before, after, id) { facets.push(.Flow) }
+            if row_body_text(before, id) is .Some(a) && row_body_text(after, id) is .Some(b) && a != b {
+                facets.push(.Source)
+            }
+        } else { facets.push(.Declaration) }
+        if !facets.is_empty() { methods.push(RowMethod { id: id.clone(), old, new, facets }) }
+    }
+    methods
+}

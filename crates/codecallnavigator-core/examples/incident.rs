@@ -1,6 +1,8 @@
 //! Headless differential probe for core graph and search operations.
 #[path = "incident/artifacts.rs"]
 mod artifacts;
+#[path = "incident/comparison.rs"]
+mod comparison;
 #[path = "incident/flows.rs"]
 mod flows;
 #[path = "incident/inputs.rs"]
@@ -124,6 +126,10 @@ fn run() -> Result<()> {
     }
     if let Some(data) = input.strip_prefix("artifact:") {
         print!("{}", artifacts::evaluate(data)?);
+        return Ok(());
+    }
+    if let Some(data) = input.strip_prefix("comparison:") {
+        print!("{}", comparison::evaluate(data)?);
         return Ok(());
     }
     if let Some(data) = input.strip_prefix("flows:") {

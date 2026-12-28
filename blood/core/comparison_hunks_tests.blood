@@ -1,0 +1,63 @@
+namespace ccn_core
+
+test "a zero length hunk side uses zero and line endings remain byte exact" {
+    let add = source_hunks("", "a\r\nb")
+    assert add.len() == 1 && add[0].before.start == 0 && add[0].before.count == 0
+    assert add[0].after.start == 1 && add[0].after.count == 2
+    assert add[0].lines[0].text == "a\r\n" && add[0].lines[1].text == "b"
+    let drop = source_hunks("x", "")
+    assert drop[0].after.start == 0 && drop[0].lines[0].kind == .Delete
+    assert source_hunks("same", "same").is_empty()
+}
+
+test "three lines of unchanged context surround independently edited ranges" {
+    let rows = source_hunks("a\n1\n2\n3\n4\n5\n6\n7\nb", "z\n1\n2\n3\n4\n5\n6\n7\ny")
+    assert rows.len() == 2
+    assert rows[0].before.count == 4 && rows[0].after.count == 4
+    assert rows[1].before.start == 6 && rows[1].lines[3].kind == .Delete
+}
+
+test "comparison pages bind the complete endpoint pair and never return a partial record" {
+    let base = std.json.encode(history_fixture("a", "x"))
+    let head = std.json.encode(history_fixture("b", "y"))
+    let identity = RevisionIdentity { commit: "0123456789012345678901234567890123456789",
+        project: "proj", analyzer: "v1", selection: "main" }
+    let previous = revision_entry(graph_digest("repo"), identity, base, "null")?
+    let current = working_entry(graph_digest("checkout"), graph_digest("proj"), head, "null")?
+    let before = saved_endpoint("base", "/store/${previous.path}", previous.id, previous.wire, base)?
+    let after = saved_endpoint("WORKTREE", "/store/${current.path}", current.id, current.wire, head)?
+    assert (try saved_endpoint("base", "/store/${previous.path}", previous.id, previous.wire, head)).is_err()
+    let change = Change { scope: .Graph, section: "nodes", entity: "x", operation: .Add, path: "", before: .None, after: .Some("1") }
+    let diff = Difference { changes: [change.clone(), change] }
+    let page = PageRequest { limit: 1, envelope_bytes: 200 }
+    let first = difference_page(diff,before,after,page)?
+    assert first.next_offset == .Some(1)
+    page.offset = 1
+    assert (try difference_page(diff,before,after,page)).is_err()
+    page.expected = .Some(first.comparison_id)
+    assert difference_page(diff,before,after,page)?.next_offset.is_none()
+    after.requested_ref = "different"
+    assert (try difference_page(diff,before,after,page)).is_err()
+    page.offset = 0
+    page.expected = .None
+    page.envelope_bytes = 24 * 1024 * 1024 - 1024
+    assert (try difference_page(diff,before,after,page)).is_err()
+}
+
+test "uneven replacements can run beyond the opposite search frontier" {
+    let many = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+    let growth = source_hunks("x\n", many)
+    let shrink = source_hunks(many, "x\n")
+    assert growth.len() == 1 && growth[0].before.count == 1 && growth[0].after.count == 10
+    assert shrink.len() == 1 && shrink[0].before.count == 10 && shrink[0].after.count == 1
+    assert growth[0].lines[0].kind == .Delete && growth[0].lines[10].kind == .Insert
+}
+
+test "repeated lines move across adjacent changes before building source ranges" {
+    let added = source_hunks("a\nx\n", "x\nx\n")
+    assert added[0].lines[0].kind == .Delete && added[0].lines[1].kind == .Context
+    assert added[0].lines[2].kind == .Insert
+    let removed = source_hunks("x\nx\n", "a\nx\n")
+    assert removed[0].lines[0].kind == .Insert && removed[0].lines[1].kind == .Context
+    assert removed[0].lines[2].kind == .Delete
+}

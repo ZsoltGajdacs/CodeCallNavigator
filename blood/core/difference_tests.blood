@@ -1,0 +1,66 @@
+namespace ccn_core
+
+test "raw differences separate absent values, nulls and escaped pointers" {
+    let a = validation_fixture(r#""opaque/x":{"a~b":null}"#)
+    let b = a.replace(r#""a~b":null"#, r#""a~c":true"#).replace(r#""future":{"file":"/opaque"}"#, r#""future":{"file":"/opaque"},"x/y":null"#)
+    let d = detailed_difference(a, b)?
+    assert !d.graph_equal && !d.metadata_equal && d.changes.len() == 3
+    assert encode_change(d.changes[0]) == r#"{"scope":"graph","section":"opaque/x","entity":"","operation":"remove","path":"/a~0b","before":null}"#
+    assert d.changes[1].operation == .Add && d.changes[1].path == "/a~0c"
+    assert d.changes[2].scope == .Artifact && d.changes[2].after == .Some("null")
+    assert d.summary.lookup("/graph/opaque~1x").get()?.changed_entities == 1
+    assert d.summary.lookup("/x~1y").get()?.added == 1
+    assert (try compare_artifacts(a, "{}")).is_err()
+    assert (try artifact_difference("{}", b)).is_err()
+}
+
+test "node fields are compared individually while relationship variants are grouped" {
+    let a = validation_fixture(r#""future":0"#)
+    let b = a.replace(r#""label":"A""#, r#""label":"B","extension":1"#).replace(r#""count":1"#, r#""count":2"#)
+    let d = detailed_difference(a, b)?
+    assert !d.graph_equal && d.metadata_equal && d.changes.len() == 3
+    assert d.changes[0].entity == r#"["a","a","call"]"# && d.changes[0].path == ""
+    assert d.changes[0].before.clone().get()?.starts_with("[{")
+    assert d.changes[1].entity == "a" && d.changes[1].path == "/extension"
+    assert d.changes[2].path == "/label"
+    assert d.summary.lookup("/graph/nodes").get()?.records == 2
+    let comparison = compare_artifacts(a, b)?
+    assert comparison.contains(r#""identity":"\"a\"""#) && comparison.contains(r#""identity":"[\"a\",\"a\",\"call\"]""#)
+}
+
+test "detailed comparison canonicalizes unordered sections and preserves duplicates, simple comparison keeps original sections" {
+    let a = object_fixture("null")
+    let b = a.replace(r#"["z","a"]"#, r#"["a","z"]"#)
+    assert artifact_difference(a, b)? == r#"{"graph_equal":true,"metadata_equal":true,"changes":[],"summary":{}}"#
+    assert compare_artifacts(a, b)? == r#"{"equal":false,"nodes":{"added":[],"removed":[],"changed":[]},"edges":{"added":[],"removed":[],"changed":[]},"sections":["diagnostics"]}"#
+    let c = b.replace(r#"["a","z"]"#, r#"["a","a","z"]"#)
+    let d = detailed_difference(a, c)?
+    assert d.changes.len() == 1 && d.changes[0].entity == r#":"a""#
+    assert d.changes[0].after == .Some(r#"["a","a"]"#)
+    let extra = a.replace(r#""schema""#, r#""unknown":1,"schema""#)
+    assert detailed_difference(a, extra)?.graph_equal
+    assert compare_artifacts(a, extra)?.contains(r#""equal":true"#)
+}
+
+test "full differences retain variants, exact identity changes and ordered metadata" {
+    let edge = r#"{"from":"a","to":"a","kind":"call","certainty":"direct","provenance":"compiler","count":2}"#
+    let a = validation_fixture(r#""entry_points":{"candidates":["a"],"application_starts":[]}"#).replace(r#""edges":["#, "\"edges\":[$edge,")
+    let b = a.replace(r#""count":2"#, r#""count":4"#).replace(r#""candidates":["a"]"#, r#""candidates":[]"#)
+    let d = detailed_difference(a, b)?
+    assert d.changes.len() == 2 && d.changes[0].before.clone().get()?.contains("possible")
+    assert d.changes[0].after.clone().get()?.contains("direct") && d.changes[1].entity == r#"/candidates:"a""#
+    let old = object_fixture("null")
+    let renamed = old.replace(r#""id":"a""#, r#""id":"b""#)
+    let summary = detailed_difference(old, renamed)?.summary.lookup("/graph/nodes").get()?
+    assert summary.changed_entities == 2 && summary.added == 1 && summary.removed == 1
+}
+
+test "flow changes preserve the ordered statement body and analysis belongs to metadata" {
+    let flow = r#"{"version":1,"functions":[{"symbol":"a","body":[{"kind":"action","text":"first"},{"kind":"action","text":"second"}]}]}"#
+    let a = object_fixture(flow)
+    let d = detailed_difference(a, a.replace("first", "changed"))?
+    assert d.changes.len() == 1 && d.changes[0].entity == "a" && d.changes[0].path == "/body"
+    let metadata = validation_fixture(r#""analysis":{"version":1,"targets":[],"engine_versions":"first","roots":["repo"],"limitations":[],"inputs":[]}"#)
+    let m = detailed_difference(metadata, metadata.replace("first", "next"))?
+    assert m.graph_equal && !m.metadata_equal && m.changes[0].path == "/engine_versions"
+}

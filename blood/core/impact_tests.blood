@@ -1,0 +1,124 @@
+namespace ccn_core
+
+priv fn impact_node(id: str, line: u32) -> Node {
+    Node { id: id.clone(), label: id.clone(), project: "app", language: "typescript", build: "@repo/tsconfig.json", file: "@repo/main.ts", line }
+}
+
+priv fn impact_edge(source: u32, target: u32) -> Edge {
+    Edge { source, target, certainty: .Direct, count: 1, provenance: "recorded" }
+}
+
+priv fn impact_change(old_start: u32, old_count: u32) -> ImpactChange {
+    ImpactChange { path: "main.ts", status: "modified", old_start, old_count }
+}
+
+priv fn impact_graph() -> GraphData {
+    let source = "function worker() {\n  const name = 'Å';\n  return name;\n}"
+    let body = FunctionFlowIR { symbol: "worker", file: "@repo/main.ts", project: "app", build: "@repo/tsconfig.json",
+        language: "typescript", span: SourceSpan { start: 0, end: source.len() } }
+    let file = FileFacts { file: body.file.clone(), project: body.project.clone(), build: body.build.clone(),
+        content: "$source\n\nfunction helper() {}\n" }
+    let uncertain = impact_edge(2, 1)
+    uncertain.certainty = .Possible
+    let reference = impact_edge(3, 0)
+    reference.kind = "reference"
+    GraphData {
+        nodes: [impact_node("worker", 1), impact_node("helper", 6), impact_node("start", 7), impact_node("reference", 8)],
+        edges: [impact_edge(1, 0), uncertain, reference, impact_edge(0, 1)],
+        entry_points: .Some(EntryPoints { application_starts: ["start"], framework_entries: ["reference", "start"], candidates: ["start"] }),
+        architecture: .Some(ArchitectureFacts { files: [file] }), flow_inventory: .Some(FlowInventory { functions: [body] })
+    }
+}
+
+test "old side UTF-8 body lines resolve recorded invocations in caller order without references or cycles" {
+    let result = map_impact(impact_graph(), [impact_change(3, 1)])?
+    assert result.mapped_ranges == 1 && !result.truncated && result.records[0].unresolved.is_none()
+    let worker = result.records[0].symbols[0]
+    assert worker.coverage == .AnalyzedRange && worker.id == "worker" && worker.callers.len() == 2
+    let start = worker.callers[0]
+    assert start.entry_kind == .Some(.ApplicationStart) && start.possible
+    assert start.path == ["start", "helper", "worker"] && start.edges[0].provenance == "recorded"
+    assert start.edges[0].certainty == "possible" && start.edges[1].certainty == "direct"
+    assert worker.callers[1].path == ["helper", "worker"] && !worker.callers[1].possible
+}
+
+test "partial coverage inserted lines declaration fallback and preclassified changes remain distinct" {
+    let change = impact_change(0, 9)
+    change.unresolved = .Some("binary")
+    let result = map_impact(impact_graph(), [impact_change(4, 2), impact_change(6, 0), impact_change(6, 1), impact_change(5, 1), change])?
+    assert result.mapped_ranges == 2 && result.unmapped_ranges == 3
+    assert result.records[0].unresolved == .Some("partially_mapped_range")
+    assert result.records[1].unresolved == .Some("no_baseline_lines")
+    assert result.records[2].symbols[0].coverage == .DeclarationLine
+    assert result.records[3].unresolved == .Some("no_saved_symbol_range")
+    assert result.records[4].unresolved == .Some("binary")
+    assert (try map_impact(impact_graph(), [impact_change(0, 1)])).is_err()
+    assert (try map_impact(impact_graph(), [impact_change(std.u32.MAX, 2)])).is_err()
+}
+
+test "impact preview validates the artifact and emits explicit nullable JSON fields" {
+    let text = validation_fixture(r#""entry_points":{"candidates":["a"],"application_starts":[]}"#)
+    let change = ImpactChange { path: "lib.rs", status: "modified", old_start: 1, old_count: 1 }
+    let preview = preview_impact(text, [change])?
+    assert encode_impact(preview) == r#"{"records":[{"path":"lib.rs","status":"modified","old_start":1,"old_count":1,"symbols":[{"id":"a","label":"A","line":1,"coverage":"declaration_line","entry_kind":"candidate","callers":[]}],"unresolved":null}],"mapped_ranges":1,"unmapped_ranges":0,"truncated":false}"#
+    assert preview_impact("{}", [])?.records.is_empty()
+    assert (try preview_impact("{}", [impact_change(1, 1)])).is_err()
+}
+
+test "impact caps records and serialized bytes before counting emitted ranges" {
+    let changes = Vec.new<ImpactChange>()
+    for i in 0..129 { changes.push(impact_change(5, 1)) }
+    let result = map_impact(impact_graph(), changes)?
+    assert result.truncated && result.records.len() == 128 && result.unmapped_ranges == 128
+    changes[1].path = std.text.repeat("Å", 262144)
+    let limited = map_impact(impact_graph(), changes)?
+    assert limited.truncated && limited.records.len() == 1 && limited.unmapped_ranges == 1
+}
+
+test "impact preserves coverage past the symbol cap and favors direct evidence by source" {
+    let graph = impact_graph()
+    let weak = impact_edge(1, 0)
+    weak.certainty = .Possible
+    graph.edges.push(weak)
+    for i in 0..16 { graph.nodes.push(impact_node("extra$i", 9)) }
+    graph.nodes.push(impact_node("last", 10))
+    let result = map_impact(move graph, [impact_change(9, 2), impact_change(3, 1)])?
+    assert result.truncated && result.records[0].symbols.len() == 16 && result.records[0].unresolved.is_none()
+    assert !result.records[1].symbols[0].callers[1].possible
+}
+
+test "caller limits preserve entry priority and identify incomplete breadth first searches" {
+    let graph = GraphData { nodes: [impact_node("focus", 1)] }
+    for i in 1..14 {
+        graph.nodes.push(impact_node("caller$i", 2))
+        graph.edges.push(impact_edge(i.to_u32(), i.to_u32() - 1))
+    }
+    graph.entry_points = .Some(EntryPoints { candidates: ["caller12", "caller13"] })
+    let deep = map_impact(graph.clone(), [impact_change(1, 1)])?
+    let callers = deep.records[0].symbols[0].callers
+    assert deep.truncated && callers.len() == 2 && callers[0].id == "caller12"
+    assert callers[0].possible && callers[0].edges.len() == 12 && callers[0].path.len() == 13
+    graph.edges = []
+    for i in 1..14 { graph.edges.push(impact_edge(i.to_u32(), 0)) }
+    let wide = map_impact(graph.clone(), [impact_change(1, 1)])?
+    assert wide.truncated && wide.records[0].symbols[0].callers.len() == 8
+    assert wide.records[0].symbols[0].callers[0].entry_kind == .Some(.Candidate)
+    graph.edges = []
+    for i in 0..2048 { graph.edges.push(impact_edge(1, 0)) }
+    let full = map_impact(graph.clone(), [impact_change(1, 1)])?
+    assert !full.truncated && full.records[0].symbols[0].callers.len() == 1
+    graph.edges.push(impact_edge(1, 0))
+    assert map_impact(move graph, [impact_change(1, 1)])?.truncated
+}
+
+test "ambiguous source ownership never invents analyzed ranges outside repo" {
+    let graph = impact_graph()
+    let facts = graph.architecture.take() ?? fail ArtifactError { message: "Expected source facts" }
+    let copy = facts.files[0].clone()
+    facts.files.push(copy)
+    graph.architecture = .Some(facts)
+    graph.nodes[1].file = "@external/main.ts"
+    let preview = map_impact(move graph, [impact_change(1, 1), impact_change(3, 1), impact_change(6, 1)])?
+    assert preview.mapped_ranges == 1 && preview.unmapped_ranges == 2
+    assert preview.records[0].symbols[0].coverage == .DeclarationLine
+}

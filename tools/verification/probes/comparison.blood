@@ -1,0 +1,21 @@
+namespace differential
+
+@derive(std.Json)
+priv struct ComparisonFixture {
+    op: str
+    before: str
+    after: str
+    changes: Vec<ccn_core.ImpactChange>
+}
+
+priv fn comparison_probe(input: str) -> str fails { std.json.Bad, ccn_core.ArtifactError, std.Malformed } {
+    let q = std.json.decode<ComparisonFixture>(input)?
+    match q.op {
+        "compare" => ccn_core.compare_artifacts(q.before, q.after)?,
+        "difference" => ccn_core.artifact_difference(q.before, q.after)?,
+        "rows" => ccn_core.encode_rows(ccn_core.compare_rows(q.before, q.after)?),
+        "impact" => ccn_core.encode_impact(ccn_core.preview_impact(q.before, q.changes)?),
+        "hunks" => ccn_core.encode_hunks(ccn_core.source_hunks(q.before, q.after)),
+        _ => fail std.Malformed { at: 0 },
+    }
+}

@@ -1,0 +1,126 @@
+namespace ccn_core
+
+@derive(Eq, Hash)
+priv struct RowFile { build: str, project: str, file: str }
+
+priv fn row_file(node: Node) -> RowFile {
+    RowFile { build: node.build.clone(), project: node.project.clone(), file: node.file.clone() }
+}
+
+priv fn row_file_order(a: RowFile, b: RowFile) -> Ordering {
+    a.build.cmp(b.build).then(a.project.cmp(b.project)).then(a.file.cmp(b.file))
+}
+
+priv struct ComparisonSnapshot {
+    flows: FlowIndex
+    files: Map<RowFile, u64> = Map.new()
+    file_nodes: Map<RowFile, Vec<u32>> = Map.new()
+    symbols: Map<str, u32> = Map.new()
+    classes: Map<RowClass, Vec<u32>> = Map.new()
+    declarations: Set<RowClass> = Set.new()
+    functions: Map<str, u64> = Map.new()
+    calls: Map<str, Vec<str>> = Map.new()
+    missing_source: Set<u64> = Set.new()
+    search: RowSearch
+}
+
+priv fn row_missing_source(doc: std.json.DocNode) -> Set<u64> {
+    let absent = Set.new<u64>()
+    let .Some(graph) = doc.get("graph") else { return absent }
+    let .Some(architecture) = graph.get("architecture") else { return absent }
+    let .Some(files) = architecture.get("files") else { return absent }
+    let items = files.elems()
+    let i = 0u64
+    while items.next(files) is .Some(item) {
+        if item.get("content").is_none() { let _ = absent.insert(i) }
+        i += 1
+    }
+    absent
+}
+
+priv fn row_calls(graph: GraphData) -> Map<str, Vec<str>> {
+    let calls = Map.new<str, Vec<str>>()
+    for edge in graph.edges {
+        if classification(edge).kind != .Call { continue }
+        let target = graph.nodes[edge.target.to_u64()].id
+        let key = four_strings(target, edge.kind, certainty_tag(edge.certainty), edge.provenance)
+        let count = edge.count
+        calls.push_entry(graph.nodes[edge.source.to_u64()].id.clone(), "$key:$count")
+    }
+    for id in calls.keys() {
+        let group = calls.take_or(id, [])
+        group.sort()
+        calls.insert(id.clone(), move group)
+    }
+    calls
+}
+
+priv fn comparison_snapshot(text: str) -> ComparisonSnapshot fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let artifact = decode_artifact(doc.root())?
+    let search = row_search(artifact.graph)
+    let calls = row_calls(artifact.graph)
+    let flows = flow_index(move artifact.graph) ?? fail ArtifactError { message: "Invalid saved comparison graph" }
+    let side = ComparisonSnapshot { flows, calls, search, missing_source: row_missing_source(doc.root()) }
+    if side.flows.graph.architecture is .Some(facts) {
+        for i in 0..facts.files.len() {
+            let item = facts.files[i]
+            side.files.insert(RowFile { build: item.build.clone(), project: item.project.clone(), file: item.file.clone() }, i)
+        }
+    }
+    if side.flows.graph.flow_inventory is .Some(inventory) {
+        for i in 0..inventory.functions.len() { side.functions.insert(inventory.functions[i].symbol.clone(), i) }
+    }
+    for i in 0..side.flows.graph.nodes.len() {
+        let node = side.flows.graph.nodes[i]
+        side.symbols.insert(node.id.clone(), i.to_u32())
+        side.file_nodes.push_entry(row_file(node), i.to_u32())
+        if row_class(node) is .Some(key) { side.classes.push_entry(key.clone(), i.to_u32()) }
+    }
+    for file in side.files.keys() {
+        if single_row_class(side, file) is .Some(key) { let _ = side.declarations.insert(key.clone()) }
+    }
+    side
+}
+
+// Preserve the distinction between an absent file and a file without saved text.
+@derive(Copy)
+priv enum RowSide { Missing, Unavailable, Recorded { index: u64 } }
+
+priv fn row_side(snapshot: ComparisonSnapshot, file: RowFile) -> RowSide {
+    if snapshot.files.lookup(file) is .Some(index) {
+        if snapshot.missing_source.contains(index) { return .Unavailable }
+        return .Recorded { index }
+    }
+    if snapshot.file_nodes.contains(file) || snapshot.flows.graph.architecture.is_none() { return .Unavailable }
+    .Missing
+}
+
+priv fn row_content(facts: Option<ArchitectureFacts>, side: RowSide) -> Option<str> {
+    match side {
+        .Missing => .Some(""),
+        .Unavailable => .None,
+        .Recorded { index } => {
+            let .Some(architecture) = facts else { return .None }
+            .Some(architecture.files[index].content.clone())
+        },
+    }
+}
+
+priv fn row_text(snapshot: ComparisonSnapshot, file: RowFile) -> Option<str> {
+    row_content(snapshot.flows.graph.architecture, row_side(snapshot, file))
+}
+
+@derive(Copy)
+priv struct RowFlow { source: u64, span: SourceSpan }
+
+priv fn row_flow(snapshot: ComparisonSnapshot, symbol: str) -> Option<RowFlow> {
+    let input = select_flow_input(snapshot.flows, symbol) ?? return .None
+    if snapshot.missing_source.contains(input.source) { return .None }
+    let .Some(architecture) = snapshot.flows.graph.architecture else { return .None }
+    let .Some(inventory) = snapshot.flows.graph.flow_inventory else { return .None }
+    let span = inventory.functions[input.function].span
+    let content = architecture.files[input.source].content
+    if span.start >= span.end || content.len() > MAX_SOURCE_BYTES || !valid_flow_span(span, content) { return .None }
+    .Some(RowFlow { source: input.source, span })
+}

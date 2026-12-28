@@ -1,0 +1,87 @@
+namespace ccn_core
+
+pub enum SourceSide { Absent, Text { value: str }, Unavailable { reason: str } }
+
+pub struct SourceFile {
+    id: str
+    path: str
+    before: SourceSide
+    after: SourceSide
+    reason: Option<str> = .None
+}
+
+pub struct SourceChanges { digest: str = "", files: Vec<SourceFile> }
+
+pub struct GitComparison {
+    rows: ComparisonRows = ComparisonRows {}
+    priv files: Vec<SourceFile> = []
+    priv sources: Map<str, u64> = Map.new()
+}
+
+@derive(Copy, Eq)
+pub enum SourceStatus { Ready, Unavailable }
+
+pub struct GitSourceDiff {
+    id: str
+    status: SourceStatus
+    file: str
+    hunks: Vec<Hunk> = []
+    reason: Option<str> = .None
+}
+
+priv struct GitTexts { old: str = "", new: str = "", reason: Option<str> = .None }
+
+priv fn git_present(side: SourceSide) -> bool {
+    if side is .Absent { return false }
+    true
+}
+
+priv fn git_texts(file: SourceFile) -> GitTexts {
+    if file.reason.is_some() { return GitTexts { reason: file.reason.clone() } }
+    if file.before is .Unavailable { reason } { return GitTexts { reason: .Some(reason.clone()) } }
+    if file.after is .Unavailable { reason } { return GitTexts { reason: .Some(reason.clone()) } }
+    let texts = GitTexts {}
+    if file.before is .Text { value } { texts.old = value.replace("\r\n", "\n") }
+    if file.after is .Text { value } { texts.new = value.replace("\r\n", "\n") }
+    let lines = row_line_number(texts.old, texts.old.len()) + row_line_number(texts.new, texts.new.len()) - 2
+    if lines > 20000 { return GitTexts { reason: .Some("source_too_many_lines") } }
+    texts
+}
+
+pub fn git_source_diff(result: GitComparison, id: str) -> Option<GitSourceDiff> {
+    let .Some(index) = result.sources.lookup(id) else { return .None }
+    let file = result.files[index]
+    let texts = git_texts(file)
+    if texts.reason.is_some() {
+        return .Some(GitSourceDiff { id: id.clone(), status: .Unavailable, file: file.path.clone(), reason: texts.reason })
+    }
+    .Some(GitSourceDiff { id: id.clone(), status: .Ready, file: file.path.clone(), hunks: source_hunks(texts.old, texts.new) })
+}
+
+priv fn git_file_row(file: SourceFile) -> ComparisonRow {
+    let start = file.path.rfind("/") ?? file.path.len()
+    let name = if start < file.path.len() { file.path[start + 1..].clone() } else { file.path.clone() }
+    ComparisonRow { id: file.id.clone(), kind: .File, file: file.path.clone(), name,
+        status: row_status(git_present(file.before), git_present(file.after)), changes_in: [.Source] }
+}
+
+/// A graph can enrich an edit, but only captured file changes can create rows.
+pub fn compare_git_changes(move captured: SourceChanges, before: Option<str>, after: Option<str>) -> GitComparison fails { ArtifactError } {
+    let left = git_index(before)?
+    let right = git_index(after)?
+    let result = GitComparison {}
+    for i in 0..captured.files.len() {
+        let file = captured.files[i]
+        result.sources.insert(file.id.clone(), i)
+        result.rows.changes.push(git_file_row(file))
+        for row in move git_attribution(mut left, mut right, file) {
+            if result.sources.contains(row.id) { continue }
+            result.sources.insert(row.id.clone(), i)
+            result.rows.changes.push(move row)
+        }
+    }
+    sort_rows(mut result.rows.changes)
+    result.rows.entry_point_search_complete = left.search.complete && right.search.complete
+    result.files = move captured.files
+    result
+}

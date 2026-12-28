@@ -1,0 +1,104 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum RevisionKind { Commit, Worktree }
+
+pub struct RevisionEndpoint {
+    kind: RevisionKind
+    requested_ref: str
+    commit: Option<str>
+    path: str
+    schema: str
+    digest: str
+    snapshot: Option<RevisionRecord> = .None
+}
+
+// Read identity from the verified catalogue row and the bytes captured
+// under the same reader lease. Never derive it from a requested Git ref.
+pub fn saved_endpoint(requested: str, path: str, entry_id: str, wire: str, manifest: str) -> RevisionEndpoint fails { ArtifactError } {
+    let entry = catalog_entry(entry_id, wire)?
+    if entry.manifest != manifest || !path.ends_with("/${entry.path}") {
+        fail invalid_field("snapshot binding")
+    }
+    let digest = graph_digest(manifest)
+    if entry.record is .Some(record) {
+        return RevisionEndpoint { kind: .Commit, requested_ref: requested.clone(), commit: .Some(record.identity.commit.clone()),
+            path: path.clone(), schema: "codecallnavigator.graph.v2", digest, snapshot: .Some(record.clone()) }
+    }
+    RevisionEndpoint { kind: .Worktree, requested_ref: requested.clone(), commit: .None,
+        path: path.clone(), schema: "codecallnavigator.graph.v2", digest }
+}
+
+// Endpoint binding uses declaration order, distinct from canonical object keys.
+pub fn encode_endpoint(endpoint: RevisionEndpoint) -> str {
+    let out = "{"
+    wire_value(mut out, "kind", if endpoint.kind == .Commit { "commit" } else { "worktree" })
+    wire_value(mut out, "requested_ref", endpoint.requested_ref)
+    wire_value(mut out, "commit", endpoint.commit)
+    wire_value(mut out, "path", endpoint.path)
+    wire_value(mut out, "schema", endpoint.schema)
+    wire_value(mut out, "digest", endpoint.digest)
+    if endpoint.snapshot is .Some(record) { wire_value(mut out, "snapshot", record) }
+    out.push("}")
+    out
+}
+
+pub fn comparison_id(before: RevisionEndpoint, after: RevisionEndpoint) -> str {
+    graph_digest("[1,${encode_endpoint(before)},${encode_endpoint(after)}]")
+}
+
+pub struct ComparisonPage {
+    comparison_id: str
+    total: u64
+    records: Vec<str> = []
+    next_offset: Option<u64> = .None
+}
+
+pub struct PageRequest {
+    offset: u64 = 0
+    limit: u64 = 100
+    expected: Option<str> = .None
+    envelope_bytes: u64
+}
+
+pub fn difference_page(diff: Difference, before: RevisionEndpoint, after: RevisionEndpoint,
+                       page: PageRequest) -> ComparisonPage fails { ArtifactError } {
+    for endpoint in [before.clone(), after.clone()] {
+        if !history_digest(endpoint.digest) { fail invalid_field("comparison digest") }
+        if endpoint.kind == .Commit {
+            let record = endpoint.snapshot ?? fail invalid_field("comparison snapshot")
+            if !history_digest(record.id) || !history_commit(record.identity.commit) ||
+                endpoint.commit != .Some(record.identity.commit.clone()) || record.digest != endpoint.digest {
+                fail invalid_field("comparison commit")
+            }
+        } else if endpoint.snapshot.is_some() || endpoint.commit.is_some() {
+            fail invalid_field("worktree identity")
+        }
+    }
+    if before.kind == .Worktree { fail ArtifactError { message: "Comparison base must resolve to a commit" } }
+    if page.limit < 1 || page.limit > 500 { fail ArtifactError { message: "Comparison limit must be 1..500" } }
+    if page.offset > 0 && page.expected.is_none() {
+        fail ArtifactError { message: "Paged comparisons require expected_comparison" }
+    }
+    let id = comparison_id(before, after)
+    if page.expected is .Some(expected) && expected != id {
+        fail ArtifactError { message: "Comparison endpoints changed; restart pagination" }
+    }
+    let budget = 24u64 * 1024 * 1024
+    if page.envelope_bytes > budget - 1024 { fail ArtifactError { message: "Comparison metadata exceeds the response budget" } }
+    let remaining = budget - page.envelope_bytes - 1024
+    let result = ComparisonPage { comparison_id: id, total: diff.changes.len() }
+    let next = page.offset
+    while next < result.total && result.records.len() < page.limit {
+        let wire = encode_change(diff.changes[next])
+        if wire.len() + 1 > remaining {
+            if result.records.is_empty() { fail ArtifactError { message: "A complete comparison record exceeds the response budget" } }
+            break
+        }
+        remaining -= wire.len() + 1
+        result.records.push(wire)
+        next += 1
+    }
+    if next < result.total { result.next_offset = .Some(next) }
+    result
+}

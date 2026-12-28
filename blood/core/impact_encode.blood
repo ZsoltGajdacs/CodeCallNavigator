@@ -1,0 +1,62 @@
+namespace ccn_core
+
+priv fn impact_entry_name(kind: Option<ImpactEntry>) -> Option<str> {
+    let .Some(entry) = kind else { return .None }
+    match entry {
+        .ApplicationStart => .Some("application_start"),
+        .Framework => .Some("framework"),
+        .Candidate => .Some("candidate"),
+    }
+}
+
+priv fn wire_impact_symbol(mut out: str, symbol: ImpactSymbol) {
+    wire_row(mut out)
+    wire_value(mut out, "id", symbol.id)
+    wire_value(mut out, "label", symbol.label)
+    wire_value(mut out, "line", symbol.line)
+    let coverage = if symbol.coverage == .AnalyzedRange { "analyzed_range" } else { "declaration_line" }
+    wire_value(mut out, "coverage", coverage)
+    wire_value(mut out, "entry_kind", impact_entry_name(symbol.entry_kind))
+    wire_array(mut out, "callers")
+    for caller in symbol.callers {
+        wire_row(mut out)
+        wire_value(mut out, "id", caller.id)
+        wire_value(mut out, "label", caller.label)
+        wire_value(mut out, "path", caller.path)
+        wire_value(mut out, "possible", caller.possible)
+        wire_value(mut out, "entry_kind", impact_entry_name(caller.entry_kind))
+        wire_value(mut out, "edges", caller.edges)
+        out.push("}")
+    }
+    out.push("]}")
+}
+
+// Use the same compact bytes for the record cap and the final wire reply.
+priv fn encode_impact_record(record: ImpactRecord) -> str {
+    let out = "{"
+    wire_value(mut out, "path", record.path)
+    wire_value(mut out, "status", record.status)
+    wire_value(mut out, "old_start", record.old_start)
+    wire_value(mut out, "old_count", record.old_count)
+    wire_array(mut out, "symbols")
+    for symbol in record.symbols { wire_impact_symbol(mut out, symbol) }
+    out.push("]")
+    wire_value(mut out, "unresolved", record.unresolved)
+    out.push("}")
+    out
+}
+
+pub fn encode_impact(preview: ImpactPreview) -> str {
+    let out = "{"
+    wire_array(mut out, "records")
+    for i in 0..preview.records.len() {
+        if i > 0 { out.push(",") }
+        out.push(encode_impact_record(preview.records[i]))
+    }
+    out.push("]")
+    wire_value(mut out, "mapped_ranges", preview.mapped_ranges)
+    wire_value(mut out, "unmapped_ranges", preview.unmapped_ranges)
+    wire_value(mut out, "truncated", preview.truncated)
+    out.push("}")
+    out
+}

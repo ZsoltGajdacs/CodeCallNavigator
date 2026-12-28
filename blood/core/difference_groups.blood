@@ -1,0 +1,140 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+priv enum DiffGroup { Nodes, QuotedNodes, Edges, Functions, Files, Values }
+
+priv fn diff_collection(section: str, path: str) -> Option<DiffGroup> {
+    if path == "" {
+        return match section {
+            "nodes" => .Some(.Nodes),
+            "edges" => .Some(.Edges),
+            "diagnostics" | "roots" | "identity_roots" | "folder_project_builds" => .Some(.Values),
+            _ => .None,
+        }
+    }
+    if section == "flow_inventory" && path == "/functions" { return .Some(.Functions) }
+    if section == "architecture" && path == "/files" { return .Some(.Files) }
+    if section == "entry_points" && (path == "/candidates" || path == "/application_starts" || path == "/framework_entries") {
+        return .Some(.Values)
+    }
+    if section == "boundaries" && (path == "/routes" || path == "/uses") { return .Some(.Values) }
+    .None
+}
+
+priv fn diff_field(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(value) { return value.encode() }
+    "null"
+}
+
+priv fn diff_key(n: std.json.DocNode, policy: DiffGroup, value: str) -> str {
+    match policy {
+        .Nodes => saved_field_string(n, "id"),
+        .QuotedNodes => diff_field(n, "id"),
+        .Functions => saved_field_string(n, "symbol"),
+        .Edges => "[${diff_field(n, "from")},${diff_field(n, "to")},${diff_field(n, "kind")}]",
+        .Files => "[${diff_field(n, "build")},${diff_field(n, "project")},${diff_field(n, "file")}]",
+        .Values => value.clone(),
+    }
+}
+
+priv fn saved_field_string(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(field) { return field.as_str() ?? "" }
+    ""
+}
+
+// Compact comparisons sort only the variants within an identity. Full
+// differences already use canonical_graph ordering, including nested fields.
+priv fn diff_groups(array: std.json.DocNode, policy: DiffGroup, canonical: bool) -> Map<str, Vec<str>> fails { ArtifactError } {
+    let groups = Map.new<str, Vec<str>>()
+    let items = array.elems()
+    while items.next(array) is .Some(item) {
+        let wire = if canonical { item.encode() } else { canonical_node(item, FieldOrder {}, GraphSlot {})? }
+        groups.push_entry(diff_key(item, policy, wire), move wire)
+    }
+    groups
+}
+
+priv fn diff_keys(left: std.json.DocNode, right: std.json.DocNode) -> Vec<str> {
+    let keys = Vec.new<str>()
+    let a = left.fields()
+    while a.next(left) is .Some(field) { keys.push(field.key_str()) }
+    let b = right.fields()
+    while b.next(right) is .Some(field) {
+        let key = field.key_str()
+        if left.get(key) is .None { keys.push(key) }
+    }
+    keys.sort()
+    keys
+}
+
+priv fn diff_group_keys(left: Map<str, Vec<str>>, right: Map<str, Vec<str>>) -> Vec<str> {
+    let keys = left.keys()
+    for key in right.keys_view() {
+        if left.get_view(key) is .None { keys.push(key.clone()) }
+    }
+    keys.sort()
+    keys
+}
+
+priv fn diff_array(items: Vec<str>) -> str {
+    "[${std.text.join(items, ",")}]"
+}
+
+priv struct CompactChanges {
+    added: Vec<str> = []
+    removed: Vec<str> = []
+    changed: Vec<str> = []
+}
+
+priv fn compact_equal(c: CompactChanges) -> bool {
+    c.added.is_empty() && c.removed.is_empty() && c.changed.is_empty()
+}
+
+priv fn compact_wire(c: CompactChanges) -> str {
+    "{\"added\":${diff_array(c.added)},\"removed\":${diff_array(c.removed)},\"changed\":${diff_array(c.changed)}}"
+}
+
+priv fn compact_changes(a: std.json.DocNode, b: std.json.DocNode, policy: DiffGroup) -> CompactChanges fails { ArtifactError } {
+    let left = diff_groups(a, policy, false)?
+    let right = diff_groups(b, policy, false)?
+    let changes = CompactChanges {}
+    let keys = diff_group_keys(left, right)
+    for key in keys {
+        let old = left.remove(key) ?? []
+        let new = right.remove(key) ?? []
+        old.sort()
+        new.sort()
+        if old.is_empty() {
+            for item in new { changes.added.push(item.clone()) }
+        } else if new.is_empty() {
+            for item in old { changes.removed.push(item.clone()) }
+        } else if old != new {
+            changes.changed.push("{\"after\":${diff_array(new)},\"before\":${diff_array(old)},\"identity\":${std.json.encode(key)}}")
+        }
+    }
+    changes
+}
+
+priv fn compact_field(graph: std.json.DocNode, key: str) -> str fails { ArtifactError } {
+    if graph.get(key) is .Some(field) { return canonical_node(field, FieldOrder {}, GraphSlot {})? }
+    "null"
+}
+
+pub fn compare_artifacts(before: str, after: str) -> str fails { ArtifactError } {
+    let left = artifact_document(before)?
+    let right = artifact_document(after)?
+    validate_artifact(left.root())?
+    validate_artifact(right.root())?
+    let a = saved_field(left.root(), "graph")?
+    let b = saved_field(right.root(), "graph")?
+    let nodes = compact_changes(saved_field(a, "nodes")?, saved_field(b, "nodes")?, .QuotedNodes)?
+    let edges = compact_changes(saved_field(a, "edges")?, saved_field(b, "edges")?, .Edges)?
+    let sections = Vec.new<str>()
+    for key in diff_keys(a, b) {
+        if key != "nodes" && key != "edges" && compact_field(a, key)? != compact_field(b, key)? {
+            sections.push(key.clone())
+        }
+    }
+    let equal = compact_equal(nodes) && compact_equal(edges) && sections.is_empty()
+    "{\"equal\":$equal,\"nodes\":${compact_wire(nodes)},\"edges\":${compact_wire(edges)},\"sections\":${std.json.encode(sections)}}"
+}

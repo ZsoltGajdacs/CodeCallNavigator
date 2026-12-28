@@ -1,0 +1,114 @@
+namespace ccn_core
+
+priv struct RowRoot { symbol: str, name: str }
+@derive(Copy)
+priv struct RowCall { node: u32, possible: bool }
+priv struct RowMatch { name: str, certainty: EntryPointReachability }
+
+priv struct RowSearch {
+    roots: Map<u32, RowRoot> = Map.new()
+    incoming: Vec<Vec<RowCall>> = []
+    cache: Map<u32, Map<str, RowMatch>> = Map.new()
+    remaining: u64 = 100000
+    complete: bool = false
+}
+
+priv fn row_search(graph: GraphData) -> RowSearch {
+    let labels = route_names(graph)
+    let roots = Set.new<str>()
+    if graph.entry_points is .Some(entries) {
+        for id in entries.framework_entries { let _ = roots.insert(id.clone()) }
+        for id in entries.application_starts { let _ = roots.insert(id.clone()) }
+    }
+    let search = RowSearch { complete: graph.entry_points.is_some() || graph.nodes.is_empty() }
+    for i in 0..graph.nodes.len() {
+        let node = graph.nodes[i]
+        let aliases = labels.take_or(node.id, [])
+        if !roots.contains(node.id) { continue }
+        aliases.sort()
+        aliases.dedup()
+        let name = if aliases.is_empty() { node.label.clone() } else { std.text.join(aliases, ", ") }
+        search.roots.insert(i.to_u32(), RowRoot { symbol: node.id.clone(), name })
+    }
+    if !search.roots.is_empty() {
+        for group in incoming_calls(graph) {
+            let callers = Vec.new<RowCall>()
+            for i in group {
+                let edge = graph.edges[i]
+                callers.push(RowCall { node: edge.source, possible: possible_call(edge) })
+            }
+            search.incoming.push(move callers)
+        }
+    }
+    search
+}
+
+priv fn row_trace(mut search: RowSearch, target: u32) -> Map<str, RowMatch> {
+    let matches = Map.new<str, RowMatch>()
+    let walk = ReverseWalk {}
+    enqueue_caller(mut walk, CallerVisit { node: target, certainty: .Direct })
+    let budget = std.num.min(2048u64, search.remaining)
+    let head = 0u64
+    while head < walk.queue.len() {
+        let visit = walk.queue[head]
+        head += 1
+        if walk.best.lookup(visit.node) != .Some(visit.certainty) { continue }
+        if search.roots.get_view(visit.node) is .Some(root) {
+            matches.insert(root.symbol.clone(), RowMatch { name: root.name.clone(), certainty: visit.certainty })
+        }
+        let edges = search.incoming[visit.node.to_u64()]
+        if edges.len() > budget { search.complete = false }
+        let used = std.num.min(budget, edges.len())
+        for i in 0..used {
+            let certainty: EntryPointReachability = if edges[i].possible { .Possible } else { visit.certainty }
+            enqueue_caller(mut walk, CallerVisit { node: edges[i].node, certainty })
+        }
+        budget -= used
+        search.remaining -= used
+    }
+    matches
+}
+
+priv fn row_matches(mut search: RowSearch, members: [u32]) -> Map<str, RowMatch> {
+    let result = Map.new<str, RowMatch>()
+    if search.roots.is_empty() { return result }
+    for node in members {
+        if !search.cache.contains(node) {
+            let matches = row_trace(mut search, node)
+            search.cache.insert(node, move matches)
+        }
+        if search.cache.get_view(node) is .Some(matches) {
+            for id in matches.keys() {
+                if result.get_view(id) is .Some(old) && old.certainty == .Direct { continue }
+                if matches.get_view(id) is .Some(item) { result.insert(id.clone(), item.to_owned()) }
+            }
+        }
+    }
+    result
+}
+
+priv fn row_routes(mut before: RowSearch, old: [u32], mut after: RowSearch, new: [u32]) -> Vec<RowEntry> {
+    let left = row_matches(mut before, old)
+    let right = row_matches(mut after, new)
+    let symbols = left.keys()
+    for symbol in right.keys() {
+        if !left.contains(symbol) { symbols.push(symbol.clone()) }
+    }
+    let result = Vec.new<RowEntry>()
+    for symbol in symbols {
+        let name = ""
+        let first: Option<EntryPointReachability> = .None
+        let last: Option<EntryPointReachability> = .None
+        if left.get_view(symbol) is .Some(item) {
+            name = item.name.clone()
+            first = .Some(item.certainty)
+        }
+        if right.get_view(symbol) is .Some(item) {
+            name = item.name.clone()
+            last = .Some(item.certainty)
+        }
+        result.push(RowEntry { id: stable_row_id("entry", [symbol.clone()]), name, before: first, after: last })
+    }
+    result.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    result
+}

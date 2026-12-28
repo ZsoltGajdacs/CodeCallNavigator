@@ -1,0 +1,121 @@
+namespace ccn_core
+
+priv const IMPACT_RECORDS: u64 = 128
+priv const IMPACT_SYMBOLS: u64 = 16
+priv const IMPACT_RECORD_BYTES: u64 = 524288
+
+@derive(std.Json)
+pub struct ImpactChange {
+    path: str
+    status: str
+    old_start: u32
+    old_count: u32
+    unresolved: Option<str> = .None
+}
+
+pub struct ImpactPreview {
+    records: Vec<ImpactRecord> = []
+    mapped_ranges: u64 = 0
+    unmapped_ranges: u64 = 0
+    truncated: bool = false
+}
+
+pub struct ImpactRecord {
+    path: str
+    status: str
+    old_start: u32
+    old_count: u32
+    symbols: Vec<ImpactSymbol> = []
+    unresolved: Option<str>
+}
+
+@derive(Copy, Eq)
+pub enum ImpactCoverage { AnalyzedRange, DeclarationLine }
+
+@derive(Copy, Eq)
+pub enum ImpactEntry { ApplicationStart, Framework, Candidate }
+
+pub struct ImpactSymbol {
+    id: str
+    label: str
+    line: u32
+    coverage: ImpactCoverage
+    entry_kind: Option<ImpactEntry>
+    callers: Vec<ImpactCaller> = []
+}
+
+pub struct ImpactCaller {
+    id: str
+    label: str
+    path: Vec<str>
+    possible: bool
+    entry_kind: Option<ImpactEntry>
+    edges: Vec<ImpactEvidence> = []
+}
+
+@derive(std.Json)
+pub struct ImpactEvidence { kind: str, certainty: str, provenance: str }
+
+priv fn impact_record(change: ImpactChange, ranges: [ImpactRange], nodes: [Node], calls: ImpactCalls,
+                      mut truncated: bool) -> ImpactRecord fails { ArtifactError } {
+    let record = ImpactRecord { path: change.path.clone(), status: change.status.clone(), old_start: change.old_start,
+        old_count: change.old_count, unresolved: change.unresolved.clone() }
+    if record.unresolved.is_some() { return record }
+    if change.old_count == 0 {
+        record.unresolved = .Some("no_baseline_lines")
+        return record
+    }
+    if change.old_start == 0 { fail ArtifactError { message: "Expected one-based Git source range" } }
+    let last = change.old_start.to_u64() + change.old_count.to_u64() - 1
+    if last > std.u32.MAX.to_u64() { fail ArtifactError { message: "Git source range overflows" } }
+    let covered = Vec.new<ImpactLines>()
+    for item in ranges {
+        if item.lines.first > last.to_u32() || item.lines.last < change.old_start { continue }
+        covered.push(item.lines)
+        if record.symbols.len() == IMPACT_SYMBOLS { truncated = true }
+        else { record.symbols.push(impact_symbol(nodes, calls, item, mut truncated)) }
+    }
+    record.unresolved = coverage_gap(change.old_start, last.to_u32(), move covered)
+    record
+}
+
+priv fn map_impact(move graph: GraphData, changes: [ImpactChange]) -> ImpactPreview fails { ArtifactError } {
+    let result = ImpactPreview { truncated: changes.len() > IMPACT_RECORDS }
+    let calls = impact_calls(mut graph)
+    let index = flow_index(move graph) ?? fail invalid_field("saved source inventory")
+    let files = impact_files(index.graph.nodes)
+    let starts = Map.new<u64, Vec<u64>>()
+    let cache = Map.new<str, Vec<ImpactRange>>()
+    let remaining = IMPACT_RECORD_BYTES
+    for change in changes {
+        if result.records.len() == IMPACT_RECORDS { break }
+        if !cache.contains(change.path) {
+            let ranges = Vec.new<ImpactRange>()
+            if files.get_view(change.path) is .Some(indices) {
+                for i in indices {
+                    if impact_range(index, i, mut starts) is .Some(item) { ranges.push(item) }
+                }
+            }
+            cache.insert(change.path.clone(), ranges)
+        }
+        let ranges = cache.get_view(change.path) ?? fail invalid_field("source ranges")
+        let record = impact_record(change, ranges[..], index.graph.nodes, calls, mut result.truncated)?
+        let size = encode_impact_record(record).len()
+        if size > remaining {
+            result.truncated = true
+            break
+        }
+        remaining -= size
+        if record.symbols.is_empty() { result.unmapped_ranges += 1 }
+        else { result.mapped_ranges += 1 }
+        result.records.push(record)
+    }
+    result
+}
+
+pub fn preview_impact(text: str, changes: [ImpactChange]) -> ImpactPreview fails { ArtifactError } {
+    if changes.is_empty() { return ImpactPreview {} }
+    let doc = artifact_document(text)?
+    let saved = decode_artifact(doc.root())?
+    map_impact(move saved.graph, changes)?
+}

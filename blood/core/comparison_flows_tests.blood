@@ -1,0 +1,42 @@
+namespace ccn_core
+
+priv fn renamed_endpoint() -> FlowEndpoint fails { FlowError } {
+    let source = owned_graph()
+    let .Some(inventory) = source.flow_inventory else { fail FlowError { message: "Invalid test graph" } }
+    let body = inventory.functions[0].clone()
+    body.symbol = "renamed"
+    source.nodes.push(source.nodes[0].clone())
+    source.nodes[2].id = "renamed"
+    source.nodes[2].label = "Run"
+    source.flow_inventory = .Some(FlowInventory { functions: [body] })
+    .Available { index: flow_index(move source)? }
+}
+
+test "manual counterparts never imply rename or mutate the exact catalog" {
+    let old = FlowEndpoint.Available { index: flow_index(owned_graph())? }
+    let head = renamed_endpoint()?
+    let detail = pair_flows(old, head, "a", .Some("renamed"))?
+    assert detail.manual
+    assert detail.before is .Ready { .. } && detail.after is .Ready { .. }
+    let exact = pair_flows(old, head, "a", .None)?
+    assert !exact.manual && exact.after is .Unavailable { .. }
+    let rows = flow_catalog(old, head, "RUN", 0, 1)?
+    assert rows.complete && rows.total == 1
+    assert rows.rows[0].membership == .Added && rows.rows[0].before is .Missing
+    let page = flow_catalog(old, head, "", 1, 1)?
+    assert page.total == 3 && page.rows[0].symbol == "b"
+    assert (try pair_flows(old, head, "a\n", .None)).is_err()
+    assert (try flow_catalog(old, head, "", 0, 501)).is_err()
+}
+
+test "an unavailable endpoint carries no evidence of a removed symbol" {
+    let old = FlowEndpoint.Available { index: flow_index(owned_graph())? }
+    let head = FlowEndpoint.Unavailable { message: "corrupt" }
+    let page = flow_catalog(old, head, "", 0, 500)?
+    assert !page.complete && page.rows[0].membership == .Unknown
+    let pair = pair_flows(old, head, "a", .None)?
+    assert pair.after is .Unknown { message } && message == "corrupt"
+    let empty = FlowEndpoint.Available { index: flow_index(GraphData {})? }
+    assert flow_catalog(old, empty, "", 0, 500)?.rows[0].membership == .Removed
+    assert flow_catalog(old, empty, "", std.u64.MAX, 500)?.rows.is_empty()
+}

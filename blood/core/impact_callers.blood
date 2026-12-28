@@ -1,0 +1,130 @@
+namespace ccn_core
+
+priv const IMPACT_CALLERS: u64 = 8
+priv const IMPACT_DEPTH: u64 = 12
+priv const IMPACT_VISITED: u64 = 2048
+
+priv fn possible_call(edge: Edge) -> bool {
+    classification(edge).resolution != .Direct
+}
+
+priv fn saved_call_order(graph: GraphData, left: Edge, right: Edge) -> Ordering {
+    let source = graph.nodes[left.source.to_u64()].id.cmp(graph.nodes[right.source.to_u64()].id)
+    if source != .Equal { return source }
+    if possible_call(left) != possible_call(right) {
+        if possible_call(left) { return .Greater }
+        return .Less
+    }
+    left.kind.cmp(right.kind).then(certainty_tag(left.certainty).cmp(certainty_tag(right.certainty)))
+        .then(left.provenance.cmp(right.provenance))
+}
+
+// Snapshot comparison and impact attribution follow recorded invocations only.
+// Sorting by source first makes breadth-first tie breaking independent of export order.
+priv fn incoming_calls(graph: GraphData) -> Vec<Vec<u64>> {
+    let incoming = Vec.new<Vec<u64>>()
+    for i in 0..graph.nodes.len() { incoming.push([]) }
+    for i in 0..graph.edges.len() {
+        let edge = graph.edges[i]
+        if classification(edge).kind == .Call { incoming[edge.target.to_u64()].push(i) }
+    }
+    for edges in mut incoming {
+        edges.sort_by { a, b => saved_call_order(graph, graph.edges[a], graph.edges[b]) }
+    }
+    incoming
+}
+
+priv struct ImpactCalls {
+    edges: Vec<Edge>
+    incoming: Vec<Vec<u64>>
+    entries: Map<str, ImpactEntry> = Map.new()
+}
+
+priv fn impact_calls(mut graph: GraphData) -> ImpactCalls {
+    let incoming = incoming_calls(graph)
+    let entries = Map.new<str, ImpactEntry>()
+    if graph.entry_points is .Some(points) {
+        for id in points.candidates { entries.insert(id.clone(), .Candidate) }
+        for id in points.framework_entries { entries.insert(id.clone(), .Framework) }
+        for id in points.application_starts { entries.insert(id.clone(), .ApplicationStart) }
+    }
+    let edges = Vec.new<Edge>()
+    edges.append_move(move graph.edges)
+    graph.edges = []
+    ImpactCalls { edges, incoming, entries }
+}
+
+@derive(Copy)
+priv struct ImpactVisit { node: u64, distance: u64 }
+
+priv struct ImpactSearch {
+    queue: Vec<ImpactVisit>
+    parent: Map<u64, u64> = Map.new()
+    truncated: bool = false
+}
+
+priv fn impact_search(calls: ImpactCalls, target: u64) -> ImpactSearch {
+    let search = ImpactSearch { queue: [ImpactVisit { node: target, distance: 0 }] }
+    let remaining = IMPACT_VISITED
+    let head = 0u64
+    while head < search.queue.len() {
+        let visit = search.queue[head]
+        head += 1
+        let edges = calls.incoming[visit.node]
+        if visit.distance == IMPACT_DEPTH {
+            if !edges.is_empty() { search.truncated = true }
+            continue
+        }
+        for id in edges {
+            if remaining == 0 {
+                search.truncated = true
+                return search
+            }
+            remaining -= 1
+            let caller = calls.edges[id].source.to_u64()
+            if caller == target || search.parent.contains(caller) { continue }
+            search.parent.insert(caller, id)
+            search.queue.push(ImpactVisit { node: caller, distance: visit.distance + 1 })
+        }
+    }
+    search
+}
+
+priv fn impact_chain(nodes: [Node], calls: ImpactCalls, search: ImpactSearch, caller: u64) -> ImpactCaller {
+    let node = nodes[caller]
+    let entry = calls.entries.lookup(node.id)
+    let result = ImpactCaller { id: node.id.clone(), label: node.label.clone(), path: [node.id.clone()],
+        possible: entry == .Some(.Candidate), entry_kind: entry }
+    let cursor = caller
+    while search.parent.lookup(cursor) is .Some(index) {
+        let edge = calls.edges[index]
+        cursor = edge.target.to_u64()
+        result.path.push(nodes[cursor].id.clone())
+        if possible_call(edge) { result.possible = true }
+        result.edges.push(ImpactEvidence { kind: edge.kind.clone(), certainty: certainty_tag(edge.certainty),
+            provenance: edge.provenance.clone() })
+    }
+    result
+}
+
+priv fn impact_symbol(nodes: [Node], calls: ImpactCalls, item: ImpactRange, mut truncated: bool) -> ImpactSymbol {
+    let node = nodes[item.index]
+    let symbol = ImpactSymbol { id: node.id.clone(), label: node.label.clone(), line: node.line,
+        coverage: item.coverage, entry_kind: calls.entries.lookup(node.id) }
+    let search = impact_search(calls, item.index)
+    if search.truncated { truncated = true }
+    // Entry points outrank immediate callers. The first queue item is the target itself.
+    for entry in [true, false] {
+        for i in 1..search.queue.len() {
+            let visit = search.queue[i]
+            if calls.entries.contains(nodes[visit.node].id) != entry { continue }
+            if !entry && visit.distance != 1 { continue }
+            if symbol.callers.len() == IMPACT_CALLERS {
+                truncated = true
+                return symbol
+            }
+            symbol.callers.push(impact_chain(nodes, calls, search, visit.node))
+        }
+    }
+    symbol
+}

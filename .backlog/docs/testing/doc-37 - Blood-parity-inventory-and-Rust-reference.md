@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T13:52:53Z'
+updated_date: '2026-12-28T13:55:41Z'
 ---
 ## TASK-150 reference and restore
 
@@ -377,3 +377,7 @@ ArtifactParity checks the committed 104-function bundle and exact Rust publicati
 ## TASK-162 Graph library and SQLite isolation
 
 StorageParity opens real Rust and Blood SQLite generations, working graphs and retained commit variants across implementations. It covers interrupted writers, concurrent publication, unsafe paths and cache sidecars, malformed catalogues and indices, explicit reader release and lazy flow recovery after repair. In-memory retention tests cover shared objects and the 2 GiB policy. The native SQLite and POSIX wrappers stay in the engine. See doc-38 for replacement tests and cache versioning. Mac passed 65/68 and offline Linux 11/11.
+
+## TASK-163 Revision changes and impact
+
+ComparisonParity cross-checks saved comparisons, full differences, ordered rows, caller impact and diffy line hunks. Native tests cover bound continuation, byte exhaustion, missing or ambiguous owners, captured Git content, repeated lines, asymmetric edits and manual flow selection without implicit renames. Git capture and response envelope sizing for the CLI remain engine responsibilities. Replace the pure Myers implementation when a standard package can reproduce the paired hunk cases without adding native capabilities to core. Mac 15/15 and Linux 11/11.

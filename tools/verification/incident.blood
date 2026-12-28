@@ -165,6 +165,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             }
         } else if input.starts_with("artifact:") {
             provide { ccn_engine.Codec } { artifact_probe(input.strip_prefix("artifact:")?)? }
+        } else if input.starts_with("comparison:") {
+            comparison_probe(input.strip_prefix("comparison:")?)?
         } else if input.starts_with("flows:") { flow_probe(input.strip_prefix("flows:")?)? }
             else if input.starts_with("inputs:") { inputs_probe(input.strip_prefix("inputs:")?)? }
             else if input.starts_with("layers:") { layer_probe(input.strip_prefix("layers:")?)? }

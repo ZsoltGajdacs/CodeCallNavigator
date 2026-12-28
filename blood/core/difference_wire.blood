@@ -1,0 +1,34 @@
+namespace ccn_core
+
+pub fn encode_change(change: Change) -> str {
+    let scope = if change.scope == .Graph { "graph" } else { "artifact" }
+    let operation = match change.operation { .Add => "add", .Remove => "remove", .Replace => "replace" }
+    let wire = "{\"scope\":\"$scope\",\"section\":${std.json.encode(change.section)},\"entity\":${std.json.encode(change.entity)},\"operation\":\"$operation\",\"path\":${std.json.encode(change.path)}"
+    if change.before is .Some(value) { wire.push(",\"before\":$value") }
+    if change.after is .Some(value) { wire.push(",\"after\":$value") }
+    wire.push("}")
+    wire
+}
+
+pub fn encode_summary(summary: Map<str, Summary>) -> str {
+    let keys = summary.keys()
+    keys.sort()
+    let parts = Vec.new<str>()
+    for key in keys {
+        if summary.lookup(key) is .Some(totals) {
+            parts.push("${std.json.encode(key)}:${std.json.encode(totals)}")
+        }
+    }
+    "{${std.text.join(parts, ",")}}"
+}
+
+pub fn artifact_difference(before: str, after: str) -> str fails { ArtifactError } {
+    let result = detailed_difference(before, after)?
+    let wire = "{\"graph_equal\":${result.graph_equal},\"metadata_equal\":${result.metadata_equal},\"changes\":["
+    for i in 0..result.changes.len() {
+        if i > 0 { wire.push(",") }
+        wire.push(encode_change(result.changes[i]))
+    }
+    wire.push("],\"summary\":${encode_summary(result.summary)}}")
+    wire
+}

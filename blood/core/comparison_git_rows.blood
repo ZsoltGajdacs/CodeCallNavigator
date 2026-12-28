@@ -1,0 +1,63 @@
+namespace ccn_core
+
+priv fn git_row_status(edit: VerifiedEdit, old: [u32], new: [u32]) -> RowStatus {
+    if !edit.confirmed { return .Modified }
+    row_status(!old.is_empty(), !new.is_empty())
+}
+
+priv fn git_method_row(mut left: GitIndex, mut right: GitIndex, edit: VerifiedEdit, symbol: str,
+                       mut classes: Set<RowClass>) -> Option<ComparisonRow> {
+    let old = git_member(left, edit.old, symbol)
+    let new = git_member(right, edit.new, symbol)
+    let node = if !new.is_empty() && right.snapshot is .Some(side) {
+        side.flows.graph.nodes[new[0].to_u64()].clone()
+    } else if !old.is_empty() && left.snapshot is .Some(side) {
+        side.flows.graph.nodes[old[0].to_u64()].clone()
+    } else { return .None }
+    let class_id: Option<str> = .None
+    if row_class(node) is .Some(key) && git_class_in_file(left, key, edit.path) && git_class_in_file(right, key, edit.path) {
+        class_id = .Some(row_class_id(key))
+        let _ = classes.insert(key.clone())
+    }
+    let available = edit.paired && (git_has_flow(left, edit.old, symbol) || git_has_flow(right, edit.new, symbol))
+    let entries = row_routes(mut left.search, old, mut right.search, new)
+    .Some(ComparisonRow { id: stable_row_id("method", [symbol.clone()]), kind: .Method,
+        name: row_signature(node), name_details: .Some(row_method_details(node)), file: edit.path.clone(),
+        status: git_row_status(edit, old, new), changes_in: [.Source], entry_points: entries,
+        class_id, symbol: .Some(symbol.clone()), flow_available: .Some(available) })
+}
+
+priv fn git_class_row(mut left: GitIndex, mut right: GitIndex, edit: VerifiedEdit, key: RowClass) -> ComparisonRow {
+    let old = git_class_members(left, edit.old, key)
+    let new = git_class_members(right, edit.new, key)
+    let visibility: Option<Visibility> = .None
+    if !new.is_empty() && right.snapshot is .Some(side) { visibility = row_visibility(side, key, new) }
+    else if left.snapshot is .Some(side) { visibility = row_visibility(side, key, old) }
+    let entries = row_routes(mut left.search, old, mut right.search, new)
+    ComparisonRow { id: row_class_id(key), kind: .Class, name: row_class_name(key),
+        name_details: .Some(row_class_details(key, visibility)), file: edit.path.clone(),
+        status: git_row_status(edit, old, new), changes_in: [.Members],
+        entry_points: entries, flow_available: .Some(edit.paired) }
+}
+
+priv fn git_attribution(mut left: GitIndex, mut right: GitIndex, file: SourceFile) -> Vec<ComparisonRow> {
+    let texts = git_texts(file)
+    if texts.reason.is_some() || texts.old == texts.new { return [] }
+    let edit = git_verified(left, right, file, texts)
+    if edit.old.is_none() && edit.new.is_none() { return [] }
+    let hunks = source_hunks(texts.old, texts.new)
+    let symbols = Set.new<str>()
+    git_owners(left, edit.old, hunks, true, mut symbols)
+    git_owners(right, edit.new, hunks, false, mut symbols)
+    let classes = Set.new<RowClass>()
+    let rows = Vec.new<ComparisonRow>()
+    let ids = symbols.items()
+    ids.sort()
+    for symbol in ids {
+        if git_method_row(mut left, mut right, edit, symbol, mut classes) is .Some(row) { rows.push(move row) }
+    }
+    let keys = classes.items()
+    keys.sort_by { a, b => compare_row_class(a, b) }
+    for key in keys { rows.push(git_class_row(mut left, mut right, edit, key)) }
+    rows
+}

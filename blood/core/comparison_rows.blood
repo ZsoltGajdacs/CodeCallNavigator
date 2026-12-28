@@ -1,0 +1,112 @@
+namespace ccn_core
+
+pub struct RowSource { file: str, before: Option<str>, after: Option<str> }
+
+priv struct RowPair { file: str, before: RowSide, after: RowSide }
+
+pub struct ComparisonRows {
+    changes: Vec<ComparisonRow> = []
+    entry_point_search_complete: bool = false
+    priv sources: Map<str, RowPair> = Map.new()
+    priv before: Option<ArchitectureFacts> = .None
+    priv after: Option<ArchitectureFacts> = .None
+}
+
+pub fn row_source(rows: ComparisonRows, id: str) -> Option<RowSource> {
+    let .Some(pair) = rows.sources.get_view(id) else { return .None }
+    .Some(RowSource { file: pair.file.clone(), before: row_content(rows.before, pair.before),
+        after: row_content(rows.after, pair.after) })
+}
+
+priv struct RowClassChanges { file: RowFile, declaration: bool = false, members: bool = false }
+
+priv struct RowOutline {
+    rows: ComparisonRows = ComparisonRows {}
+    classes: Map<RowClass, RowClassChanges> = Map.new()
+}
+
+priv fn row_insert(mut outline: RowOutline, move row: ComparisonRow, before: RowSide, after: RowSide) {
+    outline.rows.sources.insert(row.id.clone(), RowPair { file: row.file.clone(), before, after })
+    outline.rows.changes.push(move row)
+}
+
+priv fn row_add_file(mut outline: RowOutline, before: ComparisonSnapshot, after: ComparisonSnapshot, file: RowFile) {
+    if row_owner(before, after, file) is .Some(owner) && !outline.classes.contains(owner) {
+        outline.classes.insert(owner.clone(), RowClassChanges { file: file.clone(), declaration: true })
+        return
+    }
+    let id = stable_row_id("file", [file.build.clone(), file.project.clone(), file.file.clone()])
+    let name = std.path.file_name(file.file) ?? file.file.clone()
+    let status = row_status(before.files.contains(file), after.files.contains(file))
+    let row = ComparisonRow { id, kind: .File, name, file: row_display_path(file.file), status, changes_in: [.Source] }
+    row_insert(mut outline, move row, row_side(before, file), row_side(after, file))
+}
+
+priv fn row_target(side: ComparisonSnapshot, id: str) -> Vec<u32> {
+    if side.symbols.lookup(id) is .Some(i) { return [i] }
+    []
+}
+
+priv fn row_add_method(mut outline: RowOutline, mut before: ComparisonSnapshot, mut after: ComparisonSnapshot, method: RowMethod) {
+    let old = row_target(before, method.id)
+    let new = row_target(after, method.id)
+    let entries = row_routes(mut before.search, old, mut after.search, new)
+    let node = if method.new is .Some(index) { after.flows.graph.nodes[index.to_u64()].clone() }
+        else { before.flows.graph.nodes[old[0].to_u64()].clone() }
+    let file = row_file(node)
+    let class_id: Option<str> = .None
+    if row_class(node) is .Some(owner) {
+        class_id = .Some(row_class_id(owner))
+        let changes = outline.classes.take_or(owner, RowClassChanges { file: file.clone() })
+        changes.members = true
+        outline.classes.insert(owner.clone(), move changes)
+    }
+    let available = row_flow(before, method.id).is_some() || row_flow(after, method.id).is_some()
+    let row = ComparisonRow { id: stable_row_id("method", [node.id.clone()]), kind: .Method,
+        name: row_signature(node), name_details: .Some(row_method_details(node)), file: row_display_path(file.file),
+        status: row_status(method.old.is_some(), method.new.is_some()), changes_in: method.facets.clone(),
+        entry_points: entries, class_id, symbol: .Some(node.id.clone()), flow_available: .Some(available) }
+    let first = if method.old is .Some(i) { row_file(before.flows.graph.nodes[i.to_u64()]) } else { file.clone() }
+    let last = if method.new is .Some(j) { row_file(after.flows.graph.nodes[j.to_u64()]) } else { file.clone() }
+    row_insert(mut outline, move row, row_side(before, first), row_side(after, last))
+}
+
+priv fn row_members(side: ComparisonSnapshot, key: RowClass) -> Vec<u32> {
+    if side.classes.get_view(key) is .Some(members) { return members.to_owned() }
+    []
+}
+
+priv fn row_add_class(mut outline: RowOutline, mut before: ComparisonSnapshot, mut after: ComparisonSnapshot, key: RowClass) {
+    let .Some(facts) = outline.classes.get_view(key) else { return }
+    let old = row_members(before, key)
+    let new = row_members(after, key)
+    let entries = row_routes(mut before.search, old, mut after.search, new)
+    let present = row_has_class(after, key)
+    let visibility = if present { row_visibility(after, key, new) } else { row_visibility(before, key, old) }
+    let facets = Vec.new<RowFacet>()
+    if facts.declaration { facets.push(.Declaration) }
+    if facts.members { facets.push(.Members) }
+    let row = ComparisonRow { id: row_class_id(key), kind: .Class, name: row_class_name(key),
+        name_details: .Some(row_class_details(key, visibility)), file: row_display_path(facts.file.file),
+        status: row_status(row_has_class(before, key), present), changes_in: facets, entry_points: entries }
+    let first = row_side(before, facts.file)
+    let last = row_side(after, facts.file)
+    row_insert(mut outline, move row, first, last)
+}
+
+pub fn compare_rows(before: str, after: str) -> ComparisonRows fails { ArtifactError } {
+    let left = comparison_snapshot(before)?
+    let right = comparison_snapshot(after)?
+    let outline = RowOutline {}
+    let methods = row_methods(left, right)
+    for file in row_changed_files(left, right, methods) { row_add_file(mut outline, left, right, file) }
+    for method in methods { row_add_method(mut outline, mut left, mut right, method) }
+    let keys = outline.classes.keys()
+    keys.sort_by { a, b => compare_row_class(a, b) }
+    for key in keys { row_add_class(mut outline, mut left, mut right, key) }
+    sort_rows(mut outline.rows.changes)
+    outline.rows.entry_point_search_complete = left.search.complete && right.search.complete
+    outline.rows.before = move left.flows.graph.architecture
+    outline.rows.after = move right.flows.graph.architecture
+    move outline.rows
+}

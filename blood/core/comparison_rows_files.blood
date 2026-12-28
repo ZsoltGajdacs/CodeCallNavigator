@@ -1,0 +1,87 @@
+namespace ccn_core
+
+priv fn row_line_number(text: str, byte: u64) -> u64 {
+    let count = 1u64
+    for i in 0..byte {
+        if text.byte(i) == 10 { count += 1 }
+    }
+    count
+}
+
+priv struct CoveredLines { first: u64, last: u64 }
+
+priv fn row_covered(side: ComparisonSnapshot, file: RowFile, changed: Set<str>, text: str) -> Vec<CoveredLines> {
+    let ranges = Vec.new<CoveredLines>()
+    let .Some(members) = side.file_nodes.get_view(file) else { return ranges }
+    for i in members {
+        let node = side.flows.graph.nodes[i.to_u64()]
+        if !changed.contains(node.id) { continue }
+        let line = node.line.to_u64()
+        if row_flow(side, node.id) is .Some(flow) {
+            let start = row_line_number(text, flow.span.start)
+            let first = if line == 0 { start } else { std.num.min(start, line) }
+            ranges.push(CoveredLines { first, last: row_line_number(text, flow.span.end - 1) })
+        } else if line != 0 { ranges.push(CoveredLines { first: line, last: line }) }
+    }
+    ranges
+}
+
+priv fn row_uncovered(hunks: [Hunk], ranges: [CoveredLines], old: bool) -> bool {
+    let target: LineKind = if old { .Delete } else { .Insert }
+    for hunk in hunks {
+        let at = if old { hunk.before.start } else { hunk.after.start }
+        for line in hunk.lines {
+            if line.kind == .Context { at += 1 }
+            else if line.kind == target {
+                let found = false
+                for span in ranges {
+                    if span.first <= at && at <= span.last {
+                        found = true
+                        break
+                    }
+                }
+                if !found { return true }
+                at += 1
+            }
+        }
+    }
+    false
+}
+
+priv fn row_file_changed(before: ComparisonSnapshot, after: ComparisonSnapshot, file: RowFile, changed: Set<str>) -> bool {
+    let .Some(i) = before.files.lookup(file) else { return true }
+    let .Some(j) = after.files.lookup(file) else { return true }
+    let .Some(old) = before.flows.graph.architecture else { return true }
+    let .Some(new) = after.flows.graph.architecture else { return true }
+    let a = old.files[i]
+    let b = new.files[j]
+    if a.names != b.names || a.kinds != b.kinds || a.annotations != b.annotations ||
+        a.base_types != b.base_types || a.annotated_interfaces != b.annotated_interfaces ||
+        a.is_interface != b.is_interface { return true }
+    let .Some(left) = row_text(before, file) else { return false }
+    let .Some(right) = row_text(after, file) else { return false }
+    if left == right { return false }
+    if left.len() > MAX_SOURCE_BYTES || right.len() > MAX_SOURCE_BYTES { return true }
+    let hunks = source_hunks(left, right)
+    row_uncovered(hunks, row_covered(before, file, changed, left), true) ||
+        row_uncovered(hunks, row_covered(after, file, changed, right), false)
+}
+
+priv fn row_display_path(path: str) -> str {
+    if path.starts_with("@repo/") { path[6..].clone() } else { path.clone() }
+}
+
+priv fn row_changed_files(before: ComparisonSnapshot, after: ComparisonSnapshot, methods: [RowMethod]) -> Vec<RowFile> {
+    let changed = Set.new<str>()
+    for method in methods { let _ = changed.insert(method.id.clone()) }
+    let files = before.files.keys()
+    for file in after.files.keys() {
+        if !before.files.contains(file) { files.push(file.clone()) }
+    }
+    files.sort_by { a, b => row_file_order(a, b) }
+    let result = Vec.new<RowFile>()
+    for file in files {
+        if row_file_changed(before, after, file, changed) { result.push(file.clone()) }
+    }
+    result
+}

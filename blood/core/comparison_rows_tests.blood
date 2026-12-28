@@ -1,0 +1,85 @@
+namespace ccn_core
+
+priv fn row_fixture() -> str {
+    let source = r#""architecture":{"version":1,"files":[{"file":"@repo/lib.rs","project":"app","build":"@repo/","names":["P"],"kinds":["class"],"content":"abc"}]}"#
+    let flow = r#""flow_inventory":{"version":1,"functions":[{"symbol":"a","language":"rust","build":"@repo/","project":"app","file":"@repo/lib.rs","span":{"start":0,"end":3}}]}"#
+    let starts = r#""entry_points":{"candidates":[],"application_starts":["a"]}"#
+    validation_fixture("$source,$flow,$starts")
+}
+
+test "saved methods ignore byte relocation but retain actual body changes and bind exact source" {
+    let old = row_fixture()
+    assert compare_rows(old, old)?.changes.is_empty()
+    let moved = old.replace(r#""start":0,"end":3"#, r#""start":1,"end":4"#).replace("abc", " abc")
+    let relocation = compare_rows(old, moved)?
+    assert relocation.changes.len() == 1 && relocation.changes[0].changes_in == [.Declaration]
+    let body = compare_rows(old, old.replace("abc", "def"))?
+    assert body.entry_point_search_complete && body.changes.len() == 2
+    assert body.changes[0].kind == .Class && body.changes[0].changes_in == [.Members]
+    assert body.changes[1].class_id == .Some(body.changes[0].id.clone())
+    assert body.changes[1].changes_in == [.Source] && body.changes[1].flow_available == .Some(true)
+    assert body.changes[1].entry_points[0].before == .Some(.Direct)
+    let pair = row_source(body, body.changes[1].id).get()?
+    assert pair.before == .Some("abc") && pair.after == .Some("def") && pair.file == "lib.rs"
+    assert row_source(body, "unknown").is_none()
+    assert encode_rows(body).contains(r#""symbol":"a","flow_available":true"#)
+}
+
+test "relationship variants affect caller flow but non-call references do not" {
+    let old = row_fixture()
+    let updated = old.replace(r#""count":1"#, r#""count":2"#)
+    let rows = compare_rows(old, updated)?
+    assert rows.changes.len() == 2 && rows.changes[1].changes_in == [.Flow]
+    assert compare_rows(old.replace("call\"", "reference\""), updated.replace("call\"", "reference\""))?.changes.is_empty()
+}
+
+test "ambiguous declaration and missing recorded source have a file fallback" {
+    let old = row_fixture().replace(r#""names":["P"]"#, r#""names":["P","Q"]"#)
+    let new = old.replace(r#","content":"abc""#, "").replace(r#""class""#, r#""interface""#)
+    let rows = compare_rows(old, new)?
+    assert rows.changes.len() == 1 && rows.changes[0].kind == .File && rows.changes[0].name == "lib.rs"
+    let source = row_source(rows, rows.changes[0].id).get()?
+    assert source.before == .Some("abc") && source.after.is_none()
+}
+
+test "entry search follows invocations only and computes certainty independently per endpoint" {
+    let graph = GraphData { nodes: [Node { id: "root", label: "Start" }, Node { id: "work" }],
+        entry_points: .Some(EntryPoints { application_starts: ["root"] }),
+        edges: [Edge { source: 0, target: 1, certainty: .Possible, count: 1 },
+            Edge { source: 0, target: 1, kind: "reference", certainty: .Direct, count: 1 }] }
+    let before = row_search(graph)
+    graph.edges[0].certainty = .Direct
+    let after = row_search(graph)
+    let entries = row_routes(mut before, [1], mut after, [1])
+    assert entries.len() == 1 && entries[0].name == "Start"
+    assert entries[0].before == .Some(.Possible) && entries[0].after == .Some(.Direct)
+    let exhausted = row_search(graph)
+    exhausted.remaining = 0
+    let _ = row_routes(mut before, [1], mut exhausted, [1])
+    assert !exhausted.complete && before.complete
+}
+
+test "TypeScript classes follow the semantic owner chain and occurrence" {
+    let base = four_strings("", "ClassDeclaration", "Thing", "")
+    let owner = "[${std.json.encode(base)},0]"
+    let method = four_strings(owner, "MethodDeclaration", "run", "sig")
+    let semantic = "[${std.json.encode(method)},0]"
+    let node = Node { id: four_strings("typescript", "@repo/", "@repo/a.ts", semantic),
+        language: "typescript", build: "@repo/", file: "@repo/a.ts", container: "a.ts" }
+    let key = row_class(node).get()?
+    assert key.semantic == owner && row_class_name(key) == "Thing"
+    assert row_class_id(key) == stable_row_id("class", ["@repo/", "", "@repo/a.ts", owner])
+}
+
+test "HTTP aliases name recognized entries without promoting unregistered handlers" {
+    let site = SourceSite { file: "api", line: 1 }
+    let route = RouteFact { kind: "http", build: "app", application: "server", framework: "spring",
+        site, symbol: .Some("a"), path: .Some("/health"), methods: ["GET"] }
+    let graph = GraphData { nodes: [Node { id: "a" }], boundaries: .Some(BoundaryInventory { routes: [route] }) }
+    let before = row_search(graph)
+    graph.entry_points = .Some(EntryPoints { framework_entries: ["a"] })
+    let after = row_search(graph)
+    let rows = row_routes(mut before, [0], mut after, [0])
+    assert rows.len() == 1 && rows[0].name == "GET /health"
+    assert rows[0].before.is_none() && rows[0].after == .Some(.Direct)
+}

@@ -1,0 +1,82 @@
+namespace ccn_core
+
+// Opposite edits commute when there is no intervening context. Keep the two
+// ranges independent until both passes have resolved repeated-line ties.
+priv fn commute_changes(mut first: ChangeWindow, mut second: ChangeWindow) {
+    let a = first.a + (second.end_a-second.a)
+    let b = first.b + (second.end_b-second.b)
+    first.end_a = second.end_a
+    first.end_b = second.end_b
+    second.a = first.a
+    second.b = first.b
+    first.a = a
+    first.b = b
+    second.end_a = a
+    second.end_b = b
+}
+
+priv fn align_earlier(a: [str], b: [str], mut w: ChangeWindow, deletion: bool,
+                      mut past: Vec<ChangeWindow>, mut future: Vec<ChangeWindow>) {
+    loop {
+        let start = if past.is_empty() { 0u64 } else { past[past.len()-1].end_a }
+        while w.a > start {
+            let same = if deletion { a[w.end_a-1] == b[w.b-1] } else { b[w.end_b-1] == a[w.a-1] }
+            if !same { return }
+            w.a -= 1
+            w.b -= 1
+            w.end_a -= 1
+            w.end_b -= 1
+        }
+        if (try past.pop()).ok() is .Some(item) {
+            let prev = item
+            if (prev.a < prev.end_a) == deletion {
+                w.a = prev.a
+                w.b = prev.b
+            } else {
+                commute_changes(mut prev,mut w)
+                future.push(prev)
+            }
+        } else { return }
+    }
+}
+
+priv fn align_later(a: [str], b: [str], mut w: ChangeWindow, deletion: bool,
+                    mut past: Vec<ChangeWindow>, mut future: Vec<ChangeWindow>) {
+    loop {
+        let stop = if future.is_empty() { a.len() } else { future[future.len()-1].a }
+        while w.end_a < stop {
+            let same = if deletion { a[w.a] == b[w.end_b] } else { b[w.b] == a[w.end_a] }
+            if !same { return }
+            w.a += 1
+            w.b += 1
+            w.end_a += 1
+            w.end_b += 1
+        }
+        if (try future.pop()).ok() is .Some(item) {
+            let next = item
+            if (next.a < next.end_a) == deletion {
+                w.end_a = next.end_a
+                w.end_b = next.end_b
+            } else {
+                commute_changes(mut w,mut next)
+                past.push(next)
+            }
+        } else { return }
+    }
+}
+
+// Match diffy's preference for merging like edits, then placing the change
+// as late as possible. Two stacks avoid shifting the entire script per edit.
+priv fn align_changes(a: [str], b: [str], move future: Vec<ChangeWindow>, deletion: bool) -> Vec<ChangeWindow> {
+    let past = Vec.new<ChangeWindow>()
+    future.reverse()
+    while (try future.pop()).ok() is .Some(item) {
+        let w = item
+        if (w.a < w.end_a) == deletion {
+            align_earlier(a,b,mut w,deletion,mut past,mut future)
+            align_later(a,b,mut w,deletion,mut past,mut future)
+        }
+        past.push(w)
+    }
+    past
+}

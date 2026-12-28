@@ -1,0 +1,157 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum Scope { Graph, Artifact }
+
+@derive(Copy, Eq)
+pub enum DifferenceOperation { Add, Remove, Replace }
+
+// The payloads are complete JSON values. None means absent, distinct from
+// Some("null"). The path is relative to the identified entity.
+pub struct Change {
+    scope: Scope
+    section: str
+    entity: str
+    operation: DifferenceOperation
+    path: str
+    before: Option<str>
+    after: Option<str>
+}
+
+@derive(Copy, std.Json)
+pub struct Summary {
+    changed_entities: u64 = 0
+    records: u64 = 0
+    added: u64 = 0
+    removed: u64 = 0
+    replaced: u64 = 0
+}
+
+pub struct Difference {
+    graph_equal: bool = true
+    metadata_equal: bool = true
+    changes: Vec<Change> = []
+    summary: Map<str, Summary> = Map.new()
+}
+
+priv struct DiffLocation {
+    scope: Scope = .Graph
+    section: str
+    entity: str = ""
+    path: str = ""
+}
+
+priv fn diff_pointer(path: str, field: str) -> str {
+    let escaped = field.replace("~", "~0").replace("/", "~1")
+    "$path/$escaped"
+}
+
+priv fn diff_record(loc: DiffLocation, move before: Option<str>, move after: Option<str>, mut changes: Vec<Change>) {
+    if before == after { return }
+    let op: DifferenceOperation = .Replace
+    if before is .None { op = .Add }
+    if after is .None { op = .Remove }
+    changes.push(Change {
+        scope: loc.scope, section: loc.section.clone(), entity: loc.entity.clone(),
+        operation: op, path: loc.path.clone(), before: move before, after: move after,
+    })
+}
+
+priv fn diff_payload(items: Vec<str>, singleton: bool) -> Option<str> {
+    if items.is_empty() { return .None }
+    if singleton && items.len() == 1 { return .Some(items[0].clone()) }
+    .Some(diff_array(items))
+}
+
+priv fn diff_walk_groups(loc: DiffLocation, policy: DiffGroup, a: std.json.DocNode, b: std.json.DocNode, mut changes: Vec<Change>) fails { ArtifactError } {
+    let left = diff_groups(a, policy, true)?
+    let right = diff_groups(b, policy, true)?
+    let singleton = policy == .Nodes || policy == .Functions || policy == .Files
+    let keys = diff_group_keys(left, right)
+    for key in keys {
+        let old = left.remove(key) ?? []
+        let new = right.remove(key) ?? []
+        if old == new { continue }
+        let entity = if policy == .Values { "${loc.path}:$key" } else { key.clone() }
+        let child = DiffLocation { scope: loc.scope, section: loc.section.clone(), entity }
+        if singleton && old.len() == 1 && new.len() == 1 {
+            let from_doc = artifact_document(old[0])?
+            let to_doc = artifact_document(new[0])?
+            diff_walk(child, .Some(from_doc.root()), .Some(to_doc.root()), mut changes)?
+        } else {
+            diff_record(child, diff_payload(old, singleton), diff_payload(new, singleton), mut changes)
+        }
+    }
+}
+
+priv fn diff_json(value: Option<std.json.DocNode>) -> Option<str> {
+    if value is .Some(node) { return .Some(node.encode()) }
+    .None
+}
+
+priv fn diff_walk(loc: DiffLocation, before: Option<std.json.DocNode>, after: Option<std.json.DocNode>, mut changes: Vec<Change>) fails { ArtifactError } {
+    if before is .Some(a) && after is .Some(b) {
+        if a.is_object() && b.is_object() {
+            for key in diff_keys(a, b) {
+                let child = loc.clone()
+                child.path = diff_pointer(loc.path, key)
+                diff_walk(child, a.get(key), b.get(key), mut changes)?
+            }
+            return
+        }
+        if loc.entity.is_empty() && a.is_array() && b.is_array() && diff_collection(loc.section, loc.path) is .Some(policy) {
+            diff_walk_groups(loc, policy, a, b, mut changes)?
+            return
+        }
+    }
+    diff_record(loc, diff_json(before), diff_json(after), mut changes)
+}
+
+priv fn diff_order(a: Change, b: Change) -> Ordering {
+    if a.scope != b.scope { return if a.scope == .Graph { .Less } else { .Greater } }
+    if a.section != b.section { return a.section.cmp(b.section) }
+    if a.entity != b.entity { return a.entity.cmp(b.entity) }
+    // A single traversal emits exactly one operation per entity and pointer.
+    a.path.cmp(b.path)
+}
+
+priv fn diff_summary(move changes: Vec<Change>) -> Difference {
+    changes.sort_by { a, b => diff_order(a, b) }
+    let result = Difference {}
+    for i in 0..changes.len() {
+        let item = changes[i]
+        if item.scope == .Artifact || item.section == "analysis" { result.metadata_equal = false }
+        else { result.graph_equal = false }
+        let key = if item.scope == .Graph { diff_pointer("/graph", item.section) } else { diff_pointer("", item.entity) }
+        let totals = result.summary.lookup(key) ?? Summary {}
+        if i == 0 || item.scope != changes[i-1].scope || item.section != changes[i-1].section || item.entity != changes[i-1].entity {
+            totals.changed_entities += 1
+        }
+        totals.records += 1
+        match item.operation {
+            .Add => { totals.added += 1 },
+            .Remove => { totals.removed += 1 },
+            .Replace => { totals.replaced += 1 },
+        }
+        result.summary.insert(key, totals)
+    }
+    result.changes = move changes
+    result
+}
+
+pub fn detailed_difference(before: str, after: str) -> Difference fails { ArtifactError } {
+    let left = artifact_document(canonical_artifact(before)?)?
+    let right = artifact_document(canonical_artifact(after)?)?
+    let a = saved_field(left.root(), "graph")?
+    let b = saved_field(right.root(), "graph")?
+    let changes = Vec.new<Change>()
+    for key in diff_keys(a, b) {
+        diff_walk(DiffLocation { section: key.clone() }, a.get(key), b.get(key), mut changes)?
+    }
+    for key in diff_keys(left.root(), right.root()) {
+        if key == "schema" || key == "graph" { continue }
+        let loc = DiffLocation { scope: .Artifact, section: "extensions", entity: key.clone() }
+        diff_walk(loc, left.root().get(key), right.root().get(key), mut changes)?
+    }
+    diff_summary(move changes)
+}
