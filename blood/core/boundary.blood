@@ -1,0 +1,107 @@
+namespace ccn_core
+
+pub struct BoundaryInventory {
+    version: u32 = 1
+    routes: Vec<RouteFact> = []
+    uses: Vec<BoundaryUse> = []
+}
+
+pub struct RouteFact {
+    symbol: Option<str> = .None
+    build: str
+    application: str
+    framework: str
+    kind: str
+    path: Option<str> = .None
+    methods: Vec<str> = []
+    site: SourceSite
+    restrictions: Vec<str> = []
+    order: Option<i32> = .None
+}
+
+pub struct BoundaryUse {
+    symbol: str
+    build: str
+    application: str
+    kind: str
+    path: str
+    method: Option<str> = .None
+    site: SourceSite
+    rule: str
+    flow: bool
+}
+
+priv fn validate_boundary_owner(build: str, application: str, kind: str, site: SourceSite) fails { InvalidGraph } {
+    if build.is_empty() || application.trim().is_empty() {
+        fail InvalidGraph { message: "Boundary fact needs build/application owner" }
+    }
+    if kind != "http" && kind != "navigation" { fail InvalidGraph { message: "Invalid boundary kind" } }
+    if !valid_site(site) { fail InvalidGraph { message: "Invalid boundary source site" } }
+}
+
+priv fn valid_route_method(method: str, framework: str) -> bool {
+    if method.is_empty() { return false }
+    let punctuation = r"!#$%&'*+-.^_`|~"
+    for i in 0..method.len() {
+        let c = method.byte(i)
+        if std.text.is_ascii_upper(c) { continue }
+        if framework != "jax_rs" { return false }
+        if std.text.is_ascii_alnum(c) { continue }
+        let allowed = false
+        for j in 0..punctuation.len() {
+            if punctuation.byte(j) == c { allowed = true }
+        }
+        if !allowed { return false }
+    }
+    true
+}
+
+priv fn validate_route(route: RouteFact, ids: Set<str>) fails { InvalidGraph } {
+    validate_boundary_owner(route.build, route.application, route.kind, route.site)?
+    let known = match route.framework {
+        "next" | "spring" | "aspnet" | "axum" | "actix_web" | "jax_rs" => true,
+        _ => false,
+    }
+    if !known { fail InvalidGraph { message: "Unknown boundary framework" } }
+    if route.symbol is .Some(id) {
+        if !ids.contains(id) { fail InvalidGraph { message: "Route references missing symbol: $id" } }
+    }
+    for method in route.methods {
+        if !valid_route_method(method, route.framework) { fail InvalidGraph { message: "Invalid route method" } }
+    }
+}
+
+priv fn validate_boundaries(inventory: BoundaryInventory, ids: Set<str>) fails { InvalidGraph } {
+    if inventory.version != 1 { fail InvalidGraph { message: "Unsupported boundary inventory version" } }
+    for route in inventory.routes { validate_route(route, ids)? }
+    for usage in inventory.uses {
+        validate_boundary_owner(usage.build, usage.application, usage.kind, usage.site)?
+        if !ids.contains(usage.symbol) { fail InvalidGraph { message: "Boundary use references missing symbol" } }
+        if usage.rule.trim().is_empty() { fail InvalidGraph { message: "Boundary use needs a rule" } }
+        if usage.flow && usage.site.span.is_none() { fail InvalidGraph { message: "Boundary flow needs exact call span" } }
+    }
+}
+
+priv fn validate_boundary_paths(inventory: BoundaryInventory, owners: Roots) fails { InvalidPath } {
+    for route in inventory.routes {
+        let _build = portable(owners, route.build)?
+        let _file = portable(owners, route.site.file)?
+    }
+    for usage in inventory.uses {
+        let _build = portable(owners, usage.build)?
+        let _file = portable(owners, usage.site.file)?
+    }
+}
+
+priv fn prune_boundaries(move inventory: BoundaryInventory, excluded: Set<str>) -> BoundaryInventory {
+    inventory.uses.retain { usage => !excluded.contains(usage.symbol) }
+    for i in 0..inventory.routes.len() {
+        if inventory.routes[i].symbol is .Some(id) {
+            if excluded.contains(id) {
+                inventory.routes[i].symbol = .None
+                inventory.routes[i].restrictions.push("target excluded by declaration policy")
+            }
+        }
+    }
+    inventory
+}

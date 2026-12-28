@@ -1,4 +1,4 @@
-//! Headless differential probe for the core's ordered incident relationships.
+//! Headless differential probe for core graph and search operations.
 use anyhow::{Context, Result, bail};
 use codecallnavigator_core::{
     graph::{Direction, Filter, GraphIndex},
@@ -102,6 +102,13 @@ fn symbol_ids(input: &str) -> Result<String> {
 fn run() -> Result<()> {
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
+    if let Some(data) = input.strip_prefix("search:") {
+        print!(
+            "{}",
+            serde_json::from_str::<SearchFixture>(data)?.evaluate()?
+        );
+        return Ok(());
+    }
     if input.starts_with('{') {
         print!("{}", serde_json::from_str::<Request>(&input)?.evaluate()?);
         return Ok(());
@@ -244,5 +251,193 @@ impl Request {
             s.omitted_nodes,
             s.omitted_edges
         ]))
+    }
+}
+
+use codecallnavigator_core::{
+    boundary::BoundaryInventory,
+    model::EntryPoints,
+    query::EntryPointSelection,
+    search::{NameSearchIndex, NameSearchQuery, SearchCategory, SearchTarget},
+};
+
+#[derive(serde::Deserialize)]
+struct SearchFixture {
+    rows: Vec<[String; 6]>,
+    links: Vec<(u32, u32)>,
+    op: String,
+    text: String,
+    offset: usize,
+    limit: usize,
+    metadata: bool,
+    witness: Vec<String>,
+    depth: u32,
+}
+
+impl SearchFixture {
+    fn graph(&self) -> Result<GraphIndex> {
+        let nodes = self
+            .rows
+            .iter()
+            .map(|[id, label, signature, container, build, language]| Node {
+                id: id.clone(),
+                label: label.clone(),
+                signature: signature.clone(),
+                container: container.clone(),
+                build: build.clone(),
+                language: language.clone(),
+                project: "app".into(),
+                is_test: id == "hidden",
+                ..Node::default()
+            })
+            .collect();
+        let edges = self
+            .links
+            .iter()
+            .map(|&(from, to)| Edge {
+                from,
+                to,
+                kind: "call".into(),
+                certainty: "direct".into(),
+                count: 1,
+                provenance: String::new(),
+                evidence: vec![],
+            })
+            .collect();
+        let mut data = GraphData {
+            nodes,
+            edges,
+            ..GraphData::default()
+        };
+        if self.metadata {
+            data.entry_points = Some(EntryPoints {
+                application_starts: vec!["main".into()],
+                framework_entries: vec!["handler".into()],
+                candidates: vec!["unused".into()],
+            });
+            data.boundaries = Some(serde_json::from_value::<BoundaryInventory>(
+                json!({"version":1,"routes":[{
+                    "symbol":"handler","build":"web","application":"app","framework":"axum","kind":"http",
+                    "path":"/orders","methods":["GET"],"site":{"file":"main.rs","line":1},"order":0
+                }]}),
+            )?);
+        }
+        GraphIndex::new(Arc::new(data))
+    }
+
+    fn names(&self, graph: &GraphIndex) -> Value {
+        let category = match self.op.as_str() {
+            "classes" => SearchCategory::Classes,
+            "methods" => SearchCategory::Methods,
+            _ => SearchCategory::All,
+        };
+        let page = NameSearchIndex::new(&graph.data).search(&NameSearchQuery {
+            text: &self.text,
+            category,
+            offset: self.offset,
+            limit: self.limit,
+        });
+        let hits: Vec<_> = page
+            .hits
+            .iter()
+            .map(|hit| {
+                let members = match &hit.target {
+                    SearchTarget::Class { members, .. } => members.to_vec(),
+                    SearchTarget::Method { member, .. } => vec![*member],
+                };
+                json!([hit.name, hit.detail, hit.kind_label(), members])
+            })
+            .collect();
+        json!([page.more, hits])
+    }
+
+    fn evaluate(&self) -> Result<Value> {
+        let graph = self.graph()?;
+        let offset = self.offset;
+        let limit = self.limit;
+        let depth = self.depth;
+        let selection = match self.op.as_str() {
+            "catalog" => EntryPointSelection::Catalog { offset, limit },
+            "entry" => EntryPointSelection::Search {
+                text: self.text.clone(),
+                offset,
+                limit,
+            },
+            "focus" => EntryPointSelection::Focus {
+                symbol: self.text.clone(),
+                depth,
+                witness: self.witness.clone(),
+            },
+            "overview" => EntryPointSelection::Overview { depth: Some(depth) },
+            _ => return Ok(self.names(&graph)),
+        };
+        let query = Query::EntryPoints {
+            selection,
+            filter: Filter::default(),
+        };
+        let result = query::execute(&graph, &query).map_err(|e| anyhow::anyhow!(e.code))?;
+        Ok(entry_projection(&self.op, &result))
+    }
+}
+
+fn entry_projection(op: &str, result: &Value) -> Value {
+    let available = &result["metadata_available"];
+    let more = &result["more"];
+    match op {
+        "overview" => json!([
+            available,
+            result["snapshot_nodes"],
+            result["snapshot_edges"]
+        ]),
+        "catalog" => {
+            let rows: Vec<_> = result["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    let e = &row["entry"];
+                    json!([
+                        e["symbol"],
+                        e["name"],
+                        e["handler"],
+                        e["kind"],
+                        e["routes"],
+                        row["omitted_classes"],
+                        row["omitted_edges"]
+                    ])
+                })
+                .collect();
+            json!([available, more, result["total_rows"], rows])
+        }
+        "focus" => {
+            let view = &result["focus"];
+            if view.is_null() {
+                return Value::Null;
+            }
+            let members: Vec<_> = view["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| json!([m["symbol"], m["depth"]]))
+                .collect();
+            json!([members, view["omitted_nodes"], view["omitted_edges"]])
+        }
+        _ => {
+            let hits: Vec<_> = result["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| {
+                    let w = &h["witness"];
+                    json!([
+                        h["entry"]["symbol"],
+                        w["symbols"],
+                        w["certainty"],
+                        w["truncated"]
+                    ])
+                })
+                .collect();
+            json!([available, more, result["complete"], hits])
+        }
     }
 }

@@ -68,6 +68,7 @@ pub fn prune_graph(move graph: GraphData, excluded: Set<str>) -> GraphData fails
     }
     prune_edges(mut graph.edges, remap, excluded)
     graph.entry_points = graph.entry_points.map { move entries => prune_entries(move entries, excluded) }
+    graph.boundaries = graph.boundaries.map { move inventory => prune_boundaries(move inventory, excluded) }
     let _after = validate_graph(graph)?
     graph
 }

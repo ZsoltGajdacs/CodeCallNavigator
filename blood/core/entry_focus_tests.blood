@@ -1,0 +1,67 @@
+namespace ccn_core
+
+priv fn focus_graph() -> GraphIndex fails { InvalidGraph } {
+    let graph = GraphData {
+        nodes: [Node { id: "start" }, Node { id: "b" }, Node { id: "c" }, Node { id: "test", is_test: true }],
+        edges: [
+            Edge { source: 0, target: 1, count: 1, certainty: .Possible },
+            traversal_edge(1, 2), traversal_edge(0, 1), traversal_edge(2, 0), traversal_edge(1, 3)
+        ],
+        entry_points: .Some(EntryPoints { application_starts: ["start"], framework_entries: ["test"], candidates: ["b"] })
+    }
+    graph_index(move graph)?
+}
+
+test "entry overview includes induced edges and ignores candidates" {
+    let g = focus_graph()?
+    let overview = entry_overview(g, .Some(1), Filter {})?
+    assert overview.entries.len() == 1
+    assert overview.snapshot_nodes == [0u32, 1u32]
+    assert overview.snapshot_edges == [0u32, 2u32]
+    let all = entry_overview(g, .None, Filter { include_tests: true })?
+    assert all.snapshot_nodes.len() == 4 && all.snapshot_edges.len() == 5
+    let invalid: Option<EntryPointOverview> = try entry_overview(g, .Some(0), Filter {})
+    assert invalid.is_none()
+}
+
+test "focus prefers direct parallel evidence and extends depth for a complete witness" {
+    let g = focus_graph()?
+    let f = Filter {}
+    let focus = entry_focus(g, "start", 1, ["start", "b", "c"], f)?
+    if focus is .Some(view) {
+        assert view.members.len() == 3 && view.members[2].depth == 2
+        assert view.edges == [2u32, 1u32, 0u32, 3u32]
+    } else { assert false }
+    assert entry_focus(g, "b", 1, [], f)?.is_none()
+    assert entry_focus(g, "test", 1, [], f)?.is_none()
+    let invalid: Option<Option<EntryPointFocus>> = try entry_focus(g, "start", 65, [], f)
+    assert invalid.is_none()
+}
+
+test "stale filtered repeated and wrong-root witnesses never pin a prefix" {
+    let g = focus_graph()?
+    let paths: Vec<Vec<str>> = [
+        ["start", "b", "gone"], ["start", "b", "test"], ["start", "b", "c", "start"],
+        ["b", "c"], ["start", "c"]
+    ]
+    for path in paths {
+        let focus = entry_focus(g, "start", 1, path, Filter {})?
+        if focus is .Some(view) {
+            assert view.members.len() == 2 && view.edges == [0u32, 2u32]
+        } else { assert false }
+    }
+}
+
+test "overview is complete beyond the neighborhood node limit" {
+    let data = GraphData {
+        nodes: [Node { id: "entry" }],
+        entry_points: .Some(EntryPoints { application_starts: ["entry"] })
+    }
+    for i in 1..1502 {
+        data.nodes.push(Node { id: "$i" })
+        data.edges.push(traversal_edge(0, i.to_u32()))
+    }
+    let g = graph_index(move data)?
+    let result = entry_overview(g, .None, Filter {})?
+    assert result.snapshot_nodes.len() == 1502 && result.snapshot_edges.len() == 1501
+}

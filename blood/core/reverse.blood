@@ -1,0 +1,122 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum EntryPointReachability { Possible, Direct }
+
+pub struct EntryPointWitness {
+    class: ClassIdentity
+    symbols: Vec<str> = []
+    certainty: EntryPointReachability
+    truncated: bool = false
+}
+
+priv struct WitnessTarget { node: u32, ranking: u8, identity: ClassIdentity }
+priv struct RankedPath { ranking: u8, path: EntryPointWitness }
+
+priv struct WitnessSearch {
+    roots: Set<u32> = Set.new()
+    matches: Map<u32, RankedPath> = Map.new()
+    remaining: u64 = 100000
+    complete: bool = true
+}
+
+@derive(Copy)
+priv struct CallerVisit {
+    node: u32
+    certainty: EntryPointReachability
+    link: Option<u64> = .None
+}
+
+// A queue slot is also an immutable path link. A late Direct visit can
+// supersede a Possible one without changing the links of earlier paths.
+priv struct ReverseWalk {
+    queue: Vec<CallerVisit> = []
+    best: Map<u32, EntryPointReachability> = Map.new()
+}
+
+priv fn enqueue_caller(mut walk: ReverseWalk, visit: CallerVisit) {
+    if walk.best.lookup(visit.node) is .Some(old) {
+        if old == .Direct || visit.certainty == .Possible { return }
+    }
+    walk.best.insert(visit.node, visit.certainty)
+    walk.queue.push(visit)
+}
+
+priv fn compare_callers(g: GraphIndex, a: u32, b: u32) -> Ordering {
+    let left = g.data.edges[a.to_u64()]
+    let right = g.data.edges[b.to_u64()]
+    let source = g.data.nodes[left.source.to_u64()].id.cmp(g.data.nodes[right.source.to_u64()].id)
+    if source != .Equal { return source }
+    let certainty = certainty_tag(left.certainty).cmp(certainty_tag(right.certainty))
+    if certainty != .Equal { return certainty }
+    a.cmp(b)
+}
+
+priv fn prefers_path(newer: RankedPath, older: RankedPath) -> bool {
+    let a = newer.path
+    let b = older.path
+    if a.certainty != b.certainty { return a.certainty == .Direct }
+    if newer.ranking != older.ranking { return newer.ranking < older.ranking }
+    if a.truncated != b.truncated { return !a.truncated }
+    if a.symbols.len() != b.symbols.len() { return a.symbols.len() < b.symbols.len() }
+    let identity = compare_class(a.class, b.class)
+    if identity != .Equal { return identity == .Less }
+    for i in 0..a.symbols.len() {
+        if a.symbols[i] != b.symbols[i] { return a.symbols[i].cmp(b.symbols[i]) == .Less }
+    }
+    false
+}
+
+priv fn record_witness(g: GraphIndex, target: WitnessTarget, walk: ReverseWalk, head: u64, mut search: WitnessSearch) {
+    let root = walk.queue[head].node
+    let path = EntryPointWitness { class: target.identity.clone(), certainty: walk.queue[head].certainty }
+    let link: Option<u64> = .Some(head)
+    while link is .Some(i) {
+        if path.symbols.len() == 65 {
+            path.truncated = true
+            search.complete = false
+            break
+        }
+        let step = walk.queue[i]
+        path.symbols.push(g.data.nodes[step.node.to_u64()].id.clone())
+        link = step.link
+    }
+    let candidate = RankedPath { ranking: target.ranking, path }
+    if search.matches.get_view(root) is .Some(old) {
+        if !prefers_path(candidate, old) { return }
+    }
+    search.matches.insert(root, move candidate)
+}
+
+priv fn extend_callers(g: GraphIndex, mut walk: ReverseWalk, head: u64, edges: [u32]) {
+    for id in edges {
+        let direct = g.classifications[id.to_u64()].resolution == .Direct
+        let certainty: EntryPointReachability = if direct { walk.queue[head].certainty } else { .Possible }
+        enqueue_caller(mut walk, CallerVisit {
+            node: g.data.edges[id.to_u64()].source, certainty, link: .Some(head)
+        })
+    }
+}
+
+priv fn trace_target(g: GraphIndex, target: WitnessTarget, f: Filter, mut search: WitnessSearch) {
+    let walk = ReverseWalk {}
+    enqueue_caller(mut walk, CallerVisit { node: target.node, certainty: .Direct })
+    let budget = std.num.min(2048u64, search.remaining)
+    let head = 0u64
+    while head < walk.queue.len() {
+        let visit = walk.queue[head]
+        if walk.best.lookup(visit.node) == .Some(visit.certainty) {
+            if search.roots.contains(visit.node) { record_witness(g, target, walk, head, mut search) }
+            let edges = incident(g, visit.node, .Incoming, f)
+            if edges.len() > budget { search.complete = false }
+            let used = std.num.min(budget, edges.len())
+            if used > 0 {
+                edges.sort_by { a, b => compare_callers(g, a, b) }
+                extend_callers(g, mut walk, head, edges[0..used])
+            }
+            budget -= used
+            search.remaining -= used
+        }
+        head += 1
+    }
+}

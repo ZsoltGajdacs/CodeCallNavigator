@@ -41,6 +41,7 @@ pub struct GraphData {
     export_identities: Map<str, str> = Map.new()
     engine_versions: str = ""
     entry_points: Option<EntryPoints> = .None
+    boundaries: Option<BoundaryInventory> = .None
 }
 
 pub struct InvalidGraph { message: str }
@@ -93,6 +94,7 @@ pub fn validate_graph(graph: GraphData) -> Set<str> fails { InvalidGraph } {
         fail InvalidGraph { message: "Too many graph edges" }
     }
     let ids = validated_ids(graph.nodes)?
+    if graph.boundaries is .Some(inventory) { validate_boundaries(inventory, ids)? }
     for id in graph.export_identities.keys_view() {
         if !ids.contains(id) {
             fail InvalidGraph { message: "Unknown export identity: $id" }

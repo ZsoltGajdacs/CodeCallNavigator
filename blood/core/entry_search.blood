@@ -1,0 +1,101 @@
+namespace ccn_core
+
+pub struct EntryPointSearch {
+    metadata_available: bool
+    hits: Vec<EntryPointSearchHit> = []
+    more: bool = false
+    complete: bool = true
+}
+
+pub struct EntryPointSearchHit {
+    entry: EntryPointDescriptor
+    witness: Option<EntryPointWitness> = .None
+}
+
+priv struct EntryMatch {
+    ranking: u8
+    index: u64
+    node: u32
+}
+
+priv fn compare_targets(g: GraphIndex, a: WitnessTarget, b: WitnessTarget) -> Ordering {
+    if a.ranking != b.ranking { return a.ranking.cmp(b.ranking) }
+    let identity = compare_class(a.identity, b.identity)
+    if identity != .Equal { return identity }
+    g.data.nodes[a.node.to_u64()].id.cmp(g.data.nodes[b.node.to_u64()].id)
+}
+
+// Trace each matching method separately. Two methods in a shared class
+// do not establish an invocation path between their callers and callees.
+priv fn search_targets(g: GraphIndex, query: str, f: Filter) -> Vec<WitnessTarget> {
+    let targets = Vec.new<WitnessTarget>()
+    for i in 0..g.data.nodes.len() {
+        let node = g.data.nodes[i]
+        if node.container.is_empty() || !visible(g, i.to_u32(), f) { continue }
+        let names = [search_lower(class_name(node)), search_lower(node.container)]
+        if rank(names, query) is .Some(ranking) {
+            targets.push(WitnessTarget { node: i.to_u32(), ranking, identity: class_identity(node) })
+        }
+    }
+    targets.sort_by { a, b => compare_targets(g, a, b) }
+    targets
+}
+
+priv fn entry_rank(node: Node, entry: EntryPointDescriptor, query: str) -> Option<u8> {
+    let names: Vec<str> = [search_lower(entry.name), search_lower(entry.handler), search_lower(node.label)]
+    for route in entry.routes { names.push(search_lower(route)) }
+    rank(names, query)
+}
+
+priv fn compare_matches(entries: [EntryPointDescriptor], a: EntryMatch, b: EntryMatch) -> Ordering {
+    if a.ranking != b.ranking { return a.ranking.cmp(b.ranking) }
+    let name = entries[a.index].name.cmp(entries[b.index].name)
+    if name != .Equal { return name }
+    entries[a.index].symbol.cmp(entries[b.index].symbol)
+}
+
+priv fn entry_matches(g: GraphIndex, entries: [EntryPointDescriptor], query: str, search: WitnessSearch) -> Vec<EntryMatch> {
+    let matches = Vec.new<EntryMatch>()
+    for i in 0..entries.len() {
+        if node_index(g, entries[i].symbol) is .Some(node) {
+            if entry_rank(g.data.nodes[node.to_u64()], entries[i], query) is .Some(ranking) {
+                matches.push(EntryMatch { ranking, index: i, node })
+            } else if search.matches.get_view(node) is .Some(witness) {
+                matches.push(EntryMatch { ranking: witness.ranking + 3, index: i, node })
+            }
+        }
+    }
+    matches.sort_by { a, b => compare_matches(entries, a, b) }
+    matches
+}
+
+pub fn entry_search(g: GraphIndex, text: str, offset: u64, limit: u64, f: Filter) -> EntryPointSearch fails { QueryError } {
+    if limit == 0 || limit > 200 || text.len() > 16384 {
+        fail QueryError { code: "invalid_request" }
+    }
+    let catalog = recognized_entries(g, f)
+    let page = EntryPointSearch { metadata_available: catalog.metadata_available }
+    let query = search_query(text)
+    if query.is_empty() || catalog.entries.is_empty() { return page }
+    let search = WitnessSearch {}
+    for entry in catalog.entries {
+        let _ = search.roots.insert(require_node(g, entry.symbol)?)
+    }
+    for target in search_targets(g, query, f) {
+        if search.remaining == 0 {
+            search.complete = false
+            break
+        }
+        trace_target(g, target, f, mut search)
+    }
+    page.complete = search.complete
+    let matches = entry_matches(g, catalog.entries, query, search)
+    if offset >= matches.len() { return page }
+    page.more = matches.len() - offset > limit
+    for i in offset..std.num.min(matches.len(), offset + limit) {
+        let item = matches[i]
+        let witness = search.matches.lookup(item.node).map { move found => found.path }
+        page.hits.push(EntryPointSearchHit { entry: catalog.entries[item.index].clone(), witness })
+    }
+    page
+}

@@ -1,0 +1,88 @@
+namespace ccn_core
+
+priv fn lookup_node(id: str, label: str, container: str) -> Node {
+    Node { id: id.clone(), language: "java", project: "P", build: "B", label: label.clone(),
+           container: container.clone(), signature: "$container:$label(HiddenParam)", file: "NotAName.java" }
+}
+
+test "exact prefix and interior ranks use stable IDs across hidden overloads and pages" {
+    let graph = GraphData { nodes: [
+        lookup_node("4", "reload", "app.Worker"), lookup_node("3", "loader", "app.Worker"),
+        lookup_node("2", "load", "app.Worker"), lookup_node("1", "load", "app.Worker")
+    ] }
+    graph.nodes[3].is_test = true
+    graph.nodes[2].is_generated = true
+    graph.nodes[2].signature = "load(int)"
+    graph.nodes[0].body_unavailable = true
+    let index = name_index(graph)
+    let query = NameSearchQuery { text: " LOAD ", category: .Methods, limit: 2 }
+    let first = query_search(index, query)?
+    assert first.more && first.hits.len() == 2
+    assert first.hits[0].target == .Method { identity: "1", member: 3 }
+    assert first.hits[1].target == .Method { identity: "2", member: 2 }
+    assert first.hits[1].detail == "load(int) · P · B"
+    query.offset = 2
+    let next = query_search(index, query)?
+    assert !next.more && next.offset == 2 && next.limit == 2
+    assert next.hits[0].name == "loader" && next.hits[1].name == "reload"
+    query.offset = std.u64.MAX
+    assert name_search(index, query).hits.is_empty()
+    query.offset = 0
+    query.limit = 0
+    assert name_search(index, query).hits.is_empty()
+    assert (try query_search(index, query)).is_err()
+    query.limit = 201
+    assert (try query_search(index, query)).is_err()
+}
+
+test "compiler aliases and qualified names exclude parameter types and paths" {
+    let lambda = lookup_node("lambda", "validate · L12", "app.Worker")
+    lambda.signature = "app.Worker:lambda$$static$$11(java.lang.String) -> java.lang.String"
+    let index = name_index(GraphData { nodes: [move lambda] })
+    for name in ["validate", "lambda$$static$$11", "Worker:lambda$$static$$11", "Worker.validate", "$$"] {
+        let page = name_search(index, NameSearchQuery { text: name.clone(), category: .Methods })
+        assert page.hits.len() == 1
+    }
+    for name in ["java.lang.String", "NotAName", "%", "_", "", "  "] {
+        assert name_search(index, NameSearchQuery { text: name.clone() }).hits.is_empty()
+    }
+}
+
+test "class triples retain source order while TypeScript files retain extensions" {
+    let graph = GraphData { nodes: [
+        lookup_node("a", "m", "app.Widget"), lookup_node("b", "m", "app.Widget"),
+        lookup_node("c", "m", "app.Widget"), lookup_node("d", "m", "app.Widget"),
+        lookup_node("e", "m", "src/main.test.ts"), lookup_node("f", "m", "")
+    ] }
+    graph.nodes[1].build = "C"
+    graph.nodes[2].project = "Q"
+    graph.nodes[4].language = "TypeScript"
+    let index = name_index(graph)
+    let classes = name_search(index, NameSearchQuery { text: "widget", category: .Classes })
+    assert classes.hits.len() == 3
+    assert classes.hits[0].target == .Class {
+        identity: class_identity(graph.nodes[0]), members: [0, 3], file_container: false
+    }
+    assert classes.hits[1].detail == "app.Widget · Q · B"
+    assert classes.hits[2].detail == "app.Widget · P · C"
+    let files = name_search(index, NameSearchQuery { text: "main.test", category: .Classes })
+    assert files.hits.len() == 1 && files.hits[0].name == "src/main.test.ts"
+    assert files.hits[0].target == .Class {
+        identity: class_identity(graph.nodes[4]), members: [4], file_container: true
+    }
+}
+
+test "Unicode names use full lowercase and trim without normalizing unrelated codepoints" {
+    let index = name_index(GraphData { nodes: [lookup_node("a", "İŞ", "app.ÜberService")] })
+    assert name_search(index, NameSearchQuery { text: "　ÜBER ", category: .Classes }).hits.len() == 1
+    assert name_search(index, NameSearchQuery { text: "i̇ş", category: .Methods }).hits.len() == 1
+    assert search_lower("Σ ΟΣ ΣΟΣΑ ΟΣ́ ΣΣ") == "σ ος σοσα ος́ σς"
+    assert search_lower("AΣʼB AΣ\tB") == "aσʼb aς\tb"
+    assert search_lower("ẞ") == "ß"
+}
+
+test "nested classes and generic arguments retain their proper name" {
+    assert simple_class_name("app.Outer$$Inner") == "Inner"
+    assert simple_class_name("app.Outer+Inner") == "Inner"
+    assert simple_class_name("app.Worker<List<System.String>>") == "Worker<List<System.String>>"
+}

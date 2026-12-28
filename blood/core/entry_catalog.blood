@@ -1,0 +1,124 @@
+namespace ccn_core
+
+@derive(Copy, Eq)
+pub enum EntryPointKind { ApplicationStart, Http, Framework }
+
+pub struct EntryPointDescriptor {
+    symbol: str
+    name: str
+    handler: str
+    kind: EntryPointKind
+    routes: Vec<str>
+}
+
+pub struct RecognizedEntries {
+    metadata_available: bool
+    entries: Vec<EntryPointDescriptor> = []
+}
+
+/// Preview edges reference this graph generation, retaining evidence and parallel identities.
+pub struct EntryPointClass { identity: ClassIdentity, edges: Vec<u32> }
+
+pub struct EntryPointRow {
+    entry: EntryPointDescriptor
+    classes: Vec<EntryPointClass> = []
+    omitted_classes: u64 = 0
+    omitted_edges: u64 = 0
+}
+
+pub struct EntryPointCatalog {
+    metadata_available: bool
+    rows: Vec<EntryPointRow> = []
+    total_rows: u64
+    more: bool
+}
+
+priv fn route_names(data: GraphData) -> Map<str, Vec<str>> {
+    let names = Map.new<str, Vec<str>>()
+    if data.boundaries is .Some(inventory) {
+        for route in inventory.routes {
+            if route.kind != "http" { continue }
+            if route.symbol is .Some(symbol) && route.path is .Some(path) {
+                let methods = std.text.join(route.methods, "/")
+                let name = if methods.is_empty() { path.clone() } else { "$methods $path" }
+                names.push_entry(symbol.clone(), name)
+            }
+        }
+    }
+    names
+}
+
+priv fn descriptor(node: Node, move routes: Vec<str>, start: bool) -> EntryPointDescriptor {
+    let handler = if node.container.is_empty() { node.label.clone() } else { "${node.container}.${node.label}" }
+    routes.sort()
+    routes.dedup()
+    let kind: EntryPointKind = if !routes.is_empty() { .Http } else if start { .ApplicationStart } else { .Framework }
+    let name = if routes.is_empty() { handler.clone() } else { std.text.join(routes, ", ") }
+    EntryPointDescriptor { symbol: node.id.clone(), name, handler, kind, routes }
+}
+
+/// Recognized starts and framework handlers are distinct from uncalled
+/// candidates used by legacy selection. Metadata availability precedes filtering.
+pub fn recognized_entries(g: GraphIndex, f: Filter) -> RecognizedEntries {
+    let routes = route_names(g.data)
+    let symbols = routes.keys()
+    let starts = Set.new<str>()
+    if g.data.entry_points is .Some(points) {
+        for symbol in points.application_starts {
+            let _ = starts.insert(symbol.clone())
+            symbols.push(symbol.clone())
+        }
+        for symbol in points.framework_entries { symbols.push(symbol.clone()) }
+    }
+    symbols.sort()
+    symbols.dedup()
+    let result = RecognizedEntries { metadata_available: g.data.entry_points.is_some() || routes.len() > 0 }
+    for symbol in symbols {
+        if node_index(g, symbol) is .Some(index) && visible(g, index, f) {
+            let aliases = routes.take_or(symbol, [])
+            result.entries.push(descriptor(g.data.nodes[index.to_u64()], move aliases, starts.contains(symbol)))
+        }
+    }
+    result
+}
+
+priv fn catalog_row(g: GraphIndex, entry: EntryPointDescriptor, f: Filter) -> EntryPointRow {
+    let groups = Map.new<ClassIdentity, Vec<u32>>()
+    if node_index(g, entry.symbol) is .Some(root) {
+        for id in incident(g, root, .Outgoing, f) {
+            let target = g.data.edges[id.to_u64()].target
+            groups.push_entry(class_identity(g.data.nodes[target.to_u64()]), id)
+        }
+    }
+    let keys = groups.keys()
+    keys.sort_by { a, b => compare_class(a, b) }
+    let row = EntryPointRow { entry: entry.clone() }
+    for key in keys {
+        let edges = groups.take_or(key, [])
+        row.omitted_edges += edges.len()
+        if row.classes.len() == 12 {
+            row.omitted_classes += 1
+            continue
+        }
+        edges.truncate(4)
+        row.omitted_edges -= edges.len()
+        row.classes.push(EntryPointClass { identity: key.clone(), edges })
+    }
+    row
+}
+
+pub fn entry_catalog(g: GraphIndex, offset: u64, limit: u64, f: Filter) -> EntryPointCatalog fails { QueryError } {
+    if limit == 0 || limit > 200 { fail QueryError { code: "invalid_request" } }
+    let catalog = recognized_entries(g, f)
+    catalog.entries.sort_by { a, b => a.name.cmp(b.name).then(a.symbol.cmp(b.symbol)) }
+    let total = catalog.entries.len()
+    let start = std.num.min(offset, total)
+    let count = std.num.min(limit, total - start)
+    let page = EntryPointCatalog {
+        metadata_available: catalog.metadata_available, total_rows: total, more: total - start > count
+    }
+    for i in start..(start + count) {
+        page.rows.push(catalog_row(g, catalog.entries[i], f))
+    }
+    page
+}

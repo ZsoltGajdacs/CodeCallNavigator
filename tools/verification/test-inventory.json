@@ -24839,6 +24839,34 @@
         "rust-reference"
       ],
       "purpose": "Measure index and repeated traversal time and peak process RSS for real compiled graphs"
+    },
+    {
+      "id": "tests/test_blood_parity.py::SearchParity.test_ranked_names",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.SearchParity.test_ranked_names",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare compiled Rust and Blood name rankings, recognized entry pages, focus depth and reverse witnesses"
+    },
+    {
+      "id": "tests/test_blood_parity.py::SearchParity.test_entries_and_witnesses",
+      "runner": "python",
+      "file": "tests/test_blood_parity.py",
+      "test_name": "test_blood_parity.SearchParity.test_entries_and_witnesses",
+      "ignored": false,
+      "component": "blood-core",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare compiled Rust and Blood name rankings, recognized entry pages, focus depth and reverse witnesses"
     }
   ],
   "gates": [

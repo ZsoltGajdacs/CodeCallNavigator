@@ -182,3 +182,49 @@ rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 print(json.dumps([*json.loads(p.stdout), rss if sys.platform == 'darwin' else rss * 1024]))
 """
     return json.loads(subprocess.check_output([sys.executable, '-c', worker, probe], input=data))
+
+
+def search_fixture(op, text, **options):
+    rows = [
+        ['main', 'main', 'main()', 'Example.Program', 'app', 'rust'],
+        ['handler', 'handle', 'handle()', 'web.ts', 'web', 'typescript'],
+        ['save', 'Save', 'Save(int)', 'Data.Store', 'app', 'csharp'],
+        ['overload', 'Save', 'Save(string)', 'Data.Store', 'app', 'csharp'],
+        ['hidden', 'Été', 'Été()', 'Data.Store', 'test', 'csharp'],
+        ['unused', 'İΟΣ', 'alias::unused()', 'Example.Other', 'app', 'rust'],
+    ]
+    values = dict(op=op, text=text, offset=0, limit=20, metadata=True, rows=rows,
+                  links=[[0, 1], [1, 2], [1, 3], [3, 0], [1, 4]], depth=1, witness=[])
+    values.update(options)
+    return b'search:' + json.dumps(values, ensure_ascii=False).encode()
+
+
+class SearchParity(unittest.TestCase):
+    def compare_search(self, op, text='', **options):
+        data = search_fixture(op, text, **options)
+        build = Path(os.environ['CARGO_TARGET_DIR'])
+        rust = observe(build / 'debug/examples/incident', data)
+        self.assertEqual(rust.status, 0)
+        compare(rust, observe(build / 'warm/probe', data))
+        return json.loads(rust.output)
+
+    def test_ranked_names(self):
+        for text in ('Save', 'store', 'web.ts', 'unused', 'ÉTÉ', 'i\u0307ος', 'absent', '  '):
+            with self.subTest(text=text):
+                self.compare_search('names', text)
+        self.assertEqual(self.compare_search('methods', 'été')[1][0][-1], [4])
+        self.assertEqual(self.compare_search('methods', 'save', limit=1, offset=1)[1][0][-1], [2])
+        self.assertTrue(self.compare_search('classes', 'Store', limit=1)[0])
+
+    def test_entries_and_witnesses(self):
+        for op in ('catalog', 'overview', 'entry'):
+            for metadata in (True, False):
+                with self.subTest(op=op, metadata=metadata):
+                    self.compare_search(op, 'store', metadata=metadata, limit=1)
+        for text in ('/orders', 'handler', 'main', 'unused', 'Store', 'absent'):
+            with self.subTest(text=text):
+                self.compare_search('entry', text)
+        self.compare_search('focus', 'main', witness=['main', 'handler', 'save'])
+        self.compare_search('focus', 'main', witness=['main', 'missing', 'save'])
+        self.assertIsNone(self.compare_search('focus', 'unused'))
+        self.assertFalse(self.compare_search('entry', 'Store', links=[[0, 2]] * 2049)[2])

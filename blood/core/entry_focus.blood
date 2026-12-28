@@ -1,0 +1,102 @@
+namespace ccn_core
+
+pub struct EntryPointOverview {
+    metadata_available: bool
+    entries: Vec<EntryPointDescriptor>
+    snapshot_nodes: Vec<u32> = []
+    snapshot_edges: Vec<u32> = []
+}
+
+pub struct EntryPointMember { symbol: str, depth: u32 }
+
+/// Edge IDs refer to the same generation as the members. The wire adapter
+/// can project the full evidence and classification without copying it here.
+pub struct EntryPointFocus {
+    entry: EntryPointDescriptor
+    members: Vec<EntryPointMember> = []
+    edges: Vec<u32>
+    omitted_nodes: u64
+    omitted_edges: u64
+}
+
+priv fn checked_depth(depth: u32) -> u32 fails { QueryError } {
+    if depth == 0 || depth > 64 { fail QueryError { code: "invalid_request" } }
+    depth
+}
+
+pub fn entry_overview(g: GraphIndex, depth: Option<u32>, f: Filter) -> EntryPointOverview fails { QueryError } {
+    let maximum = if depth is .Some(d) { checked_depth(d)? } else { std.u32.MAX }
+    let catalog = recognized_entries(g, f)
+    let roots = Vec.new<u32>()
+    for entry in catalog.entries { roots.push(require_node(g, entry.symbol)?) }
+    let result = EntryPointOverview {
+        metadata_available: catalog.metadata_available, entries: catalog.entries
+    }
+    if roots.is_empty() { return result }
+    // Use the entire reachable set, before any canvas or witness budget.
+    let reached = walk(g, roots, .Outgoing, maximum, f)
+    for node in reached.members {
+        for id in incident(g, node, .Outgoing, f) {
+            let target = g.data.edges[id.to_u64()].target
+            if reached.distance[target.to_u64()] != UNREACHED { result.snapshot_edges.push(id) }
+        }
+    }
+    result.snapshot_nodes = reached.members
+    result.snapshot_nodes.sort()
+    result.snapshot_edges.sort()
+    result
+}
+
+priv fn witness_edge(g: GraphIndex, source: u32, target: u32, f: Filter) -> Option<u32> {
+    let first: Option<u32> = .None
+    for id in incident(g, source, .Outgoing, f) {
+        if g.data.edges[id.to_u64()].target != target { continue }
+        if g.classifications[id.to_u64()].resolution == .Direct { return .Some(id) }
+        if first.is_none() { first = .Some(id) }
+    }
+    first
+}
+
+// Discard a stale witness as a whole. A partial path must never displace
+// valid siblings in a bounded focus result.
+priv fn validated_witness(g: GraphIndex, root: u32, symbols: [str], f: Filter) -> NeighborhoodWitness {
+    let path = NeighborhoodWitness {}
+    for symbol in symbols {
+        if node_index(g, symbol) is .Some(node) {
+            if path.nodes.is_empty() {
+                if node != root { return NeighborhoodWitness {} }
+            } else {
+                if path.nodes.contains(node) { return NeighborhoodWitness {} }
+                let previous = path.nodes[path.nodes.len() - 1]
+                if witness_edge(g, previous, node, f) is .Some(edge) {
+                    path.edges.push(edge)
+                } else { return NeighborhoodWitness {} }
+            }
+            path.nodes.push(node)
+        } else { return NeighborhoodWitness {} }
+    }
+    path
+}
+
+pub fn entry_focus(g: GraphIndex, symbol: str, depth: u32, witness: [str], f: Filter) -> Option<EntryPointFocus> fails { QueryError } {
+    let requested = checked_depth(depth)?
+    if witness.len() > 65 { fail QueryError { code: "invalid_request" } }
+    let catalog = recognized_entries(g, f)
+    for entry in catalog.entries {
+        if entry.symbol != symbol { continue }
+        let root = require_node(g, symbol)?
+        let path = validated_witness(g, root, witness, f)
+        let hops = std.num.max(requested, path.edges.len().to_u32())
+        let ranked = ranked_neighborhood(g, [root], .Outgoing, hops, f, path)
+        let members = Vec.new<EntryPointMember>()
+        for i in 0..ranked.slice.nodes.len() {
+            let node = g.data.nodes[ranked.slice.nodes[i].to_u64()]
+            members.push(EntryPointMember { symbol: node.id.clone(), depth: ranked.depths[i] })
+        }
+        return .Some(EntryPointFocus {
+            entry: entry.clone(), members, edges: ranked.slice.edges,
+            omitted_nodes: ranked.slice.omitted_nodes, omitted_edges: ranked.slice.omitted_edges
+        })
+    }
+    .None
+}

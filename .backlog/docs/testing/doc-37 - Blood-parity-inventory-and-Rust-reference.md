@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T10:35:01Z'
+updated_date: '2026-12-28T10:46:58Z'
 ---
 ## TASK-150 reference and restore
 
@@ -341,3 +341,9 @@ SelectionParity and GraphParity compare the compiled Rust GraphIndex and Blood f
 Blood 0.0.25 CsrDiGraph lacks filtered endpoint and classification predicates and bounded witness ordering. Replace the paired offset and original edge-ID arrays when standard traversal preserves parallel identity, snapshot order, omissions, and the same SelectionParity cases without per-query rebuilding.
 
 Blood probe single sample on Mac, 300 nodes with 300 / 6000 edges respectively. Index 23.6 / 127.6 µs, 30 rotating two-hop walks 14.4 / 1510.6 µs total, whole process peak 2.52 / 3.77 MiB including parsing. No UI, rendering or speedup inference.
+
+## TASK-155 Full-generation name search and recognized entries
+
+SearchParity compares real Rust and Blood name ranks, display details, member indices, file labels, hidden overloads, pagination, route names, entry counts, reverse witnesses, truncated searches, overview edges and focus depths. Core tests include stale witnesses, filter interactions, incomplete traversal and full-generation overview. Mac headless passed 24/24 stages and Linux 11/11 from 17dffb3 with TASK-219. No differences in the compared fields.
+
+Blood 0.0.25 simple lowercase needs an adapter for dotted I and final sigma. Context for uncommon Unicode case-ignorable or cased characters is approximate. Replace search_lower and the whitespace adapter when full standard contextual lowercase and Unicode trim pass the accented, dotted, modifier, combining and Greek cases in search_tests and SearchParity.

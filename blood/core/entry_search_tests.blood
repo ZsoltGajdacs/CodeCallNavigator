@@ -1,0 +1,100 @@
+namespace ccn_core
+
+priv fn witness_graph() -> GraphIndex fails { InvalidGraph } {
+    let data = GraphData {
+        nodes: [
+            Node { id: "start", label: "Start" },
+            Node { id: "handler", label: "Receive", container: "Api" },
+            Node { id: "load", container: "app.Orders", project: "P", build: "B" },
+            Node { id: "helper", container: "Helper" },
+            Node { id: "other", container: "app.Orders" },
+            Node { id: "save", container: "Storage" },
+            Node { id: "hidden", container: "TestOnly", is_test: true }
+        ],
+        edges: [
+            Edge { source: 0, target: 1, count: 1, certainty: .Direct },
+            Edge { source: 1, target: 2, count: 1, certainty: .VirtualDispatch, kind: "callback" },
+            Edge { source: 1, target: 3, count: 1, certainty: .ProvenDirect },
+            Edge { source: 3, target: 2, count: 1, certainty: .Direct },
+            Edge { source: 4, target: 5, count: 1, certainty: .Direct },
+            Edge { source: 1, target: 6, count: 1, certainty: .Direct },
+            Edge { source: 2, target: 1, count: 1, certainty: .Direct }
+        ],
+        entry_points: .Some(EntryPoints {
+            application_starts: ["start"], framework_entries: ["handler"], candidates: ["other"]
+        })
+    }
+    graph_index(move data)?
+}
+
+test "entry search upgrades uncertain paths through cycles and continues past recognized roots" {
+    let g = witness_graph()?
+    let first = entry_search(g, " Orders ", 0, 1, Filter {})?
+    assert first.metadata_available && first.complete && first.more
+    assert first.hits.len() == 1 && first.hits[0].entry.symbol == "handler"
+    let path = first.hits[0].witness.clone().get()?
+    assert path.symbols == ["handler", "helper", "load"]
+    assert path.class.build == "B" && path.class.project == "P" && path.class.container == "app.Orders"
+    assert path.certainty == .Direct && !path.truncated
+    let second = entry_search(g, "orders", 1, 1, Filter {})?
+    assert !second.more && second.hits[0].entry.symbol == "start"
+    assert second.hits[0].witness.clone().get()?.symbols == ["start", "handler", "helper", "load"]
+    assert entry_search(g, "Storage", 0, 10, Filter {})?.hits.is_empty()
+}
+
+test "entry search respects resolution and node filters before matching methods" {
+    let g = witness_graph()?
+    let refs = Filter { relationship_kinds: [.FunctionReference] }
+    let possible = entry_search(g, "Orders", 0, 10, refs)?
+    assert possible.hits.len() == 1
+    let path = possible.hits[0].witness.clone().get()?
+    assert path.symbols == ["handler", "load"] && path.certainty == .Possible
+    refs.target_resolutions = [.Direct]
+    assert entry_search(g, "Orders", 0, 10, refs)?.hits.is_empty()
+    assert entry_search(g, "TestOnly", 0, 10, Filter {})?.hits.is_empty()
+    assert entry_search(g, "TestOnly", 0, 10, Filter { include_tests: true })?.hits.len() == 2
+}
+
+test "entry search distinguishes missing metadata and rejects invalid pages and long UTF-8 input" {
+    let g = graph_index(GraphData { nodes: [Node { id: "orphan", label: "Start" }] })?
+    let absent = entry_search(g, "start", 0, 200, Filter {})?
+    assert !absent.metadata_available && absent.complete && absent.hits.is_empty()
+    let known = witness_graph()?
+    let blank = entry_search(known, "  ", 0, 1, Filter {})?
+    assert blank.metadata_available && blank.complete && blank.hits.is_empty()
+    assert entry_search(known, "receive", std.u64.MAX, 1, Filter {})?.hits.is_empty()
+    let zero = try entry_search(g, "", 0, 0, Filter {})
+    let large = try entry_search(g, "", 0, 201, Filter {})
+    let long = try entry_search(g, std.text.repeat("é", 8193), 0, 1, Filter {})
+    assert zero.is_err() && large.is_err() && long.is_err()
+    assert entry_search(g, std.text.repeat("é", 8192), 0, 1, Filter {})?.complete
+}
+
+test "entry aliases outrank reachable class names while keeping any matching witness" {
+    let data = GraphData {
+        nodes: [
+            Node { id: "route", label: "Handle", container: "Api" },
+            Node { id: "root", label: "A" },
+            Node { id: "call", container: "Orders" }
+        ],
+        entry_points: .Some(EntryPoints { application_starts: ["root"] }),
+        boundaries: .Some(BoundaryInventory { routes: [
+            RouteFact {
+                symbol: .Some("route"), build: "/app/build", application: "backend",
+                framework: "spring", kind: "http", path: .Some("/orders"),
+                methods: ["PUT"], site: SourceSite { file: "/app/Routes.java", line: 1 }
+            }
+        ] }),
+        edges: [
+            Edge { source: 0, target: 2, count: 1, certainty: .Direct },
+            Edge { source: 1, target: 2, count: 1, certainty: .Direct }
+        ]
+    }
+    let g = graph_index(move data)?
+    let page = entry_search(g, "orders", 0, 10, Filter {})?
+    assert page.hits.len() == 2 && page.hits[0].entry.symbol == "route"
+    assert page.hits[0].witness.is_some()
+    let route = entry_search(g, "put /orders", 0, 10, Filter {})?
+    assert route.hits[0].entry.symbol == "route" && route.hits[0].witness.is_none()
+    assert entry_search(g, "api.handle", 0, 10, Filter {})?.hits.len() == 1
+}

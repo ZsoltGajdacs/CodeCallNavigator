@@ -1,0 +1,52 @@
+namespace ccn_core
+
+test "reverse search exhausts a target budget but still reports queued witnesses" {
+    let data = GraphData {
+        nodes: [Node { id: "a" }, Node { id: "z" }, Node { id: "target", container: "Target" }],
+        entry_points: .Some(EntryPoints { application_starts: ["z", "a"] }),
+        edges: [Edge { source: 1, target: 2, count: 1, certainty: .Direct }]
+    }
+    for i in 0..2048 {
+        data.edges.push(Edge { source: 0, target: 2, count: 1, certainty: .Direct })
+    }
+    let g = graph_index(move data)?
+    let page = entry_search(g, "target", 0, 10, Filter {})?
+    assert !page.complete && !page.more && page.hits.len() == 1
+    assert page.hits[0].entry.symbol == "a"
+}
+
+test "reverse witness reports truncated paths and retains the root prefix" {
+    let data = GraphData { entry_points: .Some(EntryPoints { application_starts: ["n0", "n1"] }) }
+    for i in 0..66 {
+        let container = if i == 65 { "Goal" } else { "" }
+        data.nodes.push(Node { id: "n$i", container })
+        if i > 0 {
+            data.edges.push(Edge { source: (i - 1).to_u32(), target: i.to_u32(), count: 1, certainty: .Direct })
+        }
+    }
+    let g = graph_index(move data)?
+    let page = entry_search(g, "goal", 0, 10, Filter {})?
+    assert !page.complete && page.hits.len() == 2
+    let first = page.hits[0].witness.clone().get()?
+    assert first.truncated && first.symbols.len() == 65
+    assert first.symbols[0] == "n0" && first.symbols[64] == "n64"
+    let second = page.hits[1].witness.clone().get()?
+    assert !second.truncated && second.symbols.len() == 65 && second.symbols[64] == "n65"
+}
+
+test "reverse search shares a global budget across matching methods" {
+    let data = GraphData {
+        nodes: [Node { id: "root" }, Node { id: "hub" }],
+        entry_points: .Some(EntryPoints { application_starts: ["root"] })
+    }
+    for i in 0..1999 {
+        data.edges.push(Edge { source: 0, target: 1, count: 1, certainty: .Direct })
+    }
+    for i in 2..53 {
+        data.nodes.push(Node { id: "n$i", container: "Goal" })
+        data.edges.push(Edge { source: 1, target: i.to_u32(), count: 1, certainty: .Direct })
+    }
+    let g = graph_index(move data)?
+    let page = entry_search(g, "goal", 0, 10, Filter {})?
+    assert !page.complete && page.hits.len() == 1
+}

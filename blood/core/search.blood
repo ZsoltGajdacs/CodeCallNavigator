@@ -1,0 +1,235 @@
+namespace ccn_core
+
+@derive(Eq, Hash)
+pub struct ClassIdentity { build: str, project: str, container: str }
+
+pub fn class_identity(node: Node) -> ClassIdentity {
+    ClassIdentity { build: node.build.clone(), project: node.project.clone(), container: node.container.clone() }
+}
+
+pub fn compare_class(a: ClassIdentity, b: ClassIdentity) -> Ordering {
+    let build = a.build.cmp(b.build)
+    if build != .Equal { return build }
+    let project = a.project.cmp(b.project)
+    if project != .Equal { return project }
+    a.container.cmp(b.container)
+}
+
+pub fn simple_class_name(container: str) -> str {
+    let start = 0u64
+    let depth = 0u64
+    for i in 0..container.len() {
+        let c = container.byte(i)
+        if c == '<' { depth += 1 }
+        if c == '>' && depth > 0 { depth -= 1 }
+        if depth == 0 && (c == '.' || c == '+' || c == '$') { start = i + 1 }
+    }
+    container[start..].clone()
+}
+
+priv fn file_container(node: Node) -> bool {
+    std.text.eq_ignore_ascii_case(node.language, "typescript")
+}
+
+pub fn class_name(node: Node) -> str {
+    if file_container(node) { node.container.clone() } else { simple_class_name(node.container) }
+}
+
+// Blood 0.0.25 has simple scalar lowercase only. Handle contextual Greek
+// sigma separately, ignoring combining marks and medial punctuation.
+priv fn sigma_skip(c: std.text.Char) -> bool {
+    if c < 0x00a0 { return c == 39 || c == 46 || c == 58 }
+    std.text.char_width(c) == 0 || (c >= 0x02b0 && c <= 0x02ff) ||
+        c == 0x00b7 || c == 0x2019 || c == 0x2018 || c == 0x0387
+}
+
+priv fn cased_letter(c: std.text.Char) -> bool {
+    std.text.lower_char(c) != std.text.upper_char(c) || c == 0x00df
+}
+
+priv fn followed_by_letter(text: str) -> bool {
+    for c in text.chars() {
+        if !sigma_skip(c) { return cased_letter(c) }
+    }
+    false
+}
+
+pub fn search_lower(text: str) -> str {
+    if !text.contains("Σ") { return std.text.lower(text.replace("İ", "i̇")) }
+    let out = ""
+    let after_letter = false
+    for item in std.text.char_indices(text) {
+        let c = item.1
+        if c == 0x0130 {
+            out.push("i̇")
+        } else if c == 0x03a3 && after_letter && !followed_by_letter(text[item.0 + 2..]) {
+            out.push("ς")
+        } else {
+            std.text.push_char(mut out, std.text.lower_char(c))
+        }
+        if !sigma_skip(c) { after_letter = cased_letter(c) }
+    }
+    out
+}
+
+/// Rust trims Unicode White_Space. Blood's plain trim handles ASCII only.
+pub fn search_query(text: str) -> str {
+    let start = text.len()
+    let end = text.len()
+    for item in std.text.char_indices(text) {
+        if std.text.is_whitespace(item.1) {
+            if end == text.len() { end = item.0 }
+        } else {
+            if start == text.len() { start = item.0 }
+            end = text.len()
+        }
+    }
+    if start == text.len() { return "" }
+    search_lower(text[start..end])
+}
+
+pub fn rank(names: [str], query: str) -> Option<u8> {
+    let result: Option<u8> = .None
+    for name in names {
+        if name == query { return .Some(0) }
+        if name.starts_with(query) { result = .Some(1) }
+        if result.is_none() && name.contains(query) { result = .Some(2) }
+    }
+    result
+}
+
+@derive(Copy, Eq)
+pub enum SearchCategory { All, Classes, Methods }
+
+pub struct NameSearchQuery {
+    text: str
+    category: SearchCategory = .All
+    offset: u64 = 0
+    limit: u64 = 50
+}
+
+@derive(Eq)
+pub enum SearchTarget {
+    Class { identity: ClassIdentity, members: Vec<u32>, file_container: bool },
+    Method { identity: str, member: u32 }
+}
+
+@derive(Eq)
+pub struct SearchHit { name: str, detail: str, target: SearchTarget }
+
+pub struct SearchPage {
+    hits: Vec<SearchHit> = []
+    more: bool = false
+    offset: u64
+    limit: u64
+}
+
+priv struct NameEntry {
+    hit: SearchHit
+    names: Vec<str>
+    category: SearchCategory
+    order: str
+}
+
+pub struct NameSearchIndex { priv entries: Vec<NameEntry> = [] }
+
+priv fn method_entry(node: Node, member: u32) -> NameEntry {
+    let names: Vec<str> = [search_lower(node.label)]
+    // Compiler aliases precede the parameter list. Paths and argument types
+    // are display context, even when they contain the requested substring.
+    let stop = node.signature.find("(") ?? node.signature.len()
+    if stop > 0 {
+        let last = 0u64
+        for i in 0..stop {
+            let c = node.signature.byte(i)
+            if c == ':' || c == '.' { last = i + 1 }
+        }
+        names.push(search_lower(node.signature[0..stop]))
+        names.push(search_lower(node.signature[last..stop]))
+    }
+    if !node.container.is_empty() { names.push(search_lower("${node.container}.${node.label}")) }
+    NameEntry {
+        category: .Methods, names, order: "method\0${node.id}",
+        hit: SearchHit {
+            name: node.label.clone(), detail: "${node.signature} · ${node.project} · ${node.build}",
+            target: .Method { identity: node.id.clone(), member }
+        }
+    }
+}
+
+priv fn class_entry(node: Node, move members: Vec<u32>) -> NameEntry {
+    let name = class_name(node)
+    let names: Vec<str> = [search_lower(name), search_lower(node.container)]
+    NameEntry {
+        category: .Classes, names, order: "class\0${node.build}\0${node.project}\0${node.container}",
+        hit: SearchHit {
+            name, detail: "${node.container} · ${node.project} · ${node.build}",
+            target: .Class { identity: class_identity(node), members, file_container: file_container(node) }
+        }
+    }
+}
+
+/// Index the complete generation, independently of visibility and canvas limits.
+pub fn name_index(data: GraphData) -> NameSearchIndex {
+    let index = NameSearchIndex {}
+    let groups = Map.new<ClassIdentity, u64>()
+    let rows = Vec.new<Vec<u32>>()
+    for i in 0..data.nodes.len() {
+        let node = data.nodes[i]
+        index.entries.push(method_entry(node, i.to_u32()))
+        if node.container.is_empty() { continue }
+        let key = class_identity(node)
+        let group = groups.lookup(key) ?? rows.len()
+        if group == rows.len() {
+            groups.insert(move key, group)
+            rows.push([])
+        }
+        rows[group].push(i.to_u32())
+    }
+    for members in move rows {
+        let first = members[0].to_u64()
+        index.entries.push(class_entry(data.nodes[first], move members))
+    }
+    index
+}
+
+@derive(Copy)
+priv struct RankedName { score: u8, index: u64 }
+
+priv fn compare_names(index: NameSearchIndex, a: RankedName, b: RankedName) -> Ordering {
+    let score = a.score.cmp(b.score)
+    if score != .Equal { return score }
+    let left = index.entries[a.index]
+    let right = index.entries[b.index]
+    let primary = left.names[0].cmp(right.names[0])
+    if primary != .Equal { return primary }
+    left.order.cmp(right.order)
+}
+
+pub fn name_search(index: NameSearchIndex, query: NameSearchQuery) -> SearchPage {
+    let page = SearchPage { offset: query.offset, limit: query.limit }
+    let text = search_query(query.text)
+    if text.is_empty() || query.limit == 0 { return page }
+    let matches = Vec.new<RankedName>()
+    for i in 0..index.entries.len() {
+        let entry = index.entries[i]
+        if query.category != .All && query.category != entry.category { continue }
+        if rank(entry.names, text) is .Some(score) {
+            matches.push(RankedName { score, index: i })
+        }
+    }
+    if query.offset >= matches.len() { return page }
+    matches.sort_by { a, b => compare_names(index, a, b) }
+    let remaining = matches.len() - query.offset
+    page.more = remaining > query.limit
+    let stop = query.offset + std.num.min(remaining, query.limit)
+    for i in query.offset..stop {
+        page.hits.push(index.entries[matches[i].index].hit.clone())
+    }
+    page
+}
+
+pub fn query_search(index: NameSearchIndex, query: NameSearchQuery) -> SearchPage fails { QueryError } {
+    if query.limit == 0 || query.limit > 200 { fail QueryError { code: "invalid_request" } }
+    name_search(index, query)
+}

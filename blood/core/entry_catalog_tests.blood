@@ -1,0 +1,147 @@
+namespace ccn_core
+
+priv fn catalog_route(method: str, path: str) -> RouteFact {
+    RouteFact {
+        symbol: .Some("handle"), build: "/app/build", application: "backend",
+        framework: "spring", kind: "http", path: .Some(path.clone()),
+        methods: [method.clone()], site: SourceSite { file: "/app/Routes.java", line: 1 }
+    }
+}
+
+test "catalog sorts names and deduplicates route aliases without promoting candidates" {
+    let discovery = catalog_route("M-SEARCH", "/orders/discover")
+    discovery.framework = "jax_rs"
+    let data = GraphData {
+        nodes: [
+            Node { id: "handle", container: "Routes", label: "handle" },
+            Node { id: "boot", container: "App", label: "main" },
+            Node { id: "candidate" },
+            Node { id: "hook", label: "init", is_generated: true }
+        ],
+        entry_points: .Some(EntryPoints {
+            candidates: ["candidate"], application_starts: ["boot"],
+            framework_entries: ["handle", "hook"]
+        }),
+        boundaries: .Some(BoundaryInventory { routes: [
+            catalog_route("POST", "/orders"), catalog_route("PUT", "/orders/replace"),
+            catalog_route("POST", "/orders"), discovery
+        ] })
+    }
+    let g = graph_index(move data)?
+    let first = entry_catalog(g, 0, 1, Filter {})?
+    assert first.metadata_available && first.total_rows == 2 && first.more
+    assert first.rows[0].entry.kind == .ApplicationStart && first.rows[0].entry.name == "App.main"
+    let second = entry_catalog(g, 1, 1, Filter {})?
+    assert !second.more && second.rows.len() == 1
+    let entry = second.rows[0].entry
+    assert entry.kind == .Http && entry.handler == "Routes.handle"
+    assert entry.routes == ["M-SEARCH /orders/discover", "POST /orders", "PUT /orders/replace"]
+    assert entry.name == "M-SEARCH /orders/discover, POST /orders, PUT /orders/replace"
+    let all = recognized_entries(g, Filter { include_generated: true })
+    assert all.entries.len() == 3 && all.entries[2].kind == .Framework
+    assert all.entries[2].handler == "init"
+    assert entry_catalog(g, std.u64.MAX, 1, Filter {})?.rows.is_empty()
+}
+
+test "metadata distinguishes unknown from known empty and route-only generations" {
+    let data = GraphData { nodes: [Node { id: "handle" }] }
+    let absent = graph_index(data.clone())?
+    assert !recognized_entries(absent, Filter {}).metadata_available
+    data.entry_points = .Some(EntryPoints {})
+    let empty = graph_index(data.clone())?
+    assert recognized_entries(empty, Filter {}).metadata_available
+    assert recognized_entries(empty, Filter {}).entries.is_empty()
+    data.entry_points = .None
+    let route = catalog_route("GET", "/home")
+    route.methods = []
+    data.boundaries = .Some(BoundaryInventory { routes: [route] })
+    let only = graph_index(move data)?
+    let page = entry_catalog(only, 0, 200, Filter {})?
+    assert page.metadata_available && page.rows[0].entry.name == "/home"
+    for limit in [0u64, 201u64] {
+        let invalid = try entry_catalog(only, 0, limit, Filter {})
+        assert invalid.is_err()
+    }
+}
+
+test "catalog preview budgets count omitted classes and original parallel edges" {
+    let data = GraphData {
+        nodes: [Node { id: "root" }],
+        entry_points: .Some(EntryPoints { framework_entries: ["root"] })
+    }
+    for i in 1..14 {
+        data.nodes.push(Node { id: "target$i", build: "build$i", container: "Shared" })
+        for j in 0..5 {
+            data.edges.push(Edge { source: 0, target: i.to_u32(), count: 10, certainty: .Possible })
+        }
+    }
+    let g = graph_index(move data)?
+    let page = entry_catalog(g, 0, 1, Filter {})?
+    let row = page.rows[0]
+    assert row.classes.len() == 12 && row.omitted_classes == 1 && row.omitted_edges == 17
+    assert row.classes[0].identity.build == "build1" && row.classes[1].identity.build == "build10"
+    assert row.classes[0].edges == [0u32, 1u32, 2u32, 3u32]
+    let direct = entry_catalog(g, 0, 1, Filter { target_resolutions: [.Direct] })?
+    assert direct.rows[0].classes.is_empty() && direct.rows[0].omitted_edges == 0
+}
+
+test "invalid route ownership and unsupported methods fail graph validation" {
+    let route = catalog_route("GET", "/home")
+    let data = GraphData { nodes: [Node { id: "handle" }] }
+    let missing = route.clone()
+    missing.symbol = .Some("missing")
+    let unknown = route.clone()
+    unknown.framework = "other"
+    let empty = route.clone()
+    empty.application = " "
+    let site = route.clone()
+    site.site.line = 0
+    for invalid in [missing, unknown, empty, site, catalog_route("M-SEARCH", "/home")] {
+        data.boundaries = .Some(BoundaryInventory { routes: [invalid.clone()] })
+        let rejected = try validate_graph(data)
+        assert rejected.is_err()
+    }
+    data.boundaries = .Some(BoundaryInventory { version: 2 })
+    let unsupported = try validate_graph(data)
+    assert unsupported.is_err()
+}
+
+test "pruning removes excluded uses and preserves unresolved route restrictions" {
+    let usage = BoundaryUse {
+        symbol: "handle", build: "/app/build", application: "backend", kind: "http", path: "/home",
+        rule: "client", flow: true, site: SourceSite { file: "/app/Caller.java", line: 1 }
+    }
+    let data = GraphData { nodes: [Node { id: "handle" }] }
+    let inventory = BoundaryInventory { routes: [catalog_route("GET", "/home")], uses: [usage] }
+    data.boundaries = .Some(inventory.clone())
+    let missing_span = try validate_graph(data)
+    assert missing_span.is_err()
+    inventory.uses[0].site.span = .Some(SourceSpan { start: 5, end: 9 })
+    data.boundaries = .Some(inventory)
+    let owners = roots([LogicalRoot { name: "app", path: "/another" }])?
+    let unowned: Option<SymbolTable> = try symbol_table(data, owners)
+    assert unowned.is_none()
+    let excluded = Set.new<str>()
+    let _ = excluded.insert("handle")
+    let pruned = prune_graph(move data, excluded)?
+    let facts = pruned.boundaries ?? BoundaryInventory {}
+    assert facts.uses.is_empty() && facts.routes.len() == 1
+    assert facts.routes[0].symbol.is_none()
+    assert facts.routes[0].restrictions == ["target excluded by declaration policy"]
+}
+
+test "navigation and unresolved HTTP routes do not establish recognized entries" {
+    let navigation = catalog_route("GET", "/home")
+    navigation.kind = "navigation"
+    let unknown = catalog_route("GET", "/unknown")
+    unknown.path = .None
+    let unbound = catalog_route("GET", "/unbound")
+    unbound.symbol = .None
+    let data = GraphData {
+        nodes: [Node { id: "handle" }],
+        boundaries: .Some(BoundaryInventory { routes: [navigation, unknown, unbound] })
+    }
+    let g = graph_index(move data)?
+    let entries = recognized_entries(g, Filter {})
+    assert !entries.metadata_available && entries.entries.is_empty()
+}

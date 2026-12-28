@@ -50,6 +50,7 @@ pub fn canonical_id(node: Node, owners: Roots, supplied: Option<str>) -> str fai
 }
 
 priv fn validate_owned_paths(graph: GraphData, owners: Roots) fails { InvalidPath } {
+    if graph.boundaries is .Some(inventory) { validate_boundary_paths(inventory, owners)? }
     for root in graph.roots { let _root = portable(owners, root)? }
     for owner in graph.identity_roots { let _identity = portable(owners, owner)? }
     for build in graph.folder_project_builds { let _build = portable(owners, build)? }
