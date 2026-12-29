@@ -1,0 +1,135 @@
+namespace ccn_mcp
+
+priv fn arg_text(text: str) fails { WireError } {
+    if text.trim().is_empty() || text.len() > 16384 { fail arg_error("Identity/path must contain 1..16384 bytes") }
+}
+
+priv fn arg_identity(args: std.json.DocNode, key: str) -> str fails { WireError } {
+    let value = field(args, key) ?? fail arg_error("Expected string $key")
+    arg_text(value)?
+    value
+}
+
+priv fn arg_digest(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..text.len() {
+        if std.enc.hex_nibble(text.byte(i)).is_none() { return false }
+    }
+    true
+}
+
+priv fn arg_generation(value: Option<str>) fails { WireError } {
+    if value is .Some(text) && !arg_digest(text) {
+        fail arg_error("expected_generation must be a 64-character hexadecimal digest")
+    }
+}
+
+priv fn arg_absolute(path: str, context: str) fails { WireError } {
+    if path.trim().is_empty() || path.len() > 16384 {
+        fail arg_error("$context: Identity/path must contain 1..16384 bytes")
+    }
+    if path.contains("\0") || !path.starts_with("/") {
+        fail arg_error("$context: Expected an absolute path without NUL bytes")
+    }
+}
+
+priv fn arg_root_name(name: str) -> bool {
+    if name.is_empty() || name == "repo" { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c != 45 && c != 95 && !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn arg_roots(tool: str, args: std.json.DocNode) -> Vec<Vec<str>> fails { WireError } {
+    let rows = Vec.new<Vec<str>>()
+    let .Some(roots) = args.get("roots") else { return rows }
+    if tool == "discover_builds" || tool == "prepare_graph_snapshot" { fail arg_error("This tool does not accept roots") }
+    if !roots.is_object() { fail arg_error("roots must map names to absolute paths") }
+    let entries = roots.fields()
+    while entries.next(roots) is .Some(entry) {
+        let path = entry.value.as_str() ?? fail arg_error("roots must map names to absolute paths")
+        rows.push([entry.key_str(), path])
+    }
+    rows.sort_by { a, b => a[0].cmp(b[0]) }
+    for row in rows {
+        if !arg_root_name(row[0]) { fail arg_error("Invalid linked root name: ${row[0]}") }
+        arg_absolute(row[1], "Invalid path for linked root ${row[0]}")?
+    }
+    rows
+}
+
+priv fn arg_kind(tool: str) -> str fails { WireError } {
+    match tool {
+        "graph_status" => "status", "graph_freshness" => "freshness",
+        "find_symbols" => "search", "symbol_details" => "symbol",
+        "graph_section" => "selection", "neighbors" => "neighbors",
+        "symbol_source" => "source", "function_flow" => "flow",
+        "explore_directory" => "explorer", "graph_snapshot_status" => "snapshot_status",
+        "compare_graphs" => "compare", "compare_function_flows" => "flow_comparison",
+        "compare_changes" => "comparison_changes", "compare_source_changes" => "git_comparison_changes",
+        "compare_class_flows" => "class_flow_comparison", "preview_graph_impact" => "impact_preview",
+        "entry_points" | "invocation_boundaries" | "architecture_boundaries" => tool.clone(),
+        _ => fail arg_error("Unknown graph tool: $tool"),
+    }
+}
+
+priv fn arg_query(tool: str, args: std.json.DocNode, roots: str) -> str fails { WireError } {
+    let kind = arg_kind(tool)?
+    if args.get("filter") is .Some(filter) && (number(filter, "version") ?? 0) != 2 {
+        fail arg_error("Explicit filters require version 2")
+    }
+    if args.get("limits") is .Some(limits) {
+        let nodes = number(limits, "nodes") ?? 0
+        let edges = number(limits, "edges") ?? 0
+        if nodes < 1 || nodes > 1500 || edges < 1 || edges > 6000 { fail arg_error("Graph limits exceed CLI bounds") }
+    }
+    match kind {
+        "search" => {
+            if (field(args, "text") ?? "").len() > 16384 { fail arg_error("Search text exceeds 16 KiB") }
+            arg_limit(args, 200, "Search limit must be 1..200")?
+        },
+        "explorer" => {
+            let _ = arg_identity(args, "path")?
+            arg_limit(args, 1000, "Directory limit must be 1..1000")?
+        },
+        "symbol" | "flow" | "source" | "neighbors" => { let _ = arg_identity(args, "symbol")? },
+        "snapshot_status" => { let _ = arg_identity(args, "revision")? },
+        "selection" => arg_section(arg_child(args, "selection")?)?,
+        "entry_points" | "invocation_boundaries" | "architecture_boundaries" => arg_view(kind, arg_child(args, "selection")?)?,
+        "compare" | "flow_comparison" | "comparison_changes" | "git_comparison_changes" |
+        "class_flow_comparison" | "impact_preview" => arg_compare(kind, args)?,
+        _ => {},
+    }
+    let generation = field(args, "expected_generation")
+    arg_generation(generation)?
+    let query = "{\"kind\":\"$kind\""
+    if kind == "freshness" { arg_member(mut query, "observation_version", "1") }
+    let fields = args.fields()
+    while fields.next(args) is .Some(item) {
+        let key = item.key_str()
+        if key == "project" || key == "expected_generation" { continue }
+        if key == "depth" && item.value.as_u64() == .Some(1) { continue }
+        arg_member(mut query, key, item.value.encode())
+    }
+    let project = std.json.encode(field(args, "project") ?? "")
+    "{\"version\":2,\"project\":$project,\"roots\":$roots,\"expected_generation\":${std.json.encode(generation)},\"query\":$query}}"
+}
+
+priv fn cli_request(tool: str, args: std.json.DocNode) -> str fails { WireError } {
+    if args.get("project").is_none() { fail arg_error("project is required") }
+    let project = field(args, "project") ?? fail arg_error("project must be a string")
+    arg_absolute(project, "Invalid project")?
+    let roots = std.json.encode(arg_roots(tool, args)?)
+    let doc = std.json.Doc.parse(tool_definition(tool)) ?? fail arg_error("Unknown tool: $tool")
+    let schema = arg_child(doc.root(), "inputSchema")?
+    let normalized = std.json.Doc.parse(arg_object(schema, schema, args)?) ?? fail arg_error("Invalid tool arguments")
+    if tool == "discover_builds" { return "{\"project\":${std.json.encode(project)}}" }
+    if tool == "prepare_graph_snapshot" || tool == "refresh_graph" {
+        return arg_analysis(tool, normalized.root(), project, roots)?
+    }
+    arg_query(tool, normalized.root(), roots)?
+}

@@ -1,0 +1,115 @@
+namespace ccn_mcp
+
+// Interpret only the forms emitted by the pinned tool schemas. References
+// never leave this tool's local definitions. Domain bounds are checked after
+// defaults are applied so they have the same diagnostics as the Rust adapter.
+priv fn arg_error(message: str) -> WireError { WireError { message: message.clone() } }
+
+priv fn arg_child(value: std.json.DocNode, key: str) -> std.json.DocNode from { value } fails { WireError } {
+    value.get(key) ?? fail arg_error("missing field `$key`")
+}
+
+priv fn arg_member(mut out: str, key: str, encoded: str) {
+    if !out.ends_with("{") { out.push(",") }
+    out.push(std.json.encode(key))
+    out.push(":")
+    out.push(encoded)
+}
+
+priv fn arg_string_list_has(list: std.json.DocNode, key: str) -> bool {
+    let values = list.elems()
+    while values.next(list) is .Some(value) {
+        if value.as_str() is .Some(s) && s == key { return true }
+    }
+    false
+}
+
+priv fn arg_object(schema: std.json.DocNode, spec: std.json.DocNode, input: std.json.DocNode) -> str fails { WireError } {
+    if !input.is_object() { fail arg_error("Expected an object") }
+    let properties = arg_child(spec, "properties")?
+    let fields = input.fields()
+    while fields.next(input) is .Some(item) {
+        let key = item.key_str()
+        if properties.get(key).is_none() { fail arg_error("unknown field `$key`") }
+    }
+    let out = "{"
+    let rules = properties.fields()
+    while rules.next(properties) is .Some(rule) {
+        let key = rule.key_str()
+        // Scope::take handles linked roots separately, including ordering.
+        if key == "roots" { continue }
+        if input.get(key) is .Some(item) {
+            let encoded = arg_normalize(schema, rule.value, item)?
+            if encoded == "null" && key != "head_symbol" && key != "expected_comparison" { continue }
+            if key == "witness" && encoded == "[]" { continue }
+            arg_member(mut out, key, encoded)
+        } else if rule.value.get("default") is .Some(fallback) {
+            arg_member(mut out, key, fallback.encode())
+        } else if spec.get("required") is .Some(required) && arg_string_list_has(required, key) {
+            fail arg_error("missing field `$key`")
+        } else if key == "head_symbol" || key == "expected_comparison" {
+            arg_member(mut out, key, "null")
+        }
+    }
+    out.push("}")
+    out
+}
+
+priv fn arg_normalize(schema: std.json.DocNode, spec: std.json.DocNode, input: std.json.DocNode) -> str fails { WireError } {
+    if spec.get(r#"$ref"#) is .Some(reference) {
+        let path = reference.as_str() ?? fail arg_error("Invalid local schema reference")
+        let name = path.strip_prefix(r#"#/$defs/"#) ?? fail arg_error("Nonlocal schema reference")
+        let definitions = arg_child(schema, r#"$defs"#)?
+        return arg_normalize(schema, arg_child(definitions, name)?, input)?
+    }
+    if spec.get("anyOf") is .Some(optional) {
+        if input.is_null() { return "null" }
+        let typed = optional.at(0) ?? fail arg_error("Missing optional schema")
+        return arg_normalize(schema, typed, input)?
+    }
+    if spec.get("oneOf") is .Some(variants) {
+        let kind = field(input, "kind") ?? fail arg_error("missing field `kind`")
+        let choices = variants.elems()
+        while choices.next(variants) is .Some(variant) {
+            let key = arg_child(arg_child(variant, "properties")?, "kind")?
+            if (field(key, "const") ?? "") == kind { return arg_object(schema, variant, input)? }
+        }
+        fail arg_error("unknown variant `$kind`")
+    }
+    let types = arg_child(spec, "type")?
+    if types.is_array() && input.is_null() && arg_string_list_has(types, "null") { return "null" }
+    let tag = if types.is_array() { types.at(0) ?? fail arg_error("Missing schema type") } else { types }
+    let kind = tag.as_str() ?? fail arg_error("Invalid schema type")
+    match kind {
+        "object" => arg_object(schema, spec, input)?,
+        "array" => {
+            if !input.is_array() { fail arg_error("Expected an array") }
+            let items = arg_child(spec, "items")?
+            let values = input.elems()
+            let out = "["
+            while values.next(input) is .Some(value) {
+                if out.len() > 1 { out.push(",") }
+                out.push(arg_normalize(schema, items, value)?)
+            }
+            out.push("]")
+            out
+        },
+        "string" => {
+            let text = input.as_str() ?? fail arg_error("Expected a string")
+            if spec.get("enum") is .Some(choices) && !arg_string_list_has(choices, text) {
+                fail arg_error("unknown variant `$text`")
+            }
+            std.json.encode(text)
+        },
+        "integer" => {
+            let value = input.as_u64() ?? fail arg_error("Expected an unsigned integer")
+            if value > 4294967295 { fail arg_error("Expected an unsigned 32-bit integer") }
+            "$value"
+        },
+        "boolean" => {
+            if !input.is_bool() { fail arg_error("Expected a boolean") }
+            input.encode()
+        },
+        _ => fail arg_error("Unsupported argument schema"),
+    }
+}

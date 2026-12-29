@@ -1,0 +1,81 @@
+namespace ccn_mcp
+
+// Blood 0.0.26 mcp.Session owns negotiation but its Version enum does not
+// include the 2024-11 and 2025-03 clients used by the installed integrations.
+// Keep lifecycle handling here, using the SDK JSON-RPC parser and encoder.
+priv const RPC_MODERN: str = "2026-07-28"
+priv const RPC_VERSIONS: str = r#"["2024-11-05","2025-03-26","2025-06-18","2025-11-25","2026-07-28"]"#
+priv const RPC_VERSION_KEY: str = "io.modelcontextprotocol/protocolVersion"
+priv const RPC_CAPS_KEY: str = "io.modelcontextprotocol/clientCapabilities"
+priv const RPC_INFO: str = r#"{"name":"codecallnavigator-mcp","version":"0.1.0"}"#
+priv const RPC_GUIDANCE: str = "Each tool call requires the absolute project path. Graph queries are read-only. Use discover_builds and explicit refresh_graph to analyze the working tree. Use graph_snapshot_status to look up retained revisions and prepare_graph_snapshot to explicitly build a missing snapshot. Preserve expected_generation or expected_comparison across related queries. Static relationships express certainty/provenance, not proof of runtime execution."
+
+priv fn rpc_legacy(version: str) -> bool {
+    version == "2024-11-05" || version == "2025-03-26" || version == "2025-06-18" || version == "2025-11-25"
+}
+
+priv fn rpc_initialize(mut session: RpcSession, id: str, params: std.json.DocNode) -> RpcAction {
+    let offered = field(params, "protocolVersion") ?? return rpc_invalid()
+    let client = params.get("clientInfo") ?? return rpc_invalid()
+    let caps = params.get("capabilities") ?? return rpc_invalid()
+    if !caps.is_object() || field(client, "name").is_none() || field(client, "version").is_none() {
+        return rpc_invalid()
+    }
+    let version = if rpc_legacy(offered) { offered.clone() } else { "2025-11-25" }
+    session.handshake = true
+    let result = "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":$RPC_INFO,\"instructions\":\"$RPC_GUIDANCE\"}"
+    RpcAction { response: rpc_result(id, result) }
+}
+
+priv fn rpc_discover(id: str) -> RpcAction {
+    let result = "{\"resultType\":\"complete\",\"supportedVersions\":$RPC_VERSIONS,\"capabilities\":{\"tools\":{}},\"instructions\":\"$RPC_GUIDANCE\""
+    result.push(",\"ttlMs\":0,\"cacheScope\":\"private\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":$RPC_INFO}}")
+    RpcAction { response: rpc_result(id, result) }
+}
+
+priv fn rpc_required_meta(id: str, version: Option<str>, capabilities: bool) -> RpcAction {
+    let missing = if version.is_none() { RPC_VERSION_KEY } else { "" }
+    if !capabilities {
+        if !missing.is_empty() { missing.push(", ") }
+        missing.push(RPC_CAPS_KEY)
+    }
+    rpc_error(id, -32602, "request _meta is missing or has malformed required fields: $missing")
+}
+
+priv fn rpc_dispatch(mut session: RpcSession, id: str, method: str, params: std.json.DocNode) -> RpcAction {
+    if method == "initialize" { return rpc_initialize(mut session, id, params) }
+    if method == "ping" && !session.handshake && !session.inline_only {
+        return RpcAction { response: rpc_result(id, "{}") }
+    }
+    let version: Option<str> = .None
+    let capabilities = false
+    if params.get("_meta") is .Some(meta) {
+        version = field(meta, RPC_VERSION_KEY)
+        if meta.get(RPC_CAPS_KEY) is .Some(caps) { capabilities = caps.is_object() }
+    }
+    let modern = version == .Some(RPC_MODERN)
+    let needs_meta = !session.handshake || session.inline_only || modern || method == "server/discover"
+    if needs_meta && (version.is_none() || !capabilities) { return rpc_required_meta(id, version, capabilities) }
+    if version is .Some(value) && !modern && !rpc_legacy(value) {
+        let data = "{\"requested\":${std.json.encode(value)},\"supported\":$RPC_VERSIONS}"
+        return rpc_error(id, -32022, "Unsupported protocol version", .Some(move data))
+    }
+    if method == "server/discover" { return rpc_discover(id) }
+    if !session.handshake { session.inline_only = true }
+    match method {
+        "ping" => {
+            if needs_meta { return rpc_error(id, -32601, method) }
+            RpcAction { response: rpc_result(id, "{}") }
+        },
+        "tools/list" => {
+            let tools = tool_list(session.caps)
+            if modern {
+                let body = "{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",${tools[1..]}"
+                return RpcAction { response: rpc_result(id, body) }
+            }
+            RpcAction { response: rpc_result(id, tools) }
+        },
+        "tools/call" => rpc_call(session.caps, id, params, modern),
+        _ => rpc_error(id, -32601, method),
+    }
+}

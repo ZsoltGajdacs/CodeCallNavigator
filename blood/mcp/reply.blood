@@ -1,0 +1,133 @@
+namespace ccn_mcp
+
+priv fn reply_error(message: str) -> WireError { WireError { message: message.clone() } }
+
+priv fn reply_check(valid: bool, message: str) fails { WireError } {
+    if !valid { fail reply_error(message) }
+}
+
+priv fn reply_get(n: std.json.DocNode, key: str) -> std.json.DocNode from { n } fails { WireError } {
+    n.get(key) ?? fail reply_error("CLI response omitted $key")
+}
+
+priv fn reply_null(n: std.json.DocNode, key: str) -> bool {
+    if n.get(key) is .Some(value) { return value.is_null() }
+    true
+}
+
+priv fn reply_object(n: std.json.DocNode, key: str) -> std.json.DocNode from { n } fails { WireError } {
+    let value = reply_get(n, key)?
+    reply_check(value.is_object(), "CLI result omitted object $key")?
+    value
+}
+
+priv fn reply_array(n: std.json.DocNode, key: str) -> std.json.DocNode from { n } fails { WireError } {
+    let value = reply_get(n, key)?
+    reply_check(value.is_array(), "CLI result omitted array $key")?
+    value
+}
+
+priv fn reply_strings(n: std.json.DocNode, keys: [str]) fails { WireError } {
+    for key in keys {
+        reply_check(field(n, key).is_some(), "CLI result omitted a required string field: $key")?
+    }
+}
+
+priv fn reply_string_list(n: std.json.DocNode, key: str) fails { WireError } {
+    let items = reply_array(n, key)?
+    let it = items.elems()
+    while it.next(items) is .Some(item) { reply_check(item.is_str(), "Malformed CLI $key")? }
+}
+
+priv fn reply_integer(n: std.json.DocNode, key: str) -> u64 fails { WireError } {
+    number(n, key) ?? fail reply_error("CLI result omitted an unsigned integer: $key")
+}
+
+priv fn reply_integers(n: std.json.DocNode, keys: [str]) fails { WireError } {
+    for key in keys { let _ = reply_integer(n, key)? }
+}
+
+priv fn reply_flag(n: std.json.DocNode, key: str) -> bool fails { WireError } {
+    reply_get(n, key)?.as_bool() ?? fail reply_error("CLI result omitted boolean $key")
+}
+
+priv fn reply_tag(n: std.json.DocNode, key: str, values: [str]) fails { WireError } {
+    if field(n, key) is .Some(value) {
+        for tag in values { if tag == value { return } }
+    }
+    fail reply_error("Unknown CLI result $key")
+}
+
+priv fn reply_digest(value: str) -> bool {
+    value.len() == 64 && std.enc.is_lower_hex(std.text.ascii_lower_str(value))
+}
+
+priv fn reply_document(text: str) -> std.json.Doc fails { WireError } {
+    std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) ??
+        fail reply_error("Invalid CLI JSON")
+}
+
+// A structured failure can accompany a nonzero exit. Never turn an
+// unsuccessful process with a success-shaped response into a successful tool.
+priv fn cli_reply(tool: str, request: std.json.DocNode, output: str, success: bool) -> str fails { WireError } {
+    reply_check(reply_fits(output.len()), "CLI response exceeds 32 MiB")?
+    if tool == "refresh_graph" || tool == "prepare_graph_snapshot" {
+        return reply_analysis(output, success, tool == "prepare_graph_snapshot", .None)?
+    }
+    let doc = reply_document(output)?
+    let value = doc.root()
+    if tool == "discover_builds" {
+        reply_check(success, "CLI exited unsuccessfully")?
+        reply_discovery(value)?
+        return result_json(value.encode(), false)
+    }
+    reply_check(reply_integer(value, "version")? == 2, "Unsupported CLI response version")?
+    let generation = reply_get(value, "generation")?
+    let freshness = reply_get(value, "freshness")?
+    let result = reply_get(value, "result")?
+    let error = reply_get(value, "error")?
+    let id = generation.as_str() ?? ""
+    reply_check(generation.is_null() || reply_digest(id), "expected_generation must be a 64-character hexadecimal digest")?
+    reply_check(result.is_null() != error.is_null(), "CLI response must contain exactly one result or error")?
+    if !freshness.is_null() { reply_summary(freshness, id)? }
+    if !error.is_null() {
+        for key in ["code", "message"] {
+            reply_check(!(field(error, key) ?? "").is_empty(), "Malformed CLI error")?
+        }
+        return result_json(value.encode(), true)
+    }
+    let expected = field(request, "expected_generation")
+    if expected is .Some(wanted) { reply_check(id == wanted, "CLI returned a different graph generation")? }
+    reply_check(success, "CLI exited unsuccessfully")?
+    let query = reply_object(request, "query")?
+    let kind = field(query, "kind") ?? fail reply_error("Missing operation")
+    reply_metadata(value, kind, expected.is_some(), id, freshness, result)?
+    reply_check(result.is_object(), "CLI operation result must be an object")?
+    reply_result(query, kind, result)?
+    result_json(value.encode(), false)
+}
+
+priv fn reply_metadata(value: std.json.DocNode, kind: str, bound: bool, id: str, freshness: std.json.DocNode,
+                       result: std.json.DocNode) fails { WireError } {
+    match kind {
+        "compare" | "comparison_changes" | "class_flow_comparison" | "flow_comparison" => {
+            let head = reply_object(result, "head")?
+            reply_check(!id.is_empty() && field(head, "digest") == .Some(id.clone()), "Comparison target generation disagrees with envelope")?
+            match field(head, "kind") ?? "" {
+                "commit" => reply_check(freshness.is_null(), "Committed comparison must not claim live freshness")?,
+                "worktree" => reply_check(kind == "flow_comparison" || freshness.is_object(), "Working comparison omitted freshness")?,
+                _ => fail reply_error("Unknown comparison target kind"),
+            }
+        },
+        "git_comparison_changes" | "snapshot_status" | "impact_preview" => {
+            reply_check(id.is_empty() && freshness.is_null(), "$kind unexpectedly claims an analyzed graph generation")?
+            if kind == "impact_preview" { reply_check(reply_null(value, "graph_schema"), "Impact preview unexpectedly claims a working generation")? }
+        },
+        _ => {
+            if kind == "explorer" && !bound && id.is_empty() { return }
+            reply_check(freshness.is_object(), "CLI omitted analyzed graph freshness")?
+            reply_check(!id.is_empty(), "CLI omitted analyzed graph generation")?
+            if kind == "freshness" { reply_observation(result, freshness, id)? }
+        },
+    }
+}

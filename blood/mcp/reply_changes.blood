@@ -1,0 +1,107 @@
+namespace ccn_mcp
+
+priv fn reply_changes(selection: std.json.DocNode, n: std.json.DocNode) fails { WireError } {
+    reply_check(field(selection, "kind") == field(n, "kind"), "CLI returned a different selection kind")?
+    match field(n, "kind") ?? "" {
+        "list" => {
+            for key in ["offset", "limit"] {
+                reply_check(number(selection, key) == number(n, key), "CLI returned a different page $key")?
+            }
+            let _ = reply_flag(reply_object(n, "coverage")?, "entry_point_search_complete")?
+            let rows = reply_page(n, "changes")?
+            let it = rows.elems()
+            while it.next(rows) is .Some(row) { reply_change(row)? }
+        },
+        "source_diff" => {
+            reply_strings(n, ["id", "file"])?
+            reply_check(field(n, "id") == field(selection, "id"), "CLI returned a different change ID")?
+            let hunks = reply_array(n, "hunks")?
+            let status = field(n, "status") ?? ""
+            reply_check(status == "ready" || (status == "unavailable" && hunks.len() == 0),
+                "Malformed source diff availability")?
+            let it = hunks.elems()
+            while it.next(hunks) is .Some(hunk) { reply_hunk(hunk)? }
+        },
+        _ => fail reply_error("Unknown change comparison result kind"),
+    }
+}
+
+priv fn reply_change(n: std.json.DocNode) fails { WireError } {
+    reply_strings(n, ["id", "name", "file"])?
+    reply_tag(n, "kind", ["method", "class", "file"])?
+    reply_tag(n, "status", ["added", "removed", "modified"])?
+    if field(n, "kind") == .Some("method") {
+        reply_strings(n, ["symbol"])?
+        let _ = reply_flag(n, "flow_available")?
+        if !reply_null(n, "class_id") { reply_strings(n, ["class_id"])? }
+    }
+    reply_string_list(n, "changes_in")?
+    let routes = reply_array(n, "entry_points")?
+    let it = routes.elems()
+    while it.next(routes) is .Some(route) {
+        reply_strings(route, ["id", "name"])?
+        for side in ["before", "after"] {
+            if !reply_get(route, side)?.is_null() { reply_tag(route, side, ["direct", "possible"])? }
+        }
+    }
+}
+
+priv fn reply_hunk(hunk: std.json.DocNode) fails { WireError } {
+    let before = 0u64
+    let after = 0u64
+    let lines = reply_array(hunk, "lines")?
+    let it = lines.elems()
+    while it.next(lines) is .Some(line) {
+        reply_strings(line, ["text"])?
+        reply_tag(line, "kind", ["context", "delete", "insert"])?
+        if field(line, "kind") != .Some("insert") { before += 1 }
+        if field(line, "kind") != .Some("delete") { after += 1 }
+    }
+    for side in ["before", "after"] {
+        let span = reply_object(hunk, side)?
+        let _ = reply_integer(span, "start")?
+        let expected = if side == "before" { before } else { after }
+        reply_check(reply_integer(span, "count")? == expected, "Unified diff line count disagrees with $side range")?
+    }
+}
+
+priv fn reply_flows(n: std.json.DocNode) fails { WireError } {
+    match field(n, "kind") ?? "" {
+        "catalog" => {
+            reply_strings(n, ["text"])?
+            let _ = reply_flag(n, "complete")?
+            let records = reply_page(n, "records")?
+            let endpoints = reply_object(n, "endpoints")?
+            for side in ["before", "after"] {
+                reply_tag(reply_object(endpoints, side)?, "status", ["available", "unavailable"])?
+            }
+            let it = records.elems()
+            while it.next(records) is .Some(record) {
+                reply_strings(record, ["symbol"])?
+                reply_tag(record, "membership", ["both", "added", "removed", "unknown"])?
+                for side in ["before", "after"] {
+                    reply_tag(reply_object(record, side)?, "status", ["present", "missing", "unknown"])?
+                }
+            }
+        },
+        "detail" => {
+            let pair = reply_object(n, "correspondence")?
+            reply_strings(pair, ["symbol", "head_symbol"])?
+            reply_tag(pair, "kind", ["exact", "manual"])?
+            for side in ["before", "after"] {
+                let detail = reply_object(n, side)?
+                match field(detail, "status") ?? "" {
+                    "ready" => {
+                        reply_strings(reply_object(detail, "source")?, ["origin", "file", "symbol", "content"])?
+                        for key in ["node", "function", "chart"] { let _ = reply_object(detail, key)? }
+                        let _ = reply_array(detail, "targets")?
+                    },
+                    "missing" => {},
+                    "unavailable" => reply_strings(detail, ["reason", "message"])?,
+                    _ => fail reply_error("Invalid flow comparison detail side status"),
+                }
+            }
+        },
+        _ => fail reply_error("Invalid flow comparison selection result"),
+    }
+}

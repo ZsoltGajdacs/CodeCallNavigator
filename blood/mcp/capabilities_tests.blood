@@ -1,0 +1,40 @@
+namespace ccn_mcp
+
+test "MCP requires the complete baseline and gates versioned operations independently" {
+    let base = "{\"query_version\":2,\"generation_binding\":true,\"comparison\":{\"version\":1,\"snapshot_binding\":true},\"operations\":[\"compare\",\"status\",\"search\",\"symbol\",\"source\",\"explorer\",\"selection\",\"neighbors\",\"flow\",\"entry_points\"]"
+    assert (try capabilities("{}")).is_err()
+    let old = capabilities("$base}")?
+    assert !tool_enabled(old, "entry_points")
+    assert !tool_enabled(old, "bad")
+    assert tool_enabled(old, "graph_freshness")
+    assert check_operation(old, "graph_freshness", "{}").is_some()
+    assert check_operation(old, "refresh_graph", "{}").is_some()
+    let current = capabilities("$base,\"entry_points\":{\"version\":1}}")?
+    assert tool_enabled(current, "entry_points")
+    assert !tool_enabled(current, "invocation_boundaries")
+}
+
+test "Full tools list matches the ordered Rust discovery snapshot including schemas and annotations" {
+    let caps = Capabilities { class_depth: 64 }
+    for key in ["comparison_changes","git_comparison_changes","entry_points","invocation_boundaries","architecture_boundaries"] {
+        caps.optional.insert(key.clone())
+    }
+    let catalog = tool_list(caps)
+    let doc = std.json.Doc.parse(catalog)?
+    let tools = doc.root().get("tools") ?? fail WireError { message: "Missing tools" }
+    assert tools.len() == 22
+    // Reference tools/list.result, compact UTF-8 JSON with original key order.
+    assert std.enc.hex_str_in(std.crypto.sha256(catalog), .Lower) == "bb9fe495e752ab346031dd00f4dc19c1e5d7e08ad77fe318263d4495d0f23738"
+    let it = tools.elems()
+    while it.next(tools) is .Some(tool) {
+        let name = field(tool, "name") ?? ""
+        let call = "{\"name\":\"$name\",\"arguments\":{\"project\":\"/project\",\"unexpected\":1}}"
+        let args = std.json.Doc.parse(call)?
+        let action = rpc_call(caps, "1", args.root(), false)
+        assert action.request.is_empty() && action.response.contains("invalid_arguments")
+    }
+}
+
+test "CLI response limit applies to total bytes before parsing" {
+    assert reply_fits(33554432) && !reply_fits(33554433)
+}

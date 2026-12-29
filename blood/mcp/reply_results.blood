@@ -1,0 +1,119 @@
+namespace ccn_mcp
+
+priv fn reply_result(query: std.json.DocNode, kind: str, result: std.json.DocNode) fails { WireError } {
+    match kind {
+        "compare" | "comparison_changes" | "git_comparison_changes" | "class_flow_comparison" |
+        "flow_comparison" | "impact_preview" => reply_comparison(query, kind, result)?,
+        "snapshot_status" => reply_snapshots(result)?,
+        "status" => reply_integers(result, ["nodes", "edges"])?,
+        "freshness" => {},
+        "search" => {
+            reply_integers(result, ["offset", "limit"])?
+            let _ = reply_flag(result, "more")?
+            let hits = reply_array(result, "hits")?
+            let it = hits.elems()
+            while it.next(hits) is .Some(hit) {
+                reply_strings(hit, ["name", "detail"])?
+                let target = reply_object(hit, "target")?
+                match field(target, "kind") ?? "" {
+                    "method" => reply_strings(target, ["symbol"])?,
+                    "class" => {
+                        reply_strings(target, ["build", "project", "container"])?
+                        reply_integers(target, ["member_count"])?
+                    },
+                    _ => fail reply_error("Malformed CLI search target"),
+                }
+            }
+        },
+        "symbol" => reply_strings(result, ["id", "language", "kind", "file", "label"])?,
+        "source" => reply_strings(result, ["origin", "file", "content", "symbol"])?,
+        "explorer" => {
+            reply_strings(result, ["origin", "path"])?
+            reply_integers(result, ["offset", "limit", "total"])?
+            let _ = reply_flag(result, "more")?
+            let entries = reply_array(result, "entries")?
+            let it = entries.elems()
+            while it.next(entries) is .Some(item) { reply_strings(item, ["path", "label", "kind"])? }
+        },
+        "selection" | "neighbors" => {
+            let nodes = reply_array(result, "nodes")?
+            let members = nodes.elems()
+            while members.next(nodes) is .Some(node) { reply_strings(node, ["id"])? }
+            let edges = reply_array(result, "edges")?
+            let links = edges.elems()
+            while links.next(edges) is .Some(edge) { reply_strings(edge, ["from", "to", "kind", "certainty"])? }
+            reply_string_list(result, "roots")?
+            reply_integers(result, ["omitted_nodes", "omitted_edges"])?
+            let _ = reply_flag(result, "truncated")?
+        },
+        "entry_points" | "invocation_boundaries" | "architecture_boundaries" => {
+            let selection = reply_object(query, "selection")?
+            reply_view(kind, field(selection, "kind") ?? "", result)?
+        },
+        "flow" => {
+            reply_strings(reply_object(result, "function")?, ["symbol", "file", "language"])?
+            let chart = reply_object(result, "chart")?
+            reply_strings(chart, ["symbol", "file"])?
+            for key in ["steps", "links", "regions", "diagnostics"] { let _ = reply_array(chart, key)? }
+            let _ = reply_flag(chart, "partial")?
+            reply_strings(reply_object(result, "source")?, ["origin", "file", "content", "symbol"])?
+        },
+        _ => fail reply_error("Unsupported CLI operation response"),
+    }
+}
+
+priv fn reply_nullable_object(n: std.json.DocNode, key: str) fails { WireError } {
+    let value = reply_get(n, key)?
+    reply_check(value.is_null() || value.is_object(), "CLI result omitted a valid $key")?
+}
+
+priv fn reply_view(kind: str, selection: str, result: std.json.DocNode) fails { WireError } {
+    match "$kind/$selection" {
+        "entry_points/overview" => {
+            let _ = reply_flag(result, "metadata_available")?
+            for key in ["entries", "snapshot_nodes", "snapshot_edges"] { let _ = reply_array(result, key)? }
+        },
+        "entry_points/catalog" => {
+            let _ = reply_flag(result, "metadata_available")?
+            let _ = reply_array(result, "rows")?
+            let _ = reply_integer(result, "total_rows")?
+            let _ = reply_flag(result, "more")?
+        },
+        "entry_points/focus" => reply_nullable_object(result, "focus")?,
+        "entry_points/search" => {
+            let _ = reply_array(result, "hits")?
+            for key in ["metadata_available", "complete", "more"] { let _ = reply_flag(result, key)? }
+        },
+        "invocation_boundaries/overview" => {
+            let _ = reply_array(result, "regions")?
+            let _ = reply_array(result, "snapshot_edges")?
+        },
+        "invocation_boundaries/catalog" => {
+            let _ = reply_array(result, "regions")?
+            let _ = reply_integer(result, "total_regions")?
+            let _ = reply_flag(result, "more")?
+        },
+        "invocation_boundaries/detail" | "invocation_boundaries/neighborhood" => {
+            reply_nullable_object(result, "region")?
+            if selection == "neighborhood" { let _ = reply_integer(result, "eligible_members")? }
+        },
+        "architecture_boundaries/overview" => {
+            for key in ["candidates", "groups", "evidence", "gaps"] { let _ = reply_array(result, key)? }
+            reply_integers(result, ["ruleset_version", "total_evidence"])?
+            reply_strings(result, ["message"])?
+            let _ = reply_flag(result, "auto_available")?
+            let style = reply_get(result, "selected")?
+            reply_check(style.is_null() || style.is_str(), "CLI result omitted a valid selected architecture style")?
+        },
+        "architecture_boundaries/detail" | "architecture_boundaries/evidence" => {
+            if selection == "detail" {
+                reply_nullable_object(result, "group")?
+                let _ = reply_integer(result, "total_members")?
+            }
+            let _ = reply_array(result, "evidence")?
+            let _ = reply_integer(result, "total_evidence")?
+            let _ = reply_flag(result, "more")?
+        },
+        _ => fail reply_error("Unsupported CLI view response selection"),
+    }
+}

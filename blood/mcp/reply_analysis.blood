@@ -1,0 +1,115 @@
+namespace ccn_mcp
+
+priv fn reply_discovery(value: std.json.DocNode) fails { WireError } {
+    for key in ["targets", "default_selection"] {
+        let items = reply_array(value, key)?
+        let it = items.elems()
+        while it.next(items) is .Some(item) {
+            reply_strings(item, ["path", "kind"])?
+            if key == "targets" {
+                reply_strings(item, ["language", "label"])?
+                reply_check(item.len() == 4, "Malformed CLI discovery response")?
+            } else {
+                reply_check(item.len() == 2, "Malformed CLI discovery response")?
+            }
+        }
+    }
+}
+
+priv fn reply_commit(text: str) -> bool {
+    (text.len() == 40 || text.len() == 64) && std.enc.is_lower_hex(text)
+}
+
+priv fn reply_snapshot(value: std.json.DocNode) fails { WireError } {
+    for key in ["id", "digest"] {
+        reply_check(reply_digest(field(value, key) ?? ""), "Invalid snapshot $key")?
+    }
+    let identity = reply_object(value, "identity")?
+    reply_check(reply_commit(field(identity, "commit") ?? ""), "Invalid snapshot commit")?
+    reply_strings(identity, ["project", "analyzer", "selection"])?
+}
+
+priv fn reply_snapshots(value: std.json.DocNode) fails { WireError } {
+    reply_strings(value, ["cache_path"])?
+    let commit = field(value, "commit") ?? ""
+    reply_check(reply_commit(commit), "Invalid snapshot revision")?
+    let entries = reply_array(value, "snapshots")?
+    let it = entries.elems()
+    while it.next(entries) is .Some(item) {
+        reply_snapshot(item)?
+        reply_check(field(reply_object(item, "identity")?, "commit") == .Some(commit.clone()),
+            "Snapshot record does not belong to the resolved revision")?
+    }
+}
+
+priv fn reply_retention(value: std.json.DocNode) fails { WireError } {
+    if value.is_null() { return }
+    match field(value, "status") ?? "" {
+        "verified" => reply_check(reply_commit(field(value, "commit") ?? "") && reply_digest(field(value, "snapshot") ?? ""),
+            "Invalid verified commit snapshot in CLI completion")?,
+        "working_only" => reply_check(!(field(value, "reason") ?? "").trim().is_empty(),
+            "CLI completion omitted why it saved only the working graph")?,
+        _ => fail reply_error("Unknown CLI graph retention result"),
+    }
+}
+
+priv fn reply_progress(event: std.json.DocNode) -> Option<str> fails { WireError } {
+    if field(event, "event") != .Some("progress") { return .None }
+    .Some(field(event, "message") ?? fail reply_error("Malformed CLI progress event"))
+}
+
+priv fn reply_failed(event: std.json.DocNode, cleanup: Option<str>) -> str fails { WireError } {
+    reply_tag(event, "code", ["busy", "inputs_changed", "generation_changed", "cancelled", "failed"])?
+    let message = field(event, "message") ?? ""
+    reply_check(!message.is_empty(), "CLI failure omitted its message")?
+    let code = std.json.encode(field(event, "code"))
+    let value = "{\"version\":2,\"generation\":null,\"freshness\":null,\"result\":null,"
+    value.push("\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}},")
+    value.push("\"cli_event\":${event.encode()},\"cleanup_diagnostic\":${std.json.encode(cleanup)}}")
+    result_json(value, true)
+}
+
+priv fn reply_complete(event: std.json.DocNode, snapshot: bool) -> str fails { WireError } {
+    if snapshot {
+        reply_snapshot(reply_object(event, "snapshot")?)?
+        return "null"
+    }
+    let digest = field(event, "digest") ?? fail reply_error("CLI completion omitted digest")
+    reply_check(reply_digest(digest), "CLI completion returned an invalid digest")?
+    let _ = reply_array(event, "roots")?
+    let _ = reply_array(event, "fingerprints")?
+    let _ = reply_object(event, "metrics")?
+    reply_strings(event, ["engine_versions"])?
+    if event.get("retention") is .Some(retention) { reply_retention(retention)? }
+    std.json.encode(digest)
+}
+
+// Output is a bounded NDJSON stream. A final LF terminates the last
+// record. A second LF is another record and cannot follow a terminal.
+priv fn reply_analysis(output: str, success: bool, snapshot: bool, cleanup: Option<str>) -> str fails { WireError } {
+    if output.is_empty() { fail reply_error("CLI omitted protocol hello") }
+    let expected = if snapshot { "snapshot_prepared" } else { "complete" }
+    let start = 0u64
+    while start < output.len() {
+        let end = std.bytes.find_byte(output, start, output.len(), 10)
+        if start == 0 {
+            analysis_hello(output[start..end].clone())?
+            start = end + 1
+            continue
+        }
+        let doc = reply_document(output[start..end].clone())?
+        let event = doc.root()
+        let tag = field(event, "event") ?? ""
+        if reply_progress(event)?.is_none() {
+            reply_check(tag == "failed" || tag == expected, "Unexpected CLI analysis event")?
+            reply_check(end + 1 >= output.len(), "CLI emitted data after its terminal event")?
+            if tag == "failed" { return reply_failed(event, cleanup)? }
+            let generation = reply_complete(event, snapshot)?
+            reply_check(success, "CLI exited unsuccessfully")?
+            let value = "{\"version\":2,\"generation\":$generation,\"freshness\":null,\"result\":${event.encode()},\"error\":null}"
+            return result_json(value, false)
+        }
+        start = end + 1
+    }
+    fail reply_error("CLI omitted terminal analysis event")
+}

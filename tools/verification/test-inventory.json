@@ -25981,6 +25981,19 @@
       "purpose": "Compare real Rust GraphIndex and Blood ordered results and atomic rejection"
     },
     {
+      "id": "tests/test_blood_units.py::BloodUnits.test_mcp_wire",
+      "runner": "python",
+      "file": "tests/test_blood_units.py",
+      "test_name": "test_blood_units.BloodUnits.test_mcp_wire",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "unit",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Check the independent MCP codec, tool arguments, capabilities and response validation in memory."
+    },
+    {
       "id": "tests/test_blood_units.py::BloodUnits.test_desktop_contract",
       "runner": "python",
       "file": "tests/test_blood_units.py",

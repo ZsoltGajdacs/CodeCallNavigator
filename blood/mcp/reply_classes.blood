@@ -1,0 +1,60 @@
+namespace ccn_mcp
+
+priv fn reply_class_id(n: std.json.DocNode, key: str) -> str fails { WireError } {
+    let value = field(n, key) ?? ""
+    reply_check(!value.is_empty(), "Missing class graph field $key")?
+    value
+}
+
+priv fn reply_class_status(n: std.json.DocNode) fails { WireError } {
+    reply_tag(n, "status", ["unchanged", "added", "removed", "modified"])?
+}
+
+priv fn reply_counts(n: std.json.DocNode, side: str) -> bool fails { WireError } {
+    let counts = reply_object(n, side)?
+    let fields = counts.fields()
+    while fields.next(counts) is .Some(pair) {
+        match pair.key_str() {
+            "direct" | "possible" | "virtual_dispatch" | "other" =>
+                reply_check(pair.value.as_u64().is_some(), "Invalid class link resolution counts")?,
+            _ => fail reply_error("Invalid class link resolution counts"),
+        }
+    }
+    counts.len() != 0
+}
+
+priv fn reply_classes(query: std.json.DocNode, graph: std.json.DocNode) fails { WireError } {
+    let root = reply_class_id(graph, "root")?
+    reply_check(field(query, "id") == .Some(root.clone()), "CLI returned a different class")?
+    let before = Set.new<str>()
+    let after = Set.new<str>()
+    let nodes = reply_array(graph, "nodes")?
+    let it = nodes.elems()
+    while it.next(nodes) is .Some(node) {
+        let id = reply_class_id(node, "id")?
+        reply_strings(node, ["name"])?
+        reply_class_status(node)?
+        reply_check(!before.contains(id) && !after.contains(id), "Duplicate graph class")?
+        let old = reply_flag(node, "before")?
+        let new = reply_flag(node, "after")?
+        reply_check(old || new, "Class missing on both sides")?
+        if old { let _ = before.insert(id.clone()) }
+        if new { let _ = after.insert(id.clone()) }
+    }
+    reply_check(before.contains(root) || after.contains(root), "Graph root is missing")?
+    let seen = Set.new<str>()
+    let links = reply_array(graph, "links")?
+    let edges = links.elems()
+    while edges.next(links) is .Some(link) {
+        let caller = reply_class_id(link, "from")?
+        let callee = reply_class_id(link, "to")?
+        reply_check(caller != callee, "Class link must connect distinct classes")?
+        let old = reply_counts(link, "before")?
+        let new = reply_counts(link, "after")?
+        reply_check(old || new, "Class link missing on both sides")?
+        if old { reply_check(before.contains(caller) && before.contains(callee), "Class link endpoints are missing on the recorded side")? }
+        if new { reply_check(after.contains(caller) && after.contains(callee), "Class link endpoints are missing on the recorded side")? }
+        reply_class_status(link)?
+        reply_check(seen.insert("${caller.len()}:$caller$callee"), "Duplicate class link")?
+    }
+}

@@ -1,0 +1,80 @@
+namespace ccn_mcp
+
+// Keep reads independent of request boundaries. Oversized records are
+// discarded through LF, never reinterpreted as a second JSON-RPC request.
+priv struct StdioFrame {
+    bytes: Vec<u8> = []
+    discarding: bool = false
+}
+
+priv fn rpc_feed(mut frame: StdioFrame, chunk: [u8]) -> Vec<str> {
+    let lines = Vec.new<str>()
+    let start = 0u64
+    while start < chunk.len() {
+        let end = std.bytes.find_byte(chunk, start, chunk.len(), 10)
+        if !frame.discarding {
+            if rpc_line_fits(frame.bytes.len() + end - start) {
+                frame.bytes.push_bytes(chunk[start..end])
+            } else {
+                frame.discarding = true
+                frame.bytes = []
+            }
+        }
+        if end == chunk.len() { break }
+        if !frame.discarding && !frame.bytes.is_empty() {
+            if (try std.bytes.to_str(frame.bytes)) is .Ok(line) { lines.push(line.clone()) }
+        }
+        frame.bytes = []
+        frame.discarding = false
+        start = end + 1
+    }
+    lines
+}
+
+priv fn analysis_hello(line: str) fails { WireError } {
+    if line.len() >= 4096 { fail reply_error("CLI hello exceeds 4 KiB") }
+    let doc = reply_document(line)?
+    let event = doc.root()
+    reply_check(field(event, "event") == .Some("hello") && event.len() == 2 && number(event, "version") == .Some(2),
+        "Incompatible CLI analysis protocol hello")?
+}
+
+priv enum Startup { Help, Version, Engine(str) }
+
+priv fn startup(args: [str]) -> Startup fails { WireError } {
+    if args.len() == 1 {
+        if args[0] == "--help" || args[0] == "-h" { return .Help }
+        if args[0] == "--version" { return .Version }
+    }
+    if args.len() != 2 || args[0] != "--engine" {
+        fail WireError { message: "Expected --engine CLI. Supply a project in each MCP tool call" }
+    }
+    if args[1].trim().is_empty() || args[1].contains("\0") { fail WireError { message: "--engine requires a nonempty value" } }
+    .Engine(args[1].clone())
+}
+
+test "Stdio reassembles split UTF-8 and drops malformed or oversized records through LF" {
+    let frame = StdioFrame {}
+    assert rpc_feed(mut frame, [195u8]).is_empty()
+    assert rpc_feed(mut frame, [169u8,10,255,10,97,10]) == ["é","a"]
+    frame.discarding = true
+    assert rpc_feed(mut frame, "suffix\nnext\npar") == ["next"]
+    assert rpc_feed(mut frame, "tial\n") == ["partial"]
+}
+
+test "Analysis handshake must fit 4096 bytes including its newline" {
+    let hello = r#"{"event":"hello","version":2}"#
+    let max = std.text.repeat(" ", 4095 - hello.len())
+    analysis_hello("$max$hello")?
+    assert (try analysis_hello(" $max$hello")).is_err()
+    assert (try analysis_hello(r#"{"event":"hello","version":1}"#)).is_err()
+}
+
+test "Adapter startup accepts only a CLI location or standalone help and version" {
+    assert startup(["--help"])? is .Help
+    assert startup(["-h"])? is .Help
+    assert startup(["--version"])? is .Version
+    assert startup(["--engine","ccnavigator"])? is .Engine(_)
+    assert (try startup(["--engine"," "])).is_err()
+    assert (try startup(["--engine","cli","--project","/tmp"])).is_err()
+}

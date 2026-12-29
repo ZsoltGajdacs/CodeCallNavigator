@@ -1,0 +1,109 @@
+namespace ccn_mcp
+
+// rmcp's stdio limit applies before dispatch. The distinct CLI pipe limit
+// applies only after converting arguments into the installed engine's DTO.
+priv const RPC_MAX_LINE: u64 = 16777216
+priv const RPC_MAX_REQUEST: u64 = 4194304
+
+priv struct RpcSession {
+    caps: Capabilities
+    handshake: bool = false
+    inline_only: bool = false
+}
+
+priv struct RpcAction {
+    response: str = ""
+    tool: str = ""
+    request: str = ""
+    id: str = ""
+    progress: str = ""
+    cancel: str = ""
+    modern: bool = false
+}
+
+priv fn rpc_invalid() -> RpcAction {
+    // The Rust stdio codec omits id when a malformed envelope cannot be correlated.
+    RpcAction { response: r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid request"}}"# }
+}
+
+priv fn rpc_error(id: str, code: i32, message: str, data: Option<str> = .None) -> RpcAction {
+    let source = jsonrpc.parse_id(id) ?? return rpc_invalid()
+    let out = std.bytes.Bytes.new()
+    jsonrpc.encode_error_into(source, jsonrpc.RpcError { code, message: message.clone(), data: data.clone() }, mut out)
+    RpcAction { response: out.into_str_lossy() }
+}
+
+priv fn rpc_result(id: str, result: str) -> str {
+    let source = jsonrpc.parse_id(id) ?? return rpc_invalid().response
+    let out = std.bytes.Bytes.new()
+    if (try jsonrpc.encode_result_raw_into(source, result, mut out)).is_err() {
+        return rpc_error(id, -32603, "Invalid tool result").response
+    }
+    out.into_str_lossy()
+}
+
+priv fn rpc_complete(action: RpcAction, result: str) -> str {
+    if !action.modern { return rpc_result(action.id, result) }
+    rpc_result(action.id, "{\"resultType\":\"complete\",${result[1..]}")
+}
+
+priv fn rpc_token(params: std.json.DocNode, key: str) -> str {
+    let token = params.get(key) ?? return ""
+    if token.is_str() || token.as_i64().is_some() { return token.encode() }
+    ""
+}
+
+priv fn rpc_request_fits(size: u64) -> bool { size <= RPC_MAX_REQUEST }
+
+priv fn rpc_call(caps: Capabilities, id: str, params: std.json.DocNode, modern: bool) -> RpcAction {
+    let name = field(params, "name") ?? return rpc_invalid()
+    if !tool_enabled(caps, name) { return rpc_error(id, -32601, "tools/call") }
+    let empty = std.json.Doc.parse("{}") ?? return rpc_invalid()
+    let args = params.get("arguments") ?? empty.root()
+    if !args.is_object() && !args.is_null() { return rpc_invalid() }
+    let action = RpcAction { id: id.clone(), tool: name.clone(), modern }
+    if params.get("_meta") is .Some(meta) { action.progress = rpc_token(meta, "progressToken") }
+    let request = try cli_request(name, if args.is_null() { empty.root() } else { args })
+    if request is .Err(reason) {
+        action.response = rpc_complete(action, failure_json("invalid_arguments", reason.message))
+    } else if request is .Ok(input) {
+        if check_operation(caps, name, input) is .Some(early) {
+            action.response = rpc_complete(action, early)
+        } else if !rpc_request_fits(input.len() + (if name == "prepare_graph_snapshot" { 1u64 } else { 0u64 })) {
+            action.response = rpc_complete(action, failure_json("cli_transport_error", "CLI request exceeds 4 MiB"))
+        } else { action.request = input.clone() }
+    }
+    action
+}
+
+priv fn rpc_notification(method: str, params: std.json.DocNode) -> RpcAction {
+    if method == "notifications/cancelled" {
+        return RpcAction { cancel: rpc_token(params, "requestId") }
+    }
+    RpcAction {}
+}
+
+// The line passed to this adapter excludes its LF delimiter. rmcp counts
+// that final byte in the transport limit, even when the frame uses CRLF.
+priv fn rpc_line_fits(size: u64) -> bool { size < RPC_MAX_LINE }
+
+priv fn rpc_action(mut session: RpcSession, line: str) -> RpcAction {
+    if !rpc_line_fits(line.len()) || line.is_empty() { return RpcAction {} }
+    let start = if std.bytes.starts_with(line, [239u8,187u8,191u8]) { 3u64 } else { 0u64 }
+    let options = jsonrpc.Options { max_payload_bytes: RPC_MAX_LINE, max_batch_len: 1 }
+    let parsed = try jsonrpc.parse_request_view_with(line[start..], options)
+    if parsed is .Err(reason) {
+        if reason.kind is .ParseError { return RpcAction {} }
+        return rpc_invalid()
+    }
+    let .Ok(call) = parsed else { return rpc_invalid() }
+    let method = call.method_str() ?? return rpc_invalid()
+    let doc = if call.has_params { std.json.Doc.parse_bytes(call.params_raw) ?? return rpc_invalid() }
+        else { std.json.Doc.parse("{}") ?? return rpc_invalid() }
+    let params = doc.root()
+    if !params.is_object() { return rpc_invalid() }
+    let .Some(raw) = call.id else { return rpc_notification(method, params) }
+    if raw.is_null() { return rpc_invalid() }
+    let id = raw.to_id() ?? return rpc_invalid()
+    rpc_dispatch(mut session, std.json.encode(id), method, params)
+}

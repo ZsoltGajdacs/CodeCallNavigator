@@ -1,0 +1,50 @@
+namespace ccn_mcp
+
+priv fn arg_limit(value: std.json.DocNode, maximum: u64, message: str) fails { WireError } {
+    let count = number(value, "limit") ?? 0
+    if count == 0 || count > maximum { fail arg_error(message) }
+}
+
+priv fn arg_gateway(row: std.json.DocNode) fails { WireError } {
+    for name in ["build", "project", "container"] { let _ = arg_identity(row, name)? }
+}
+
+priv fn arg_symbols(list: std.json.DocNode) fails { WireError } {
+    let items = list.elems()
+    while items.next(list) is .Some(item) { arg_text(item.as_str() ?? "")? }
+}
+
+priv fn arg_section(selection: std.json.DocNode) fails { WireError } {
+    match field(selection, "kind") ?? "" {
+        "neighborhood" => {
+            let symbols = arg_child(selection, "symbols")?
+            if symbols.len() == 0 || symbols.len() > 1500 { fail arg_error("Neighborhood requires 1..1500 symbols") }
+            arg_symbols(symbols)?
+        },
+        "path" => {
+            let _ = arg_identity(selection, "from")?
+            let _ = arg_identity(selection, "to")?
+        },
+        "file" => { let _ = arg_identity(selection, "file")? },
+        "class" => arg_gateway(selection)?,
+        _ => {},
+    }
+    if (number(selection, "depth") ?? 0) > 64 { fail arg_error("Traversal depth exceeds 64") }
+}
+
+priv fn arg_view(tool: str, selection: std.json.DocNode) fails { WireError } {
+    let kind = field(selection, "kind") ?? ""
+    if kind == "focus" { let _ = arg_identity(selection, "symbol")? }
+    if kind == "search" && (field(selection, "text") ?? "").len() > 16384 { fail arg_error("Entry-point search text is too long") }
+    if selection.get("gateway") is .Some(gateway) { arg_gateway(gateway)? }
+    if selection.get("group").is_some() { let _ = arg_identity(selection, "group")? }
+    if number(selection, "depth") is .Some(depth) && (depth == 0 || depth > 64) { fail arg_error("Depth must be 1..=64") }
+    if selection.get("witness") is .Some(witness) {
+        if witness.len() > 65 { fail arg_error("Entry-point witness is too long") }
+        arg_symbols(witness)?
+    }
+    if selection.get("limit").is_some() {
+        let maximum = if tool == "invocation_boundaries" && kind == "catalog" { 50u64 } else { 200u64 }
+        arg_limit(selection, maximum, "Page limit must be 1..=$maximum")?
+    }
+}

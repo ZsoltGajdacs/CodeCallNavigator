@@ -22,3 +22,6 @@ class BloodUnits(unittest.TestCase):
 
     def test_core_incidence(self):
         self.run_member('core')
+
+    def test_mcp_wire(self):
+        self.run_member('mcp')

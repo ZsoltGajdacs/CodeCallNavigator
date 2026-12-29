@@ -1,0 +1,97 @@
+namespace ccn_mcp
+
+priv const REPLY_ID: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+priv const REPLY_FACTS: str = r#""contract_valid":true,"input_status":"match","reasons":[],"reasons_total":0,"omitted_reasons":0"#
+
+priv fn reply_fixture(value: str) -> str {
+    "{\"version\":2,\"generation\":\"$REPLY_ID\",\"freshness\":{\"version\":1,\"digest\":\"$REPLY_ID\",$REPLY_FACTS},\"result\":$value,\"error\":null}"
+}
+
+test "CLI envelopes preserve extension metadata and typed failures but reject unbound success" {
+    let q = std.json.Doc.parse("{\"query\":{\"kind\":\"status\"},\"expected_generation\":\"$REPLY_ID\"}")?
+    let ok = reply_fixture(r#"{"nodes":0,"edges":1,"future":{"source":"kept"}}"#)
+    assert cli_reply("graph_status", q.root(), ok, true)?.contains("kept")
+    assert (try cli_reply("graph_status", q.root(), ok, false)).is_err()
+    for broken in [ok.replace("012345", "ABCDEF"), ok.replace("nodes", "other"), ok.replace("freshness", "omitted"),
+                   ok.replace("match", "new"), ok.replace("reasons_total\":0", "reasons_total\":1")] {
+        assert (try cli_reply("graph_status", q.root(), broken, true)).is_err()
+    }
+    let failure = r#"{"version":2,"generation":null,"freshness":null,"result":null,"error":{"code":"graph_missing","message":"Refresh"}}"#
+    assert cli_reply("graph_status", q.root(), failure, false)? == result_json(failure, true)
+    assert (try cli_reply("graph_status", q.root(), failure.replace("Refresh", ""), false)).is_err()
+}
+
+test "freshness observation binds coverage reasons and polling mode to the legacy summary" {
+    let q = std.json.Doc.parse(r#"{"query":{"kind":"freshness"}}"#)?
+    let result = "{\"version\":1,\"generation\":\"$REPLY_ID\",\"input_revision\":null,$REPLY_FACTS,"
+    result.push(r#""coverage":{"kind":"observed_inputs","complete":false,"certifies_build":false},"mode":{"kind":"verified_polling","limited":true,"reconcile_milliseconds":250},"verification_milliseconds":1.5}"#)
+    assert (try cli_reply("graph_freshness", q.root(), reply_fixture(result), true)).is_ok()
+    for bad in [result.replace("match", "stale"), result.replace("1.5", "-1"), result.replace("250", "0"),
+                result.replace("false", "true"), result.replace("input_revision", "absent")] {
+        assert (try cli_reply("graph_freshness", q.root(), reply_fixture(bad), true)).is_err()
+    }
+}
+
+test "Git diff binds selected ID exact commits and line counts without claiming a generation" {
+    let q = std.json.Doc.parse("{\"query\":{\"kind\":\"git_comparison_changes\",\"base\":\"$REPLY_ID\",\"head\":\"WORKTREE\",\"selection\":{\"kind\":\"source_diff\",\"id\":\"file-1\"}}}")?
+    let result = "{\"version\":1,\"comparison_id\":\"$REPLY_ID\",\"graph_comparison_id\":null,\"base\":{\"requested_ref\":\"$REPLY_ID\",\"commit\":\"$REPLY_ID\"},"
+    result.push(r#""head":{"requested_ref":"WORKTREE","commit":null},"kind":"source_diff","id":"file-1","file":"x","status":"ready","hunks":[{"before":{"start":1,"count":1},"after":{"start":1,"count":0},"lines":[{"kind":"delete","text":"old"}]}]}"#)
+    let ok = "{\"version\":2,\"generation\":null,\"freshness\":null,\"result\":$result,\"error\":null}"
+    assert (try cli_reply("git", q.root(), ok, true)).is_ok()
+    for bad in [ok.replace("file-1", "file-2"), ok.replace("delete", "insert"), ok.replace("ready", "unavailable"),
+                ok.replace("commit\":\"0", "commit\":\"1"), ok.replace("graph_comparison_id", "missing")] {
+        assert (try cli_reply("git", q.root(), bad, true)).is_err()
+    }
+}
+
+test "discovery and progress reject unknown target fields and data following a terminal event" {
+    let q = std.json.Doc.parse("{}")?
+    let discovery = r#"{"targets":[{"path":"x","kind":"cargo","label":"x","language":"rust"}],"default_selection":[]}"#
+    assert (try cli_reply("discover_builds", q.root(), discovery, true)).is_ok()
+    assert (try cli_reply("discover_builds", q.root(), discovery.replace("label", "unknown"), true)).is_err()
+    let hello = "{\"event\":\"hello\",\"version\":2}\n{\"event\":\"progress\",\"message\":\"Preparing\"}\n"
+    let failure = "$hello{\"event\":\"failed\",\"code\":\"busy\",\"message\":\"Locked\"}\n"
+    assert cli_reply("refresh_graph", q.root(), failure, false)?.contains("busy")
+    for bad in [hello, failure.replace("busy", "other"), failure.replace("\"Preparing\"", "0"), "$failure\n"] {
+        assert (try cli_reply("refresh_graph", q.root(), bad, true)).is_err()
+    }
+}
+
+test "MCP graph links require distinct classes present on the recorded side" {
+    let q = reply_document(r#"{"id":"a"}"#)?
+    let graph = r#"{"root":"a","nodes":[{"id":"a","name":"A","before":true,"after":true,"status":"unchanged"},{"id":"b","name":"B","before":false,"after":true,"status":"added"}],"links":[{"from":"a","to":"b","before":{},"after":{"possible":1},"status":"added"}]}"#
+    let valid = reply_document(graph)?
+    reply_classes(q.root(), valid.root())?
+    for invalid in [graph.replace("possible", "unknown"), graph.replace("false", "null"),
+                    graph.replace("before\":{}", "before\":{\"direct\":1}"), graph.replace("\"b\"", "\"a\"")] {
+        let doc = reply_document(invalid)?
+        assert (try reply_classes(q.root(), doc.root())).is_err()
+    }
+}
+
+test "MCP flow catalog checks pagination, endpoint availability and unknown membership" {
+    let page = r#"{"kind":"catalog","text":"","complete":false,"endpoints":{"before":{"status":"available"},"after":{"status":"unavailable"}},"limit":1,"offset":1,"returned":1,"total":3,"more":true,"next_offset":2,"records":[{"symbol":"ab","membership":"unknown","before":{"status":"present"},"after":{"status":"unknown"}}]}"#
+    let valid = reply_document(page)?
+    reply_flows(valid.root())?
+    for invalid in [page.replace("unknown", "bad"), page.replace("available", "missing"),
+                    page.replace(":2", ":1"), page.replace("true", "false"), page.replace("returned\":1", "returned\":0")] {
+        let doc = reply_document(invalid)?
+        assert (try reply_flows(doc.root())).is_err()
+    }
+}
+
+test "MCP invocation view dispatch distinguishes an empty region from a missing neighborhood count" {
+    let q = reply_document(r#"{"query":{"kind":"invocation_boundaries","selection":{"kind":"neighborhood"}}}"#)?
+    let ok = reply_fixture(r#"{"region":null,"eligible_members":0}"#)
+    assert (try cli_reply("invocation_boundaries", q.root(), ok, true)).is_ok()
+    assert (try cli_reply("invocation_boundaries", q.root(), ok.replace("eligible_members", "other"), true)).is_err()
+}
+
+test "MCP analysis completion requires generation metadata and valid graph retention" {
+    let output = "{\"event\":\"hello\",\"version\":2}\n{\"event\":\"complete\",\"digest\":\"$REPLY_ID\","
+    output.push(r#""metrics":{},"fingerprints":[],"engine_versions":"{}","roots":[],"retention":{"status":"working_only","reason":"changed"}}"#)
+    assert reply_analysis(output, true, false, .None)?.contains("\"generation\":\"$REPLY_ID\"")
+    assert (try reply_analysis(output, false, false, .None)).is_err()
+    assert (try reply_analysis(output, true, true, .None)).is_err()
+    assert (try reply_analysis(output.replace("changed", " "), true, false, .None)).is_err()
+}

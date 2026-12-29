@@ -1,0 +1,57 @@
+namespace ccn_mcp
+
+priv fn arg_flow_symbol(value: str) fails { WireError } {
+    arg_text(value)?
+    if value.contains("\0") || value.contains("\n") || value.contains("\r") { fail arg_error("Invalid flow symbol") }
+}
+
+priv fn arg_change_selection(selection: std.json.DocNode, bound: bool) fails { WireError } {
+    let detail = (field(selection, "kind") ?? "") == "source_diff"
+    if detail { arg_flow_symbol(field(selection, "id") ?? "")? }
+    else { arg_limit(selection, 500, "Comparison limit must be 1..500")? }
+    if !bound && (detail || (number(selection, "offset") ?? 0) > 0) {
+        fail arg_error("Comparison follow-ups require expected_comparison")
+    }
+}
+
+priv fn arg_flow_selection(selection: std.json.DocNode, bound: bool) fails { WireError } {
+    if (field(selection, "kind") ?? "") == "catalog" {
+        if (field(selection, "text") ?? "").len() > 1024 { fail arg_error("Flow catalog text exceeds 1024 bytes") }
+        arg_limit(selection, 500, "Flow catalog limit must be 1..500")?
+        if !bound && (number(selection, "offset") ?? 0) > 0 { fail arg_error("Paged flow catalogs require expected_comparison") }
+    } else {
+        arg_flow_symbol(field(selection, "symbol") ?? "")?
+        if field(selection, "head_symbol") is .Some(target) { arg_flow_symbol(target)? }
+    }
+}
+
+priv fn arg_compare(kind: str, args: std.json.DocNode) fails { WireError } {
+    if kind == "git_comparison_changes" && (field(args, "head") ?? "") == "WORKTREE" && field(args, "head_snapshot").is_some() {
+        fail arg_error("A Worktree comparison cannot select a head snapshot")
+    }
+    let base = arg_identity(args, "base")?
+    let _ = arg_identity(args, "head")?
+    if base == "WORKTREE" {
+        if kind == "impact_preview" { fail arg_error("Impact preview base must name a commit") }
+        if kind != "compare" && kind != "flow_comparison" { fail arg_error("Comparison base must name a commit") }
+    }
+    let token = field(args, "expected_comparison")
+    if kind == "compare" {
+        arg_limit(args, 500, "Comparison limit must be 1..500")?
+        if token.is_none() && (number(args, "offset") ?? 0) > 0 { fail arg_error("Paged comparisons require expected_comparison") }
+    }
+    arg_generation(token)?
+    match kind {
+        "comparison_changes" | "git_comparison_changes" => arg_change_selection(arg_child(args, "selection")?, token.is_some())?,
+        "flow_comparison" => arg_flow_selection(arg_child(args, "selection")?, token.is_some())?,
+        "class_flow_comparison" => {
+            arg_flow_symbol(field(args, "id") ?? "")?
+            let depth = number(args, "depth") ?? 1
+            if depth == 0 || depth > 64 { fail arg_error("Class depth must be between 1 and 64") }
+        },
+        _ => {},
+    }
+    for key in ["base_snapshot", "head_snapshot"] {
+        if field(args, key) is .Some(digest) && !arg_digest(digest) { fail arg_error("Invalid $key digest") }
+    }
+}

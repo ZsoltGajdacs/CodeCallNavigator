@@ -1,0 +1,117 @@
+namespace ccn_mcp
+
+// Negotiated once per server. Optional capabilities change either discovery
+// or the structured refusal for an always-advertised operation.
+priv struct Capabilities {
+    optional: Set<str> = Set.new<str>()
+    class_depth: u64 = 0
+    freshness_issue: str = "Configured CLI has no freshness operation; upgrade the CLI and restart the MCP server for graph_freshness"
+    snapshots: bool = false
+    refresh: bool = false
+    cargo: bool = false
+    flow_comparison: bool = false
+}
+
+priv fn flag(n: std.json.DocNode, key: str) -> bool {
+    let v = n.get(key) ?? return false
+    v.as_bool() ?? false
+}
+
+priv fn contract_v1(n: std.json.DocNode) -> bool {
+    number(n, "version") == .Some(1)
+}
+
+priv fn capabilities(text: str) -> Capabilities fails { WireError } {
+    let malformed = WireError { message: "Malformed CLI capabilities" }
+    let doc = std.json.Doc.parse(text) ?? fail malformed.clone()
+    let n = doc.root()
+    if number(n, "query_version") != .Some(2) || !flag(n, "generation_binding") {
+        fail WireError { message: "Incompatible CLI query contract: version 2 with generation binding is required" }
+    }
+    let comparison = n.get("comparison") ?? fail malformed.clone()
+    if !contract_v1(comparison) || !flag(comparison, "snapshot_binding") {
+        fail WireError { message: "Incompatible CLI comparison contract" }
+    }
+    let items = n.get("operations") ?? fail malformed.clone()
+    if !items.is_array() { fail malformed.clone() }
+    let ops = Set.new<str>()
+    let it = items.elems()
+    while it.next(items) is .Some(item) { ops.insert(item.as_str() ?? fail malformed.clone()) }
+    for required in ["compare","status","search","symbol","source","explorer","selection","neighbors","flow"] {
+        if !ops.contains(required) { fail WireError { message: "Incompatible CLI: missing operation $required" } }
+    }
+    let caps = Capabilities { flow_comparison: ops.contains("flow_comparison") }
+    for key in ["comparison_changes","git_comparison_changes","entry_points","invocation_boundaries",
+                "architecture_boundaries","impact_preview","class_flow_comparison"] {
+        if ops.contains(key) && n.get(key) is .Some(spec) && contract_v1(spec) {
+            caps.optional.insert(key.clone())
+            if key == "class_flow_comparison" && flag(spec, "snapshot_binding") {
+                let depth = number(spec, "maximum_depth") ?? 1
+                caps.class_depth = if depth < 1 { 1 } else if depth > 64 { 64 } else { depth }
+            }
+        }
+    }
+    if ops.contains("freshness") {
+        caps.freshness_issue = "Configured CLI does not advertise freshness observation v1"
+        if n.get("freshness") is .Some(f) {
+            caps.freshness_issue = if !contract_v1(f) {
+                "Configured CLI freshness observation version is unsupported; version 1 is required"
+            } else if field(f, "mode") != .Some("verified_polling") {
+                "Configured CLI freshness mode is unsupported"
+            } else { "" }
+        }
+    }
+    if n.get("analysis_session") is .Some(a) {
+        caps.refresh = contract_v1(a) && number(a, "activity_version") == .Some(1) &&
+            field(a, "command") == .Some("analysis-session") && field(a, "cancel_command") == .Some("cancel_refresh")
+    }
+    if n.get("local_snapshots") is .Some(s) {
+        caps.snapshots = contract_v1(s) && ops.contains("snapshot_status") && field(s, "status_query") == .Some("snapshot_status") &&
+            field(s, "prepare_command") == .Some("prepare_snapshot") && field(s, "cancel_command") == .Some("cancel")
+    }
+    if n.get("cargo_analysis") is .Some(c) { caps.cargo = contract_v1(c) }
+    caps
+}
+
+priv fn tool_enabled(caps: Capabilities, name: str) -> bool {
+    match name {
+        "compare_changes" => caps.optional.contains("comparison_changes"),
+        "compare_source_changes" => caps.optional.contains("git_comparison_changes"),
+        "compare_class_flows" => caps.class_depth > 0,
+        "entry_points" | "invocation_boundaries" | "architecture_boundaries" => caps.optional.contains(name),
+        _ => !tool_definition(name).is_empty(),
+    }
+}
+
+priv fn check_operation(caps: Capabilities, tool: str, request: str) -> Option<str> {
+    let message = refusal(caps, tool, request) ?? return .None
+    .Some(failure_json("unsupported_capability", message))
+}
+
+priv fn refusal(caps: Capabilities, tool: str, request: str) -> Option<str> {
+    if tool == "refresh_graph" && !caps.refresh {
+        return .Some("Explicit refresh requires CLI analysis_session v1; upgrade the configured CLI and restart the MCP server")
+    }
+    if tool == "prepare_graph_snapshot" && !caps.snapshots {
+        return .Some("Upgrade the configured CLI to prepare local graph snapshots")
+    }
+    if tool == "graph_freshness" && !caps.freshness_issue.is_empty() { return .Some(caps.freshness_issue.clone()) }
+    if tool == "compare_function_flows" && !caps.flow_comparison {
+        return .Some("Upgrade the configured CLI to compare function flows")
+    }
+    if tool == "preview_graph_impact" && !caps.optional.contains("impact_preview") {
+        return .Some("Upgrade the configured CLI to preview graph impact")
+    }
+    let doc = std.json.Doc.parse(request) ?? return .Some("Invalid CLI request")
+    if !caps.cargo && doc.root().get("cargo") is .Some(c) && !c.is_null() {
+        return .Some("Upgrade the configured CLI to select Cargo analysis settings")
+    }
+    let q = doc.root().get("query") ?? return .None
+    if tool == "compare_class_flows" && (number(q, "depth") ?? 1) > caps.class_depth {
+        return .Some("Upgrade the configured CLI to compare class flows at this depth")
+    }
+    if !caps.snapshots && (tool == "graph_snapshot_status" || field(q, "base_snapshot").is_some() || field(q, "head_snapshot").is_some()) {
+        return .Some("Upgrade the configured CLI to use local graph snapshots")
+    }
+    .None
+}

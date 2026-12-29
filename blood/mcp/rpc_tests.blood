@@ -1,0 +1,75 @@
+namespace ccn_mcp
+
+priv fn rpc_handshake(mut session: RpcSession, version: str) -> str {
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":\"setup\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"$version\",\"capabilities\":{},\"clientInfo\":{\"name\":\"acceptance\",\"version\":\"1\"}}}"
+    rpc_action(mut session, line).response
+}
+
+test "MCP echoes legacy handshakes and negotiates the last handshake version" {
+    for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        let session = RpcSession { caps: Capabilities {} }
+        let reply = rpc_handshake(mut session, version)
+        assert reply.contains("\"protocolVersion\":\"$version\"")
+        assert reply.contains(r#""capabilities":{"tools":{}}"#)
+        assert reply.contains(r#""id":"setup""#)
+        let listed = rpc_action(mut session, r#"{"jsonrpc":"2.0","id":-3,"method":"tools/list"}"#)
+        assert listed.response.contains(r#""id":-3"#) && listed.response.contains("graph_status")
+        assert !listed.response.contains(r#""resultType":"complete""#)
+    }
+    let fresh = RpcSession { caps: Capabilities {} }
+    assert rpc_handshake(mut fresh, "2026-07-28").contains("2025-11-25")
+}
+
+test "MCP distinguishes protocol errors, tool failures, and operations without invoking a backend" {
+    let session = RpcSession { caps: Capabilities {} }
+    assert rpc_action(mut session, "{").response.is_empty()
+    assert rpc_action(mut session, "[]").response.contains("-32600")
+    assert rpc_action(mut session, r#"{"jsonrpc":"2.0","method":"ping","id":1}"#).response.contains(r#""result":{}"#)
+    assert rpc_action(mut session, r#"{"jsonrpc":"2.0","method":"tools/list","id":1}"#).response.contains("-32602")
+    let _ = rpc_handshake(mut session, "2024-11-05")
+    let missing = rpc_action(mut session, r#"{"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"absent"}}"#)
+    assert missing.response.contains("-32601")
+    let bad = rpc_action(mut session, r#"{"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"graph_status"}}"#)
+    assert bad.response.contains("invalid_arguments") && bad.response.contains(r#""isError":true"#)
+    let query = rpc_action(mut session, r#"{"jsonrpc":"2.0","id":"387","method":"tools/call","params":{"name":"graph_status","_meta":{"progressToken":-2},"arguments":{"project":"/work"}}}"#)
+    assert query.response.is_empty() && query.id == "\"387\"" && query.tool == "graph_status"
+    assert query.request.contains(r#""kind":"status""#) && query.progress == "-2"
+    let cancel = rpc_action(mut session, r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"387"}}"#)
+    assert cancel.cancel == query.id && cancel.response.is_empty()
+}
+
+test "MCP inline discovery and list require self-contained request metadata" {
+    let session = RpcSession { caps: Capabilities {} }
+    let line = r#"{"jsonrpc":"2.0","method":"server/discover","id":5,"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    let report = rpc_action(mut session, line)
+    assert report.response.contains("supportedVersions") && report.response.contains("2024-11-05")
+    let listed = rpc_action(mut session, line.replace("server/discover", "tools/list"))
+    assert listed.response.contains(r#""resultType":"complete""#) && listed.response.contains(r#""cacheScope":"private""#)
+    assert rpc_action(mut session, r#"{"jsonrpc":"2.0","id":6,"method":"tools/list"}"#).response.contains("-32602")
+    assert rpc_action(mut session, line.replace("2026-07-28", "unavailable")).response.contains("-32022")
+}
+
+test "MCP framing and CLI request bounds use separate byte budgets" {
+    assert rpc_line_fits(16777215) && !rpc_line_fits(16777216)
+    assert rpc_request_fits(4194304) && !rpc_request_fits(4194305)
+}
+
+test "MCP IDs are typed and malformed or unnegotiated operations never reach the CLI" {
+    let session = RpcSession { caps: Capabilities {} }
+    let _ = rpc_handshake(mut session, "2025-11-25")
+    let missing = rpc_action(mut session, r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"graph_freshness","arguments":{"project":"/work"}}}"#)
+    assert missing.request.is_empty() && missing.response.contains("unsupported_capability")
+    let ignored = rpc_action(mut session, r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"graph_status","arguments":{"project":"/work"}}}"#)
+    assert ignored.response.is_empty() && ignored.request.is_empty()
+    let numeric = rpc_action(mut session, r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}}"#)
+    assert numeric.cancel == "9"
+    for line in [
+        r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]}"#
+    ] {
+        let reply = rpc_action(mut session, line)
+        assert reply.request.is_empty() && reply.response.contains("-32600")
+    }
+}

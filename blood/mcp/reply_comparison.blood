@@ -1,0 +1,124 @@
+namespace ccn_mcp
+
+priv fn reply_comparison(q: std.json.DocNode, kind: str, r: std.json.DocNode) fails { WireError } {
+    reply_check(reply_integer(r, "version")? == 1, "Unsupported comparison result version")?
+    if kind != "impact_preview" {
+        reply_check(reply_digest(field(r, "comparison_id") ?? ""), "Malformed comparison binding")?
+        if field(q, "expected_comparison") is .Some(expected) {
+            reply_check(field(r, "comparison_id") == .Some(expected.clone()), "CLI returned a different comparison binding")?
+        }
+    }
+    let git = kind == "git_comparison_changes"
+    if git {
+        let binding = reply_get(r, "graph_comparison_id")?
+        reply_check(binding.is_null() || reply_digest(binding.as_str() ?? ""), "Malformed graph comparison binding")?
+    }
+    for side in ["base", "head"] {
+        let endpoint = reply_object(r, side)?
+        let reference = field(endpoint, "requested_ref") ?? fail reply_error("Missing endpoint reference")
+        if kind != "compare" && kind != "flow_comparison" {
+            reply_check(field(q, side) == .Some(reference.clone()), "CLI returned a different $side reference")?
+        }
+        if git || (side == "head" && kind == "impact_preview") {
+            if reference == "WORKTREE" {
+                reply_check(side == "head" && reply_null(endpoint, "commit") && (!git || endpoint.get("commit").is_some()),
+                    "Worktree source endpoint cannot claim a commit")?
+            } else {
+                let commit = field(endpoint, "commit") ?? ""
+                reply_check(reply_commit(commit), "Malformed resolved source endpoint")?
+                if git && reply_commit(reference) {
+                    reply_check(commit == reference, "CLI returned a different resolved $side commit")?
+                }
+            }
+        } else {
+            reply_endpoint(endpoint, side, kind == "flow_comparison", field(q, "${side}_snapshot"))?
+        }
+    }
+    match kind {
+        "compare" => reply_difference(r)?,
+        "flow_comparison" => reply_flows(r)?,
+        "impact_preview" => reply_impact(r)?,
+        "class_flow_comparison" => reply_classes(q, reply_object(r, "graph")?)?,
+        _ => reply_changes(reply_object(q, "selection")?, r)?,
+    }
+}
+
+priv fn reply_endpoint(n: std.json.DocNode, side: str, flow: bool, selected: Option<str>) fails { WireError } {
+    reply_strings(n, ["kind", "path", "digest"])?
+    if !flow || !reply_null(n, "schema") { reply_strings(n, ["schema"])? }
+    reply_check(reply_digest(field(n, "digest") ?? ""), "Malformed endpoint digest")?
+    if field(n, "kind") == .Some("commit") {
+        reply_check(reply_commit(field(n, "commit") ?? ""), "Malformed resolved commit")?
+    } else {
+        reply_check(side == "head" && field(n, "kind") == .Some("worktree") && reply_null(n, "commit"),
+            "Invalid comparison endpoint")?
+    }
+    if selected.is_some() || !reply_null(n, "snapshot") {
+        let snapshot = reply_object(n, "snapshot")?
+        reply_snapshot(snapshot)?
+        let identity = reply_object(snapshot, "identity")?
+        reply_check(field(n, "kind") == .Some("commit") && field(n, "commit") == field(identity, "commit") &&
+            field(n, "digest") == field(snapshot, "digest"), "Cached snapshot disagrees with comparison endpoint")?
+        reply_check(selected.is_none() || selected == field(snapshot, "id"), "CLI returned a different snapshot selection for $side")?
+    }
+}
+
+priv fn reply_page(n: std.json.DocNode, key: str) -> std.json.DocNode from { n } fails { WireError } {
+    let rows = reply_array(n, key)?
+    let offset = reply_integer(n, "offset")?
+    let limit = reply_integer(n, "limit")?
+    let total = reply_integer(n, "total")?
+    reply_check(reply_integer(n, "returned")? == rows.len(), "Comparison page count mismatch")?
+    reply_check(limit > 0 && limit <= 500 && rows.len() <= limit, "Invalid comparison page limit")?
+    let more = total > offset && total - offset > rows.len()
+    reply_check(reply_flag(n, "more")? == more, "Invalid comparison continuation")?
+    if more {
+        reply_check(rows.len() > 0 && number(n, "next_offset") == .Some(offset + rows.len()), "Comparison page does not advance")?
+    } else {
+        reply_check(reply_null(n, "next_offset"), "Unexpected comparison continuation")?
+    }
+    rows
+}
+
+priv fn reply_difference(n: std.json.DocNode) fails { WireError } {
+    let _ = reply_flag(n, "graph_equal")?
+    let _ = reply_flag(n, "metadata_equal")?
+    let _ = reply_object(n, "summary")?
+    let rows = reply_page(n, "changes")?
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        reply_strings(row, ["section", "entity", "path"])?
+        reply_tag(row, "scope", ["graph", "artifact"])?
+        reply_tag(row, "operation", ["add", "remove", "replace"])?
+        let op = field(row, "operation") ?? ""
+        reply_check(row.get("before").is_some() == (op != "add") && row.get("after").is_some() == (op != "remove"),
+            "Malformed comparison operation")?
+    }
+}
+
+priv fn reply_impact(n: std.json.DocNode) fails { WireError } {
+    let coverage = reply_object(n, "coverage")?
+    let _ = reply_flag(coverage, "tracked_only")?
+    let _ = reply_flag(coverage, "truncated")?
+    reply_integers(coverage, ["changed_paths", "mapped_ranges", "unmapped_ranges"])?
+    let records = reply_array(n, "records")?
+    let it = records.elems()
+    while it.next(records) is .Some(row) {
+        reply_strings(row, ["path", "status"])?
+        reply_integers(row, ["old_start", "old_count"])?
+        if !reply_null(row, "unresolved") { reply_strings(row, ["unresolved"])? }
+        let symbols = reply_array(row, "symbols")?
+        let entries = symbols.elems()
+        while entries.next(symbols) is .Some(symbol) {
+            reply_strings(symbol, ["id", "label"])?
+            reply_integers(symbol, ["line"])?
+            let callers = reply_array(symbol, "callers")?
+            let sites = callers.elems()
+            while sites.next(callers) is .Some(caller) {
+                reply_strings(caller, ["id", "label"])?
+                let _ = reply_flag(caller, "possible")?
+                reply_string_list(caller, "path")?
+            }
+        }
+    }
+}

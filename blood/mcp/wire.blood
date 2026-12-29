@@ -1,0 +1,36 @@
+namespace ccn_mcp
+
+priv struct WireError { message: str }
+
+priv fn field(n: std.json.DocNode, key: str) -> Option<str> {
+    let v = n.get(key) ?? return .None
+    v.as_str()
+}
+
+priv fn number(n: std.json.DocNode, key: str) -> Option<u64> {
+    let v = n.get(key) ?? return .None
+    v.as_u64()
+}
+
+priv fn result_json(value: str, is_error: bool) -> str {
+    let summary = "CLI operation completed; structuredContent contains the full response and metadata."
+    if is_error {
+        let code = "unknown"
+        let message = "CLI operation failed"
+        if (try std.json.Doc.parse(value)) is .Ok(doc) && doc.root().get("error") is .Some(error) {
+            code = field(error, "code") ?? "unknown"
+            message = field(error, "message") ?? "CLI operation failed"
+        }
+        summary = "CLI error $code: $message"
+    }
+    "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(summary)}}],\"structuredContent\":$value,\"isError\":$is_error}"
+}
+
+priv fn failure_json(code: str, message: str) -> str {
+    let value = "{\"version\":2,\"generation\":null,\"freshness\":null,\"result\":null,\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(message)}}}"
+    result_json(value, true)
+}
+
+priv const MAX_CLI_REPLY: u64 = 33554432
+
+priv fn reply_fits(bytes: u64) -> bool { bytes <= MAX_CLI_REPLY }

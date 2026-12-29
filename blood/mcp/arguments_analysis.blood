@@ -1,0 +1,104 @@
+namespace ccn_mcp
+
+priv fn arg_cargo_feature(text: str) fails { WireError } {
+    arg_text(text)?
+    if text.contains("\0") { fail arg_error("Cargo settings cannot contain NUL") }
+}
+
+priv fn arg_cargo(cargo: std.json.DocNode) fails { WireError } {
+    let features = arg_child(cargo, "features")?
+    if features.len() > 1000 { fail arg_error("Too many Cargo features") }
+    let it = features.elems()
+    while it.next(features) is .Some(feature) { arg_cargo_feature(feature.as_str() ?? "")? }
+    if field(cargo, "target_triple") is .Some(target) { arg_cargo_feature(target)? }
+}
+
+priv fn arg_snapshot_targets(targets: std.json.DocNode) fails { WireError } {
+    if targets.len() > 1000 { fail arg_error("Too many snapshot build paths") }
+    let it = targets.elems()
+    while it.next(targets) is .Some(item) {
+        let path = item.as_str() ?? ""
+        arg_text(path)?
+        if path.contains("\0") || path.starts_with("/") { fail arg_error("Snapshot build paths must be project-relative") }
+        for part in path.split("/") {
+            if part == ".." { fail arg_error("Snapshot build paths must be project-relative") }
+        }
+    }
+}
+
+priv fn arg_analysis(tool: str, args: std.json.DocNode, project: str, roots: str) -> str fails { WireError } {
+    let request = "{\"version\":2,\"project\":${std.json.encode(project)}"
+    if tool == "prepare_graph_snapshot" {
+        let revision = arg_identity(args, "revision")?
+        let targets = arg_child(args, "targets")?
+        arg_snapshot_targets(targets)?
+        request.push(",\"command\":\"prepare_snapshot\",\"revision\":${std.json.encode(revision)}")
+        arg_member(mut request, "targets", targets.encode())
+    } else {
+        request.push(",\"command\":\"analyze\",\"roots\":$roots,\"infer_linked_roots\":false,\"failure_version\":1")
+        let identities = if args.get("targets") is .Some(list) { list.encode() } else { "null" }
+        arg_member(mut request, "targets", identities)
+    }
+    if args.get("cargo") is .Some(cargo) {
+        arg_cargo(cargo)?
+        arg_member(mut request, "cargo", cargo.encode())
+    }
+    request.push("}")
+    request
+}
+
+priv fn arg_build_key(item: std.json.DocNode) -> str {
+    let pair: Vec<str> = [field(item, "path") ?? "", field(item, "kind") ?? ""]
+    std.json.encode(pair)
+}
+
+// Only discovery may provide language, label or default selection. Preserve
+// the requested order and distinguish an absent selection from an empty one.
+priv fn arg_refresh_request(request: std.json.DocNode, discovery: std.json.DocNode) -> str fails { WireError } {
+    reply_discovery(discovery)?
+    let available = arg_child(discovery, "targets")?
+    let wanted = arg_child(request, "targets")?
+    let defaults = wanted.is_null()
+    let identities = if defaults { arg_child(discovery, "default_selection")? } else { wanted }
+    if defaults && identities.len() == 0 { fail arg_error("CLI discovery returned no default build targets") }
+    if !defaults && (identities.len() == 0 || identities.len() > 1000) {
+        fail arg_error("Refresh requires 1..1000 build identities")
+    }
+    let lookup = Map.new<str, u64>()
+    let duplicates = Set.new<str>()
+    let it = available.elems()
+    let index = 0u64
+    while it.next(available) is .Some(item) {
+        let key = arg_build_key(item)
+        if lookup.contains(key) { let _ = duplicates.insert(key.clone()) }
+        lookup.insert(move key, index)
+        index += 1
+    }
+    let chosen = Set.new<str>()
+    let selections = identities.elems()
+    let targets = "["
+    while selections.next(identities) is .Some(identity) {
+        let key = arg_build_key(identity)
+        if duplicates.contains(key) || !lookup.contains(key) {
+            if defaults { fail arg_error("CLI discovery returned an unknown or ambiguous default identity") }
+            fail arg_error("Refresh target identity was not uniquely returned by CLI discovery")
+        }
+        if !defaults && !chosen.insert(key.clone()) { fail arg_error("Duplicate refresh target") }
+        let target = available.at(lookup.lookup(key) ?? available.len()) ?? fail arg_error("Missing discovered target")
+        if targets.len() > 1 { targets.push(",") }
+        targets.push(target.encode())
+        // A short default identity can expand to a much larger target.
+        if !rpc_request_fits(targets.len()) { fail arg_error("CLI request exceeds 4 MiB") }
+    }
+    targets.push("]")
+    let out = "{"
+    let fields = request.fields()
+    while fields.next(request) is .Some(item) {
+        if item.key_str() != "targets" { arg_member(mut out, item.key_str(), item.value.encode()) }
+    }
+    arg_member(mut out, "targets", targets)
+    out.push("}")
+    // The transport adds one LF to serve-once requests.
+    if !rpc_request_fits(out.len()+1) { fail arg_error("CLI request exceeds 4 MiB") }
+    out
+}

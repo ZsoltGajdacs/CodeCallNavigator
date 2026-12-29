@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T17:38:43Z'
+updated_date: '2026-12-29T18:03:24Z'
 ---
 ## TASK-150 reference and restore
 
@@ -514,3 +514,9 @@ Linux ARM64 passed 15/15 stages including 138 integrations. Cumulative macOS ARM
 ## Engine desktop verification for TASK-166 through TASK-179
 
 On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.
+
+## TASK-180 Independent MCP wire adapter
+
+The Rust tools/list result exported from the installed adapter on 5fb1c8d defines 22 tools. BloodUnits.test_mcp_wire checks its complete compact UTF-8 digest, all request mappings, argument limits, generation and comparison binding, analysis events, reply metadata, typed failures and legacy negotiation. The development selector passed 32 native cases on macOS ARM64. The MCP manifest grants no product dependency. Invalid argument messages can use different field wording from Serde. The wire code preserves the error code. Server identity identifies the actual adapter.
+
+Blood 0.0.26 jsonrpc provides typed request parsing, IDs and result encoding. Its sibling mcp.Version omits 2024-11-05 and 2025-03-26. Keep local negotiation, window-independent framing and tool dispatch until mcp.stdio passes the same discovery, limits, cancellation and disconnect checks. The public catalog can be regenerated from a reviewed Rust tools/list response when the contract changes. TASK-181 connects the process entry point. TASK-182 exercises installed clients.

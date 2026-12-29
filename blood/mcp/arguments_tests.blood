@@ -1,0 +1,92 @@
+namespace ccn_mcp
+
+priv fn arg_case(name: str, suffix: str) -> str fails { WireError } {
+    let doc = std.json.Doc.parse("{\"project\":\"/workspace\"$suffix}") ?? fail WireError { message: "Invalid case" }
+    cli_request(name, doc.root())?
+}
+
+test "MCP project scope is request local and linked roots are stable" {
+    let request = arg_case("graph_status", r#","roots":{"z":"/z","A-1":"/a"}"#)?
+    assert request.contains(r#""roots":[["A-1","/a"],["z","/z"]]"#)
+    assert request.contains(r#""expected_generation":null"#)
+    assert (try arg_case("graph_status", r#","roots":{"repo":"/x"}"#)) is .Err(_)
+    assert (try arg_case("discover_builds", r#","roots":{}"#)) is .Err(_)
+    assert (try arg_case("graph_status", r#","roots":{"a":"relative"}"#)) is .Err(_)
+    assert (try arg_case("graph_status", r#","extra":false"#)) is .Err(_)
+    assert (try arg_case("graph_status", r#","expected_generation":"bad""#)) is .Err(_)
+}
+
+test "MCP query defaults and UTF-8 search bounds" {
+    assert arg_case("graph_freshness", "")?.contains(r#""observation_version":1"#)
+    assert arg_case("symbol_source", r#","symbol":"id""#)?.contains(r#""origin":"analyzed""#)
+    assert arg_case("explore_directory", r#","path":".""#)?.contains(r#""limit":1000"#)
+    let query = std.text.repeat("é", 8192)
+    assert arg_case("find_symbols", ",\"text\":\"$query\"")?.contains(r#""limit":50"#)
+    assert (try arg_case("find_symbols", ",\"text\":\"$query!\"")) is .Err(_)
+    assert (try arg_case("find_symbols", r#","text":"","offset":4294967296"#)) is .Err(_)
+    assert (try arg_case("find_symbols", r#","text":"","limit":null"#)) is .Err(_)
+}
+
+test "MCP class default depth is omitted and comparison followups are bound" {
+    let token = std.text.repeat("A", 64)
+    let args = ",\"base\":\"HEAD\",\"expected_comparison\":\"$token\",\"id\":\"class\""
+    let one = arg_case("compare_class_flows", "$args,\"depth\":1")?
+    assert !one.contains("\"depth\"") && one.contains(r#""head":"WORKTREE""#)
+    assert (try arg_case("compare_class_flows", "$args,\"depth\":65")) is .Err(_)
+    assert (try arg_case("compare_changes", r#","base":"HEAD","selection":{"kind":"source_diff","id":"a"}"#)) is .Err(_)
+    assert arg_case("compare_function_flows", r#","base":"HEAD","selection":{"kind":"catalog"}"#)?.contains(r#""limit":50"#)
+    assert (try arg_case("preview_graph_impact", r#","base":"WORKTREE""#)) is .Err(_)
+}
+
+test "MCP traversal and generation-bound view limits differ" {
+    let selection = r#","selection":{"kind":"entry_points","direction":"Both","depth":0}"#
+    assert arg_case("graph_section", selection)?.contains(r#""depth":0"#)
+    assert (try arg_case("graph_section", selection.replace("Both", "both"))) is .Err(_)
+    let token = std.text.repeat("0", 64)
+    let args = ",\"expected_generation\":\"$token\",\"selection\":{\"kind\":\"catalog\",\"offset\":0,\"limit\":51}"
+    assert (try arg_case("invocation_boundaries", args)) is .Err(_)
+    assert arg_case("entry_points", args)?.contains(r#""limit":51"#)
+    assert (try arg_case("entry_points", r#","selection":{"kind":"overview"}"#)) is .Err(_)
+    assert (try arg_case("neighbors", r#","symbol":"a","limits":{"nodes":1501,"edges":1}"#)) is .Err(_)
+}
+
+test "MCP preparation and refresh never infer extra roots" {
+    let args = r#","revision":"HEAD","targets":["./Cargo.toml"],"cargo":{}"#
+    assert arg_case("prepare_graph_snapshot", args)?.contains(r#""no_default_features":false"#)
+    assert (try arg_case("prepare_graph_snapshot", args.replace("./Cargo", "../Cargo"))) is .Err(_)
+    assert arg_case("refresh_graph", "")?.contains(r#""infer_linked_roots":false"#)
+}
+
+test "MCP target selection uses discoverable identities only" {
+    let discovery = std.json.Doc.parse(r#"{"targets":[{"path":"p","kind":"maven","language":"java","label":"build"}],"default_selection":[{"path":"p","kind":"maven"}]}"#)?
+    let implicit = std.json.Doc.parse(arg_case("refresh_graph", "")?)?
+    let request = arg_refresh_request(implicit.root(), discovery.root())?
+    assert request.contains(r#""language":"java""#)
+    let explicit = std.json.Doc.parse(arg_case("refresh_graph", r#","targets":[{"kind":"maven","path":"p"}]"#)?)?
+    assert arg_refresh_request(explicit.root(), discovery.root())? == request
+    let duplicate = std.json.Doc.parse(arg_case("refresh_graph", r#","targets":[{"kind":"maven","path":"p"},{"kind":"maven","path":"p"}]"#)?)?
+    assert (try arg_refresh_request(duplicate.root(), discovery.root())) is .Err(_)
+    let empty = std.json.Doc.parse(arg_case("refresh_graph", r#","targets":[]"#)?)?
+    assert (try arg_refresh_request(empty.root(), discovery.root())) is .Err(_)
+}
+
+test "MCP explicit filters preserve independent empty arrays and reject legacy versions" {
+    let args = r#","symbol":"s","filter":{"version":2,"relationship_kinds":[],"target_resolutions":["possible"]}"#
+    let valid = arg_case("neighbors", args)?
+    assert valid.contains(r#""relationship_kinds":[]"#) && valid.contains(r#""target_resolutions":["possible"]"#)
+    assert valid.contains(r#""include_tests":false"#)
+    assert (try arg_case("neighbors", args.replace("2", "1"))) is .Err(_)
+    assert (try arg_case("neighbors", args.replace("possible", "unknown"))) is .Err(_)
+}
+
+test "MCP nested choices retain only the CLI wire defaults" {
+    let catalog = arg_case("compare_function_flows", r#","base":"HEAD","selection":{"kind":"detail","symbol":"f"}"#)?
+    assert catalog.contains(r#""head_symbol":null"#) && catalog.contains(r#""expected_comparison":null"#)
+    let selection = arg_case("compare_source_changes", r#","base":"HEAD","selection":{"kind":"list"}"#)?
+    assert selection.contains(r#""kind":"git_comparison_changes""#) && selection.contains(r#""limit":100"#)
+    let generation = std.text.repeat("c", 64)
+    let args = ",\"expected_generation\":\"$generation\""
+    let mode = r#","mode":{"kind":"explicit","style":"functional_core_imperative_shell"},"selection":{"kind":"evidence","offset":4,"limit":8}"#
+    assert arg_case("architecture_boundaries", "$args$mode")?.contains("functional_core_imperative_shell")
+    assert (try arg_case("architecture_boundaries", "$args$mode".replace("functional_core_imperative_shell", "unknown"))) is .Err(_)
+}

@@ -1,0 +1,90 @@
+namespace ccn_mcp
+
+// Compare the entire dispatched request, including nullable or omitted fields.
+// Replace symbolic digests in fixture literals only, independently of the mapper.
+priv fn arg_mapping(tool: str, suffix: str, query: str, bound: bool = false) -> bool fails { WireError } {
+    let digest = std.text.repeat("b", 64)
+    let generation = if bound { "\"$digest\"" } else { "null" }
+    let inputs = suffix.replace("TOKEN", digest)
+    if bound { inputs.push(",\"expected_generation\":$generation") }
+    let doc = std.json.Doc.parse("{\"project\":\"/workspace\"$inputs}") ?? fail arg_error("Invalid mapping case")
+    let actual = cli_request(tool, doc.root())?
+    let expected = "{\"version\":2,\"project\":\"/workspace\",\"roots\":[],\"expected_generation\":$generation,\"query\":$query}"
+    actual == expected.replace("TOKEN", digest)
+}
+
+test "MCP graph, search, source and explorer dispatch exact query DTOs" {
+    assert arg_mapping("graph_status", "", r#"{"kind":"status"}"#)?
+    assert arg_mapping("graph_freshness", "", r#"{"kind":"freshness","observation_version":1}"#, true)?
+    assert arg_mapping("find_symbols", r#","text":"run""#,
+        r#"{"kind":"search","category":"all","limit":50,"offset":0,"text":"run"}"#)?
+    assert arg_mapping("symbol_details", r#","symbol":"id""#, r#"{"kind":"symbol","symbol":"id"}"#, true)?
+    assert arg_mapping("function_flow", r#","symbol":"id""#, r#"{"kind":"flow","symbol":"id"}"#, true)?
+    assert arg_mapping("symbol_source", r#","symbol":"id","origin":"live""#,
+        r#"{"kind":"source","origin":"live","symbol":"id"}"#, true)?
+    assert arg_mapping("explore_directory", r#","path":"src""#,
+        r#"{"kind":"explorer","limit":1000,"offset":0,"path":"src"}"#)?
+    assert arg_mapping("graph_snapshot_status", r#","revision":"release""#,
+        r#"{"kind":"snapshot_status","revision":"release"}"#)?
+}
+
+test "MCP graph section selections and neighbor filters preserve exact wire names" {
+    for selection in [
+        r#"{"kind":"overview"}"#,
+        r#"{"depth":0,"direction":"Both","kind":"entry_points"}"#,
+        r#"{"depth":64,"direction":"Outgoing","kind":"neighborhood","symbols":["root","child"]}"#,
+        r#"{"from":"a","kind":"path","to":"b"}"#,
+        r#"{"file":"src/main.rs","kind":"file"}"#,
+        r#"{"build":"build","container":"Service","kind":"class","project":"app"}"#,
+    ] {
+        assert arg_mapping("graph_section", ",\"selection\":$selection",
+            "{\"kind\":\"selection\",\"selection\":$selection}", true)?
+    }
+    assert arg_mapping("neighbors", r#","symbol":"a","limits":{"nodes":1500,"edges":6000},"filter":{"version":2,"relationship_kinds":["call"],"target_resolutions":[]}"#,
+        r#"{"kind":"neighbors","filter":{"include_generated":false,"include_tests":false,"include_unavailable":false,"relationship_kinds":["call"],"target_resolutions":[],"version":2},"limits":{"edges":6000,"nodes":1500},"symbol":"a"}"#)?
+}
+
+test "MCP view dispatch pins generation and preserves witness, gateway and architecture mode" {
+    assert arg_mapping("entry_points", r#","selection":{"kind":"focus","symbol":"a","depth":3,"witness":["a","b"]}"#,
+        r#"{"kind":"entry_points","selection":{"depth":3,"kind":"focus","symbol":"a","witness":["a","b"]}}"#, true)?
+    assert arg_mapping("entry_points", r#","selection":{"kind":"focus","symbol":"a","depth":1,"witness":[]}"#,
+        r#"{"kind":"entry_points","selection":{"depth":1,"kind":"focus","symbol":"a"}}"#, true)?
+    assert arg_mapping("entry_points", r#","selection":{"kind":"search","text":"x","offset":4,"limit":5}"#,
+        r#"{"kind":"entry_points","selection":{"kind":"search","limit":5,"offset":4,"text":"x"}}"#, true)?
+    assert arg_mapping("invocation_boundaries", r#","selection":{"kind":"neighborhood","gateway":{"build":"lib","project":"p","container":"Api"},"depth":2,"offset":4,"limit":200}"#,
+        r#"{"kind":"invocation_boundaries","selection":{"depth":2,"gateway":{"build":"lib","container":"Api","project":"p"},"kind":"neighborhood","limit":200,"offset":4}}"#, true)?
+    assert arg_mapping("invocation_boundaries", r#","selection":{"kind":"overview","depth":null}"#,
+        r#"{"kind":"invocation_boundaries","selection":{"kind":"overview"}}"#, true)?
+    assert arg_mapping("architecture_boundaries", r#","selection":{"kind":"detail","offset":1,"limit":5,"group":"lib"},"mode":{"kind":"explicit","style":"vertical_slice"}"#,
+        r#"{"kind":"architecture_boundaries","mode":{"kind":"explicit","style":"vertical_slice"},"selection":{"group":"lib","kind":"detail","limit":5,"offset":1}}"#, true)?
+}
+
+test "MCP comparison dispatch separates source, semantic, class, flow and impact selectors" {
+    assert arg_mapping("compare_graphs", r#","base":"v1""#,
+        r#"{"kind":"compare","base":"v1","expected_comparison":null,"head":"WORKTREE","limit":100,"offset":0}"#)?
+    assert arg_mapping("compare_changes", r#","base":"v1","selection":{"kind":"list"}"#,
+        r#"{"kind":"comparison_changes","base":"v1","expected_comparison":null,"head":"WORKTREE","selection":{"kind":"list","limit":100,"offset":0}}"#, true)?
+    assert arg_mapping("compare_source_changes", r#","base":"v1","expected_comparison":"TOKEN","selection":{"kind":"source_diff","id":"file"}"#,
+        r#"{"kind":"git_comparison_changes","base":"v1","expected_comparison":"TOKEN","head":"WORKTREE","selection":{"id":"file","kind":"source_diff"}}"#)?
+    assert arg_mapping("compare_class_flows", r#","base":"v1","head":"v2","id":"app","depth":2,"expected_comparison":"TOKEN""#,
+        r#"{"kind":"class_flow_comparison","base":"v1","depth":2,"expected_comparison":"TOKEN","head":"v2","id":"app"}"#, true)?
+    assert arg_mapping("compare_function_flows", r#","base":"v1","selection":{"kind":"detail","symbol":"f"}"#,
+        r#"{"kind":"flow_comparison","base":"v1","expected_comparison":null,"head":"WORKTREE","selection":{"head_symbol":null,"kind":"detail","symbol":"f"}}"#)?
+    assert arg_mapping("preview_graph_impact", r#","base":"v1","base_snapshot":"TOKEN""#,
+        r#"{"kind":"impact_preview","base":"v1","base_snapshot":"TOKEN","head":"WORKTREE"}"#)?
+}
+
+test "MCP discovery, refresh and snapshot preparation dispatch distinct operation DTOs" {
+    let root = std.json.Doc.parse(r#"{"project":"/workspace"}"#)?
+    assert cli_request("discover_builds", root.root())? == r#"{"project":"/workspace"}"#
+    let args = std.json.Doc.parse(r#"{"project":"/workspace","revision":"v1","cargo":{"features":["a"]}}"#)?
+    assert cli_request("prepare_graph_snapshot", args.root())? ==
+        r#"{"version":2,"project":"/workspace","command":"prepare_snapshot","revision":"v1","targets":[],"cargo":{"features":["a"],"no_default_features":false}}"#
+    let refresh = std.json.Doc.parse(r#"{"project":"/workspace","roots":{"z":"/other","a":"/shared"}}"#)?
+    let request = std.json.Doc.parse(cli_request("refresh_graph", refresh.root())?)?
+    assert request.root().encode() ==
+        r#"{"version":2,"project":"/workspace","command":"analyze","roots":[["a","/shared"],["z","/other"]],"infer_linked_roots":false,"failure_version":1,"targets":null}"#
+    let discovery = std.json.Doc.parse(r#"{"targets":[{"path":"p","kind":"maven","language":"java","label":"build"}],"default_selection":[{"path":"p","kind":"maven"}]}"#)?
+    assert arg_refresh_request(request.root(), discovery.root())? ==
+        r#"{"version":2,"project":"/workspace","command":"analyze","roots":[["a","/shared"],["z","/other"]],"infer_linked_roots":false,"failure_version":1,"targets":[{"path":"p","kind":"maven","language":"java","label":"build"}]}"#
+}

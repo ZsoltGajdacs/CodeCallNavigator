@@ -1,0 +1,69 @@
+namespace ccn_mcp
+
+priv fn reply_summary(value: std.json.DocNode, id: str) fails { WireError } {
+    reply_check(!id.is_empty() && field(value, "digest") == .Some(id.clone()), "CLI freshness digest disagrees with graph generation")?
+    reply_check(reply_integer(value, "version")? == 1, "Unsupported CLI freshness version")?
+    let _ = reply_flag(value, "contract_valid")?
+    reply_tag(value, "input_status", ["match", "stale", "unverifiable"])?
+    let total = reply_integer(value, "reasons_total")?
+    let omitted = reply_integer(value, "omitted_reasons")?
+    let reasons = reply_array(value, "reasons")?
+    reply_check(total >= omitted && total - omitted == reasons.len(), "Inconsistent CLI freshness reason counts")?
+    let it = reasons.elems()
+    while it.next(reasons) is .Some(reason) {
+        reply_check(!(field(reason, "code") ?? "").is_empty(), "Malformed CLI freshness reason")?
+        if !reply_null(reason, "path") { reply_strings(reason, ["path"])? }
+    }
+}
+
+// JSON values in the legacy and live summaries must agree, including
+// extension details. Object field order does not affect the binding.
+priv fn reply_equal(a: std.json.DocNode, b: std.json.DocNode) -> bool {
+    if a.is_object() {
+        if !b.is_object() || a.len() != b.len() { return false }
+        let fields = a.fields()
+        while fields.next(a) is .Some(pair) {
+            let other = b.get(pair.key_str()) ?? return false
+            if !reply_equal(pair.value, other) { return false }
+        }
+        return true
+    }
+    if a.is_array() {
+        if !b.is_array() || a.len() != b.len() { return false }
+        let left = a.elems()
+        let right = b.elems()
+        while left.next(a) is .Some(item) {
+            let other = right.next(b) ?? return false
+            if !reply_equal(item, other) { return false }
+        }
+        return true
+    }
+    if a.is_str() { return a.as_str() == b.as_str() }
+    a.encode() == b.encode()
+}
+
+priv fn reply_observation(n: std.json.DocNode, legacy: std.json.DocNode, id: str) fails { WireError } {
+    reply_check(reply_integer(n, "version")? == 1, "Unsupported CLI observation version")?
+    reply_check(field(n, "generation") == .Some(id.clone()), "CLI observation generation disagrees with envelope")?
+    let revision = reply_get(n, "input_revision")?
+    reply_check(revision.is_null() || reply_digest(revision.as_str() ?? ""), "Invalid CLI input revision")?
+    let coverage = reply_object(n, "coverage")?
+    reply_tag(coverage, "kind", ["observed_inputs"])?
+    reply_check(!reply_flag(coverage, "certifies_build")?, "Observation v1 cannot certify the build environment")?
+    reply_check(!reply_flag(coverage, "complete")? || !revision.is_null(), "Complete CLI observation omitted its input revision")?
+    let mode = reply_object(n, "mode")?
+    reply_tag(mode, "kind", ["verified_polling"])?
+    let _ = reply_flag(mode, "limited")?
+    reply_check(reply_integer(mode, "reconcile_milliseconds")? > 0, "Invalid CLI observation interval")?
+    let duration = reply_get(n, "verification_milliseconds")?.as_f64() ??
+        fail reply_error("Invalid CLI verification duration")
+    reply_check(duration >= 0.0 && duration.is_finite(), "Invalid CLI verification duration")?
+    let reasons = reply_array(n, "reasons")?
+    reply_check(reasons.len() <= 50, "CLI observation exceeded reason count bound")?
+    reply_check(reasons.encode().len() <= 8192, "CLI observation exceeded reason byte bound")?
+    for key in ["contract_valid", "input_status", "reasons", "reasons_total", "omitted_reasons"] {
+        reply_check(reply_equal(reply_get(n, key)?, reply_get(legacy, key)?), "CLI observation disagrees with legacy freshness field $key")?
+    }
+    reply_check(reply_flag(n, "contract_valid")? || field(n, "input_status") == .Some("unverifiable"),
+        "Invalid CLI contract cannot claim matching or stale inputs")?
+}

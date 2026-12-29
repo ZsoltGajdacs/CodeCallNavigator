@@ -2,5 +2,5 @@ Package {
     name: "ccn_mcp"
     entry: "ccn_mcp.main"
     caps: []
-    deps: []
+    deps: [Dep { name: "jsonrpc", source: .Blood }]
 }
