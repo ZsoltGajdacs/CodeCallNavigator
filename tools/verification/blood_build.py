@@ -30,13 +30,18 @@ def compilation_steps(context, rows):
     if 'core' in members:
         modes.insert(0, 'reference')
     steps = [build_step(context, mode, members) for mode in modes]
-    if 'engine' in members:
+    if 'engine' in members or 'mcp' in members:
         env = context.environment()
         command = [sys.executable, str(ROOT / 'tools/package_blood.py'),
                    '--output', str(context.build / 'blood-cli'),
                    '--worker', env['CODECALLNAVIGATOR_TEST_RUST_WORKER'],
                    '--keep-binary', str(context.build / 'packaged/engine')]
         steps.append(Step('compile-blood-package', command, context.selection.timeout, env))
+    if 'mcp' in members:
+        command = [sys.executable, str(ROOT / 'tools/package_blood_mcp.py'),
+                   '--output', str(context.build / 'blood-mcp'),
+                   '--keep-binary', str(context.build / 'packaged/mcp')]
+        steps.append(Step('compile-blood-mcp-package', command, context.selection.timeout, context.environment()))
     # The full suite already builds the CLI. Blood-only runs must still work
     # without Rune or any other desktop dependency in the checkout.
     if 'engine' in members and not any('cli' in row['requirements'] for row in rows):

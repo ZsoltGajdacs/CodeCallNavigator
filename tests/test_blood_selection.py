@@ -81,8 +81,17 @@ class BloodSelection(unittest.TestCase):
             build = OUTPUT / 'integration/build'
             self.assertEqual(env['CODECALLNAVIGATOR_TEST_MCP'], str(build / 'warm/mcp'))
             self.assertEqual(env['CODECALLNAVIGATOR_TEST_ENGINE'], str(build / 'release/codecallnavigator-engine'))
+        installed = 'integration-test-blood-installed-mcp'
+        self.assertEqual(installed in names, enabled)
+        if enabled:
+            self.assertLess(names.index('integration-compile-blood-package'), names.index(installed))
+            self.assertLess(names.index('integration-compile-blood-mcp-package'), names.index(installed))
+            pair = steps[names.index(installed)].environment
+            self.assertEqual(pair['CODECALLNAVIGATOR_TEST_MCP'], str(build / 'blood-mcp/bin/codecallnavigator-mcp'))
+            self.assertEqual(pair['CODECALLNAVIGATOR_TEST_ENGINE'], str(build / 'blood-cli/bin/codecallnavigator-engine'))
+            self.assertEqual(len(report['blood_installed_mcp']), 4)
         for step in steps:
-            if step.name != stage:
+            if step.name not in (stage, installed):
                 self.assertNotIn('CODECALLNAVIGATOR_TEST_MCP', step.environment)
 
     def assert_consumers(self, report, consumers):

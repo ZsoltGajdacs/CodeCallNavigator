@@ -75,6 +75,10 @@ class EngineCli(unittest.TestCase):
             help_text = usage.replace(b'codecallnavigator-engine ', name.encode() + b' ')
             for flags in ([], ['-h'], ['--help']):
                 self.assertEqual(self.invoke(binary, *flags), help_text)
+        # Match the worker bundled beside the cold development build.
+        worker = self.blood.with_name('codecallnavigator-rust-analyzer')
+        if worker.is_file():
+            self.env['CODECALLNAVIGATOR_RUST_WORKER'] = str(worker)
         reference = json.loads(self.invoke(self.rust, 'capabilities'))
         self.assertEqual(json.loads(self.invoke(self.blood, 'capabilities')), reference)
 

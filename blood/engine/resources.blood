@@ -89,8 +89,10 @@ pub fn analyzer_path(resources: AnalyzerResources, kind: AnalyzerResource) -> st
     path
 }
 
-priv fn verify_engine_build() needs { Storage, std.sys.Env, std.sys.Process } fails { CliError } {
-    if (try discover_resources(engine_build())) is .Err(error) {
-        fail CliError { message: error.message }
+priv fn cargo_available() -> bool needs { Storage, std.sys.Env, std.sys.Process } fails { CliError } {
+    let resources = match try discover_resources(engine_build()) {
+        .Ok(value) => value,
+        .Err(error) => fail CliError { message: error.message },
     }
+    (try analyzer_path(resources, .RustWorker)) is .Ok(_)
 }

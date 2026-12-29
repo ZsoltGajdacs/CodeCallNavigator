@@ -1,10 +1,11 @@
 ---
 id: TASK-182
 title: Package and exercise both agent integrations
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - codex
 created_date: '2026-12-27T19:04:58Z'
-updated_date: '2026-12-27T19:22:46Z'
+updated_date: '2026-12-29T18:27:15Z'
 labels:
   - blood
   - 03-mcp
@@ -27,12 +28,24 @@ A complete replacement needs independently installable tooling and the existing 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Install the Blood adapter and engine in isolated locations. Test explicit project and PATH selection, update, removal, plugin configuration, skills, notices and coexistence without changing global defaults.
-- [ ] #2 Compare all supported tool mappings with the Rust reference using installed processes, including saved work, refresh, entry and boundary views, source, expansion, comparisons and freshness.
-- [ ] #3 Exercise the supported mixed-version combinations and actionable capability refusal. Capture gaps in TASK-144 separately from shipped behavior.
+- [x] #1 Install the Blood adapter and engine in isolated locations. Test explicit project and PATH selection, update, removal, plugin configuration, skills, notices and coexistence without changing global defaults.
+- [x] #2 Compare all supported tool mappings with the Rust reference using installed processes, including saved work, refresh, entry and boundary views, source, expansion, comparisons and freshness.
+- [x] #3 Exercise the supported mixed-version combinations and actionable capability refusal. Capture gaps in TASK-144 separately from shipped behavior.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+- [x] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Create a standalone frozen Blood MCP distribution with matching install metadata and notices. Qualify its independent install, side-by-side upgrade, project selection and removal in disposable prefixes. Install both agent catalogs in isolation, verify skills and configured launchers, and compare the full protocol surface with the installed Rust reference. Use the existing Rust client matrix plus native TypeScript and Cargo MCP agent journeys, checking all 22 tools and explicit capability refusals. Keep TASK-144 authenticated host and desktop gaps separate.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The focused macOS ARM64 run passed 19 stages including installation, all 22 tool definitions, mixed Rust clients and both installed agent journeys after fixing Cargo capability detection. See doc-37. Cumulative verification and desktop checks follow TASK-183.
+<!-- SECTION:NOTES:END -->

@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T18:14:05Z'
+updated_date: '2026-12-29T18:27:14Z'
 ---
 ## TASK-150 reference and restore
 
@@ -526,3 +526,7 @@ Blood 0.0.26 jsonrpc provides typed request parsing, IDs and result encoding. It
 The separate Blood MCP binary now serves stdio. The existing Rust clients ran all 14 stdio cases against it and the Rust CLI, including failed refresh preserving the previous graph, cancellation and disconnect during analysis and Git read, stale generation, malformed replies, comparison, and legacy capabilities. All eight BloodMcpProcess integration cases passed, covering a 15-second stalled capabilities process, blocked stdin, dropped client, stderr pressure, oversized output, invalid hello, abrupt exit with an inherited pipe and a detached TERM-resistant child. The macOS ARM64 adapter selector passed 16 stages with 35 native cases. Setup 9.661 s, compilation 59.410 s, execution 74.372 s, cleanup 1.762 s and other checks 0.146 s.
 
 The shared OS bridge in blood/native/process.c is independently compiled into each consumer. No application package import or source inclusion is required. The MCP event loop limits active children to 16, pending output to 64 MiB, CLI input to 4 MiB, stdout to 32 MiB and stderr capture to 64 KiB. A failed analysis that exits before live descendant capture carries a cleanup diagnostic. Blood 0.0.26 IoChild ownership alone does not verify separately grouped descendants, and blocking mcp.stdio reads cannot supervise concurrent requests. Replace the bridge only after a standard implementation passes the real disconnect, deadline and fault cases, including detached descendants and cleanup diagnostics.
+
+## TASK-182 Installed agent integrations
+
+The focused macOS ARM64 selector passed 19 stages. StandaloneMcp and BloodMcpInstall relocate the package, exercise ownership checks, upgrade, removal, both plugin catalogs, project switching and skills in isolated directories. BloodMcpJourneys compares the ordered 22-tool catalog, initialization except server identity and real TypeScript and Cargo workflows with the Rust server. Four installed-pair Rust stdio cases and 14 mixed Rust CLI cases passed. Cargo analysis now requires a verified worker before the Blood CLI advertises it. The CLI supports flow expansion but neither MCP catalog offers it. Verify the direct CLI operation and MCP argument refusal together until the public contract changes. Authenticated host sessions remain in TASK-144.

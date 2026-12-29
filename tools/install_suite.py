@@ -245,6 +245,8 @@ def combine_runtime(engine, adapter):
     metadata.mkdir()
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "README.md"):
         shutil.copy2(adapter / name, metadata / name)
+    if (adapter / "PROTOCOL.md").is_file():
+        shutil.copy2(adapter / "PROTOCOL.md", metadata / "PROTOCOL.md")
     shutil.copytree(adapter / "notices", metadata / "notices")
     (engine / RUNTIME_MARKER).write_text(SUITE + "\n")
 

@@ -7,7 +7,8 @@ import sys
 from verification.inventory import COMPONENTS, validate_inventory, select_tests, select_gates, load_gates, component_names
 from verification.runner import Step
 from verification.blood_build import compilation_steps
-from verification.blood_consumers import consumer_rows, consumer_environment, mcp_consumer_rows, mcp_environment
+from verification.blood_consumers import (consumer_rows, consumer_environment, mcp_consumer_rows,
+                                          mcp_environment, installed_rows, installed_environment)
 from verification.category_cleanup import temporary_path
 from verification.suite_prerequisites import requirements_for
 from rust_worker import NAME as RUST_WORKER_NAME, build_command as rust_worker_build_command
@@ -186,9 +187,16 @@ def test_operation_steps(context, rows, consumers=(), mcp=()):
         step = operation_step(context, 'blood-mcp-consumers')
         step.environment.update(mcp_environment(context.build))
         steps.append(step)
+        pair = operation_step(context, 'blood-installed-mcp')
+        pair.environment.update(installed_environment(context.build))
+        steps.append(pair)
     for operation in ('python', 'node'):
         if operation in runners:
-            steps.append(operation_step(context, operation))
+            step = operation_step(context, operation)
+            if operation == 'python' and 'blood-mcp' in {row['component'] for row in rows}:
+                step.environment['CODECALLNAVIGATOR_TEST_RUST_MCP'] = (
+                    str(context.build / 'release/codecallnavigator-mcp') if mcp else '')
+            steps.append(step)
     return steps
 
 
@@ -227,6 +235,7 @@ def selection_report(context, inventory, rows, consumers, mcp):
             'components': list(component_names(choice.component)),
             'blood_consumers': consumers,
             'blood_mcp_consumers': mcp,
+            'blood_installed_mcp': installed_rows(mcp),
             'not_run': [],
             'excluded_by_policy': excluded_rows(inventory, choice.category, rows),
             'timing_goal': 'Approximately one minute of warm unit execution is aspirational, not a gate.',

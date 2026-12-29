@@ -224,10 +224,11 @@ snapshot storage.
 Refresh first runs CLI discovery. Omitted targets select exactly the CLI's
 `default_selection` identities; explicit identities must match discovered DTOs.
 The adapter never computes build-selection policy. It validates the `serve-once`
-version-1 hello before sending `analyze`, sets `infer_linked_roots=false`, supplies
+version-2 hello before sending `analyze`, sets `failure_version=1` and
+`infer_linked_roots=false`, supplies
 only explicitly supplied linked roots, and keeps stdin open during analysis. Progress and
 exactly one terminal event must be well formed. Success additionally requires a
-successful process exit. Completion is wrapped in a version-1 envelope with the
+successful process exit. Completion is wrapped in a version-2 envelope with the
 publication digest as `generation` and the full completion event as `result`;
 failed analysis returns `analysis_failed` and preserves its original `cli_event`.
 

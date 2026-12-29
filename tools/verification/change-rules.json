@@ -37,6 +37,7 @@
         "tools/verification/maven-bin/*",
         "tools/package*.py",
         "tools/install_cli.py",
+        "tools/install_blood_mcp.py",
         "tools/install_suite.py",
         "install.sh",
         "scripts/install-dev.sh",

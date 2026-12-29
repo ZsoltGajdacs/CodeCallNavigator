@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-12-02T15:03:55Z'
-updated_date: '2026-12-28T10:42:07Z'
+updated_date: '2026-12-29T18:27:15Z'
 labels: []
 dependencies: []
 type: feature
@@ -47,4 +47,6 @@ Verified complete release-profile developer installation into a temporary prefix
 The first full selector run passed 67 stages, including unit, integration, packaging and independent MCP installation. The real MCP acceptance test exposed retained progress notifications from the earlier refresh in the new shared session. Updated the helper to consume the notifications already asserted. CodeScene scored both corrected test files 10.0. Started the complete selector again after the correction.
 
 The complete selector rerun passed the corrected real stdio MCP journey, all unit and integration stages, release app and independent MCP packaging, plugin archive checks, and earlier desktop acceptance. It ended with 72 stages passed, one failed, and 16 skipped. The light-theme native Worktree comparison app waited 180 seconds without exiting. TASK-141 records the same timeout class in an earlier run. Cleanup passed. Evidence is under target/verification/changes-ywszbhzb/. Direct CodeScene safeguard passed across 24 eligible files after the test correction. The Codex binary shipped in ChatGPT.app also passed the isolated two-project app-server MCP probe. Authenticated agent skill journeys and Codex desktop UI acceptance remain open.
+
+TASK-182 exercised generated Codex and Claude Code launchers and skills in isolated installations. Authenticated host sessions and Codex desktop acceptance remain separate here.
 <!-- SECTION:NOTES:END -->

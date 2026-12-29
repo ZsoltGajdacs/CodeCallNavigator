@@ -15,7 +15,8 @@ from itertools import groupby
 from urllib.parse import unquote, urlparse
 
 from verification.blood_consumers import (TEST_MCP, consumer_rows, mcp_consumer_rows,
-                                          verify_consumer_environment, verify_mcp_environment)
+                                          verify_consumer_environment, verify_mcp_environment,
+                                          installed_rows, verify_installed_environment)
 from verification.inventory import environment_append, load_inventory, serial_group, validate_inventory, select_tests, verify_registered
 from rust_worker import MANIFEST as RUST_WORKER_MANIFEST, NAME as RUST_WORKER_NAME
 
@@ -338,7 +339,7 @@ def node_file_run(root, rows, file):
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['build', 'rust', 'blood-consumers', 'blood-mcp-consumers', 'python', 'node'])
+    parser.add_argument('operation', choices=['build', 'rust', 'blood-consumers', 'blood-mcp-consumers', 'blood-installed-mcp', 'python', 'node'])
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--suite', required=True)
@@ -356,15 +357,20 @@ def release_suite(args):
 
 def main():
     args = arguments()
-    if args.operation != 'blood-mcp-consumers':
+    if args.operation not in ('blood-mcp-consumers', 'blood-installed-mcp'):
         os.environ.pop(TEST_MCP, None)
     inventory = validate_inventory(args.root)
     rows = select_tests(args.root, args.suite, args.component, not args.ordinary)
     runner = 'rust' if args.operation == 'build' else args.operation
     selected = [row for row in rows if row['runner'] == runner]
-    if args.operation in ('build', 'blood-consumers', 'blood-mcp-consumers'):
+    if args.operation in ('build', 'blood-consumers', 'blood-mcp-consumers', 'blood-installed-mcp'):
         consumers = consumer_rows(inventory, rows, args.cloud)
         mcp = mcp_consumer_rows(inventory, rows, args.cloud)
+        if args.operation == 'blood-installed-mcp':
+            if not mcp:
+                raise ValueError('No installed Blood MCP consumers selected')
+            verify_installed_environment(args.output)
+            return rust_run(args.root, args.output, installed_rows(mcp), inventory)
         if args.operation == 'blood-mcp-consumers':
             if not mcp:
                 raise ValueError('No Blood MCP consumers selected')

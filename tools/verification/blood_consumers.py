@@ -1,4 +1,4 @@
-"""Replay existing headless Rust clients with one Blood executable at a time."""
+"""Replay headless clients with each isolated Blood executable and the installed pair."""
 import hashlib
 import os
 from pathlib import Path
@@ -109,3 +109,28 @@ def verify_consumer_environment(output):
     for key in ('CODECALLNAVIGATOR_RUST_WORKER', 'CODECALLNAVIGATOR_TEST_RUST_WORKER'):
         os.environ.pop(key, None)
     print(f'Running Rust consumers with {binary}', flush=True)
+
+
+def installed_rows(mcp):
+    # Repeat only real CLI cases. Fault probes already run in the mixed binding.
+    if not mcp:
+        return []
+    by_id = {row['id']: row for row in mcp}
+    return [by_id['codecallnavigator-mcp/test:' + name] for name in MCP]
+
+
+def installed_environment(build):
+    return consumer_environment(build) | {TEST_MCP: str(build / 'blood-mcp/bin/codecallnavigator-mcp')}
+
+
+def verify_installed_environment(output):
+    verify_consumer_environment(output)
+    build = output / 'build'
+    binary = Path(installed_environment(build)[TEST_MCP])
+    if os.environ.get(TEST_MCP) != str(binary):
+        raise ValueError('Installed Blood MCP binding changed')
+    if any(path.is_symlink() for path in (binary.parent.parent, binary.parent, binary)):
+        raise ValueError('Redirected Blood MCP package')
+    if not os.access(binary, os.X_OK) or digest(binary) != digest(build / 'packaged/mcp'):
+        raise ValueError('Installed adapter does not match the packaged Blood build')
+    print(f'Running installed Blood MCP from {binary}', flush=True)

@@ -39,6 +39,7 @@ def selection_counts(selection):
     sources = {(row['file'], row['test_name']) for row in selected}
     return dict(selected_registrations=len(selected), selected_source_cases=len(sources),
                 selected_blood_consumer_bindings=len(selection.get('blood_consumers', [])),
+                selected_blood_installed_bindings=len(selection.get('blood_installed_mcp', [])),
                 selected_blood_mcp_consumer_bindings=len(selection.get('blood_mcp_consumers', [])),
                 not_run_registrations=len(omitted), selected_gates=len(gates),
                 not_run_gates=len(gates_omitted), components=components,

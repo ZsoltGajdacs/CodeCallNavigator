@@ -24630,6 +24630,66 @@
       "purpose": "Use owned child processes to verify MCP cancel detached child. In-memory tests cannot establish pipe or descendant cleanup behavior."
     },
     {
+      "id": "tests/test_blood_mcp_standalone.py::StandaloneMcp.test_isolated_upgrade_and_removal",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_standalone.py",
+      "test_name": "test_blood_mcp_standalone.StandaloneMcp.test_isolated_upgrade_and_removal",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only installing the independent distribution can verify ownership checks, executable relocation, notices and safe removal."
+    },
+    {
+      "id": "tests/test_blood_mcp_journeys.py::BloodMcpJourneys.test_installed_agent_journeys",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_journeys.py",
+      "test_name": "test_blood_mcp_journeys.BloodMcpJourneys.test_installed_agent_journeys",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Run the installed agent workflows over real stdio with TypeScript and Rust compilers to compare discovery, tool outcomes and flow boundaries."
+    },
+    {
+      "id": "tests/test_blood_mcp_install.py::BloodMcpInstall.test_isolated_runtime_and_both_catalogs_upgrade_switch_projects_and_remove",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_install.py",
+      "test_name": "test_blood_mcp_install.BloodMcpInstall.test_isolated_runtime_and_both_catalogs_upgrade_switch_projects_and_remove",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Exercise both generated plugin registrations, isolated updates and removal against live adapter and CLI processes. Unit checks cannot prove launcher resolution."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",
