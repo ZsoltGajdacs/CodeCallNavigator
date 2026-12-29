@@ -1,0 +1,71 @@
+namespace ccn_core
+
+// Test mode may change bodies of production functions. Retain production
+// definitions and take only edges whose caller exists solely under cfg(test).
+priv fn rust_overlay(mut graph: GraphData, move tests: GraphData) fails { ArtifactError } {
+    let ids = Map.new<str, u32>()
+    for i in 0..graph.nodes.len() { ids.insert(graph.nodes[i].id.clone(), i.to_u32()) }
+    let test_only = Set.new<str>()
+    let mapped = Vec.with_capacity<u32>(tests.nodes.len())
+    for node in move tests.nodes {
+        if ids.lookup(node.id) is .Some(index) {
+            mapped.push(index)
+            continue
+        }
+        if graph.nodes.len() >= std.u32.MAX.to_u64() { fail invalid_field("Rust node count") }
+        test_only.insert(node.id.clone())
+        mapped.push(graph.nodes.len().to_u32())
+        node.is_test = true
+        graph.nodes.push(move node)
+    }
+    for edge in move tests.edges {
+        if edge.source.to_u64() >= mapped.len() || edge.target.to_u64() >= mapped.len() {
+            fail invalid_field("Rust test edge")
+        }
+        edge.source = mapped[edge.source.to_u64()]
+        if !test_only.contains(graph.nodes[edge.source.to_u64()].id) { continue }
+        edge.target = mapped[edge.target.to_u64()]
+        graph.edges.push(move edge)
+    }
+    if tests.architecture is .Some(other) {
+        let facts = graph.architecture.take() ?? fail invalid_field("Rust architecture")
+        let present = Set.new<str>()
+        for file in facts.files { present.insert(file_key(file.build, file.project, file.file)) }
+        for file in move other.files {
+            if present.contains(file_key(file.build, file.project, file.file)) { continue }
+            file.is_test = true
+            facts.files.push(move file)
+        }
+        graph.architecture = .Some(move facts)
+    }
+    if tests.flow_inventory is .Some(test_flows) {
+        let flows = graph.flow_inventory.take() ?? fail invalid_field("Rust flows")
+        for flow in move test_flows.functions {
+            if test_only.contains(flow.symbol) { flows.functions.push(move flow) }
+        }
+        graph.flow_inventory = .Some(move flows)
+    }
+}
+
+// Handler identity is useful even for restricted routes. Only the production
+// context supplies routes and compiler-proven binary starts.
+priv fn rust_entries(mut graph: GraphData, unavailable: bool) fails { ArtifactError } {
+    let entries = graph.entry_points.take() ?? fail invalid_field("Rust entry points")
+    entries.framework_entries = []
+    let .Some(inventory) = graph.boundaries else { fail invalid_field("Rust boundaries") }
+    let messages = Vec.new<str>()
+    for route in inventory.routes {
+        if route.symbol is .Some(symbol) { entries.framework_entries.push(symbol.clone()) }
+        if route.symbol.is_some() && route.path.is_some() && route.restrictions.is_empty() { continue }
+        let reason = if route.restrictions.is_empty() { "unresolved route or handler" }
+            else { std.text.join(route.restrictions, ", ") }
+        messages.push("Rust ${route.framework} route at ${route.site.file}:${route.site.line}: $reason")
+    }
+    entries.framework_entries.sort()
+    entries.framework_entries.dedup()
+    graph.entry_points = .Some(move entries)
+    messages.sort()
+    messages.dedup()
+    graph.diagnostics.append_move(move messages)
+    if unavailable { graph.diagnostics.push("Rust procedural macro expansion is unavailable for this toolchain") }
+}

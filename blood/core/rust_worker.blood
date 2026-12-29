@@ -1,0 +1,121 @@
+namespace ccn_core
+
+pub struct RustFacts {
+    graph: GraphData
+    toolchain: str
+    target_cfg: Vec<str>
+    inputs: Vec<FileFingerprint>
+    watch_dirs: Vec<str>
+    source_hashes: Map<str, str>
+    attribution_limit: Option<str>
+}
+
+priv fn rust_graph(n: std.json.DocNode) -> GraphData fails { ArtifactError } {
+    let graph = saved_graph(n, .Runtime)?
+    if graph.boundaries.is_none() || graph.entry_points.is_none() ||
+        graph.architecture.is_none() || graph.flow_inventory.is_none() {
+        fail invalid_field("Rust compiler inventories")
+    }
+    for node in graph.nodes {
+        if node.language != "rust" { fail invalid_field("Rust symbol language") }
+    }
+    graph
+}
+
+priv fn rust_inputs(n: std.json.DocNode) -> Vec<FileFingerprint> fails { ArtifactError } {
+    let rows = saved_array(n, "inputs")?
+    let items = rows.elems()
+    let inputs = Vec.new<FileFingerprint>()
+    while items.next(rows) is .Some(row) {
+        let kind: InputKind = match saved_text(row, "kind")? {
+            "file" => .File, "directory" => .Directory, "missing" => .Missing,
+            _ => fail invalid_field("kind"),
+        }
+        let policy: InputPolicy = match saved_text(row, "observation_policy")? {
+            "legacy" => .Legacy, "scoped_v1" => .ScopedV1,
+            _ => fail invalid_field("observation_policy"),
+        }
+        let input = FileFingerprint { kind, observation_policy: policy, path: saved_text(row, "path")?,
+            size: saved_number(row, "size")?, modified_ns: saved_number(row, "modified_ns")?,
+            hash: saved_text(row, "hash")?, missing: saved_flag(row, "missing", false)?,
+            excluded_children: saved_texts(row, "excluded_children", false)? }
+        if (try check_observation(input)) is .Err(reason) { fail ArtifactError { message: reason.message } }
+        inputs.push(move input)
+    }
+    inputs
+}
+
+priv fn rust_input_path(path: str) fails { ArtifactError } {
+    if !path.starts_with("/") || path.contains("\0") || std.path.normalize(path) != path {
+        fail invalid_field("Rust input path")
+    }
+}
+
+priv fn rust_hashes(n: std.json.DocNode) -> Map<str, str> fails { ArtifactError } {
+    let hashes = Map.new<str, str>()
+    let rows = saved_array(n, "source_hashes")?
+    let items = rows.elems()
+    while items.next(rows) is .Some(pair) {
+        if !pair.is_array() || pair.len() != 2 { fail invalid_field("source_hashes") }
+        let file = pair.at(0) ?? fail invalid_field("source path")
+        let path = file.as_str() ?? fail invalid_field("source path")
+        rust_input_path(path)?
+        let digest = pair.at(1) ?? fail invalid_field("source hash")
+        let hash = digest.as_str() ?? fail invalid_field("source hash")
+        if hashes.contains(path) || !valid_input_hash(.File, hash) { fail invalid_field("source_hashes") }
+        hashes.insert(path, hash)
+    }
+    hashes
+}
+
+priv fn rust_decode(text: str) -> RustFacts fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let n = doc.root()
+    if saved_number(n, "version")? != 2 { fail ArtifactError { message: "Rust analyzer worker version mismatch" } }
+    let scripts = saved_flag(n, "has_build_scripts", true)?
+    let macros = saved_flag(n, "has_proc_macros", true)?
+    let unavailable = saved_flag(n, "proc_macro_unavailable", true)?
+    if unavailable && !macros { fail invalid_field("proc_macro_unavailable") }
+    let graph = rust_graph(saved_field(n, "production")?)?
+    rust_entries(mut graph, unavailable)?
+    let tests = saved_field(n, "tests")?
+    if !tests.is_null() { rust_overlay(mut graph, rust_graph(tests)?)? }
+    if (try validate_graph(graph)) is .Err(reason) { fail ArtifactError { message: reason.message } }
+    let toolchain = saved_text(n, "toolchain")?
+    if toolchain.is_empty() { fail invalid_field("toolchain") }
+    let target_cfg = saved_texts(n, "target_cfg", true)?
+    graph.engine_versions = "{\"rust-analyzer\":\"0.0.358\",\"rust_target_cfg\":${std.json.encode(target_cfg)},\"rustc\":${std.json.encode(toolchain)}}"
+    let watch_dirs = saved_texts(n, "watch_dirs", true)?
+    for path in watch_dirs { rust_input_path(path)? }
+    watch_dirs.sort_by { a, b => path_order(a, b) }
+    watch_dirs.dedup()
+    let attribution_limit: Option<str> = if scripts || macros {
+        .Some("Cargo build-script or procedural-macro inputs cannot be fully attributed")
+    } else { .None }
+    RustFacts { graph, toolchain, target_cfg, watch_dirs, attribution_limit, inputs: rust_inputs(n)?, source_hashes: rust_hashes(n)? }
+}
+
+pub fn rust_worker_reply(text: str) -> Result<RustFacts, str> {
+    match try rust_decode(text) {
+        .Ok(facts) => .Ok(move facts),
+        .Err(reason) => .Err(reason.message),
+    }
+}
+
+// Compare compiler-consumed bytes against the independent filesystem capture.
+// Manifest observations alone cannot prove which sources the compiler read.
+pub fn rust_check_sources(facts: RustFacts, inputs: [FileFingerprint], locked: bool) fails { InputError } {
+    let hashes = Map.new<str, str>()
+    let have_lock = false
+    for input in inputs {
+        if input.missing || input.kind != .File { continue }
+        hashes.insert(input.path.clone(), input.hash.clone())
+        if (std.path.file_name(input.path) ?? "") == "Cargo.lock" { have_lock = true }
+    }
+    for path in facts.source_hashes.keys_view() {
+        if hashes.lookup(path) != facts.source_hashes.lookup(path) {
+            fail InputError { message: "Cargo inputs changed during Rust analysis. Rust analyzer source content changed: $path" }
+        }
+    }
+    if locked && !have_lock { fail InputError { message: "A Rust snapshot requires a committed Cargo.lock" } }
+}

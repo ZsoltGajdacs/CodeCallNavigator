@@ -81,8 +81,14 @@ fn extract_graph(
         }
     }
     let boundaries = framework::inventory(&sem, &symbols);
-    let entries = entry_points(&symbols, &boundaries.routes);
-    let diagnostics = route_diagnostics(&boundaries.routes);
+    let entries = EntryPoints {
+        application_starts: symbols
+            .iter()
+            .filter(|symbol| symbol.application_start)
+            .map(|symbol| symbol.node.id.clone())
+            .collect(),
+        ..EntryPoints::default()
+    };
     let files: BTreeMap<_, _> = symbols
         .iter()
         .map(|symbol| (symbol.node.file.clone(), symbol.file))
@@ -92,7 +98,6 @@ fn extract_graph(
         .map(|(path, file)| (path, file_hash(db, file)))
         .collect();
     let graph = GraphData {
-        diagnostics,
         boundaries: Some(boundaries),
         nodes: symbols
             .into_iter()
@@ -171,24 +176,23 @@ fn extract_bodies(
     (edges, flows)
 }
 
-fn entry_points(
-    symbols: &[Symbol],
-    routes: &[codecallnavigator_core::boundary::RouteFact],
-) -> EntryPoints {
-    EntryPoints {
-        application_starts: symbols
-            .iter()
-            .filter(|symbol| symbol.application_start)
-            .map(|symbol| symbol.node.id.clone())
-            .collect(),
-        framework_entries: routes
-            .iter()
-            .filter_map(|route| route.symbol.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect(),
-        ..EntryPoints::default()
-    }
+pub(super) fn publish_routes(graph: &mut GraphData) {
+    let Some(inventory) = &graph.boundaries else {
+        return;
+    };
+    graph
+        .entry_points
+        .get_or_insert_with(EntryPoints::default)
+        .framework_entries = inventory
+        .routes
+        .iter()
+        .filter_map(|route| route.symbol.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    graph
+        .diagnostics
+        .extend(route_diagnostics(&inventory.routes));
 }
 
 fn route_diagnostics(routes: &[codecallnavigator_core::boundary::RouteFact]) -> Vec<String> {

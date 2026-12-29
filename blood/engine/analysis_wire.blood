@@ -80,6 +80,12 @@ priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [PreparedTarget], o
             java_dependencies(mut entries, target.kind, job)?
             continue
         }
+        if prepared.data is .Rust { job } {
+            analyzers.push(AnalyzerChoice { path, kind: target.kind.clone(), language: target.language.clone(),
+                backend: "rust-analyzer", mode: "cargo", version: "0.0.358 / rustc ${job.toolchain}" })
+            for item in job.dependencies { entries.push(item.clone()) }
+            continue
+        }
         if prepared.data is .CSharp { job } {
             analyzers.push(AnalyzerChoice { path, kind: target.kind.clone(), language: target.language.clone(),
                 backend: "CallAtlas", mode: "Roslyn", version: job.version.clone() })

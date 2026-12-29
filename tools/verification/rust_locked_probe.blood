@@ -1,0 +1,10 @@
+namespace ccn_engine
+
+// Exercise the snapshot preparation mode without publishing a revision.
+pub fn rust_locked_probe(path: str) -> str needs { Storage, Processes, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let target = ccn_core.BuildTarget { language: "rust", kind: "cargo", path: path.clone() }
+    match try prepare_rust(target, true, { => false }) {
+        .Ok(job) => "{\"ok\":true,\"limit\":${std.json.encode(job.evidence.attribution_limit)}}",
+        .Err(reason) => "{\"error\":${std.json.encode(reason.message)}}",
+    }
+}

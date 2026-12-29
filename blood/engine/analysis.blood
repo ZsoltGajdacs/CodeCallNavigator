@@ -51,7 +51,7 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
     let extra = application_inputs(project)?
     let jobs = prepare_targets(mut run, targets, cancelled)?
     transition(mut run, .Normalization)
-    let results = extract_targets(mut run, jobs, cancelled)?
+    let results = extract_targets(mut run, mut jobs, cancelled)?
     transition(mut run, .Composition)
     check_attempt(cancelled)?
     progress(mut run, "Resolving graph relationships…")?

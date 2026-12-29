@@ -38,3 +38,8 @@ fixtures/gradle/.gradle/
 fixtures/**/target/
 fixtures/**/build/
 fixtures/**/.gradle/
+!tools/rust-analyzer/
+!tools/rust-analyzer/Cargo.toml
+!tools/rust-analyzer/Cargo.lock
+!fixtures/rust-routes/Cargo.toml
+!fixtures/rust-routes/Cargo.lock

@@ -1,11 +1,11 @@
 namespace ccn_engine
 
-priv enum Preparation { TypeScript { job: TsPreparation }, CSharp { job: CsPreparation }, Java { job: CompiledJava } }
-priv struct PreparedTarget { target: ccn_core.BuildTarget, data: Preparation }
+priv enum Preparation { Rust { job: RustEvidence }, TypeScript { job: TsPreparation }, CSharp { job: CsPreparation }, Java { job: CompiledJava } }
+priv struct PreparedTarget { target: ccn_core.BuildTarget, data: Preparation, extracted: Option<ccn_core.TargetResult> = .None }
 
-priv fn prepare_target(mut run: AnalysisRun, target: ccn_core.BuildTarget, preflight: Map<str, JavaPreflight>, cancelled: () -> bool) -> Preparation
+priv fn prepare_target(mut run: AnalysisRun, target: ccn_core.BuildTarget, preflight: Map<str, JavaPreflight>, cancelled: () -> bool) -> PreparedTarget
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
-    match target.language {
+    let data: Preparation = match target.language {
         "java" => {
             let before = preflight.lookup(target.path) ?? fail AnalysisError { message: "Missing Java preflight" }
             progress(mut run, "Compiling all Java source sets for ${target.label}…")?
@@ -13,10 +13,19 @@ priv fn prepare_target(mut run: AnalysisRun, target: ccn_core.BuildTarget, prefl
             if target.kind == "maven" { run.maven_sources.insert(target.path.clone(), maven_authored(job)) }
             .Java { job: move job }
         },
+        "rust" => {
+            progress(mut run, "Analyzing Cargo source ${target.label}")?
+            // The worker has already extracted the graph. Retain only its
+            // evidence after handing the graph to composition.
+            let prepared = prepare_rust(target, false, cancelled)?
+            return PreparedTarget { target: target.clone(), data: .Rust { job: move prepared.evidence },
+                extracted: .Some(move prepared.result) }
+        },
         "typescript" => .TypeScript { job: prepare_ts(mut run.ts, target, cancelled)? },
         "csharp" => .CSharp { job: prepare_cs(mut run, target, cancelled)? },
         _ => fail AnalysisError { message: "Compiler adapter unavailable for ${target.language}" },
     }
+    PreparedTarget { target: target.clone(), data: move data }
 }
 
 priv fn prepare_targets(mut run: AnalysisRun, targets: [ccn_core.BuildTarget], cancelled: () -> bool) -> Vec<PreparedTarget>
@@ -41,11 +50,11 @@ priv fn prepare_targets(mut run: AnalysisRun, targets: [ccn_core.BuildTarget], c
     for target in targets {
         check_attempt(cancelled)?
         progress(mut run, "Preparing ${target.label}")?
-        let data = match try prepare_target(mut run, target, preflight, cancelled) {
+        let value = match try prepare_target(mut run, target, preflight, cancelled) {
             .Ok(prepared) => prepared,
             .Err(error) => fail attributed(move error, target, "preparation"),
         }
-        if data is .TypeScript { job } {
+        if value.data is .TypeScript { job } {
             for file in job.owners.keys_view() {
                 let config = job.owners.lookup(file) ?? fail AnalysisError { message: "Missing compiler owner for $file" }
                 if owners.lookup(file) is .Some(previous) && previous != config {
@@ -54,15 +63,16 @@ priv fn prepare_targets(mut run: AnalysisRun, targets: [ccn_core.BuildTarget], c
                 owners.insert(file.clone(), config)
             }
         }
-        jobs.push(PreparedTarget { target: target.clone(), data: move data })
+        jobs.push(move value)
     }
     jobs
 }
 
-priv fn extract_target(mut run: AnalysisRun, prepared: PreparedTarget, cancelled: () -> bool) -> ccn_core.TargetResult
+priv fn extract_target(mut run: AnalysisRun, mut prepared: PreparedTarget, cancelled: () -> bool) -> ccn_core.TargetResult
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     let target = prepared.target.clone()
     match prepared.data {
+        .Rust { job } => prepared.extracted.take() ?? fail AnalysisError { message: "Rust graph has already been extracted" },
         .Java { job } => extract_java(mut run, target, job, cancelled)?,
         .TypeScript { job } => extract_ts(mut run.ts, job, cancelled)?,
         .CSharp { job } => {
@@ -72,13 +82,13 @@ priv fn extract_target(mut run: AnalysisRun, prepared: PreparedTarget, cancelled
     }
 }
 
-priv fn extract_targets(mut run: AnalysisRun, jobs: [PreparedTarget], cancelled: () -> bool) -> Vec<ccn_core.TargetResult>
+priv fn extract_targets(mut run: AnalysisRun, mut jobs: Vec<PreparedTarget>, cancelled: () -> bool) -> Vec<ccn_core.TargetResult>
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     let results = Vec.new<ccn_core.TargetResult>()
-    for prepared in jobs {
+    for prepared in mut jobs {
         check_attempt(cancelled)?
         progress(mut run, "Extracting ${prepared.target.label}")?
-        match try extract_target(mut run, prepared, cancelled) {
+        match try extract_target(mut run, mut prepared, cancelled) {
             .Ok(result) => results.push(move result),
             .Err(error) => fail attributed(move error, prepared.target, "extraction"),
         }

@@ -92,8 +92,21 @@ def stage_build_identity(engine):
             name = json.dumps(str(path.relative_to(ROOT))).replace('$', '$$')
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             lines.append(f'    pins.insert({name}, "{digest}")')
+    # Cargo hardlinks executables into deps/. Keep the engine's single-link
+    # storage invariant, even when running against a development checkout.
+    candidate = os.environ.get('CODECALLNAVIGATOR_TEST_RUST_WORKER')
+    source = Path(candidate) if candidate else ROOT / 'target/release/codecallnavigator-rust-analyzer'
+    default_worker = '.None'
+    if source.is_file() and not source.is_symlink():
+        worker = engine.parent / source.name
+        shutil.copy2(source, worker)
+        with worker.open('rb') as binary:
+            digest = hashlib.file_digest(binary, 'sha256').hexdigest()
+        name = json.dumps(str(worker.resolve())).replace('$', '$$')
+        lines.append(f'    pins.insert({name}, "{digest}")')
+        default_worker = f'.Some({name})'
     root = json.dumps(str(ROOT), ensure_ascii=False).replace('$', '$$')
-    lines.extend([f'    AnalyzerBuild {{ repository: {root}, checksums: pins }}', '}', ''])
+    lines.extend([f'    AnalyzerBuild {{ repository: {root}, worker: {default_worker}, checksums: pins }}', '}', ''])
     (engine / 'build_identity.blood').write_text('\n'.join(lines))
 
 
@@ -115,6 +128,7 @@ def stage_engine(engine):
 
 def stage_probe_engine(workspace):
     shutil.copytree(WORKSPACE / 'engine', workspace / 'engine')
+    shutil.copyfile(ROOT / 'tools/verification/rust_locked_probe.blood', workspace / 'engine/rust_locked_probe.blood')
     shutil.copyfile(ROOT / 'tools/verification/java_build_probe.blood', workspace / 'engine/java_build_probe.blood')
     shutil.copyfile(ROOT / 'tools/verification/ts_session_probe.blood', workspace / 'engine/ts_session_probe.blood')
     stage_engine(workspace / 'engine')
@@ -175,7 +189,7 @@ def compile_blood(build, mode, members):
             # Since 0.0.26 a main with services must be a root. The probe
             # imports the engine, so build its CLI from the same staged inputs
             # without the differential package. Reuse the native archives.
-            shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'java_build_probe.blood', 'ts_session_probe.blood'))
+            shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'codecallnavigator-rust-analyzer', 'rust_locked_probe.blood', 'java_build_probe.blood', 'ts_session_probe.blood'))
             (engine / 'workspace.blood').write_text(
                 f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
     for member in members:

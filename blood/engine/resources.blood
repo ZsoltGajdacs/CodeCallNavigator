@@ -6,7 +6,7 @@ pub enum AnalyzerResource { CallAtlas, JavaBytecode, TypeScript, RustWorker, Gra
 // The launcher supplies the development checkout and trusted build-time
 // digests, independently of the project being analyzed. Packaged resources
 // use the release manifest, with the analyzer lock pinned by the same build.
-pub struct AnalyzerBuild { repository: str, checksums: Map<str, str> }
+pub struct AnalyzerBuild { repository: str, worker: Option<str> = .None, checksums: Map<str, str> }
 
 pub struct AnalyzerResources {
     priv root: str
@@ -47,6 +47,7 @@ pub fn discover_resources(build: AnalyzerBuild) -> AnalyzerResources needs { Sto
         build.checksums.clone()
     }
     let worker = std.sys.Env.var("CODECALLNAVIGATOR_RUST_WORKER")
+    if !packaged && worker.is_none() { worker = build.worker.clone() }
     let worker_pin: Option<str> = if worker is .Some(path) { build.checksums.lookup(path) } else { .None }
     AnalyzerResources { root, packaged, checksums, worker, worker_pin }
 }

@@ -167,7 +167,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Proc
             return 0
         }
         let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
-        let output = if input.starts_with("java-build:") {
+        let output = if input.starts_with("rust-locked:") {
+            provide { ccn_engine.Storage, ccn_engine.Processes } { ccn_engine.rust_locked_probe(input.strip_prefix("rust-locked:")?) }
+        } else if input.starts_with("java-build:") {
             provide { ccn_engine.Storage, ccn_engine.Processes } { ccn_engine.java_build_probe(input.strip_prefix("java-build:")?)? }
         } else if input.starts_with("resources:") {
             provide { ccn_engine.Storage } { resource_probe(input.strip_prefix("resources:")?)? }

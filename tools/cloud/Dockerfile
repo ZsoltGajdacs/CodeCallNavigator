@@ -81,3 +81,13 @@ RUN set -e; cd /opt/ccn; for project in java-duplicates reactive-inventory sprin
 COPY --from=compiler_matrix /opt/ts/node_modules /opt/ts/node_modules
 COPY --from=compiler_matrix /opt/ts59/node_modules /opt/ts59/node_modules
 ENV CODECALLNAVIGATOR_TS59_NODE_MODULES=/opt/ts59/node_modules
+
+# Compiler bridge and real route projects must also work without a network.
+RUN rustup component add rust-src
+COPY crates/codecallnavigator-core/Cargo.toml /tmp/reference/crates/codecallnavigator-core/
+COPY tools/rust-analyzer/Cargo.toml tools/rust-analyzer/Cargo.lock /tmp/reference/tools/rust-analyzer/
+COPY fixtures/rust-routes/Cargo.toml fixtures/rust-routes/Cargo.lock /tmp/reference/fixtures/rust-routes/
+RUN set -e; cd /tmp/reference; mkdir -p crates/codecallnavigator-core/src; touch crates/codecallnavigator-core/src/lib.rs; \
+    for project in tools/rust-analyzer fixtures/rust-routes; do \
+    mkdir -p "$project/src"; touch "$project/src/main.rs"; cargo fetch --locked --manifest-path "$project/Cargo.toml"; \
+    done; rm -rf /tmp/reference

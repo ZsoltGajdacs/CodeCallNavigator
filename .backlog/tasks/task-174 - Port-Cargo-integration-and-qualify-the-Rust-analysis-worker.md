@@ -1,10 +1,11 @@
 ---
 id: TASK-174
 title: Port Cargo integration and qualify the Rust analysis worker
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-12-27T19:04:43Z'
-updated_date: '2026-12-27T19:22:45Z'
+updated_date: '2026-12-29T15:26:36Z'
 labels:
   - blood
   - 02-engine
@@ -27,12 +28,24 @@ Analyzing Rust is a feature of the current application. Preserve rust-analyzer a
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Compare workspace and package selection, features, no-default-features, configured targets, locked snapshots, build scripts, procedural macro inputs and source verification limitations.
-- [ ] #2 Verify binary starts, Axum and Actix routes, symbol and flow evidence, unresolved indirect calls and worker failure behavior against real Cargo projects.
-- [ ] #3 Inventory application policy in the existing worker. Move portable policy to Blood and document any compiler-only bridge and its replacement conditions. No production Rust application executable is required.
+- [x] #1 Compare workspace and package selection, features, no-default-features, configured targets, locked snapshots, build scripts, procedural macro inputs and source verification limitations.
+- [x] #2 Verify binary starts, Axum and Actix routes, symbol and flow evidence, unresolved indirect calls and worker failure behavior against real Cargo projects.
+- [x] #3 Inventory application policy in the existing worker. Move portable policy to Blood and document any compiler-only bridge and its replacement conditions. No production Rust application executable is required.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+- [x] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Reuse Cargo selection and run a pinned compiler-only rust-analyzer worker with separate production and test facts. Port overlay and diagnostic policy into core. Guard watched inputs and source hashes. Compare real workspaces, routes, cfg, procedural macro and build inputs, locked mode and failures with Rust. Commit after TASK-173.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Doc-37 records the Rust reference cases and replacement conditions. Blood 0.0.26 changes on 0e67ab5 passed Mac development. Linux verification from 0c1fba1 included preceding changes. Setup 18.38 s, compilation 151.649 s, execution 359.307 s, cleanup 0.782 s. Linux ARM64 passed 14/14 stages including 115 integrations. Native verification remains open for the cumulative macOS selector from 643232f. Mac development setup 3.757 s, compilation 106.778 s, execution 37.537 s and cleanup 2.279 s.
+<!-- SECTION:NOTES:END -->

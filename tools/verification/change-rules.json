@@ -93,6 +93,17 @@
       ]
     },
     {
+      "id": "blood-rust-worker",
+      "patterns": [
+        "tools/rust-analyzer/src/*.rs",
+        "tools/verification/rust_locked_probe.blood",
+        "fixtures/rust-routes/*"
+      ],
+      "correctness": [
+        "blood-engine"
+      ]
+    },
+    {
       "id": "blood-mcp",
       "patterns": [
         "blood/mcp/*.blood"

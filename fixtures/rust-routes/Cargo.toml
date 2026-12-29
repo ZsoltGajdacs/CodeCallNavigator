@@ -1,0 +1,20 @@
+[package]
+name = "fixture-routes"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+actix-web = { version = "=4.20.0", default-features = false }
+axum = { version = "=0.8.9", default-features = false, features = ["tokio", "http1"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["net"] }
+
+[[bin]]
+name = "axum_routes"
+path = "src/axum_routes.rs"
+
+[[bin]]
+name = "actix_routes"
+path = "src/actix_routes.rs"

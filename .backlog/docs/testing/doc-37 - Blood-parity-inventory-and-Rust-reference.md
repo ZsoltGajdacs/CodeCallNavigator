@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T15:23:16Z'
+updated_date: '2026-12-29T15:26:36Z'
 ---
 ## TASK-150 reference and restore
 
@@ -470,3 +470,9 @@ Linux ARM64 passed 13/13 stages including 106 integrations. macOS ARM64 from 643
 TypeScriptGraph and TypeScriptWorker compare the real worker and Rust engine for TypeScript 5.9.3 and 6.0.3, config references, shared sources, JS policy, class and callable identities, React, Next, grouped failures, input edits and recovery after killing Node. Single-run commands release workers before publication. TASK-176 retains sessions across refresh epochs. Keep Node until another adapter preserves compiler resolution, exact graph and flow evidence, version detection and recovery. Blood preserves failure targets and phases but omits ephemeral Rust scratch log paths.
 
 Linux ARM64 passed 13/13 stages including 111 integrations. Mac ARM64 passed 87 of 90 stages from 643232f including 392 Python integrations. C#, flow comparison and flow expansion desktop acceptance remain pending while locked.
+
+## TASK-174 Cargo analysis and the compiler bridge
+
+RustGraph compares real Cargo selection, target cfg, features, procedural macros, build scripts, locked inputs, workspace starts, Axum and Actix routes, diagnostics, flow results and recovery. Restore locked dependencies before offline verification. Blood owns the test overlay, route entry identities and diagnostics, macro warnings and evidence limits. The v2 worker supplies Cargo resolution, HIR/VFS, source hashes and consistency, cfg-specific facts, call lowering, binary starts, graph validation and syntax-based framework recognition. The Rust client retains v1. Keep this worker until a replacement has equivalent HIR, cfg, expansion, source evidence and graph and flow parity on these fixtures.
+
+Linux ARM64 passed 14/14 stages including 115 integrations. Native verification remains open for the cumulative macOS selector from 643232f.

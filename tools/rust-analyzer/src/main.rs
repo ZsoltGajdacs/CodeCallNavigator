@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::{fs, io, path::PathBuf};
 
 const VERSION: u32 = 1;
+const FACTS_VERSION: u32 = 2;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,7 +29,7 @@ fn main() -> Result<()> {
         .context("Expected worker request file")?;
     let request: Request = serde_json::from_reader(fs::File::open(request_path)?)?;
     ensure!(
-        request.version == VERSION,
+        matches!(request.version, VERSION | FACTS_VERSION),
         "Unsupported Rust worker request version"
     );
     let result = workspace::analyze(request)?;

@@ -3,7 +3,7 @@ id: doc-21
 title: Verification prerequisites and operations
 type: guide
 created_date: '2026-11-16T07:06:00Z'
-updated_date: '2026-12-29T14:34:18Z'
+updated_date: '2026-12-29T15:23:29Z'
 ---
 # Verification prerequisites and operations
 
@@ -94,6 +94,8 @@ is reused across runs. For direct fixture builds, invoke the checked-in
 `tools/verification/maven-bin/mvn` launcher.
 
 For paired Blood worker checks use the primary compiler from `tools/cloud/Dockerfile` (TypeScript 6.0.3 with React 19, Next 16, `@types/react@19.3.4` and `@types/node@24.19.5`). Install the second compiler with `npm install --prefix target/verification/sdks/ts59 --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.3`. Set `CODECALLNAVIGATOR_TS59_NODE_MODULES` when the secondary node_modules directory is elsewhere.
+
+For the paired Rust analyzer checks, install `rust-src` for the active Rust 1.100 toolchain. Preload `cargo fetch --locked --manifest-path tools/rust-analyzer/Cargo.toml` and `cargo fetch --locked --manifest-path fixtures/rust-routes/Cargo.toml` before going offline. The selector builds the locked analyzer and stages a private copy for Blood.
 
 The profiling source is an application data directory with `catalog.sqlite3`,
 saved navigation and an active published graph with relationships. You can also

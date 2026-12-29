@@ -1,4 +1,4 @@
-use crate::{Request, VERSION, extract};
+use crate::{FACTS_VERSION, Request, VERSION, extract};
 use anyhow::{Context, Result, ensure};
 use codecallnavigator_core::{
     fingerprint,
@@ -36,7 +36,34 @@ pub(crate) struct ResultData {
     pub attribution_limit: Option<String>,
 }
 
-pub(crate) fn analyze(request: Request) -> Result<ResultData> {
+// Both protocols use the same Cargo resolution, HIR and VFS observations.
+// Only v1 asks this worker to apply presentation and cfg overlay policy.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum Response {
+    Legacy(ResultData),
+    Facts {
+        version: u32,
+        production: GraphData,
+        tests: Option<Box<GraphData>>,
+        toolchain: String,
+        target_cfg: Vec<String>,
+        inputs: Vec<FileFingerprint>,
+        watch_dirs: BTreeSet<PathBuf>,
+        source_hashes: Vec<(String, String)>,
+        has_build_scripts: bool,
+        has_proc_macros: bool,
+        proc_macro_unavailable: bool,
+    },
+}
+
+struct Contexts {
+    production: ResultData,
+    tests: Option<GraphData>,
+    proc_macro_unavailable: bool,
+}
+
+pub(crate) fn analyze(request: Request) -> Result<Response> {
     let config = cargo_config(&request);
     let progress = |message: String| eprintln!("{message}");
     let (mut workspace, inputs, observed) = prepare_workspace(&request, &config, &progress)?;
@@ -59,17 +86,56 @@ pub(crate) fn analyze(request: Request) -> Result<ResultData> {
         .map(ToString::to_string)
         .collect::<Vec<_>>();
     target_cfg.sort();
-    let mut result = extract_workspace(workspace, &inputs, &request.manifest, &config)?;
+    let Contexts {
+        production: mut result,
+        mut tests,
+        proc_macro_unavailable,
+    } = extract_workspace(workspace, &inputs, &request.manifest, &config)?;
+    if request.version == VERSION {
+        publish_legacy(&mut result.graph, tests.take(), proc_macro_unavailable)?;
+    }
     fingerprint::require_unchanged(&observed, CARGO_INPUTS_CHANGED)?;
-    result.inputs = observed;
     result.watch_dirs.extend(inputs.watch_dirs);
+    if request.version == FACTS_VERSION {
+        return Ok(Response::Facts {
+            version: FACTS_VERSION,
+            production: result.graph,
+            tests: tests.map(Box::new),
+            toolchain,
+            target_cfg,
+            inputs: observed,
+            watch_dirs: result.watch_dirs,
+            source_hashes: result.source_hashes,
+            has_build_scripts: inputs.has_build_scripts,
+            has_proc_macros: inputs.has_proc_macros,
+            proc_macro_unavailable,
+        });
+    }
+    result.inputs = observed;
     result.toolchain = toolchain;
     result.target_cfg = target_cfg;
     if inputs.has_build_scripts || inputs.has_proc_macros {
         result.attribution_limit =
             Some("Cargo build-script or procedural-macro inputs cannot be fully attributed".into());
     }
-    Ok(result)
+    Ok(Response::Legacy(result))
+}
+
+fn publish_legacy(
+    graph: &mut GraphData,
+    tests: Option<GraphData>,
+    proc_macro_unavailable: bool,
+) -> Result<()> {
+    extract::publish_routes(graph);
+    if proc_macro_unavailable {
+        graph
+            .diagnostics
+            .push("Rust procedural macro expansion is unavailable for this toolchain".into());
+    }
+    if let Some(tests) = tests {
+        extract::supplement_tests(graph, tests);
+    }
+    graph.validate()
 }
 
 fn extract_workspace(
@@ -77,7 +143,7 @@ fn extract_workspace(
     inputs: &CargoInputs,
     manifest: &Path,
     config: &CargoConfig,
-) -> Result<ResultData> {
+) -> Result<Contexts> {
     let options = LoadCargoConfig {
         load_out_dirs_from_check: true,
         with_proc_macro_server: ProcMacroServerChoice::Sysroot,
@@ -89,31 +155,32 @@ fn extract_workspace(
     let (db, vfs, proc_macros) =
         ra_ap_load_cargo::load_workspace(workspace.clone(), &config.extra_env, &options)?;
     let mut result = extract::graph(&db, &vfs, manifest, &inputs.owners)?;
-    if inputs.has_proc_macros && proc_macros.is_none() {
-        result
-            .graph
-            .diagnostics
-            .push("Rust procedural macro expansion is unavailable for this toolchain".into());
-    }
+    let proc_macro_unavailable = inputs.has_proc_macros && proc_macros.is_none();
     extract::observe_sources(&db, &vfs, &inputs.local_roots, &mut result);
     let uses_test_cfg = uses_test_cfg(&db, &vfs, &inputs.local_roots);
     drop((db, vfs, proc_macros));
-    if uses_test_cfg {
+    let tests = if uses_test_cfg {
         workspace.set_test = true;
         let (db, vfs, _proc_macros) =
             ra_ap_load_cargo::load_workspace(workspace, &config.extra_env, &options)?;
         let tests = extract::graph(&db, &vfs, manifest, &inputs.owners)?;
-        merge_test_results(&mut result, tests)?;
-    }
-    Ok(result)
+        merge_test_hashes(&mut result, tests.source_hashes)?;
+        Some(tests.graph)
+    } else {
+        None
+    };
+    Ok(Contexts {
+        production: result,
+        tests,
+        proc_macro_unavailable,
+    })
 }
 
-fn merge_test_results(result: &mut ResultData, tests: ResultData) -> Result<()> {
-    extract::supplement_tests(&mut result.graph, tests.graph);
+fn merge_test_hashes(result: &mut ResultData, tests: Vec<(String, String)>) -> Result<()> {
     let mut hashes: std::collections::BTreeMap<_, _> = std::mem::take(&mut result.source_hashes)
         .into_iter()
         .collect();
-    for (file, hash) in tests.source_hashes {
+    for (file, hash) in tests {
         ensure!(
             hashes.get(&file).is_none_or(|previous| previous == &hash),
             "Rust source changed between cfg contexts: {file}"
@@ -121,7 +188,7 @@ fn merge_test_results(result: &mut ResultData, tests: ResultData) -> Result<()> 
         hashes.insert(file, hash);
     }
     result.source_hashes = hashes.into_iter().collect();
-    result.graph.validate()
+    Ok(())
 }
 
 const CARGO_INPUTS_CHANGED: &str = "Cargo metadata inputs changed during Rust analysis.";

@@ -1,0 +1,105 @@
+namespace ccn_engine
+
+priv struct PreparedRust { result: ccn_core.TargetResult, evidence: RustEvidence }
+
+priv struct RustEvidence {
+    dependencies: Vec<ccn_core.DependencyInput>
+    toolchain: str
+    attribution_limit: Option<str>
+}
+
+priv fn cargo_configuration(project: str, manifest: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths = Vec.new<str>()
+    paths.push(manifest.clone())
+    let directory = project.clone()
+    loop {
+        for name in [".cargo/config", ".cargo/config.toml", "rust-toolchain", "rust-toolchain.toml"] {
+            let path = std.path.join(directory, name)
+            if directory == project || ((try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .File) {
+                paths.push(path)
+            }
+        }
+        let parent = std.path.parent(directory) ?? break
+        if directory == parent { break }
+        directory = parent
+    }
+    paths
+}
+
+priv fn rust_request(target: ccn_core.BuildTarget, locked: bool) -> Vec<u8> {
+    let options = target.cargo ?? ccn_core.CargoOptions {}
+    let bytes = Vec.new<u8>()
+    bytes.push_str("{\"version\":2,\"manifest\":${std.json.encode(target.path)},\"features\":${std.json.encode(options.features)}")
+    bytes.push_str(",\"no_default_features\":${options.no_default_features},\"target_triple\":${std.json.encode(options.target_triple)},\"locked\":$locked}")
+    bytes
+}
+
+priv fn rust_launch(project: str, worker: str, path: str, request: [u8], cancelled: () -> bool) -> str
+    needs { Processes, Storage, std.sys.Env } fails { AnalysisError } {
+    store_write(path, request) ?? fail AnalysisError { message: "Cannot write Rust analyzer request" }
+    let job = CompilerJob { cwd: project.clone(), argv: ["/usr/bin/env", "PATH=${cargo_search_path()}", worker.clone(), path.clone()] }
+    match try run_job(job, false, cancelled) {
+        .Err(error) => {
+            if error.message == "Analysis cancelled" { fail cancelled_analysis() }
+            fail AnalysisError { message: "Rust analyzer failed. ${error.message}" }
+        },
+        .Ok(result) => std.bytes.to_str(result.stdout) ?? fail AnalysisError { message: "Invalid Rust analyzer encoding" },
+    }
+}
+
+priv fn rust_analyze(project: str, worker: str, request: [u8], cancelled: () -> bool) -> ccn_core.RustFacts
+    needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    let base = store_realpath(std.sys.Env.var("TMPDIR") ?? "/tmp") ?? fail AnalysisError { message: "Missing temporary directory" }
+    let scratch = "$base/ccn-rust-${std.perf.now_ns()}"
+    std.sys.Fs.create_dir_mode(scratch, 448u32) ?? fail AnalysisError { message: "Cannot reserve Rust workspace" }
+    let output = try rust_launch(project, worker, "$scratch/request.json", request, cancelled)
+    std.sys.Fs.remove_tree(scratch) ?? fail AnalysisError { message: "Rust workspace cleanup unverified" }
+    let text = match output { .Ok(value) => value, .Err(error) => fail error }
+    match ccn_core.rust_worker_reply(text) {
+        .Ok(facts) => facts,
+        .Err(reason) => fail AnalysisError { message: "Invalid Rust analyzer output: $reason" },
+    }
+}
+
+// VFS source hashes describe the bytes consumed by rust-analyzer. A later
+// filesystem capture alone cannot establish that the worker saw those bytes.
+priv fn rust_inputs(facts: ccn_core.RustFacts, config: [str], locked: bool) -> Vec<ccn_core.FileFingerprint>
+    needs { std.sys.Fs } fails { AnalysisError } {
+    let known = Map.new<str, bool>()
+    for input in facts.inputs { known.insert(input.path.clone(), true) }
+    let paths = Vec.new<str>()
+    for path in config { if known.lookup(path) is .None { paths.push(path.clone()) } }
+    for path in facts.source_hashes.keys_view() { if known.lookup(path) is .None { paths.push(path.clone()) } }
+    let inputs = capture_excluding_inputs(paths, [])?
+    verify_inputs(facts.inputs)?
+    inputs.append_move(facts.inputs.clone())
+    if (try ccn_core.rust_check_sources(facts, inputs, locked)) is .Err(reason) {
+        let code = if reason.message == "A Rust snapshot requires a committed Cargo.lock" { "failed" } else { "inputs_changed" }
+        fail AnalysisError { code, message: reason.message }
+    }
+    inputs.append_move(capture_excluding_inputs(facts.watch_dirs, [])?)
+    inputs
+}
+
+priv fn prepare_rust(target: ccn_core.BuildTarget, locked: bool, cancelled: () -> bool) -> PreparedRust
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let project = std.path.parent(target.path) ?? fail AnalysisError { message: "Missing Cargo project" }
+    let resources = discover_resources(engine_build()) ?? fail AnalysisError { message: "Cannot resolve analyzer resources" }
+    let worker = analyzer_path(resources, .RustWorker) ?? fail AnalysisError { message: "Missing or untrusted Rust analyzer worker" }
+    let versions = compiler_versions(resources) ?? fail AnalysisError { message: "Invalid analyzer versions" }
+    let config = cargo_configuration(project, target.path)
+    let before = capture_excluding_inputs(config, [])?
+    let facts = rust_analyze(project, worker, rust_request(target, locked), cancelled)?
+    check_attempt(cancelled)?
+    verify_inputs(before)?
+    let inputs = rust_inputs(facts, config, locked)?
+    let result = ccn_core.TargetResult { target: target.clone(), graph: move facts.graph, inputs, shared_versions: versions.versions }
+    let dependencies = Vec.new<ccn_core.DependencyInput>()
+    for item in result.inputs {
+        if !item.missing && (std.path.file_name(item.path) ?? "") == "Cargo.lock" {
+            dependencies.push(ccn_core.DependencyInput { path: item.path.clone(), hash: item.hash.clone() })
+        }
+    }
+    let evidence = RustEvidence { dependencies, toolchain: facts.toolchain, attribution_limit: facts.attribution_limit }
+    PreparedRust { result: move result, evidence }
+}

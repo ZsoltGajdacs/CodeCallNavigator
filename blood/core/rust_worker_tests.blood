@@ -1,0 +1,68 @@
+namespace ccn_core
+
+test "Cargo cfg overlay retains production bodies and reindexes only test callers" {
+    let graph = GraphData {
+        nodes: [Node { id: "main" }, Node { id: "shared" }],
+        edges: [Edge { source: 0, target: 1, count: 1, certainty: .Direct }],
+        entry_points: .Some(EntryPoints { application_starts: ["main"] }),
+        flow_inventory: .Some(FlowInventory { functions: [FunctionFlowIR { symbol: "shared" }] }),
+        architecture: .Some(ArchitectureFacts { files: [FileFacts { file: "shared.rs" }] })
+    }
+    let tests = GraphData {
+        nodes: [Node { id: "test" }, Node { id: "main" }, Node { id: "shared" }],
+        edges: [Edge { source: 1, target: 0, count: 1, certainty: .Direct },
+                Edge { source: 0, target: 2, count: 3, certainty: .Possible }],
+        flow_inventory: .Some(FlowInventory { functions: [FunctionFlowIR { symbol: "test" }, FunctionFlowIR { symbol: "shared" }] }),
+        architecture: .Some(ArchitectureFacts { files: [FileFacts { file: "shared.rs" }, FileFacts { file: "test.rs" }] })
+    }
+    rust_overlay(mut graph, move tests)?
+    assert graph.nodes.len() == 3 && graph.nodes[2].is_test && !graph.nodes[0].is_test
+    assert graph.edges.len() == 2 && graph.edges[1].source == 2 && graph.edges[1].target == 1
+    assert graph.edges[1].count == 3 && graph.edges[1].certainty == .Possible
+    let flows = graph.flow_inventory.take().get()?
+    assert flows.functions.len() == 2 && flows.functions[1].symbol == "test"
+    let facts = graph.architecture.take().get()?
+    assert facts.files.len() == 2 && facts.files[1].is_test && !facts.files[0].is_test
+    assert graph.entry_points is .Some(entries) && entries.application_starts == ["main"]
+}
+
+test "Cargo route entries and diagnostics are sorted and deduplicated separately" {
+    let route = RouteFact { framework: "axum", kind: "http", symbol: .Some("run"), path: .Some("/"),
+        build: "/app/Cargo.toml", application: "app", site: SourceSite { file: "main.rs", line: 42 },
+        restrictions: ["dynamic path", "guard"] }
+    let unknown = route.clone()
+    unknown.symbol = .None
+    unknown.restrictions = []
+    let graph = GraphData { nodes: [Node { id: "run" }], entry_points: .Some(EntryPoints {}),
+        boundaries: .Some(BoundaryInventory { routes: [route.clone(), unknown, route] }) }
+    rust_entries(mut graph, true)?
+    assert graph.entry_points is .Some(entries) && entries.framework_entries == ["run"]
+    assert graph.diagnostics == ["Rust axum route at main.rs:42: dynamic path, guard",
+        "Rust axum route at main.rs:42: unresolved route or handler",
+        "Rust procedural macro expansion is unavailable for this toolchain"]
+}
+
+test "Cargo consumed sources must still exist and locked analysis requires Cargo.lock" {
+    let hash = input_digest("fn main() {}")
+    let source = FileFingerprint { path: "/app/main.rs", kind: .File, hash: hash.clone() }
+    let facts = RustFacts { graph: GraphData {}, toolchain: "1.100.0", target_cfg: [], watch_dirs: [], inputs: [],
+        attribution_limit: .None, source_hashes: Map.new() }
+    facts.source_hashes.insert(source.path.clone(), hash.clone())
+    rust_check_sources(facts, [source.clone()], false)?
+    assert (try rust_check_sources(facts, [source.clone()], true)).is_err()
+    assert (try rust_check_sources(facts, [], false)).is_err()
+    let lock = FileFingerprint { path: "/app/Cargo.lock", kind: .File, hash }
+    rust_check_sources(facts, [source.clone(), lock.clone()], true)?
+    source.hash = input_digest("fn edited() {}")
+    assert (try rust_check_sources(facts, [source, lock], true)).is_err()
+}
+
+test "Cargo reply requires versioned compiler facts and carries attribution limits" {
+    let body = r#"{"version":2,"production":{"nodes":[],"edges":[],"roots":[],"diagnostics":[],"entry_points":{"application_starts":[],"candidates":[]},"boundaries":{"version":1},"flow_inventory":{"version":1,"functions":[]},"architecture":{"version":1,"files":[]}},"tests":null,"toolchain":"1.100.0","target_cfg":["unix"],"source_hashes":[],"watch_dirs":["/app/src"],"inputs":[{"kind":"missing","observation_policy":"scoped_v1","missing":true,"hash":"","size":0,"modified_ns":0,"path":"/app/Cargo.lock"}],"has_build_scripts":true,"has_proc_macros":false,"proc_macro_unavailable":false}"#
+    let facts = rust_decode(body)?
+    assert facts.attribution_limit.is_some() && facts.inputs[0].missing
+    assert facts.inputs[0].observation_policy == .ScopedV1 && facts.watch_dirs == ["/app/src"]
+    assert facts.graph.engine_versions == r#"{"rust-analyzer":"0.0.358","rust_target_cfg":["unix"],"rustc":"1.100.0"}"#
+    assert rust_worker_reply(r#"{"version":1}"#).is_err()
+    assert rust_worker_reply(r#"{"version":2,"production":{}}"#).is_err()
+}

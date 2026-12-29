@@ -151,7 +151,8 @@ def test_operation_steps(context, rows):
     if any('cli' in row['requirements'] for row in rows):
         steps.append(cli_compilation_step(context))
     if any('rust-analyzer' in row['requirements'] for row in rows):
-        steps.append(rust_worker_compilation_step(context))
+        # Stage the worker digest before compiling Blood's resource identity.
+        steps.insert(0, rust_worker_compilation_step(context))
     for operation in ('build', 'rust', 'python', 'node'):
         runner = 'rust' if operation == 'build' else operation
         if any(row['runner'] == runner for row in rows):

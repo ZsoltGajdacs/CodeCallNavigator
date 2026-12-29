@@ -25290,6 +25290,66 @@
       "purpose": "Verify JS policy and compiler package version mismatch at the real compiler boundary"
     },
     {
+      "id": "tests/test_blood_rust.py::RustGraph.test_workspace_features_and_test_overlay",
+      "runner": "python",
+      "file": "tests/test_blood_rust.py",
+      "test_name": "test_blood_rust.RustGraph.test_workspace_features_and_test_overlay",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer"
+      ],
+      "purpose": "Compare real workspace and package analysis with feature selection, target cfg, binary starts, test-only calls, indirect calls and saved flows."
+    },
+    {
+      "id": "tests/test_blood_rust.py::RustGraph.test_routes",
+      "runner": "python",
+      "file": "tests/test_blood_rust.py",
+      "test_name": "test_blood_rust.RustGraph.test_routes",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer"
+      ],
+      "purpose": "Resolve Axum and Actix handlers from their pinned dependencies and compare route inventories and restrictions."
+    },
+    {
+      "id": "tests/test_blood_rust.py::RustGraph.test_build_script_and_proc_macro",
+      "runner": "python",
+      "file": "tests/test_blood_rust.py",
+      "test_name": "test_blood_rust.RustGraph.test_build_script_and_proc_macro",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer"
+      ],
+      "purpose": "Observe real Cargo build scripts and procedural macros, including the compiler attribution limit."
+    },
+    {
+      "id": "tests/test_blood_rust.py::RustGraph.test_locked_inputs_and_worker_failure",
+      "runner": "python",
+      "file": "tests/test_blood_rust.py",
+      "test_name": "test_blood_rust.RustGraph.test_locked_inputs_and_worker_failure",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer"
+      ],
+      "purpose": "Exercise Cargo.lock enforcement, invalid compiler inputs and preservation of the last accepted generation."
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",
