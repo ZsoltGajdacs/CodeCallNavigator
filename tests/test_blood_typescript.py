@@ -17,7 +17,10 @@ CORPUS = ROOT / 'fixtures/typescript-corpus'
 class TypeScriptGraph(AnalysisFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.env['CODECALLNAVIGATOR_RESOURCES'] = str(ROOT)
+        self.use_packaged_engine()
+        # compatibility.json is compiler evidence. Both readers must see
+        # the same absolute adapter path for identical dependency digests.
+        self.env['CODECALLNAVIGATOR_RESOURCES'] = str(self.engine.parents[1] / 'Resources')
         self.modules = self.project / 'node_modules'
         self.compiler = self.modules / 'typescript'
         self.binaries = [(self.reference, self.root / 'rust'), (self.engine, self.root / 'blood')]

@@ -152,6 +152,8 @@
         "tools/verification/blood_views.py",
         "tools/verification/blood_linkage.py",
         "tools/verification/blood_build.py",
+        "tools/verification/blood_consumers.py",
+        "tools/verification/blood_notices.py",
         "tools/verification/blood_parity.py"
       ],
       "correctness": [

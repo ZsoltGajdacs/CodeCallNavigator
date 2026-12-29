@@ -24,6 +24,7 @@ def wire(value):
 class CSharpAnalysis(SavedQuery, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.use_packaged_engine()
         self.library = self.root / 'blood-library'
         self.env.update(CODECALLNAVIGATOR_GRAPH_LIBRARY=str(self.library),
                         DOTNET_CLI_HOME=str(self.root / 'home'),

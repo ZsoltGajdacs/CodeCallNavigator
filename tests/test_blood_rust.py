@@ -19,6 +19,7 @@ PACKAGE = '[package]\nname = "{}"\nversion = "0.1.0"\nedition = "2024"\n'
 class RustGraph(SavedQuery, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.use_packaged_engine()
         self.worker = Path(os.environ['CODECALLNAVIGATOR_TEST_RUST_WORKER']).resolve(strict=True)
         # Blood pins the private copy made by the verification build.
         staged = Path(os.environ["TMPDIR"]) / "probe-workspace" / self.worker.name

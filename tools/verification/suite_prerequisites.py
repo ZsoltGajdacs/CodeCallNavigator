@@ -11,6 +11,7 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification import prerequisites as shared
+from verification.blood_consumers import consumer_rows
 from verification.cleanup import lsof_path
 from verification.graphviz import locked_version
 from verification.inventory import COMPONENTS, SUITES, load_gates, selected, validate_inventory
@@ -117,10 +118,12 @@ def problems(root, rows, gates, profile_source=None):
 def selected_inputs(root, args):
     tests, gates = validate_inventory(root), load_gates(root)
     if args.suite:
-        return tuple(selected(rows, args.suite, args.component, not args.ordinary) for rows in (tests, gates))
-    pairs = set(args.selection)
-    return tuple([row for row in rows if f"{row['category']}/{row['component']}" in pairs]
-                 for rows in (tests, gates))
+        chosen, gates = (selected(rows, args.suite, args.component, not args.ordinary) for rows in (tests, gates))
+    else:
+        pairs = set(args.selection)
+        chosen, gates = ([row for row in rows if f"{row['category']}/{row['component']}" in pairs]
+                         for rows in (tests, gates))
+    return chosen + consumer_rows(tests, chosen, args.cloud), gates
 
 
 def main():
@@ -131,6 +134,7 @@ def main():
     scope.add_argument('--selection', action='append',
                        choices=[f'{suite}/{component}' for suite in SUITES for component in COMPONENTS])
     parser.add_argument('--component', choices=COMPONENTS, action='append')
+    parser.add_argument('--cloud', action='store_true')
     parser.add_argument('--ordinary', action='store_true')
     parser.add_argument('--profile-source', type=Path, default=os.environ.get('CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE'))
     args = parser.parse_args()

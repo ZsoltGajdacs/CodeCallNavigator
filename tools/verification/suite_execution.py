@@ -14,6 +14,7 @@ from functools import partial
 from itertools import groupby
 from urllib.parse import unquote, urlparse
 
+from verification.blood_consumers import consumer_rows, verify_consumer_environment
 from verification.inventory import environment_append, load_inventory, serial_group, validate_inventory, select_tests, verify_registered
 from rust_worker import MANIFEST as RUST_WORKER_MANIFEST, NAME as RUST_WORKER_NAME
 
@@ -329,11 +330,12 @@ def node_file_run(root, rows, file):
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['build', 'rust', 'python', 'node'])
+    parser.add_argument('operation', choices=['build', 'rust', 'blood-consumers', 'python', 'node'])
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--suite', required=True)
     parser.add_argument('--component', action='append')
+    parser.add_argument('--cloud', action='store_true')
     parser.add_argument('--ordinary', action='store_true')
     return parser.parse_args()
 
@@ -350,6 +352,16 @@ def main():
     rows = select_tests(args.root, args.suite, args.component, not args.ordinary)
     runner = 'rust' if args.operation == 'build' else args.operation
     selected = [row for row in rows if row['runner'] == runner]
+    if args.operation in ('build', 'blood-consumers'):
+        consumers = consumer_rows(inventory, rows, args.cloud)
+        if args.operation == 'blood-consumers':
+            if not consumers:
+                raise ValueError('No packaged Blood consumers selected')
+            verify_consumer_environment(args.output)
+            return rust_run(args.root, args.output, consumers, inventory)
+        # One artifact manifest serves both invocations, including a focused
+        # Blood plan which otherwise has no Rust runner rows.
+        selected = list({row['id']: row for row in selected + consumers}.values())
     if not selected:
         return
     operations = {

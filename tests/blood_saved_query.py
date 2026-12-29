@@ -23,6 +23,11 @@ class SavedQuery:
         self.engine = build / 'engine'
         self.reference = Path(os.environ['CODECALLNAVIGATOR_TEST_ENGINE']).resolve()
 
+    def use_packaged_engine(self):
+        # Resource overrides in the shared environment are for the Rust
+        # reference. Standalone Blood resolves only its adjacent resources.
+        self.engine = (Path(os.environ['CARGO_TARGET_DIR']) / 'blood-cli/bin/codecallnavigator-engine').resolve(strict=True)
+
     def graph(self):
         nodes = [dict(id=key, project='demo', build='@repo/Cargo.toml', language='rust',
                       kind='method', label=label, signature=label+'()', namespace='demo',

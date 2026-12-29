@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 import sys
 
+from verification.blood_consumers import consumer_rows
 from verification.checks import static_steps
 from verification.inventory import SUITES
 from verification.runner import Step
@@ -143,12 +144,13 @@ def excluded_ids(rows, identities):
     return row_ids(row for row in rows if row['id'] not in chosen)
 
 
-def selected_identities(inventory, decision):
+def selected_identities(inventory, decision, cloud=False):
     selected = selected_rows(inventory, decision)
     ids = {key: row_ids(rows) for key, rows in selected.items()}
     excluded = {key: excluded_ids(inventory[key], ids[key]) for key in ids}
-    return dict(selected=ids, excluded_by_policy=excluded,
-                requirements=sorted(requirements_for(selected['tests'], selected['gates'])))
+    consumers = consumer_rows(inventory['tests'], selected['tests'], cloud)
+    return dict(selected=ids, excluded_by_policy=excluded, blood_consumers=row_ids(consumers),
+                requirements=sorted(requirements_for(selected['tests'] + consumers, selected['gates'])))
 
 
 def final_check_groups(context):
@@ -165,10 +167,12 @@ def final_check_groups(context):
 def development_selection(context):
     active = development_decision(context)
     planned = selected_identities(context.inventory, context.decision)
-    actual = selected_identities(context.inventory, active)
+    actual = selected_identities(context.inventory, active, context.settings.phase.startswith('cloud'))
     deferred = {kind: sorted(set(identities) - set(actual['selected'][kind]))
                 for kind, identities in planned['selected'].items()}
     deferred['checks'] = final_check_groups(context)
+    if planned['blood_consumers']:
+        deferred['blood_consumers'] = planned['blood_consumers']
     labels = dict(phase=context.settings.phase, deferred_until_final=deferred,
                   final_verification_required=True)
     if context.settings.phase == 'development':

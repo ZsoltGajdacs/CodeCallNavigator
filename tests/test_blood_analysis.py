@@ -65,7 +65,7 @@ class AnalysisFixture(SavedQuery):
 class AnalysisPublication(AnalysisFixture, unittest.TestCase):
     def check_complete(self, events):
         self.assertEqual([e['message'] for e in events[1:-1]], [
-            'Preparing analysis inputs…', 'Preparing tsconfig.json', 'Extracting tsconfig.json',
+            'Preparing analysis inputs…', 'Preparing TypeScript project tsconfig.json…', 'Extracting tsconfig.json',
             'Resolving graph relationships…', 'Encoding the graph…', 'Validating analyzed inputs…',
             'Publishing the graph…', 'Inference cache: 0 hits, 0 recomputed, 0 rejected',
         ])
@@ -84,7 +84,10 @@ class AnalysisPublication(AnalysisFixture, unittest.TestCase):
         self.assertIs(metrics['complete'], True)
         self.assertGreater(metrics['elapsed_milliseconds'], 0)
         self.assertIsInstance(metrics['counters'], dict)
-        for stage in ('selection', 'preparation', 'normalization', 'composition',
+        stages = metrics['stages']
+        self.assertAlmostEqual(stages['analysis']['milliseconds'], sum(
+            stages[name]['milliseconds'] for name in ('preparation', 'normalization', 'composition')))
+        for stage in ('analysis', 'selection', 'preparation', 'normalization', 'composition',
                       'encoding', 'verification', 'publication', 'inference.boundaries', 'inference.cache_commit'):
             row = metrics['stages'][stage]
             self.assertEqual(set(row), {'calls', 'milliseconds'})

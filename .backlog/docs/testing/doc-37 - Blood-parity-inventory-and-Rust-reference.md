@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T15:34:56Z'
+updated_date: '2026-12-29T16:58:58Z'
 ---
 ## TASK-150 reference and restore
 
@@ -500,3 +500,13 @@ Linux ARM64 passed 14/14 stages including 130 integrations. Native verification 
 Compare, BloodGitChanges, BloodClassComparison and FlowComparison exercise real saved endpoints, variants, CLI exits, stale tokens, partial availability, manual counterparts, directional class calls, previews and tracked impact. The tests compare Git changes from staged, unstaged, untracked, renamed, missing, binary and CRLF files. Keep the existing diffy-compatible hunk implementation until pkg/diff matches repeated-line alignment and source spans. Replace descriptor-relative reads and local Git commands only after pkg/git proves bounded bytes, attributes, symlink safety, complete identities and no checkout or fetch on the same fixtures.
 
 Linux ARM64 passed 14/14 stages including 136 integrations. Native verification remains open for the cumulative macOS selector from 643232f.
+
+## TASK-179 Relocatable engine and existing clients
+
+BloodDistribution installs both CLI names into an isolated prefix, checks lockfiles, notices and resources, and rejects missing adapters even with a valid source checkout override. The packaged build embeds no development analyzer location. CSharpAnalysis, JavaGraph, RustGraph, TypeScriptGraph, AnalysisLifecycle, Refresh and BloodSnapshots run against the package. Real consumers caught missing parent stage timing and incompatible preparation progress. Both were corrected. The macOS selector ran nine Rust desktop and four MCP cases with explicit paths and a digest-checked Blood engine. The cases exercised publication, failure recovery, saved navigation, stale reload, flow, Git and snapshot comparison.
+
+One Apple Silicon TypeScript sample with the same adapter inputs measured Rust and Blood respectively at 1024.87 and 985.75 ms cold, 863.95 and 855.45 ms warm, and 15.03 and 16.83 ms for a saved graph query. Process peak RSS from wait4 in bytes was 480722944 and 479215616 cold, 488292352 and 479068160 warm, 7487488 and 6422528 for the query. These are process high-water marks from one sample, not the simultaneous sum of a process tree. Each engine missed once cold and hit once warm. Generations and all three serialized objects were byte-identical. Both readers opened both generations and no TypeScript worker survived exit. Rust and Blood edit detection took 229.99 and 229.24 ms, edit to ready 1814.65 and 1510.78 ms, observer RSS 8320 and 6640 KiB.
+
+Retain the process and filesystem bridges pending equivalent verified descendant cleanup, bounded duplex I/O, no-follow relative opens, cancellation and ownership tests. Keep the compiler adapters and pinned storage codecs until the paired language, byte and recovery checks pass with replacements. The standalone build is an opt-in qualification path. Release packaging still uses Rust.
+
+Linux ARM64 passed 15/15 stages including 138 integrations. Cumulative macOS ARM64 verification from 643232f passed 118 of 121 stages, including all 419 Python integrations, 13 headless Rust desktop and MCP consumer checks, packaging, performance and cleanup. The locked Mac deferred windowed C#, flow comparison and flow expansion acceptance. These three checks remain open for TASK-166 through TASK-179.

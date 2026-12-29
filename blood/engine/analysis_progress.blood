@@ -55,6 +55,15 @@ priv fn transition(mut run: AnalysisRun, phase: AnalysisPhase) {
     assert phase == .Cancelled || phase == .Failed || next_phase(run.phase) == .Some(phase)
     let now = std.perf.now_ns()
     run.stages.insert(phase_name(run.phase), StageCost { milliseconds: (now - run.last).to_f64() / 1000000.0 })
+    // Rust desktop reports analysis as a parent stage. Encoding, input
+    // verification and publication have their own timings outside that span.
+    if phase == .Encoding {
+        let duration = 0.0
+        for name in ["preparation", "normalization", "composition"] {
+            if run.stages.get_view(name) is .Some(cost) { duration += cost.milliseconds }
+        }
+        run.stages.insert("analysis", StageCost { milliseconds: duration })
+    }
     run.phase = phase
     run.last = now
 }

@@ -6,7 +6,7 @@ pub enum AnalyzerResource { CallAtlas, JavaBytecode, TypeScript, RustWorker, Gra
 // The launcher supplies the development checkout and trusted build-time
 // digests, independently of the project being analyzed. Packaged resources
 // use the release manifest, with the analyzer lock pinned by the same build.
-pub struct AnalyzerBuild { repository: str, worker: Option<str> = .None, checksums: Map<str, str> }
+pub struct AnalyzerBuild { standalone: bool = false, repository: str, worker: Option<str> = .None, checksums: Map<str, str> }
 
 pub struct AnalyzerResources {
     priv root: str
@@ -16,28 +16,33 @@ pub struct AnalyzerResources {
     priv worker_pin: Option<str>
 }
 
-priv fn analyzer_root(repository: str) -> str needs { Storage, std.sys.Env, std.sys.Process } fails { StoreError } {
-    if std.sys.Env.var("CODECALLNAVIGATOR_RESOURCES") is .Some(configured) {
+priv fn analyzer_root(build: AnalyzerBuild) -> str needs { Storage, std.sys.Env, std.sys.Process } fails { StoreError } {
+    if !build.standalone && std.sys.Env.var("CODECALLNAVIGATOR_RESOURCES") is .Some(configured) {
         let path = store_realpath(configured) ?? fail StoreError { message: "Invalid CODECALLNAVIGATOR_RESOURCES: $configured" }
         store_directory(path, false)?
         return path
     }
     let exe = std.sys.Process.self_path() ?? fail StoreError { message: "Cannot locate engine executable" }
-    let bin = std.path.parent(exe) ?? fail StoreError { message: "Missing binary directory" }
+    let binary = store_realpath(exe)?
+    let bin = std.path.parent(binary) ?? fail StoreError { message: "Missing binary directory" }
     let base = std.path.parent(bin) ?? "/"
     if base != "/" {
         let root = "$base/Resources"
         if store_is_dir("$root/analyzers")? { return root }
     }
-    store_realpath(repository)?
+    if build.standalone { fail StoreError { message: "Missing packaged analyzer resources" } }
+    store_realpath(build.repository)?
 }
 
 pub fn discover_resources(build: AnalyzerBuild) -> AnalyzerResources needs { Storage, std.sys.Env, std.sys.Process } fails { StoreError } {
-    let root = analyzer_root(build.repository)?
+    let root = analyzer_root(build)?
     let packaged = store_is_dir("$root/analyzers")?
     let lock = "analyzers.lock.json"
     let trusted = resource_pin(build.checksums, lock)?
     let bytes = checked_resource("$root/$lock", trusted)?
+    if build.standalone {
+        let _ = checked_resource("$root/package.lock", resource_pin(build.checksums, "blood/package.lock")?)?
+    }
     let checksums = if packaged {
         let files = package_checksums(root)?
         if resource_pin(files, lock)? != trusted { fail StoreError { message: "Packaged analyzer lock does not match this engine" } }
@@ -46,7 +51,7 @@ pub fn discover_resources(build: AnalyzerBuild) -> AnalyzerResources needs { Sto
         verify_callatlas_patch(root, bytes)?
         build.checksums.clone()
     }
-    let worker = std.sys.Env.var("CODECALLNAVIGATOR_RUST_WORKER")
+    let worker: Option<str> = if build.standalone { .None } else { std.sys.Env.var("CODECALLNAVIGATOR_RUST_WORKER") }
     if !packaged && worker.is_none() { worker = build.worker.clone() }
     let worker_pin: Option<str> = if worker is .Some(path) { build.checksums.lookup(path) } else { .None }
     AnalyzerResources { root, packaged, checksums, worker, worker_pin }

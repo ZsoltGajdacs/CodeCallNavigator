@@ -72,7 +72,12 @@ priv fn prepare_into(mut run: AnalysisRun, targets: [ccn_core.BuildTarget], mut 
         for target in targets {
             if target.language != language || prepared_for(jobs, target) { continue }
             check_attempt(cancelled)?
-            progress(mut run, "Preparing ${target.label}")?
+            if language == "typescript" {
+                let action = if ts_active(run.ts, target.path) { "Updating" } else { "Preparing" }
+                progress(mut run, "$action TypeScript project ${target.label}…")?
+            } else {
+                progress(mut run, "Preparing ${target.label}")?
+            }
             let value = match try prepare_target(mut run, target, preflight, cancelled) {
                 .Ok(prepared) => prepared,
                 .Err(error) => fail attributed(move error, target, "preparation"),

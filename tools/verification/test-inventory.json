@@ -20854,6 +20854,17 @@
       "purpose": "test timeout terminates descendants and records remaining not run"
     },
     {
+      "id": "tests/test_verification.py::VerificationPlans.test_blood_packaged_consumers_share_compilation_without_redirecting_reference",
+      "runner": "python",
+      "file": "tests/test_verification.py",
+      "test_name": "test_verification.VerificationPlans.test_blood_packaged_consumers_share_compilation_without_redirecting_reference",
+      "ignored": false,
+      "component": "tooling",
+      "category": "unit",
+      "requirements": [],
+      "purpose": "Ensure Rust consumers share compilation and only the isolated package run switches to the Blood CLI."
+    },
+    {
       "id": "tests/test_verification.py::VerificationPlans.test_current_toolchains_are_recognized_without_accepting_unreviewed_versions",
       "runner": "python",
       "file": "tests/test_verification.py",
@@ -25689,6 +25700,42 @@
         "typescript"
       ],
       "purpose": "Compare real compiler graph enrichment and tracked impact against the Rust engine."
+    },
+    {
+      "id": "tests/test_blood_distribution.py::BloodDistribution.test_installed_resources_and_no_fallback",
+      "runner": "python",
+      "file": "tests/test_blood_distribution.py",
+      "test_name": "test_blood_distribution.BloodDistribution.test_installed_resources_and_no_fallback",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet"
+      ],
+      "purpose": "Verify standalone installation, packaged lockfiles, worker checksums and fail-closed relocation with no development checkout fallback."
+    },
+    {
+      "id": "tests/test_blood_distribution.py::BloodDistribution.test_cold_warm_analysis_and_saved_query",
+      "runner": "python",
+      "file": "tests/test_blood_distribution.py",
+      "test_name": "test_blood_distribution.BloodDistribution.test_cold_warm_analysis_and_saved_query",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet"
+      ],
+      "purpose": "Measure paired compiler latency, process RSS, warm reuse, saved-query parity, artifact bytes and compiler cleanup."
     },
     {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",

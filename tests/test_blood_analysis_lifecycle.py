@@ -41,6 +41,10 @@ class EventStream:
 
 
 class AnalysisLifecycle(AnalysisFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.use_packaged_engine()
+
     def test_lock_and_generation_precede_preparation(self):
         stale = dict(self.base, expected_generation='stale')
         self.assertEqual(self.serve(stale, 2)[-1]['code'], 'generation_changed')
@@ -69,7 +73,7 @@ class AnalysisLifecycle(AnalysisFixture, unittest.TestCase):
                     stream = EventStream(p)
                     p.stdin.write(wire(dict(self.base, expected_generation=generation)))
                     self.assertEqual(stream.read(), dict(event='hello', version=2))
-                    for message in ('Preparing analysis inputs…', 'Preparing tsconfig.json', 'Extracting tsconfig.json'):
+                    for message in ('Preparing analysis inputs…', 'Preparing TypeScript project tsconfig.json…', 'Extracting tsconfig.json'):
                         self.assertEqual(stream.read(), dict(event='progress', message=message))
                     if code == 'cancelled':
                         p.stdin.write(wire(dict(command='cancel', version=2)))
@@ -113,11 +117,11 @@ class AnalysisLifecycle(AnalysisFixture, unittest.TestCase):
                     progress.append(message)
                     # A split control must neither block preparation nor cancel
                     # the attempt until the complete command has arrived.
-                    if cancel and message == 'Preparing tsconfig.json':
+                    if cancel and message == 'Preparing TypeScript project tsconfig.json…':
                         p.stdin.write(b'{"command":"cancel_refresh",')
                     if cancel and message == 'Extracting tsconfig.json':
                         p.stdin.write(b'"version":1}\n')
-                self.assertEqual(progress[:3], ['Preparing analysis inputs…', 'Preparing tsconfig.json',
+                self.assertEqual(progress[:3], ['Preparing analysis inputs…', 'Preparing TypeScript project tsconfig.json…',
                                                 'Extracting tsconfig.json'])
                 if cancel:
                     self.assertEqual(len(progress), 3)

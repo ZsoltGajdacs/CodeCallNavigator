@@ -38,6 +38,7 @@ def selection_counts(selection):
                                      not_run=sum(row['component'] == component for row in omitted))
     sources = {(row['file'], row['test_name']) for row in selected}
     return dict(selected_registrations=len(selected), selected_source_cases=len(sources),
+                selected_blood_consumer_bindings=len(selection.get('blood_consumers', [])),
                 not_run_registrations=len(omitted), selected_gates=len(gates),
                 not_run_gates=len(gates_omitted), components=components,
                 **policy_exclusion_counts(selection))

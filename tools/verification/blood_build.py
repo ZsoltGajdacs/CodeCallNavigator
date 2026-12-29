@@ -30,6 +30,13 @@ def compilation_steps(context, rows):
     if 'core' in members:
         modes.insert(0, 'reference')
     steps = [build_step(context, mode, members) for mode in modes]
+    if 'engine' in members:
+        env = context.environment()
+        command = [sys.executable, str(ROOT / 'tools/package_blood.py'),
+                   '--output', str(context.build / 'blood-cli'),
+                   '--worker', env['CODECALLNAVIGATOR_TEST_RUST_WORKER'],
+                   '--keep-binary', str(context.build / 'packaged/engine')]
+        steps.append(Step('compile-blood-package', command, context.selection.timeout, env))
     # The full suite already builds the CLI. Blood-only runs must still work
     # without Rune or any other desktop dependency in the checkout.
     if 'engine' in members and not any('cli' in row['requirements'] for row in rows):
@@ -87,8 +94,8 @@ def inference_implementation():
     return digest.hexdigest()
 
 
-def stage_build_identity(engine):
-    """Freeze local trust inputs in the disposable development executable."""
+def stage_build_identity(engine, *, standalone=False):
+    """Freeze the engine identity without embedding local paths in a distribution."""
     crate = ROOT / 'crates/codecallnavigator-engine/Cargo.toml'
     version = tomllib.loads(crate.read_text())['package']['version']
     pins = [ROOT / 'analyzers.lock.json', ROOT / 'tools/gradle-metadata.gradle',
@@ -100,6 +107,8 @@ def stage_build_identity(engine):
              json.dumps(os.environ.get('CODECALLNAVIGATOR_RELEASE_VERSION', version)).replace('$', '$$') + ' }',
              f'priv fn inference_implementation() -> str {{ "{inference_implementation()}" }}',
              'priv fn engine_build() -> AnalyzerBuild {', '    let pins = Map.new<str, str>()']
+    if standalone:
+        pins = [ROOT / 'analyzers.lock.json', WORKSPACE / 'package.lock']
     for path in pins:
         if path.is_file() and not path.is_symlink():
             name = json.dumps(str(path.relative_to(ROOT))).replace('$', '$$')
@@ -110,7 +119,7 @@ def stage_build_identity(engine):
     candidate = os.environ.get('CODECALLNAVIGATOR_TEST_RUST_WORKER')
     source = Path(candidate) if candidate else ROOT / 'target/release/codecallnavigator-rust-analyzer'
     default_worker = '.None'
-    if source.is_file() and not source.is_symlink():
+    if not standalone and source.is_file() and not source.is_symlink():
         worker = engine.parent / source.name
         shutil.copy2(source, worker)
         with worker.open('rb') as binary:
@@ -118,17 +127,17 @@ def stage_build_identity(engine):
         name = json.dumps(str(worker.resolve())).replace('$', '$$')
         lines.append(f'    pins.insert({name}, "{digest}")')
         default_worker = f'.Some({name})'
-    root = json.dumps(str(ROOT), ensure_ascii=False).replace('$', '$$')
-    lines.extend([f'    AnalyzerBuild {{ repository: {root}, worker: {default_worker}, checksums: pins }}', '}', ''])
+    root = json.dumps('' if standalone else str(ROOT), ensure_ascii=False).replace('$', '$$')
+    lines.extend([f'    AnalyzerBuild {{ repository: {root}, worker: {default_worker}, standalone: {str(standalone).lower()}, checksums: pins }}', '}', ''])
     (engine / 'build_identity.blood').write_text('\n'.join(lines))
 
 
-def stage_engine(engine):
+def stage_engine(engine, *, standalone=False):
     # The pinned arm64 Blood linker targets macOS 15, independent of host SDK.
     # This process builds only the disposable verification workspace.
     if sys.platform == "darwin":
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
-    stage_build_identity(engine)
+    stage_build_identity(engine, standalone=standalone)
     stage_native(engine)
     stage_sqlite(engine)
     stage_storage(engine)

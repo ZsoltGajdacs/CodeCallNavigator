@@ -321,6 +321,42 @@ class VerificationPlans(unittest.TestCase):
     def args(self, mode, source=None):
         return SimpleNamespace(mode=mode, base="HEAD", timeout=123, profile_source=source)
 
+    def test_blood_packaged_consumers_share_compilation_without_redirecting_reference(self):
+        from verification.blood_consumers import CONSUMERS, consumer_rows
+        from verification.suites import SuiteContext, SuiteSelection, test_operation_steps
+
+        inventory = [dict(id=name, runner='rust', requirements=['git']) for name in CONSUMERS]
+        blood = dict(component='blood-engine', category='integration', runner='python', requirements=['blood'])
+        rust = dict(component='ui', category='integration', runner='rust', requirements=['cli'])
+        output = Path('/evidence/integration')
+        context = SuiteContext(ROOT, output, SuiteSelection('integration', ('blood-engine', 'ui')))
+        with patch.object(sys, 'platform', 'darwin'):
+            consumers = consumer_rows(inventory, [blood])
+            self.assertEqual(consumers, inventory)
+            self.assertEqual(consumer_rows(inventory, [blood], cloud=True), [])
+            self.assertEqual(consumer_rows(inventory, [rust]), [])
+            with self.assertRaises(ValueError):
+                consumer_rows(inventory[1:], [blood])
+        with patch.object(sys, 'platform', 'linux'):
+            self.assertEqual(consumer_rows(inventory, [blood]), [])
+        for rows in ([blood], [blood, rust]):
+            steps = test_operation_steps(context, rows, consumers)
+            names = [step.name for step in steps]
+            self.assertEqual(names.count('compile-rust'), 1)
+            self.assertLess(names.index('compile-blood-package'), names.index('test-blood-consumers'))
+            self.assertLess(names.index('compile-rust'), names.index('test-blood-consumers'))
+            self.assertEqual('test-rust' in names, rust in rows)
+            package = output / 'build/blood-cli'
+            candidate = steps[names.index('test-blood-consumers')]
+            self.assertFalse(candidate.requires_desktop)
+            self.assertEqual(candidate.environment['CODECALLNAVIGATOR_RESOURCES'], str(package / 'Resources'))
+            for key in ('CODECALLNAVIGATOR_ENGINE', 'CODECALLNAVIGATOR_TEST_ENGINE',
+                        'CODECALLNAVIGATOR_FRESHNESS_EXECUTABLE'):
+                self.assertEqual(candidate.environment[key], str(package / 'bin/codecallnavigator-engine'))
+                for step in steps:
+                    if step.name in ('test-rust', 'test-python'):
+                        self.assertEqual(step.environment[key], str(output / 'build/release/codecallnavigator-engine'))
+
     def test_docs_light_has_no_runtime_and_runtime_light_has_no_packaging(self):
         docs = verify.plan(self.args("light"), ["README.md"], ROOT / "target/test-evidence")
         self.assertEqual([step.name for step in docs], ["whitespace", "cleanup"])

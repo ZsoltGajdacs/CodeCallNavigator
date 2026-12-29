@@ -52,6 +52,7 @@ class Monitor(EventStream):
 class Refresh(AnalysisFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.use_packaged_engine()
         self.env['CODECALLNAVIGATOR_RESOURCES'] = str(Path(__file__).resolve().parents[1])
 
     def unchanged(self, report):

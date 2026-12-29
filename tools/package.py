@@ -170,19 +170,26 @@ def installed_native_source(original):
 
 
 def dependency_notices(resources, graphviz_prefix=None):
+    notices = adapter_notices(resources)
+    shutil.copy2(ROOT / "vendor/rune/LICENSE", notices / "rune-LICENSE")
+    for font_notice in (ROOT / "vendor/rune/crates/rune/assets").glob("*-LICENSE.txt"):
+        shutil.copy2(font_notice, notices)
+    if graphviz_prefix:
+        shutil.copy2(graphviz_prefix / "COPYING", notices / "graphviz-COPYING")
+        shutil.copy2("/opt/homebrew/opt/libtool/share/libtool/COPYING.LIB", notices / "libltdl-COPYING.LIB")
+    rust_notices(notices / "rust", ("Cargo.toml", RUST_WORKER_MANIFEST))
+
+
+def adapter_notices(resources):
+    """Collect the project and analyzer notices shared by both engine distributions."""
     notices = resources / "Licenses"
     notices.mkdir()
     shutil.copy2(ROOT / "LICENSE", notices / "CodeCallNavigator-AGPL-3.0.txt")
     source_guide = (ROOT / "docs/public-releases.md").read_text()
     (notices / "SOURCE.md").write_text(source_guide.replace("(../THIRD_PARTY_NOTICES.md)", "(THIRD_PARTY_NOTICES.md)"))
     shutil.copy2(ROOT / "THIRD_PARTY_NOTICES.md", notices)
-    for name in ("callatlas", "rune", "java-callgraph2"):
+    for name in ("callatlas", "java-callgraph2"):
         shutil.copy2(ROOT / "vendor" / name / "LICENSE", notices / f"{name}-LICENSE")
-    for font_notice in (ROOT / "vendor/rune/crates/rune/assets").glob("*-LICENSE.txt"):
-        shutil.copy2(font_notice, notices)
-    if graphviz_prefix:
-        shutil.copy2(graphviz_prefix / "COPYING", notices / "graphviz-COPYING")
-        shutil.copy2("/opt/homebrew/opt/libtool/share/libtool/COPYING.LIB", notices / "libltdl-COPYING.LIB")
     shutil.copy2(ROOT / "patches/callatlas-assembly-identity.patch", notices)
     copy_tree(ROOT / "tools/licenses", notices / "supplemental")
     jars = resources / "analyzers" / "java-bytecode" / "lib"
@@ -197,7 +204,7 @@ def dependency_notices(resources, graphviz_prefix=None):
         name, version = package.rsplit("/", 1)
         directory = package_root / name.lower() / version.lower()
         copy_nuget_notices(directory, notices / "nuget" / name)
-    rust_notices(notices / "rust")
+    return notices
 
 
 def copy_jar_notices(jar, notices):
@@ -210,9 +217,9 @@ def copy_jar_notices(jar, notices):
                 target.write_bytes(archive.read(entry))
 
 
-def rust_dependency_packages():
+def rust_dependency_packages(manifests):
     packages = {}
-    for manifest in ("Cargo.toml", RUST_WORKER_MANIFEST):
+    for manifest in manifests:
         metadata = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--format-version", "1", "--locked", "--offline",
              "--manifest-path", manifest], cwd=ROOT))
@@ -223,9 +230,9 @@ def rust_dependency_packages():
     return sorted(dependencies, key=lambda package: (package["name"], package["version"]))
 
 
-def rust_notices(destination):
+def rust_notices(destination, manifests):
     inventory = []
-    for package in rust_dependency_packages():
+    for package in rust_dependency_packages(manifests):
         directory = Path(package["manifest_path"]).parent
         target = destination / f"{package['name']}-{package['version']}"
         candidates = [path for path in directory.iterdir() if notice_file(path)]
@@ -279,7 +286,7 @@ def notice_file(source):
     return source.is_file() and relevant
 
 
-def copy_analyzers(resources):
+def copy_analyzers(resources, *, worker=None):
     verify_java_adapter(ROOT / "tools/java-bytecode/build/install/codecallnavigator-bytecode")
     verify_compiler_observer(ROOT / "tools/maven-metadata/build/libs/codecallnavigator-maven-metadata.jar")
     analyzers = resources / "analyzers"
@@ -289,7 +296,7 @@ def copy_analyzers(resources):
     copy_tree(ROOT / "tools/typescript", analyzers / "typescript")
     rust = analyzers / "rust"
     rust.mkdir()
-    shutil.copy2(release_binary(RUST_WORKER_NAME), rust / RUST_WORKER_NAME)
+    shutil.copy2(worker or release_binary(RUST_WORKER_NAME), rust / RUST_WORKER_NAME)
     shutil.copy2(ROOT / "tools/gradle-metadata.gradle", analyzers)
     shutil.copy2(ROOT / "tools/maven-metadata/build/libs/codecallnavigator-maven-metadata.jar",
                  analyzers / "maven-metadata.jar")

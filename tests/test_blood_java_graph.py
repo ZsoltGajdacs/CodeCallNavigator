@@ -13,6 +13,7 @@ from test_blood_java import FIXTURES, copy_sources, java_analysis, target
 class JavaGraph(SavedQuery, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.use_packaged_engine()
         self.env['CODECALLNAVIGATOR_RESOURCES'] = str(FIXTURES.parent)
 
     def equivalent(self, left, right, path='result'):

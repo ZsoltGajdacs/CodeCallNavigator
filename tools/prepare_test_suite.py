@@ -13,6 +13,7 @@ def main():
     parser.add_argument('suite', choices=CATEGORIES)
     parser.add_argument('--component', choices=COMPONENTS, action='append')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--cloud', action='store_true')
     parser.add_argument('--ordinary', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]

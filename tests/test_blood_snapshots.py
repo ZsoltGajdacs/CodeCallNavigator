@@ -14,6 +14,7 @@ from test_blood_analysis_lifecycle import EventStream
 class SnapshotFixture(AnalysisFixture):
     def setUp(self):
         super().setUp()
+        self.use_packaged_engine()
         self.env['CODECALLNAVIGATOR_RESOURCES'] = str(Path(__file__).resolve().parents[1])
         # A verification runner launched from a Git hook may export its own
         # index path. Fixture commands may only touch this temporary repository.

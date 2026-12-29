@@ -18,6 +18,10 @@ their distributions. This repository does not replace those notices.
 | SLF4J 1.7.36 | MIT | https://github.com/qos-ch/slf4j/tree/v_1.7.36 |
 | zip4j 2.11.5 | Apache-2.0 | https://github.com/srikanth-lingala/zip4j/tree/v2.11.5 |
 | libltdl, bundled with Graphviz | LGPL-2.1-or-later | https://www.gnu.org/software/libtool/ |
+| Blood runtime, standard library and regex, XML and YAML packages | MIT and bundled third-party notices | https://github.com/anomalyco/blood |
+| Unicode data used by Blood | Unicode License V3 | https://www.unicode.org/license.txt |
+| SQLite amalgamation | Public domain | https://www.sqlite.org/copyright.html |
+| Zstandard, including xxHash | BSD-3-Clause | https://github.com/facebook/zstd |
 
 The package script copies upstream license files, Java dependency notices,
 NuGet license metadata and the applied CallAtlas patch into the application's
@@ -33,6 +37,15 @@ Java JARs remain separate in `Resources/analyzers/java-bytecode/lib`; libltdl is
 in the Graphviz lib directory. Re-sign a locally modified app ad hoc if needed.
 Supplemental pinned upstream notices and the GPL text accompanying Aviator
 are included under `Licenses/supplemental`; upstream source links are above.
+
+## Standalone Blood engine
+
+The Blood engine includes the SDK license, runtime notices, Unicode license
+and package lock in `Resources/Licenses/Blood`. The SQLite and Zstandard
+sources come from the pinned `libsqlite3-sys` and `zstd-sys` archives.
+Their native notices are in `Resources/Licenses/SQLite` and
+`Resources/Licenses/zstd`. The Rust worker's dependency inventory, license
+files and Cargo lock are under `Resources/Licenses/rust`.
 
 ## Project-installed TypeScript / React / Next.js
 
