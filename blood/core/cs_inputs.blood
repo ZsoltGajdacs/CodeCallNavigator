@@ -1,0 +1,170 @@
+namespace ccn_core
+
+// Match Roslyn's design-time globals without introducing Visual Studio defaults.
+priv fn cs_property(name: str, value: str) -> str {
+    let literal = value.replace("%", "%25").replace(";", "%3B").replace(",", "%2C")
+    "-property:$name=$literal"
+}
+
+pub fn cs_msbuild(project: str, solution: str, design: bool, framework: Option<str>) -> Vec<str> {
+    let args: Vec<str> = ["msbuild", project.clone(), "-nologo"]
+    if design {
+        args.push("-property:DesignTimeBuild=True")
+        args.push("-property:NonExistentFile=__NonExistentSubDir__\\__NonExistentFile__")
+        args.push("-property:BuildProjectReferences=False")
+        args.push("-property:BuildingProject=False")
+        args.push("-property:ProvideCommandLineArgs=True")
+        args.push("-property:SkipCompilerExecution=True")
+        args.push("-property:ContinueOnError=ErrorAndContinue")
+        args.push("-property:ShouldUnsetParentConfigurationAndPlatform=False")
+    }
+    if framework is .Some(name) { args.push(cs_property("TargetFramework", name)) }
+    if solution != "" { args.push(cs_property("SolutionDir", "$solution/")) }
+    args
+}
+
+pub fn cs_inner_builds(text: str) -> Vec<str> fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let props = saved_field(doc.root(), "Properties")?
+    let selected = saved_text(props, "TargetFramework")?
+    let multiple = saved_text(props, "TargetFrameworks")?
+    let names = Vec.new<str>()
+    if selected == "" && multiple != "" {
+        for name in multiple.split(";") { names.push(name.clone()) }
+    }
+    names
+}
+
+pub struct CsPlan {
+    owners: Vec<CsOwner> = []
+    projects: Vec<str> = []
+    exact: Vec<str> = []
+    watch: Vec<str> = []
+    restore: Set<str> = Set.new()
+    generated: Set<str> = Set.new()
+    priv assemblies: Map<str, str> = Map.new()
+    priv positions: Map<str, u64> = Map.new()
+    priv configured: Set<str> = Set.new()
+}
+
+pub fn cs_plan() -> CsPlan { CsPlan {} }
+
+priv fn cs_claim(mut plan: CsPlan, move owner: CsOwner, configured: bool) fails { ArtifactError } {
+    let key = "${owner.file}\0${owner.assembly}"
+    if !configured && plan.configured.contains(key) { return }
+    let authority = configured && plan.configured.insert(key.clone())
+    if plan.positions.lookup(key) is .Some(index) {
+        if authority {
+            plan.owners[index] = move owner
+            return
+        }
+        let prior = plan.owners[index]
+        if prior.project != owner.project || prior.is_test != owner.is_test || prior.is_generated != owner.is_generated {
+            fail ArtifactError { message: "C# evaluation contexts disagree on source ownership for ${owner.file} in assembly ${owner.assembly}" }
+        }
+        return
+    }
+    plan.positions.insert(key, plan.owners.len())
+    plan.owners.push(move owner)
+}
+
+priv fn cs_evaluated_path(props: std.json.DocNode, parent: str, key: str) -> Option<str> {
+    let value = props.get(key)?.as_str()?
+    if value == "" { return .None }
+    let path = value.replace("\\", "/")
+    .Some(if path.starts_with("/") { path.clone() } else { std.path.join(parent, path) })
+}
+
+priv fn cs_products(mut plan: CsPlan, props: std.json.DocNode, project: str) {
+    let parent = std.path.parent(project) ?? ""
+    let name = std.path.file_name(project) ?? ""
+    if cs_evaluated_path(props, parent, "ProjectAssetsFile") is .Some(path) { plan.restore.insert(path) }
+    if cs_evaluated_path(props, parent, "MSBuildProjectExtensionsPath") is .Some(folder) {
+        for suffix in [".nuget.g.props", ".nuget.g.targets"] {
+            plan.restore.insert(std.path.join(folder, "$name$suffix"))
+        }
+    }
+    for key in ["GeneratedAssemblyInfoFile", "GeneratedGlobalUsingsFile", "TargetFrameworkMonikerAssemblyAttributesPath"] {
+        if cs_evaluated_path(props, parent, key) is .Some(path) { plan.generated.insert(path) }
+    }
+}
+
+priv fn cs_glob(path: str, recursive: str) -> Option<str> {
+    let folder = std.path.parent(path) ?? return .None
+    for part in recursive.replace("\\", "/").split("/") {
+        if part != "" && part != "." { folder = std.path.parent(folder) ?? return .None }
+    }
+    .Some(folder)
+}
+
+pub fn cs_record(mut plan: CsPlan, project: str, configured: bool, text: str) fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let props = saved_field(doc.root(), "Properties")?
+    let items = saved_field(doc.root(), "Items")?
+    let assembly = saved_text(props, "AssemblyName")?
+    if plan.assemblies.lookup(assembly) is .Some(other) && other != project {
+        fail ArtifactError { message: "Projects $other and $project share AssemblyName $assembly; their analyzer identities cannot be distinguished" }
+    }
+    plan.assemblies.insert(assembly.clone(), project.clone())
+    cs_products(mut plan, props, project)
+    let name = std.path.file_name(project) ?? fail invalid_field("project")
+    let stem = if name.ends_with(".csproj") { name[0..name.len() - 7].clone() } else { name.clone() }
+    let is_test = std.text.lower(default_text(props, "IsTestProject")?) == "true"
+    let compile = saved_array(items, "Compile")?
+    let entries = compile.elems()
+    while entries.next(compile) is .Some(item) {
+        let path = saved_text(item, "FullPath")?
+        let is_generated = std.text.lower(default_text(item, "AutoGen")?) == "true"
+        if is_generated { plan.generated.insert(path.clone()) }
+        if cs_glob(path, default_text(item, "RecursiveDir")?) is .Some(root) { plan.watch.push(root) }
+        plan.exact.push(path.clone())
+        cs_claim(mut plan, CsOwner { file: path, assembly: assembly.clone(), project: stem.clone(), is_test, is_generated }, configured)?
+    }
+    plan.exact.push(project.clone())
+    for key in ["AdditionalFiles", "ProjectReference"] {
+        if items.get(key) is .Some(list) {
+            let values = list.elems()
+            while values.next(list) is .Some(item) {
+                if item.get("FullPath") is .Some(field) && field.as_str() is .Some(path) {
+                    if key == "AdditionalFiles" { plan.exact.push(path) }
+                    else { plan.projects.push(path) }
+                }
+            }
+        }
+    }
+}
+
+// File times are implicit MSBuild metadata. Compare all other fields,
+// including custom item metadata, independently of JSON field ordering.
+pub fn cs_metadata_digest(text: str) -> str fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let root = doc.root()
+    let members = Vec.new<WireMember>()
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        let key = field.key_str()
+        if key != "Items" {
+            members.push(WireMember { key, value: canonical_node(field.value, FieldOrder {}, GraphSlot {})? })
+            continue
+        }
+        let lists = Vec.new<WireMember>()
+        let kinds = field.value.fields()
+        while kinds.next(field.value) is .Some(kind) {
+            let values = Vec.new<str>()
+            let items = kind.value.elems()
+            while items.next(kind.value) is .Some(item) {
+                let properties = Vec.new<WireMember>()
+                let attributes = item.fields()
+                while attributes.next(item) is .Some(attr) {
+                    let name = attr.key_str()
+                    if name == "AccessedTime" || name == "CreatedTime" || name == "ModifiedTime" { continue }
+                    properties.push(WireMember { key: name, value: canonical_node(attr.value, FieldOrder {}, GraphSlot {})? })
+                }
+                values.push(object_wire(move properties)?)
+            }
+            lists.push(WireMember { key: kind.key_str(), value: "[${std.text.join(values, ",")}]" })
+        }
+        members.push(WireMember { key, value: object_wire(move lists)? })
+    }
+    input_digest(object_wire(move members)?)
+}

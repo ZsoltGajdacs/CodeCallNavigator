@@ -1,0 +1,61 @@
+namespace ccn_core
+
+test "Roslyn design time globals escape literal separators and include every inner build" {
+    let args = cs_msbuild("/p/Foo.csproj", "/a%3B;b,c", true, .Some("net11.0"))
+    assert args.len() == 13
+    assert args[3] == "-property:DesignTimeBuild=True"
+    assert args[11] == "-property:TargetFramework=net11.0"
+    assert args[12] == "-property:SolutionDir=/a%253B%3Bb%2Cc/"
+    let multiple = r#"{"Properties":{"TargetFramework":"","TargetFrameworks":"net10.0;net11.0"}}"#
+    let names = cs_inner_builds(multiple)?
+    assert names.len() == 2 && names[0] == "net10.0" && names[1] == "net11.0"
+    assert cs_inner_builds(multiple.replace("\"\"", "\"net11.0\""))?.is_empty()
+}
+
+test "configured C# ownership survives design time metadata while linked assemblies and globs remain separate" {
+    let plan = cs_plan()
+    let normal = r#"{"Properties":{"IsTestProject":"true","AssemblyName":"Left","MSBuildProjectExtensionsPath":"obj/"},"Items":{"Compile":[{"FullPath":"/shared/lib/Foo.cs","RecursiveDir":"lib/","AutoGen":"false","AccessedTime":"yesterday"}],"AdditionalFiles":[{"FullPath":"/config/options.txt"}],"ProjectReference":[{"FullPath":"/p/App.csproj"}]}}"#
+    let design = normal.replace("false", "true")
+    cs_record(mut plan, "/p/Tests.csproj", true, normal)?
+    cs_record(mut plan, "/p/Tests.csproj", false, design)?
+    cs_record(mut plan, "/p/App.csproj", true, design.replace("Left", "Right"))?
+    assert plan.owners.len() == 2 && plan.owners[0].project == "Tests"
+    assert plan.owners[0].is_test && !plan.owners[0].is_generated && plan.owners[1].is_generated
+    assert plan.projects[0] == "/p/App.csproj" && plan.exact[2] == "/config/options.txt"
+    assert plan.watch[0] == "/shared" && plan.restore.contains("/p/obj/Tests.csproj.nuget.g.targets")
+    assert (try cs_record(mut plan, "/p/Other.csproj", true, normal)).is_err()
+    let fallback = cs_plan()
+    cs_record(mut fallback, "/p/App.csproj", false, normal)?
+    assert (try cs_record(mut fallback, "/p/App.csproj", false, design)).is_err()
+    assert cs_metadata_digest(normal)? == cs_metadata_digest(normal.replace("yesterday", "today"))?
+    assert cs_metadata_digest(normal)? != cs_metadata_digest(design)?
+}
+
+priv fn cs_comment(body: str) -> str {
+    let separator = ""
+    for i in 0..140 { separator.push("=") }
+    "<!--\n$separator\n$body\n$separator\n-->"
+}
+
+test "MSBuild XML frames validate the root and balanced parents and ignore unrelated comments" {
+    let project = "/source/App--1.csproj"
+    let root = cs_comment("/source/App__1.csproj")
+    let begin = cs_comment("<Import Project=\"x.props\">\n\n/shared/Actual.props")
+    let end = cs_comment("</Import>\n\n/source/App__1.csproj")
+    let start = "$root<Project><!-- /unrelated.props -->$begin"
+    let files = cs_imports("$start$end</Project>", project)?
+    assert files.len() == 1 && files[0] == "/shared/Actual.props"
+    assert cs_imports("$start${cs_comment("</Import>")}</Project>", project)?.len() == 1
+    assert (try cs_imports("$start</Project>", project)).is_err()
+    assert (try cs_imports("$start$end</Project>", "/other.csproj")).is_err()
+    assert (try cs_imports("$start${end.replace("App", "Other")}</Project>", project)).is_err()
+}
+
+test "CallAtlas compiler evidence requires versioned digests or explicit gaps and changed observations" {
+    let fact = r#"{"schema":"callatlas.ir.v3","declarationFactsVersion":"4","frameworkFactsVersion":"1","httpFactsVersion":"1","flowFactsVersion":"2","sourceFactsVersion":"2","compilerEvidence":{"version":"1","inputs":[{"kind":"source","path":"in-memory","sha256":null,"contentChanged":false},{"kind":"reference","path":"/lib.dll","sha256":null,"contentChanged":true}]}}"#
+    let files = cs_compiler_inputs(fact)?
+    assert files.len() == 2 && files[0].sha256.is_none() && files[1].changed
+    assert (try cs_compiler_inputs(fact.replace("null", "\"bad\""))).is_err()
+    assert (try cs_compiler_inputs(fact.replace("source", "unknown"))).is_err()
+    assert (try cs_compiler_inputs(fact.replace("version\":\"1", "version\":\"2"))).is_err()
+}

@@ -1,12 +1,5 @@
 namespace ccn_engine
 
-priv fn ts_output(path: str) -> str needs { Storage } fails { StoreError } {
-    let fd = store_open(path)?
-    let result = try store_read(fd, 268435456)
-    store_close(fd)
-    match result { .Ok(bytes) => file_text(bytes)?, .Err(error) => fail error }
-}
-
 priv fn ts_run(job: CompilerJob, output: str, cancelled: () -> bool) -> str
     needs { Processes, Storage } fails { AnalysisError } {
     if (try run_compilers([job.clone()], false, cancelled)) is .Err(error) {
@@ -15,7 +8,7 @@ priv fn ts_run(job: CompilerJob, output: str, cancelled: () -> bool) -> str
             else { "failed" }
         fail AnalysisError { message: error.message, code }
     }
-    match try ts_output(output) {
+    match try compiler_output(output) {
         .Ok(text) => text,
         .Err(error) => fail AnalysisError { message: "Reading TypeScript compiler output: ${error.message}" },
     }

@@ -15,3 +15,7 @@ blood/**
 !blood/workspace.blood
 !blood/package.lock
 !blood/*/package.blood
+!tools/bootstrap.py
+!analyzers.lock.json
+!patches/
+!patches/callatlas-assembly-identity.patch

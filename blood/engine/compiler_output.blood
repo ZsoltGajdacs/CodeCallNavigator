@@ -1,0 +1,8 @@
+namespace ccn_engine
+
+priv fn compiler_output(path: str) -> str needs { Storage } fails { StoreError } {
+    let fd = store_open(path)?
+    let result = try store_read(fd, 268435456)
+    store_close(fd)
+    match result { .Ok(bytes) => file_text(bytes)?, .Err(error) => fail error }
+}

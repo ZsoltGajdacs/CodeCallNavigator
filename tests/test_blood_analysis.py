@@ -135,7 +135,7 @@ class AnalysisPublication(AnalysisFixture, unittest.TestCase):
         self.assertEqual(cli.stdout, f'Published working graph ({digest})\n')
         self.check_saved(digest)
         manifest = self.project / 'unsupported.csproj'
-        manifest.write_text('<Project Sdk="Microsoft.NET.Sdk" />')
+        manifest.write_text('<Project>')
         unsupported = dict(path=str(manifest), kind='project', language='csharp', label=manifest.name)
         failed = self.serve(dict(self.base, targets=[self.target, unsupported]), 2)[-1]
         self.assertEqual(failed['code'], 'failed')

@@ -1,0 +1,117 @@
+namespace ccn_core
+
+priv fn cs_site(n: std.json.DocNode, ctx: CsBindings) -> SourceSite fails { ArtifactError } {
+    let path = saved_text(n, "file")?
+    let line = saved_u32(n, "line")?
+    let column = saved_u32(n, "column")?
+    if path.is_empty() || line == 0 || column == 0 { fail invalid_field("CallAtlas source site") }
+    SourceSite { file: cs_path(ctx, path), line, column: .Some(column) }
+}
+
+priv struct CsDispatch {
+    source: u32
+    target: u32
+    fact: RelationshipEvidence
+}
+
+priv fn cs_dispatch(n: std.json.DocNode, ctx: CsBindings, nodes: [Node]) -> CsDispatch fails { ArtifactError } {
+    let source = artifact_symbol(ctx.indices, saved_text(n, "from")?)?
+    let target = artifact_symbol(ctx.indices, saved_text(n, "to")?)?
+    let dispatch = saved_text(n, "dispatch")?
+    let operation = match dispatch {
+        "send" => "Send", "publish" => "Publish", _ => fail invalid_field("MediatR dispatch"),
+    }
+    let payload = saved_text(n, "payload")?
+    let handler = saved_text(n, "handler")?
+    if payload.is_empty() || handler.is_empty() { fail invalid_field("MediatR type facts") }
+    let fact = RelationshipEvidence { rule: "codecallnavigator.mediatr:$dispatch", version: 1,
+        invocation: cs_site(saved_field(n, "invocation")?, ctx)?,
+        supporting_symbols: [nodes[target.to_u64()].id.clone()], semantics: "possible-invocation" }
+    fact.qualifiers.insert("mediatr.operation", operation)
+    fact.qualifiers.insert("mediatr.completion", "task")
+    fact.qualifiers.insert("mediatr.payload", payload)
+    fact.qualifiers.insert("mediatr.handler", handler)
+    fact.qualifiers.insert("mediatr.direct_await", if saved_flag(n, "awaited", true)? { "true" } else { "false" })
+    if saved_flag(n, "conditional", true)? { fact.qualifiers.insert("mediatr.conditional_context", "true") }
+    CsDispatch { source, target, fact }
+}
+
+priv fn cs_fact_order(a: RelationshipEvidence, b: RelationshipEvidence) -> Ordering {
+    let order = a.rule.cmp(b.rule).then(compare_site(a.invocation, b.invocation))
+    if order != .Equal { return order }
+    // A present conditional_context key sorts before direct_await in Rust's BTreeMap.
+    let key = "mediatr.conditional_context"
+    if a.qualifiers.contains(key) != b.qualifiers.contains(key) {
+        return if a.qualifiers.contains(key) { .Less } else { .Greater }
+    }
+    for field in ["mediatr.direct_await", "mediatr.handler", "mediatr.payload"] {
+        let left = a.qualifiers.lookup(field) ?? ""
+        let right = b.qualifiers.lookup(field) ?? ""
+        if left != right { return left.cmp(right) }
+    }
+    .Equal
+}
+
+// Count distinct invocation sites, retaining each distinct dispatch fact.
+priv fn cs_dispatch_edges(mut graph: GraphData, move facts: Vec<CsDispatch>) {
+    facts.sort_by { a, b =>
+        a.source.cmp(b.source).then(a.target.cmp(b.target)).then(cs_fact_order(a.fact, b.fact))
+    }
+    let edges = Vec.new<Edge>()
+    for item in move facts {
+        if !edges.is_empty() {
+            let i = edges.len() - 1
+            let last = edges[i]
+            let previous = last.evidence[last.evidence.len() - 1]
+            if item.source == last.source && item.target == last.target && item.fact.rule == previous.rule {
+                if cs_fact_order(item.fact, previous) == .Equal { continue }
+                if previous.invocation != item.fact.invocation { edges[i].count += 1 }
+                edges[i].evidence.push(move item.fact)
+                continue
+            }
+        }
+        edges.push(Edge { source: item.source, target: item.target, count: 1, certainty: .Possible,
+            provenance: "codecallnavigator.mediatr.v1", evidence: [move item.fact] })
+    }
+    graph.edges.append_move(move edges)
+}
+
+priv fn cs_route(n: std.json.DocNode, ctx: CsBindings) -> RouteFact fails { ArtifactError } {
+    let route = RouteFact { build: ctx.build.clone(), application: saved_text(n, "application")?, kind: "http",
+        framework: "aspnet", path: nullable_text(n, "path")?, methods: saved_texts(n, "methods", true)?,
+        restrictions: saved_texts(n, "restrictions", true)?, site: cs_site(saved_field(n, "site")?, ctx)? }
+    if nullable_text(n, "symbol")? is .Some(id) {
+        if ctx.indices.contains(id) { route.symbol = .Some("${ctx.build}|$id") }
+        else { route.restrictions.push("aspnet.missing-native-action") }
+    }
+    if present_field(n, "order") is .Some(field) {
+        let order = field.as_i64() ?? fail invalid_field("order")
+        if order < -2147483648 || order > 2147483647 { fail invalid_field("order") }
+        route.order = .Some(order.to_i32())
+    }
+    unique_labels(mut route.restrictions)
+    route
+}
+
+priv fn cs_framework(mut graph: GraphData, mut entries: EntryPoints, ctx: CsBindings, n: std.json.DocNode) fails { ArtifactError } {
+    let dispatches = Vec.new<CsDispatch>()
+    let facts = saved_array(n, "frameworkEdges")?
+    let rows = facts.elems()
+    while rows.next(facts) is .Some(row) { dispatches.push(cs_dispatch(row, ctx, graph.nodes)?) }
+    cs_dispatch_edges(mut graph, move dispatches)
+    for id in saved_texts(n, "frameworkEntries", true)? {
+        let index = artifact_symbol(ctx.indices, id)?
+        entries.framework_entries.push(graph.nodes[index.to_u64()].id.clone())
+    }
+    graph.diagnostics.append_move(saved_texts(n, "frameworkDiagnostics", true)?)
+    let inventory = BoundaryInventory {}
+    let routes = saved_array(n, "httpRoutes")?
+    let items = routes.elems()
+    while items.next(routes) is .Some(item) {
+        let route = cs_route(item, ctx)?
+        if route.symbol is .Some(id) { entries.framework_entries.push(id.clone()) }
+        inventory.routes.push(move route)
+    }
+    if !inventory.routes.is_empty() { graph.boundaries = .Some(inventory) }
+    unique_labels(mut entries.framework_entries)
+}

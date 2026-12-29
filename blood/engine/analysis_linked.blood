@@ -1,0 +1,12 @@
+namespace ccn_engine
+
+// Only compiler-owned locations can introduce a linked root. Dependency
+// fingerprints outside these locations stay explicitly unmapped.
+priv fn infer_roots(mut roots: AnalysisRoots, project: str, results: [ccn_core.TargetResult]) fails { AnalysisError } {
+    let names = match try ccn_core.linked_roots(project, roots.entries, results) {
+        .Ok(entries) => entries,
+        .Err(error) => fail AnalysisError { message: "Invalid linked location: ${error.path}" },
+    }
+    roots.owners = ccn_core.roots(names) ?? fail AnalysisError { message: "Conflicting logical roots" }
+    roots.entries = move names
+}

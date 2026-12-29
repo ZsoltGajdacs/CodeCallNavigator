@@ -25007,6 +25007,66 @@
       "purpose": "Verify Blood analysis session first attempt with the installed TypeScript compiler and a real graph library"
     },
     {
+      "id": "tests/test_blood_csharp.py::CSharpAnalysis.test_solution_and_flows",
+      "runner": "python",
+      "file": "tests/test_blood_csharp.py",
+      "test_name": "test_blood_csharp.CSharpAnalysis.test_solution_and_flows",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "dotnet"
+      ],
+      "purpose": "Compare Roslyn solution metadata, linked source, architecture and flow queries through real Blood and Rust engines"
+    },
+    {
+      "id": "tests/test_blood_csharp.py::CSharpAnalysis.test_collision_ownership",
+      "runner": "python",
+      "file": "tests/test_blood_csharp.py",
+      "test_name": "test_blood_csharp.CSharpAnalysis.test_collision_ownership",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "dotnet"
+      ],
+      "purpose": "Check independent assembly identities and entry points with colliding declarations in a real MSBuild solution"
+    },
+    {
+      "id": "tests/test_blood_csharp.py::CSharpAnalysis.test_failed_replacements",
+      "runner": "python",
+      "file": "tests/test_blood_csharp.py",
+      "test_name": "test_blood_csharp.CSharpAnalysis.test_failed_replacements",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "dotnet"
+      ],
+      "purpose": "Verify failure recovery and preservation of the saved graph during cancelled, stale or invalid C# builds"
+    },
+    {
+      "id": "tests/test_blood_csharp.py::CSharpAnalysis.test_selected_project_evidence",
+      "runner": "python",
+      "file": "tests/test_blood_csharp.py",
+      "test_name": "test_blood_csharp.CSharpAnalysis.test_selected_project_evidence",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "dotnet"
+      ],
+      "purpose": "Compare both independent C# build targets, compiler assets and dependency identity with real Rust and Blood publications"
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

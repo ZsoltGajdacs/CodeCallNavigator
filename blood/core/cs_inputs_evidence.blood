@@ -1,0 +1,37 @@
+namespace ccn_core
+
+pub struct CsCompilerFile {
+    path: str
+    sha256: Option<str>
+    changed: bool
+    description: str
+}
+
+pub fn cs_compiler_inputs(text: str) -> Vec<CsCompilerFile> fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    cs_validate(doc.root())?
+    let evidence = saved_field(doc.root(), "compilerEvidence")?
+    if saved_text(evidence, "version")? != "1" {
+        fail ArtifactError { message: "CallAtlas compiler evidence version is unsupported; run tools/bootstrap.py" }
+    }
+    let list = saved_array(evidence, "inputs")?
+    let items = list.elems()
+    let files = Vec.new<CsCompilerFile>()
+    while items.next(list) is .Some(item) {
+        let description = match saved_text(item, "kind")? {
+            "source" => "source",
+            "reference" => "assembly reference",
+            _ => fail invalid_field("kind"),
+        }
+        let path = saved_text(item, "path")?
+        let sha256 = nullable_text(item, "sha256")?
+        let changed = saved_flag(item, "contentChanged", true)?
+        if !changed && sha256 is .Some(hash) {
+            if !path.starts_with("/") || !history_digest(std.text.lower(hash)) {
+                fail ArtifactError { message: "Invalid CallAtlas compiler input evidence for $path" }
+            }
+        }
+        files.push(CsCompilerFile { path, sha256, changed, description })
+    }
+    files
+}

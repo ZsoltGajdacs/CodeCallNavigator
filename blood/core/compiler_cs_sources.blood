@@ -1,0 +1,120 @@
+namespace ccn_core
+
+priv struct CsSnapshot {
+    page: Option<u32>
+    digest: str
+    unavailable: Option<str> = .None
+    index: u64
+}
+
+priv struct CsSources {
+    facts: ArchitectureFacts = ArchitectureFacts {}
+    contexts: Map<str, CsSnapshot> = Map.new()
+}
+
+priv fn cs_method(n: std.json.DocNode) -> MethodDeclaration fails { ArtifactError } {
+    let method = MethodDeclaration {
+        name: saved_text(n, "name")?, symbol: .Some(saved_text(n, "symbol")?),
+        parameter_types: saved_identities(n, "parameterTypes", true)?, return_type: nullable_text(n, "returnType")?,
+        referenced_types: saved_identities(n, "referencedTypes", true)?, called_types: saved_identities(n, "calledTypes", true)?,
+        called_symbols: saved_identities(n, "calledSymbols", true)?
+    }
+    if present_field(n, "effect") is .Some(effect) {
+        let facts = MethodEffect {
+            known_effects: effect_sites(effect, "knownEffects")?, unknowns: effect_sites(effect, "unknowns")?,
+            project_symbols: saved_identities(effect, "projectSymbols", true)?,
+            submitted_symbols: saved_identities(effect, "submittedSymbols", true)?
+        }
+        for symbol in facts.submitted_symbols {
+            if !facts.project_symbols.contains(symbol) { fail invalid_field("submittedSymbols") }
+        }
+        method.effect = .Some(facts)
+    }
+    method
+}
+
+priv fn cs_declarations(n: std.json.DocNode) -> Vec<TypeDeclaration> fails { ArtifactError } {
+    let result = Vec.new<TypeDeclaration>()
+    if n.get("typeDeclarations").is_none() { return result }
+    let declarations = saved_array(n, "typeDeclarations")?
+    let rows = declarations.elems()
+    while rows.next(declarations) is .Some(item) {
+        let declaration = TypeDeclaration { name: saved_text(item, "name")?,
+            implemented_types: saved_identities(item, "implementedTypes", true)?,
+            referenced_types: saved_identities(item, "referencedTypes", true)?,
+            kind: .Some(saved_text(item, "kind")?), visibility: saved_visibility(item, "visibility")? }
+        let methods = saved_array(item, "methods")?
+        let items = methods.elems()
+        while items.next(methods) is .Some(method) { declaration.methods.push(cs_method(method)?) }
+        result.push(move declaration)
+    }
+    result
+}
+
+priv fn cs_file(n: std.json.DocNode, build: str, file: str) -> FileFacts fails { ArtifactError } {
+    FileFacts {
+        build: build.clone(), file: file.clone(), language: "csharp", content: saved_text(n, "content")?,
+        namespaces: saved_texts(n, "namespaces", true)?, names: saved_texts(n, "names", true)?,
+        kinds: saved_texts(n, "kinds", true)?, annotations: saved_texts(n, "annotations", true)?,
+        method_annotations: saved_texts(n, "methodAnnotations", true)?, base_types: saved_texts(n, "baseTypes", true)?,
+        annotated_interfaces: saved_texts(n, "annotatedInterfaces", true)?, is_interface: saved_flag(n, "isInterface", true)?,
+        type_declarations: cs_declarations(n)?
+    }
+}
+
+// UTF-8 flow offsets refer to original bytes, including any BOM. A compiler
+// decoding in another encoding still provides graph and architecture facts.
+priv fn cs_bind_source(mut file: FileFacts, owner: CsOwner, page: Option<u32>) -> Option<str> fails { ArtifactError } {
+    file.project = owner.project.clone()
+    file.is_test = owner.is_test
+    if page is .Some(code) && code != 65001 { return .Some("compiler source code page $code is not UTF-8") }
+    if owner.unreadable { return .Some("original source bytes could not be read") }
+    let .Some(bytes) = owner.original else { return .Some("original source file is unavailable") }
+    let original = std.text.from_utf8(bytes) ?? return .Some("original source encoding is not UTF-8")
+    let start = if original.starts_with("\u{feff}") { 3u64 } else { 0u64 }
+    if original[start..] != file.content {
+        fail ArtifactError { message: "C# compiler source does not match original UTF-8 bytes: ${file.file}" }
+    }
+    file.content = move original
+    .None
+}
+
+priv fn cs_sources(n: std.json.DocNode, ctx: CsBindings, owners: [CsOwner]) -> CsSources fails { ArtifactError } {
+    let result = CsSources {}
+    let files = saved_array(n, "architectureFiles")?
+    let rows = files.elems()
+    while rows.next(files) is .Some(row) {
+        let page: Option<u32> = .None
+        if present_field(row, "sourceCodePage").is_some() {
+            page = .Some(saved_u32(row, "sourceCodePage")?)
+            if page == .Some(0) { fail invalid_field("sourceCodePage") }
+        }
+        let path = cs_path(ctx, saved_text(row, "file")?)
+        let key = cs_source_key(path, saved_text(row, "assembly")?)
+        let file = cs_file(row, ctx.build, path)?
+        let index = ctx.owners.lookup(key) ?? continue
+        let digest = graph_digest(file.content)
+        let unavailable = cs_bind_source(mut file, owners[index], page)?
+        if result.contexts.get_view(key) is .Some(previous) {
+            if previous.page != page || previous.digest != digest || previous.unavailable != unavailable {
+                fail ArtifactError { message: "Conflicting C# compiler source decoding context: $path" }
+            }
+        }
+        result.contexts.insert(key, CsSnapshot { page, digest, unavailable, index: result.facts.files.len() })
+        result.facts.files.push(move file)
+    }
+    result
+}
+
+priv fn cs_architecture(move facts: ArchitectureFacts) -> ArchitectureFacts {
+    facts.files.sort_by { a, b => a.project.cmp(b.project).then(a.file.cmp(b.file)) }
+    let result = ArchitectureFacts {}
+    for file in move facts.files {
+        if !result.files.is_empty() {
+            let previous = result.files[result.files.len() - 1]
+            if file_owner_order(previous, file) == .Equal && same_compiler_facts(previous, file) { continue }
+        }
+        result.files.push(move file)
+    }
+    result
+}

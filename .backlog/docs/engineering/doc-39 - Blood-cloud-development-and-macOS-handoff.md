@@ -3,7 +3,7 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-29T10:19:17Z'
+updated_date: '2026-12-29T12:02:52Z'
 ---
 ## Start from develop
 
@@ -42,9 +42,11 @@ to reinstall. Network is needed for setup and Git synchronization.
 Cloud-unit selects Blood unit components. Cloud adds Blood integration
 components including five frozen compiler builds. Both run on a clean tree.
 The workflow uses Ubuntu ARM64. Prefer native ARM64. On x86_64 the CPU must support the Blood binary. An emulated x86_64 CPU on Apple Silicon rejected the SDK with a CPU ISA error. Inspect the selected checks with
-`./verify-changes.sh --phase cloud --format json`. The image supplies Rust 1.100.0 for the headless reference, without analyzer SDKs.
+`./verify-changes.sh --phase cloud --format json`. The image supplies Rust 1.100.0 for the headless references, Node 24 with the TypeScript dependencies and the .NET 11.0.101 SDK. Docker seeds the NuGet cache and a bare mirror of the pinned CallAtlas revision. The selector bootstraps the checkout with the recorded patch and builds the adapter offline. Rebuild the image when the analyzer lock or patch changes.
+
+On a direct host, match the Node modules in tools/cloud/Dockerfile and set CODECALLNAVIGATOR_TS_NODE_MODULES to their directory. Set DOTNET_ROOT to the SDK installation and include it on PATH. Run `python3 tools/bootstrap.py --adapters-only --language csharp` online to prepare that checkout.
 On a direct host, install the same Rust toolchain and prime Cargo while online.
-From the root use a temporary standalone copy of the core manifest with the
+From the root use a temporary standalone copy of the core and engine manifests with the
 workspace lock. The selector checks that the pruned package versions, sources
 and checksums match the workspace before building offline.
 
@@ -53,10 +55,13 @@ and checksums match the workspace before building offline.
   set -eu
   scratch=$(mktemp -d)
   trap 'rm -rf "$scratch"' EXIT
-  cp Cargo.lock crates/codecallnavigator-core/Cargo.toml "$scratch/"
-  cd "$scratch"
-  mkdir src
-  touch src/lib.rs
+  for crate in codecallnavigator-core codecallnavigator-engine; do
+    mkdir -p "$scratch/$crate/src"
+    cp "crates/$crate/Cargo.toml" "$scratch/$crate/"
+  done
+  cp Cargo.lock "$scratch/codecallnavigator-engine/"
+  cd "$scratch/codecallnavigator-engine"
+  touch ../codecallnavigator-core/src/lib.rs src/lib.rs src/ccnavigator.rs
   cargo fetch
 )
 ```

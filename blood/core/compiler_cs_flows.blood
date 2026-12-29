@@ -1,0 +1,59 @@
+namespace ccn_core
+
+// Bind every target, including nested cleanup and deferred calls, before
+// excluding unsupported bodies. Missing compiler identities are fatal.
+priv fn cs_bind_targets(mut function: FunctionFlowIR, ctx: CsBindings, nodes: [Node]) fails { ArtifactError } {
+    let bad: Option<str> = .None
+    visit_flow_calls(mut function) { call =>
+        for target in mut call.targets {
+            if bad.is_some() { break }
+            if certainty_tag(target.certainty).is_empty() || target.provenance.is_empty() || target.kind != "call" {
+                bad = .Some("Invalid C# flow call target")
+            } else if ctx.indices.lookup(target.symbol) is .Some(index) {
+                target.symbol = nodes[index.to_u64()].id.clone()
+            } else {
+                bad = .Some("C# flow target is absent from compiler graph: ${target.symbol}")
+            }
+        }
+    }
+    if bad is .Some(message) { fail ArtifactError { message: message.clone() } }
+}
+
+priv fn cs_flows(mut graph: GraphData, ctx: CsBindings, sources: CsSources, n: std.json.DocNode) fails { ArtifactError } {
+    let inventory = decode_flow_inventory(saved_field(n, "flowInventory")?) ?? fail invalid_field("flowInventory")
+    if inventory.version != 1 { fail invalid_field("flowInventory version") }
+    let known = Set.new<str>()
+    let saved = FlowInventory {}
+    for function in move inventory.functions {
+        if !known.insert(function.symbol.clone()) { fail ArtifactError { message: "Duplicate C# flow identity: ${function.symbol}" } }
+        let index = artifact_symbol(ctx.indices, function.symbol)?
+        let node = graph.nodes[index.to_u64()]
+        let assembly = cs_assembly(function.symbol)?
+        if function.language != "csharp" || function.project != assembly ||
+            function.file.is_empty() || cs_path(ctx, function.file) != node.file {
+            fail ArtifactError { message: "C# flow owner does not match compiler declaration: ${function.symbol}" }
+        }
+        cs_bind_targets(mut function, ctx, graph.nodes)?
+        let key = cs_source_key(node.file, assembly)
+        if !ctx.owners.contains(key) {
+            graph.diagnostics.push("C# flow unavailable for ${node.id}: source has no evaluated compile owner")
+            continue
+        }
+        let .Some(snapshot) = sources.contexts.get_view(key) else {
+            fail ArtifactError { message: "Owned C# source has no compiler snapshot for $assembly: ${node.file}" }
+        }
+        if snapshot.unavailable is .Some(reason) {
+            graph.diagnostics.push("C# flow unavailable for ${node.id}: $reason")
+            continue
+        }
+        function.symbol = node.id.clone()
+        function.file = node.file.clone()
+        function.build = node.build.clone()
+        function.project = node.project.clone()
+        if (try validate_source(function, sources.facts.files[snapshot.index].content)) is .Err(error) {
+            fail ArtifactError { message: "Invalid C# flow source ranges for ${node.id}: ${error.message}" }
+        }
+        saved.functions.push(move function)
+    }
+    graph.flow_inventory = .Some(saved)
+}

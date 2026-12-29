@@ -88,13 +88,28 @@ priv fn observed_inputs(results: [TargetResult], extra: [FileFingerprint]) -> Ve
 
 priv fn project_versions(results: [TargetResult]) -> str fails { InputError } {
     let versions = Map.new<str, str>()
+    let shared = ""
     for result in results {
         let text = result.graph.engine_versions
         if text.is_empty() { continue }
         let doc = artifact_document(text) ?? fail InputError { message: "Invalid compiler versions for ${result.target.path}" }
-        versions.insert(result.target.path.clone(), doc.root().encode())
+        // The pinned CallAtlas identity describes the engine, whereas
+        // project-local compilers can differ between selected targets.
+        if result.target.language == "csharp" {
+            if !shared.is_empty() && shared != text {
+                fail InputError { message: "Conflicting CallAtlas versions" }
+            }
+            shared = text.clone()
+        } else { versions.insert(result.target.path.clone(), doc.root().encode()) }
     }
     let report = "{\"input_observation_policy\":\"scoped_v1\""
+    if !shared.is_empty() {
+        let doc = artifact_document(shared) ?? fail InputError { message: "Invalid CallAtlas version" }
+        let fields = doc.root().fields()
+        while fields.next(doc.root()) is .Some(field) {
+            report.push(",${std.json.encode(field.key_str())}:${field.value.encode()}")
+        }
+    }
     if versions.len() > 0 {
         let keys = versions.keys()
         keys.sort()

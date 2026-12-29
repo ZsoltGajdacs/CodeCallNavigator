@@ -1,0 +1,206 @@
+namespace ccn_core
+
+/// One physical file can have different evaluated owners in different assemblies.
+pub struct CsOwner {
+    // Keep the evaluated spelling for fingerprinting and resolve compiler locations
+    // to the physical source shared by all aliases.
+    file: str
+    physical: str = ""
+    assembly: str
+    project: str
+    is_test: bool
+    is_generated: bool
+    original: Option<Vec<u8>> = .None
+    unreadable: bool = false
+}
+
+priv struct CsBindings {
+    root: str
+    build: str
+    paths: Map<str, str> = Map.new()
+    owners: Map<str, u64> = Map.new()
+    indices: Map<str, u32> = Map.new()
+    excluded: Set<str> = Set.new()
+}
+
+priv fn cs_source_key(file: str, assembly: str) -> str { "$file\0$assembly" }
+
+priv fn cs_lexical_path(root: str, file: str) -> str {
+    if std.path.is_abs(file) { return std.path.normalize(file) }
+    std.path.normalize(std.path.join(root, file))
+}
+
+priv fn cs_path(ctx: CsBindings, file: str) -> str {
+    let path = cs_lexical_path(ctx.root, file)
+    ctx.paths.lookup(path) ?? path
+}
+
+priv fn cs_bindings(target: BuildTarget, owners: [CsOwner]) -> CsBindings fails { ArtifactError } {
+    let ctx = CsBindings { root: std.path.parent(target.path) ?? fail invalid_field("C# build path"), build: target.path.clone() }
+    for i in 0..owners.len() {
+        let owner = owners[i]
+        let path = cs_lexical_path(ctx.root, owner.file)
+        let physical = if owner.physical.is_empty() { path.clone() } else { owner.physical.clone() }
+        if ctx.paths.lookup(path) is .Some(previous) && previous != physical {
+            fail ArtifactError { message: "Inconsistent C# source resolution for $path" }
+        }
+        ctx.paths.insert(path, physical.clone())
+        let key = cs_source_key(physical, owner.assembly)
+        if ctx.owners.lookup(key) is .Some(index) {
+            let prior = owners[index]
+            if prior.project != owner.project || prior.is_test != owner.is_test || prior.is_generated != owner.is_generated ||
+                prior.unreadable != owner.unreadable || prior.original != owner.original {
+                fail ArtifactError { message: "Conflicting C# source ownership for $physical in assembly ${owner.assembly}" }
+            }
+            continue
+        }
+        ctx.owners.insert(key, i)
+    }
+    ctx
+}
+
+priv fn cs_assembly(id: str) -> str fails { ArtifactError } {
+    let end = id.find("]::") ?? fail invalid_field("CallAtlas assembly identity")
+    if !id.starts_with("[") || end <= 1 { fail invalid_field("CallAtlas assembly identity") }
+    id[1..end].clone()
+}
+
+priv fn cs_capability(n: std.json.DocNode, key: str, version: str) fails { ArtifactError } {
+    if saved_text(n, key)? != version { fail ArtifactError { message: "Unsupported CallAtlas $key" } }
+}
+
+priv fn cs_validate(n: std.json.DocNode) fails { ArtifactError } {
+    cs_capability(n, "schema", "callatlas.ir.v3")?
+    cs_capability(n, "declarationFactsVersion", "4")?
+    cs_capability(n, "frameworkFactsVersion", "1")?
+    cs_capability(n, "httpFactsVersion", "1")?
+    cs_capability(n, "flowFactsVersion", "2")?
+    cs_capability(n, "sourceFactsVersion", "2")?
+    if (n.get("bodyErrorCount").is_some() && saved_number(n, "bodyErrorCount")? != 0) ||
+       (n.get("diagnostics").is_some() && saved_array(n, "diagnostics")?.len() > 0) {
+        fail ArtifactError { message: "CallAtlas reported incomplete compilation" }
+    }
+}
+
+priv fn cs_excluded(mut node: Node, n: std.json.DocNode) -> bool fails { ArtifactError } {
+    let .Some(facts) = present_field(n, "declaration") else {
+        if node.kind == "fieldinit" || node.kind == "field" || node.kind == "delegate" { return true }
+        fail ArtifactError { message: "CallAtlas omitted declaration facts for ${node.signature}" }
+    }
+    node.visibility = saved_visibility(facts, "visibility")?
+    node.container_visibility = saved_visibility(facts, "containerVisibility")?
+    let source = saved_flag(facts, "hasSourceDeclaration", true)?
+    let implicit = saved_flag(facts, "isImplicit", true)?
+    let object = saved_flag(facts, "isObjectMember", true)?
+    let kind = saved_text(facts, "callableKind")?
+    !source || implicit || object || kind == "Constructor" || kind == "StaticConstructor" ||
+        node.kind == "constructor" || node.kind == "cctor" || node.kind == "fieldinit" || node.kind == "field"
+}
+
+priv fn cs_node(n: std.json.DocNode, ctx: CsBindings, owners: [CsOwner]) -> Node fails { ArtifactError } {
+    let id = saved_text(n, "id")?
+    let assembly = cs_assembly(id)?
+    let node = Node { id: "${ctx.build}|$id", build: ctx.build.clone(), signature: id.clone(), language: "csharp",
+        project: "Unlocated compiler symbols", kind: saved_text(n, "kind")?, label: saved_text(n, "name")?,
+        container: saved_text(n, "container")? }
+    if std.bytes.rfind_byte(node.container, '.') is .Some(i) { node.r#namespace = node.container[..i].clone() }
+    let location = saved_text(n, "location")?
+    if std.bytes.rfind_byte(location, ':') is .Some(split) {
+        let parsed: Option<u64> = try std.num.parse_u64(location[split + 1..])
+        if parsed is .Some(line) && line <= std.u32.MAX.to_u64() {
+            node.file = cs_path(ctx, location[..split].clone())
+            node.line = line.to_u32()
+        }
+    }
+    node.body_unavailable = node.file.is_empty()
+    if ctx.owners.lookup(cs_source_key(node.file, assembly)) is .Some(index) {
+        node.project = owners[index].project.clone()
+        node.is_test = owners[index].is_test
+        node.is_generated = owners[index].is_generated
+    }
+    node
+}
+
+priv fn cs_nodes(mut graph: GraphData, mut ctx: CsBindings, owners: [CsOwner], n: std.json.DocNode) fails { ArtifactError } {
+    let nodes = saved_array(n, "nodes")?
+    let rows = nodes.elems()
+    while rows.next(nodes) is .Some(row) {
+        let node = cs_node(row, ctx, owners)?
+        if ctx.indices.contains(node.signature) { fail ArtifactError { message: "Duplicate CallAtlas identity: ${node.signature}" } }
+        if graph.nodes.len() >= std.u32.MAX.to_u64() { fail invalid_field("nodes") }
+        ctx.indices.insert(node.signature.clone(), graph.nodes.len().to_u32())
+        if cs_excluded(mut node, row)? { let _ = ctx.excluded.insert(node.id.clone()) }
+        graph.nodes.push(move node)
+    }
+}
+
+priv fn cs_edges(mut graph: GraphData, ctx: CsBindings, n: std.json.DocNode) fails { ArtifactError } {
+    let edges = saved_array(n, "edges")?
+    let rows = edges.elems()
+    while rows.next(edges) is .Some(row) {
+        let source = artifact_symbol(ctx.indices, saved_text(row, "from")?)?
+        let target = artifact_symbol(ctx.indices, saved_text(row, "to")?)?
+        let tier = default_text(row, "tier")?
+        let certainty = parse_certainty(if tier.is_empty() { "analyzer-reported" } else { tier.clone() })
+        let kind = saved_text(row, "kind")?
+        let count = saved_u32(row, "count")?
+        graph.edges.push(Edge { source, target, certainty, kind: kind.clone(), count })
+        for candidate in saved_texts(row, "virtualTargets", false)? {
+            if ctx.indices.lookup(candidate) is .Some(index) {
+                graph.edges.push(Edge { source, target: index, certainty: .Possible, kind: kind.clone(), count })
+            }
+        }
+    }
+}
+
+priv fn cs_entries(n: std.json.DocNode, build: str) -> EntryPoints fails { ArtifactError } {
+    let entries = EntryPoints {}
+    if present_field(n, "entryPoints") is .Some(values) {
+        for id in saved_texts(values, "candidates", true)? { entries.candidates.push("$build|$id") }
+        for id in saved_texts(values, "applicationStarts", true)? { entries.application_starts.push("$build|$id") }
+    }
+    entries
+}
+
+priv fn cs_finalize(move graph: GraphData, excluded: Set<str>) -> GraphData fails { ArtifactError } {
+    let result = match try prune_graph(move graph, excluded) {
+        .Err(error) => fail ArtifactError { message: error.message },
+        .Ok(value) => value,
+    }
+    let called = Set.new<u32>()
+    for edge in result.edges { let _ = called.insert(edge.target) }
+    if result.entry_points.take() is .Some(entries) {
+        entries.candidates = []
+        for i in 0..result.nodes.len() {
+            if result.nodes[i].kind != "toplevel" && !called.contains(i.to_u32()) {
+                entries.candidates.push(result.nodes[i].id.clone())
+            }
+        }
+        entries.candidates.sort()
+        result.entry_points = .Some(entries)
+    }
+    if (try validate_graph(result)) is .Err(problem) { fail ArtifactError { message: problem.message } }
+    result
+}
+
+pub fn compiler_cs_graph(text: str, target: BuildTarget, owners: [CsOwner], versions: str) -> GraphData fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let n = doc.root()
+    cs_validate(n)?
+    let ctx = cs_bindings(target, owners)?
+    let graph = GraphData { roots: [target.path.clone()], engine_versions: versions.clone() }
+    let snapshots = cs_sources(n, ctx, owners)?
+    cs_nodes(mut graph, mut ctx, owners, n)?
+    cs_edges(mut graph, ctx, n)?
+    let entries = cs_entries(n, target.path)?
+    cs_framework(mut graph, mut entries, ctx, n)?
+    graph.entry_points = .Some(entries)
+    cs_flows(mut graph, ctx, snapshots, n)?
+    graph.architecture = .Some(cs_architecture(move snapshots.facts))
+    graph.diagnostics.push("CallAtlas omits most source-generator output; cross-assembly interface implementation candidates are limited; operator invocations are not fully reported. Reflection, dynamic calls, unsupported framework callbacks and unsupported DI wiring are not inferred. MediatR targets are compiler-visible possibilities, not proof of dependency-injection registration.")
+    if n.get("unresolved").is_some() {
+        let count = saved_array(n, "unresolved")?.len()
+        if count > 0 { graph.diagnostics.push("CallAtlas reported $count unresolved call sites") }
+    }
+    cs_finalize(move graph, ctx.excluded)?
+}

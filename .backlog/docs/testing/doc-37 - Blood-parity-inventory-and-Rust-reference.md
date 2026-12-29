@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T11:52:05Z'
+updated_date: '2026-12-29T13:04:14Z'
 ---
 ## TASK-150 reference and restore
 
@@ -446,3 +446,9 @@ The Apple Silicon selector from 643232f passed all 264 Blood core cases and 369 
 AnalysisPublication and AnalysisLifecycle exercise the command, serve-once v2 and initial analysis-session v1 attempt against the Rust session, composition and analysis entry point contracts. A real project-local TypeScript compiler produces the graph. Rust and Blood read the same published generation. Cases cover progress and stage costs, busy and stale leases, invalid and incomplete builds, input changes, split cancellation controls, retention and successful retry.
 
 The 0.0.26 Apple Silicon selector from 643232f passed 81 of 84 stages including all five lifecycle cases, 271 core tests, 374 Python integration cases, performance and cleanup. The locked desktop deferred C# desktop, saved comparison and expansion checks. Linux ARM64 passed all 13 cloud stages. Replace one-shot TypeScript extraction after worker reuse, crash recovery and diagnostics pass TASK-173. Explicit boundary configuration, continuous observation and Git retention remain with TASK-175 through TASK-177.
+
+## TASK-170 Roslyn preparation and graph parity
+
+CSharpAnalysis runs the pinned and patched CallAtlas against independent Rust and Blood stores. Fixture.sln exercises linked, generated, test and UTF-16 sources, imported properties, dispatch, entries, known effects, exceptions and unsupported flows. Collisions.sln and two individually selected projects check assembly ownership, configuration inputs, restore evidence and analyzer identity. Missing SDKs, invalid code, mid-build edits, contention and cancellation preserve the prior generation. The working graph uses compiler evidence. Clean checkout attribution is owned by TASK-177.
+
+Linux ARM64 passed 13/13 stages and 97 integration tests. macOS ARM64 from 643232f passed 82/85 stages including 378 Python integration cases, performance and cleanup. Locked desktop checks for C#, flow comparison and expansion remain open. Retain the MSBuild preprocessing reader until a supported evaluated import API preserves the same source ownership and stale-input cases.

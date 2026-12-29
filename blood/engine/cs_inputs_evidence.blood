@@ -1,0 +1,118 @@
+namespace ccn_engine
+
+// Observe compiler-proven inputs independently of source-tree membership.
+// The working checkout cannot prove that a generated file belongs to this
+// invocation. Only restore products and managed tool roots are dependencies.
+priv fn cs_managed_roots(dotnet: str) -> Vec<str> needs { Storage, std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let packages = std.sys.Env.var("NUGET_PACKAGES") ?? if home != "" { "$home/.nuget/packages" } else { "" }
+    let data = if std.os.target() == .MacOs { if home != "" { "$home/Library/Application Support" } else { "" } }
+        else { std.sys.Env.var("XDG_DATA_HOME") ?? if home != "" { "$home/.local/share" } else { "" } }
+    let extensions = std.sys.Env.var("MSBUILD_USER_EXTENSIONS_PATH") ?? std.sys.Env.var("MSBuildUserExtensionsPath") ??
+        if data != "" { "$data/Microsoft/MSBuild" } else { "" }
+    let paths: Vec<str> = [packages, extensions]
+    for base in [std.sys.Env.var("DOTNET_ROOT") ?? "", std.path.parent(dotnet) ?? ""] {
+        if base.starts_with("/") && (try std.sys.Fs.stat("$base/sdk")) is .Ok(info) && info.kind == .Dir {
+            paths.push(base.clone())
+        }
+    }
+    let roots = Vec.new<str>()
+    for path in paths {
+        if !path.starts_with("/") { continue }
+        roots.push(std.path.normalize(path))
+        if (try store_realpath(path)) is .Ok(real) { roots.push(real) }
+    }
+    roots.sort()
+    roots.dedup()
+    roots
+}
+
+priv fn cs_dependency(roots: [str], restore: Set<str>, path: str) -> bool {
+    if restore.contains(path) { return true }
+    for root in roots {
+        if root == path || path.starts_with("$root/") { return true }
+    }
+    false
+}
+
+priv fn cs_limit(mut observed: CsInputs, file: ccn_core.CsCompilerFile) {
+    let reason = "CallAtlas could not establish the origin of compiler ${file.description} ${file.path}"
+    if observed.attribution_limit is .Some(previous) && previous <= reason { return }
+    observed.attribution_limit = .Some(reason)
+}
+
+priv fn cs_compiler_files(mut observed: CsInputs, text: str) needs { std.sys.Fs } fails { AnalysisError } {
+    let files = match try ccn_core.cs_compiler_inputs(text) {
+        .Ok(values) => values,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+    let hashes = Map.new<str, str>()
+    let paths = Vec.new<str>()
+    for file in files {
+        if file.changed { fail cs_changed(file.path) }
+        if file.sha256 is .Some(hash) && !ccn_core.generated_graph_output(file.path) {
+            if hashes.lookup(file.path) is .Some(previous) && previous != hash { fail cs_changed(file.path) }
+            hashes.insert(file.path.clone(), hash.clone())
+            paths.push(file.path.clone())
+        } else { cs_limit(mut observed, file) }
+    }
+    let tree = observed_tree(paths)?
+    let inputs = ccn_core.capture_excluding(tree, paths, []) ?? fail AnalysisError { message: "Cannot capture CallAtlas compiler evidence" }
+    for item in inputs {
+        if item.kind != .File { fail cs_changed(item.path) }
+        let bytes = std.sys.Fs.read(item.path) ?? fail AnalysisError { message: "Cannot verify CallAtlas compiler input ${item.path}" }
+        let wanted = hashes.lookup(item.path) ?? fail cs_changed(item.path)
+        if std.enc.hex_str_in(std.crypto.sha256(bytes), .Lower) != wanted { fail cs_changed(item.path) }
+        ccn_core.require_captured_bytes(tree, item, bytes) ?? fail cs_changed(item.path)
+    }
+    observed.inputs.append_move(move inputs)
+}
+
+priv fn cs_list_scopes(mut state: RecordedInputs, roots: [str]) needs { std.sys.Fs } fails { AnalysisError } {
+    let pending = Vec.new<str>()
+    for path in roots {
+        let actual = recorded_path(mut state, "/", path, 0) ?? continue
+        let index = recorded_entry(mut state, actual)
+        if state.entries[index].kind == .Directory { pending.push(actual) }
+    }
+    while pending.try_pop() is .Some(folder) {
+        if !state.listed.insert(folder.clone()) { continue }
+        let listing = std.sys.Fs.list_lossless(folder) ?? fail AnalysisError { message: "Cannot read $folder" }
+        if !listing.invalid.is_empty() { fail AnalysisError { message: "Non UTF-8 entry in $folder" } }
+        for item in listing.entries {
+            let path = std.path.join(folder, item.name)
+            let _ = remember_entry(mut state, path, recorded_kind(item.kind))
+            if item.kind == .Dir && ccn_core.includes_scoped_tree_entry(path, true, false) {
+                pending.push(path)
+            }
+        }
+    }
+}
+
+priv fn cs_watch(scopes: [str]) -> Vec<ccn_core.FileFingerprint> needs { std.sys.Fs } fails { AnalysisError } {
+    let state = RecordedInputs {}
+    cs_list_scopes(mut state, scopes)?
+    let tree = ccn_core.snapshot(state.entries) ?? fail AnalysisError { message: "Invalid C# input scope" }
+    let roots = Vec.new<ccn_core.ScanRoot>()
+    for path in scopes { roots.push(.Required { path: path.clone() }) }
+    let paths = ccn_core.collect_inputs(tree, roots, [], true) ?? fail AnalysisError { message: "Cannot collect C# watch inputs" }
+    capture_excluding_inputs(paths, [])?
+}
+
+priv fn cs_evidence(mut inputs: CsInputs, context: CsContext, text: str)
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    // All evaluated files are explicit roots even when hidden or symlinked.
+    // Compiler-only references do not broaden the watched source tree.
+    for item in inputs.inputs { inputs.watch.push(item.path.clone()) }
+    inputs.watch.sort()
+    inputs.watch.dedup()
+    cs_compiler_files(mut inputs, text)?
+    let roots = cs_managed_roots(context.dotnet)
+    for item in inputs.inputs {
+        if item.kind != .Missing && cs_dependency(roots, inputs.restore, item.path) {
+            inputs.dependencies.push(ccn_core.DependencyInput { path: item.path.clone(), hash: item.hash.clone() })
+        }
+    }
+    inputs.inputs.append_move(cs_watch(inputs.watch)?)
+    verify_inputs(inputs.inputs)?
+}

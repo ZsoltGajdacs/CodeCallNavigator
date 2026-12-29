@@ -1,0 +1,187 @@
+namespace ccn_engine
+
+priv struct CsInputs {
+    owners: Vec<ccn_core.CsOwner> = []
+    inputs: Vec<ccn_core.FileFingerprint> = []
+    dependencies: Vec<ccn_core.DependencyInput> = []
+    attribution_limit: Option<str> = .None
+    solution: str = ""
+    projects: Vec<CsProject> = []
+    watch: Vec<str> = []
+    restore: Set<str> = Set.new()
+}
+
+@derive(Eq)
+priv struct CsEvaluation {
+    commands: Vec<Vec<str>> = []
+    imports: Vec<Vec<str>> = []
+}
+
+priv struct CsProject { path: str, evaluation: CsEvaluation, metadata: Vec<str> }
+
+priv fn cs_projects(context: CsContext, target: ccn_core.BuildTarget, cancelled: () -> bool) -> Vec<str>
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    if target.kind != "solution" { return [target.path.clone()] }
+    let listing = cs_command(context, ["sln", target.path.clone(), "list"], cancelled)?
+    let projects = Vec.new<str>()
+    for line in listing.lines() {
+        let path = line.trim().replace("\\", "/")
+        if path.ends_with(".csproj") { projects.push(analysis_path(context.cwd, path)) }
+    }
+    if projects.is_empty() { fail AnalysisError { message: "Solution contains no C# projects" } }
+    projects
+}
+
+// A double hyphen cannot appear in XML comments. Reject collisions between
+// the escaped and unescaped spellings, retaining the evaluated link alias.
+priv fn cs_import_file(path: str) -> str needs { std.sys.Fs } fails { AnalysisError } {
+    let resolved = "/"
+    for component in path.split("/") {
+        if component == "" || component == "." { continue }
+        if !component.contains("__") {
+            resolved = std.path.join(resolved, component)
+            continue
+        }
+        let matches = Vec.new<str>()
+        let listing = std.sys.Fs.list_lossless(resolved) ?? fail AnalysisError { message: "Cannot list $resolved" }
+        for item in listing.entries {
+            if item.name.replace("--", "__") == component { matches.push(item.name.clone()) }
+        }
+        if matches.len() != 1 { fail AnalysisError { message: "Ambiguous or missing escaped MSBuild path component $component" } }
+        resolved = std.path.join(resolved, matches[0])
+    }
+    let stat = std.sys.Fs.stat(resolved) ?? fail AnalysisError { message: "MSBuild evaluated import is unavailable: $resolved" }
+    if stat.kind != .File { fail AnalysisError { message: "Invalid MSBuild import: $resolved" } }
+    resolved
+}
+
+priv fn cs_preprocess(context: CsContext, project: str, command: [str], cancelled: () -> bool) -> Vec<str>
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let output = "${context.scratch}/cs-preprocess.xml"
+    store_remove(output) ?? fail AnalysisError { message: "Cannot remove prior C# preprocess output" }
+    let args = command.to_vec()
+    args.push("-preprocess:$output")
+    let _ = cs_command(context, args, cancelled)?
+    let bytes = std.sys.Fs.read(output) ?? fail AnalysisError { message: "Cannot read fresh C# preprocessed imports" }
+    store_remove(output) ?? fail AnalysisError { message: "Cannot remove C# preprocess output" }
+    let imports = match try ccn_core.cs_imports(bytes, project) {
+        .Ok(paths) => paths,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+    let paths: Vec<str> = [project.clone()]
+    for path in imports { paths.push(cs_import_file(path)?) }
+    paths.sort()
+    paths.dedup()
+    paths
+}
+
+priv fn cs_evaluate(context: CsContext, project: str, solution: str, cancelled: () -> bool) -> CsEvaluation
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let result = CsEvaluation {}
+    for design in [false, true] {
+        let command = ccn_core.cs_msbuild(project, solution, design, .None)
+        result.commands.push(command.clone())
+        command.push("-getProperty:TargetFramework,TargetFrameworks")
+        let metadata = cs_command(context, command, cancelled)?
+        let names = ccn_core.cs_inner_builds(metadata) ?? fail AnalysisError { message: "Invalid C# target frameworks: $project" }
+        for name in names {
+            result.commands.push(ccn_core.cs_msbuild(project, solution, design, .Some(name.clone())))
+        }
+    }
+    for command in result.commands {
+        result.imports.push(cs_preprocess(context, project, command, cancelled)?)
+    }
+    result
+}
+
+priv fn cs_items(context: CsContext, command: [str], cancelled: () -> bool) -> str
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let args = command.to_vec()
+    args.push("-getItem:Compile,ProjectReference,AdditionalFiles")
+    args.push("-getProperty:MSBuildProjectFullPath,IsTestProject,AssemblyName,MSBuildProjectExtensionsPath,ProjectAssetsFile,GeneratedAssemblyInfoFile,GeneratedGlobalUsingsFile,TargetFrameworkMonikerAssemblyAttributesPath")
+    cs_command(context, args, cancelled)?
+}
+
+priv fn cs_changed(project: str) -> AnalysisError {
+    AnalysisError { code: "inputs_changed", message: "C# evaluated import or compiler membership changed during analysis: $project" }
+}
+
+priv fn cs_capture_project(mut plan: ccn_core.CsPlan, mut observed: CsInputs, context: CsContext, project: str, cancelled: () -> bool)
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let evaluation = cs_evaluate(context, project, observed.solution, cancelled)?
+    let paths = Vec.new<str>()
+    for list in evaluation.imports { for path in list { paths.push(path.clone()) } }
+    paths.sort()
+    paths.dedup()
+    let tree = observed_tree(paths)?
+    let fingerprints = ccn_core.capture(tree, paths) ?? fail AnalysisError { message: "Cannot capture evaluated imports for $project" }
+    let metadata = Vec.new<str>()
+    for i in 0..evaluation.commands.len() {
+        let text = cs_items(context, evaluation.commands[i], cancelled)?
+        if (try ccn_core.cs_record(mut plan, project, i == 0, text)) is .Err(error) {
+            fail AnalysisError { message: error.message }
+        }
+        metadata.push(ccn_core.cs_metadata_digest(text) ?? fail AnalysisError { message: "Invalid MSBuild metadata" })
+    }
+    if evaluation != cs_evaluate(context, project, observed.solution, cancelled)? { fail cs_changed(project) }
+    verify_inputs(fingerprints)?
+    observed.inputs.append_move(move fingerprints)
+    observed.watch.push(std.path.parent(project) ?? fail AnalysisError { message: "Missing C# project folder" })
+    observed.projects.push(CsProject { path: project.clone(), evaluation, metadata })
+}
+
+priv fn cs_verify(context: CsContext, inputs: CsInputs, cancelled: () -> bool)
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    verify_inputs(inputs.inputs)?
+    for project in inputs.projects {
+        let current = cs_evaluate(context, project.path, inputs.solution, cancelled)?
+        if current != project.evaluation { fail cs_changed(project.path) }
+        for i in 0..current.commands.len() {
+            let text = cs_items(context, current.commands[i], cancelled)?
+            let digest = ccn_core.cs_metadata_digest(text) ?? fail AnalysisError { message: "Invalid MSBuild metadata" }
+            if digest != project.metadata[i] { fail cs_changed(project.path) }
+        }
+    }
+    verify_inputs(inputs.inputs)?
+}
+
+priv fn cs_inputs(context: CsContext, target: ccn_core.BuildTarget, cancelled: () -> bool) -> CsInputs
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let observed = CsInputs { watch: [context.cwd.clone()] }
+    let plan = ccn_core.cs_plan()
+    if target.kind == "solution" {
+        // Project membership must come from the solution revision we verify.
+        observed.solution = context.cwd.clone()
+        let paths: Vec<str> = [target.path.clone()]
+        let tree = observed_tree(paths)?
+        observed.inputs = ccn_core.capture(tree, paths) ?? fail cs_changed(target.path)
+    } else {
+        plan.exact.push(target.path.clone())
+    }
+    plan.projects = cs_projects(context, target, cancelled)?
+    let visited = Set.new<str>()
+    let next = 0u64
+    while next < plan.projects.len() {
+        let project = store_realpath(plan.projects[next]) ?? fail AnalysisError { message: "Missing C# project ${plan.projects[next]}" }
+        next += 1
+        if !visited.insert(project.clone()) { continue }
+        cs_capture_project(mut plan, mut observed, context, project, cancelled)?
+    }
+    cs_verify(context, observed, cancelled)?
+    observed.inputs.append_move(capture_excluding_inputs(plan.exact, [])?)
+    observed.watch.append_move(plan.watch)
+    observed.restore = plan.restore
+    observed.owners = plan.owners
+    for i in 0..observed.owners.len() {
+        let file = observed.owners[i].file.clone()
+        match try std.sys.Fs.read(file) {
+            .Ok(bytes) => {
+                observed.owners[i].original = .Some(bytes)
+                observed.owners[i].physical = store_realpath(file) ?? fail cs_changed(file)
+            },
+            .Err(error) => observed.owners[i].unreadable = error.kind != .NotFound,
+        }
+    }
+    verify_inputs(observed.inputs)?
+    observed
+}

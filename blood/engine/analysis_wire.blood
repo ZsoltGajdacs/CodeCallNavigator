@@ -65,11 +65,19 @@ priv fn ts_dependencies(mut entries: Vec<ccn_core.DependencyInput>, job: TsPrepa
     }
 }
 
-priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [TsPreparation], owners: ccn_core.Roots) -> str fails { AnalysisError } {
+priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [PreparedTarget], owners: ccn_core.Roots) -> str fails { AnalysisError } {
     let analyzers = Vec.new<AnalyzerChoice>()
     let entries = Vec.new<ccn_core.DependencyInput>()
-    for job in jobs {
-        let path = ccn_core.portable(owners, job.target.path) ?? job.target.path.clone()
+    for prepared in jobs {
+        let target = prepared.target
+        let path = ccn_core.portable(owners, target.path) ?? target.path.clone()
+        if prepared.data is .CSharp { job } {
+            analyzers.push(AnalyzerChoice { path, kind: target.kind.clone(), language: target.language.clone(),
+                backend: "CallAtlas", mode: "Roslyn", version: job.version.clone() })
+            for item in job.observed.dependencies { entries.push(item.clone()) }
+            continue
+        }
+        let .TypeScript { job } = prepared.data else { fail AnalysisError { message: "Unknown compiler" } }
         let doc = std.json.Doc.parse(job.membership.versions) ?? fail AnalysisError { message: "Invalid TypeScript version" }
         let version = query_string(doc.root(), "typescript") ?? fail AnalysisError { message: "Missing compiler version" }
         analyzers.push(AnalyzerChoice { path, kind: job.target.kind.clone(), language: job.target.language.clone(),

@@ -1,0 +1,56 @@
+namespace ccn_core
+
+priv fn linked_location(mut dirs: Set<str>, folders: Set<str>, file: str, build: str) fails { InvalidPath } {
+    for path in [file.clone(), build.clone()] {
+        if path.is_empty() { continue }
+        if !std.path.is_abs(path) { fail InvalidPath { path: path.clone() } }
+        if folders.contains(path) { dirs.insert(path.clone()) }
+        else { dirs.insert(std.path.parent(path) ?? fail InvalidPath { path: path.clone() }) }
+    }
+}
+
+priv fn linked_directories(mut dirs: Set<str>, graph: GraphData) fails { InvalidPath } {
+    let folders = Set.new<str>()
+    for path in graph.folder_project_builds { folders.insert(path.clone()) }
+    for path in graph.identity_roots {
+        if !std.path.is_abs(path) { fail InvalidPath { path: path.clone() } }
+        dirs.insert(path.clone())
+    }
+    for node in graph.nodes { linked_location(mut dirs, folders, node.file, node.build)? }
+    if graph.architecture is .Some(facts) {
+        for file in facts.files { linked_location(mut dirs, folders, file.file, file.build)? }
+    }
+    if graph.flow_inventory is .Some(flows) {
+        for item in flows.functions { linked_location(mut dirs, folders, item.file, item.build)? }
+    }
+    if graph.boundaries is .Some(inventory) {
+        for route in inventory.routes { linked_location(mut dirs, folders, route.site.file, route.build)? }
+        for usage in inventory.uses { linked_location(mut dirs, folders, usage.site.file, usage.build)? }
+    }
+}
+
+/// Assign parents first so a compiler emitting children in a different order
+/// cannot change the portable aliases of an otherwise identical checkout.
+pub fn linked_roots(project: str, configured: [LogicalRoot], results: [TargetResult]) -> Vec<LogicalRoot> fails { InvalidPath } {
+    let dirs = Set.new<str>()
+    for result in results { linked_directories(mut dirs, result.graph)? }
+    let ordered = Vec.new<str>()
+    for path in dirs.items_view() { ordered.push(path.clone()) }
+    ordered.sort_by { a, b => root_depth(a).cmp(root_depth(b)).then(path_order(a,b)) }
+    let entries = configured.to_vec()
+    for path in ordered {
+        let covered = false
+        for entry in entries {
+            if path == entry.path || path.starts_with(directory_prefix(entry.path)) {
+                covered = true
+                break
+            }
+        }
+        if covered { continue }
+        let relative = std.path.relative(project, path).replace("\\", "/")
+        let digest = graph_digest(relative)
+        entries.push(LogicalRoot { name: "linked-${digest[..12]}", path: path.clone() })
+    }
+    entries.sort_by { a,b => a.name.cmp(b.name) }
+    entries
+}

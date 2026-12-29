@@ -1,0 +1,78 @@
+namespace ccn_core
+
+// MSBuild emits provenance as a stack of comments. Ignore unrelated comments,
+// but reject unfamiliar frames rather than silently dropping imports.
+priv struct CsFrames { stack: Vec<str> = [], files: Vec<str> = [] }
+
+priv fn cs_separator(value: str) -> bool {
+    if value.len() != 140 { return false }
+    for i in 0..value.len() { if value.byte(i) != '=' { return false } }
+    true
+}
+
+priv fn cs_frame(mut frames: CsFrames, text: str, project: str) fails { InputError } {
+    let bad = InputError { message: "Invalid MSBuild import frame in $project" }
+    let lines = std.text.lines(text.trim())
+    let n = lines.len()
+    if n == 0 || !cs_separator(lines[0].trim()) {
+        if frames.stack.is_empty() { fail bad }
+        return
+    }
+    if n < 3 || !cs_separator(lines[n-1].trim()) { fail bad }
+    if n == 3 && lines[1].trim() != "</Import>" {
+        if !frames.stack.is_empty() || lines[1] != project.replace("--", "__") { fail bad }
+        frames.stack.push(lines[1].clone())
+        return
+    }
+    if n != 3 && (n < 5 || !lines[n-3].trim().is_empty()) { fail bad }
+    if lines[1].trim() == "</Import>" {
+        if (n != 3 && n != 5) || frames.stack.len() < 2 { fail bad }
+        let _ = frames.stack.try_pop()
+        if n == 5 && lines[n-2] != frames.stack[frames.stack.len()-1] { fail bad }
+        return
+    }
+    let header = lines[1].trim()
+    if n < 5 || frames.stack.is_empty() || !header.starts_with("<Import ") || !header.ends_with(">") { fail bad }
+    for i in 2..n-3 {
+        if !lines[i].trim().starts_with("This import was added implicitly because ") { fail bad }
+    }
+    if !lines[n-2].starts_with("/") { fail bad }
+    frames.files.push(lines[n-2].clone())
+    frames.stack.push(lines[n-2].clone())
+}
+
+pub fn cs_imports(bytes: [u8], project: str) -> Vec<str> fails { InputError } {
+    let bad = InputError { message: "Invalid MSBuild preprocessed XML for $project" }
+    let scanner = xml.Scanner.new()
+    scanner.try_push(bytes) ?? fail bad.clone()
+    scanner.finish()
+    let frames = CsFrames {}
+    let doc = BuildDocument {}
+    loop {
+        let step = scanner.next() ?? fail bad.clone()
+        match step {
+            .Eof => { break },
+            .NeedMore => fail bad.clone(),
+            .Token(token) => {
+                match token.kind {
+                    .StartTag | .EmptyTag => {
+                        if frames.stack.is_empty() || !open_build_element(mut doc, token, bytes, false) { fail bad.clone() }
+                        if token.kind == .EmptyTag && !close_build_element(mut doc, token, bytes, false) { fail bad.clone() }
+                    },
+                    .EndTag => if !close_build_element(mut doc, token, bytes, false) { fail bad.clone() },
+                    .Text | .Cdata => if !build_xml_text(mut doc, token, bytes) { fail bad.clone() },
+                    .Comment => {
+                        let value = std.bytes.to_str(token.content(bytes)) ?? fail bad.clone()
+                        cs_frame(mut frames, value, project)?
+                    },
+                    .Declaration => fail bad.clone(),
+                    .Pi => {},
+                }
+            },
+        }
+    }
+    if !doc.opened || !doc.stack.is_empty() || frames.stack.len() != 1 { fail bad }
+    frames.files.sort()
+    frames.files.dedup()
+    frames.files
+}

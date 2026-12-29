@@ -1,0 +1,29 @@
+namespace ccn_core
+
+test "C# source aliases bind relative declarations and absolute sites to the physical assembly owner" {
+    let target = BuildTarget { path: "/p/App.sln", language: "csharp", kind: "solution" }
+    let owners: Vec<CsOwner> = [
+        CsOwner { file: "/p/Alias.cs", physical: "/shared/Main.cs", assembly: "A", project: "Tests", is_test: true, is_generated: false },
+        CsOwner { file: "/p/Link.cs", physical: "/shared/Main.cs", assembly: "A", project: "Tests", is_test: true, is_generated: false },
+        CsOwner { file: "/shared/Main.cs", assembly: "B", project: "Lib", is_test: false, is_generated: false },
+    ]
+    let ctx = cs_bindings(target, owners)?
+    assert ctx.owners.len() == 2
+    let row = artifact_document(r#"{"id":"[A]::Main::Run()","kind":"method","container":"Demo.Main","location":"Alias.cs:7","name":"Run"}"#)?
+    let node = cs_node(row.root(), ctx, owners)?
+    assert node.project == "Tests" && node.is_test && node.line == 7 && node.file == "/shared/Main.cs"
+    let location = artifact_document(r#"{"file":"/p/Link.cs","line":7,"column":3}"#)?
+    let site = cs_site(location.root(), ctx)?
+    assert site.file == node.file
+    assert cs_path(ctx, "/shared/Main.cs") == node.file
+    assert cs_path(ctx, "Other.cs") == "/p/Other.cs"
+}
+
+test "C# aliases cannot disagree on physical source ownership in one assembly" {
+    let target = BuildTarget { path: "/p/App.sln", language: "csharp", kind: "solution" }
+    let owners: Vec<CsOwner> = [
+        CsOwner { file: "/p/Alias.cs", physical: "/shared/Main.cs", assembly: "A", project: "Tests", is_test: true, is_generated: false },
+        CsOwner { file: "/shared/Main.cs", assembly: "A", project: "Tests", is_test: true, is_generated: true },
+    ]
+    assert (try cs_bindings(target, owners)).is_err()
+}

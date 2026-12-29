@@ -32,3 +32,17 @@ RUN cd /tmp/reference && mkdir -p crates/codecallnavigator-core/src crates/codec
 # Populate the verified package cache before running with --network none.
 COPY blood/ /tmp/blood-deps/
 RUN cd /tmp/blood-deps && cp package.lock expected.lock && blood pkg fetch && cmp expected.lock package.lock && blood pkg fetch --frozen
+
+# Keep the selected Roslyn toolchain and the upstream Git objects available
+# offline. The selector still checks out the pinned commit and applies the
+# recorded patch in the disposable workspace before building the adapter.
+COPY --from=mcr.microsoft.com/dotnet/sdk:11.0.101 /usr/share/dotnet /usr/share/dotnet
+ENV DOTNET_ROOT=/usr/share/dotnet PATH="/usr/share/dotnet:${PATH}" DOTNET_CLI_TELEMETRY_OPTOUT=1
+RUN apt-get update && apt-get install -y --no-install-recommends libicu76 && rm -rf /var/lib/apt/lists/*
+COPY tools/bootstrap.py /opt/ccn/tools/
+COPY analyzers.lock.json /opt/ccn/
+COPY patches/callatlas-assembly-identity.patch /opt/ccn/patches/
+RUN cd /opt/ccn && python tools/bootstrap.py --adapters-only --language csharp && \
+    git clone --bare vendor/callatlas /opt/callatlas.git && \
+    git config --global url.file:///opt/callatlas.git.insteadOf "$(git -C vendor/callatlas remote get-url origin)" && \
+    rm -rf /opt/ccn/vendor

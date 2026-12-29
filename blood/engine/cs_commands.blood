@@ -1,0 +1,60 @@
+namespace ccn_engine
+
+priv struct CsContext { dotnet: str, cwd: str, scratch: str }
+
+priv fn cs_dotnet() -> str needs { Storage, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    let folders = Vec.new<str>()
+    for path in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if std.path.is_abs(path) { folders.push(path.clone()) }
+    }
+    if std.sys.Env.var("DOTNET_ROOT") is .Some(root) && std.path.is_abs(root) { folders.push(root) }
+    folders.push("/opt/homebrew/bin")
+    folders.push("/usr/local/bin")
+    folders.push("/usr/bin")
+    for folder in folders {
+        let path = store_realpath("$folder/dotnet") ?? continue
+        if (try std.sys.Fs.stat(path)) is .Ok(info) && info.kind == .File { return path }
+    }
+    fail AnalysisError { message: "Install the .NET SDK required by this solution. Cannot find dotnet." }
+}
+
+// Keep the selected SDK on PATH for nested MSBuild tools and disable shared
+// servers so the compiler job owns the lifetime of every process it starts.
+priv fn cs_command(context: CsContext, args: Vec<str>, cancelled: () -> bool) -> str
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let bin = std.path.parent(context.dotnet) ?? fail AnalysisError { message: "Invalid SDK path" }
+    let path = std.sys.Env.var("PATH") ?? ""
+    let argv = Vec.new<str>()
+    argv.push("/usr/bin/env")
+    argv.push("PATH=$bin:$path")
+    argv.push("DOTNET_ROOT=$bin")
+    argv.push("DOTNET_CLI_USE_MSBUILD_SERVER=0")
+    argv.push("MSBUILDDISABLENODEREUSE=1")
+    argv.push("UseSharedCompilation=false")
+    argv.push("DOTNET_CLI_TELEMETRY_OPTOUT=1")
+    argv.push("DOTNET_NOLOGO=1")
+    argv.push("CODECALLNAVIGATOR_CALLATLAS_COMPILER_EVIDENCE=1")
+    argv.push(context.dotnet.clone())
+    for arg in args { argv.push(arg.clone()) }
+    let job = CompilerJob { tool: .DotNet, argv, cwd: context.cwd.clone() }
+    match try run_job(job, false, cancelled) {
+        .Err(error) => {
+            if error.message == "Analysis cancelled" { fail cancelled_analysis() }
+            fail AnalysisError { message: "dotnet ${args[0]} failed. ${error.message}" }
+        },
+        .Ok(result) => std.bytes.to_str(result.stdout) ?? fail AnalysisError { message: "Invalid .NET output encoding" },
+    }
+}
+
+priv fn cs_context(dotnet: str, target: ccn_core.BuildTarget) -> CsContext
+    needs { Storage, std.sys.Fs, std.sys.Env } fails { AnalysisError } {
+    let cwd = std.path.parent(target.path) ?? fail AnalysisError { message: "Missing C# build directory" }
+    let base = store_realpath(std.sys.Env.var("TMPDIR") ?? "/tmp") ?? fail AnalysisError { message: "Missing temporary directory" }
+    let scratch = "$base/ccn-cs-${std.perf.now_ns()}"
+    std.sys.Fs.create_dir_mode(scratch, 448u32) ?? fail AnalysisError { message: "Cannot reserve C# build workspace" }
+    CsContext { cwd, dotnet: dotnet.clone(), scratch }
+}
+
+priv fn cs_finish(context: CsContext) needs { std.sys.Fs } fails { AnalysisError } {
+    std.sys.Fs.remove_tree(context.scratch) ?? fail AnalysisError { message: "C# workspace cleanup unverified" }
+}

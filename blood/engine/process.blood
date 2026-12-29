@@ -95,6 +95,12 @@ priv fn exchange(handle: u64, start: u64, job: CompilerJob, watch: bool, cancell
         if status >= 0 {
             if status != 0 || !closed {
                 let detail = std.bytes.to_str(response.diagnostics) ?? "Invalid UTF-8 diagnostic"
+                // MSBuild prints project diagnostics to stdout.
+                if job.tool is .DotNet && detail.trim().is_empty() {
+                    let tail = Vec.new<u8>()
+                    keep_tail(mut tail, response.stdout)
+                    detail = std.bytes.to_str(tail) ?? "Invalid UTF-8 MSBuild diagnostic"
+                }
                 fail ProcessError { message: "Compiler exit $status $detail" }
             }
             return response

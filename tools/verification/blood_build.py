@@ -80,7 +80,8 @@ def stage_build_identity(engine):
     crate = ROOT / 'crates/codecallnavigator-engine/Cargo.toml'
     version = tomllib.loads(crate.read_text())['package']['version']
     pins = [ROOT / 'analyzers.lock.json', ROOT / 'tools/gradle-metadata.gradle']
-    pins.extend(sorted((ROOT / 'tools/typescript').rglob('*')))
+    for folder in ('tools/typescript', 'vendor/callatlas/src/CallAtlas.Cli/bin/Release/net11.0'):
+        pins.extend(sorted((ROOT / folder).rglob('*')))
     lines = ['namespace ccn_engine', '', 'priv fn engine_version() -> str { ' +
              json.dumps(os.environ.get('CODECALLNAVIGATOR_RELEASE_VERSION', version)).replace('$', '$$') + ' }',
              'priv fn engine_build() -> AnalyzerBuild {', '    let pins = Map.new<str, str>()']
