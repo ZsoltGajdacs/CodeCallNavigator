@@ -1,0 +1,58 @@
+namespace ccn_desktop
+
+priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool)
+    -> Output needs { Processes } fails { ClientError } {
+    if cancelled() { fail job_stopped() }
+    if job.work is .Analyze(targets) {
+        let digest = analyze_project(job.engine, job.descriptor, targets, cancelled)?
+        client.descriptor.generation = .Some(move digest)
+    }
+    if job.work is .Preview(path) {
+        let encoded = std.json.encode(path)
+        let reply = query_cli(mut client, .LiveSource, "{\"path\":$encoded}", cancelled)?
+        let .Source(text) = reply.answer else { fail protocol("Expected a source preview") }
+        return .Preview(move text)
+    }
+    if client.graph.is_none() {
+        let _ = query_cli(mut client, .Snapshot, "{}", cancelled)?
+    }
+    if job.work is .Layout {
+        let .Some(index) = client.graph else { fail protocol("Layout requires a graph") }
+        return .Layout(layout_graph(index, cancelled)?)
+    }
+    let graph = client.graph.take() ?? fail protocol("Missing graph")
+    .Adopt(Loaded { descriptor: client.descriptor.clone(), graph })
+}
+
+priv fn run_job(mut session: Option<QueryClient>, job: Job, cancelled: () -> bool)
+    -> Output needs { Processes } fails { ClientError } {
+    let reuse = job.work is .Preview(_) || job.work is .Layout
+    if session is .Some(old) && (!reuse || old.descriptor != job.descriptor || old.pipe.engine != job.engine) {
+        let previous = session.take() ?? fail protocol("Missing worker")
+        disconnect(mut previous.pipe)
+        if previous.pipe.cleanup_failed { fail cleanup_error("Previous worker cleanup failed") }
+        session = .None
+    }
+    let client = session.take() ?? QueryClient {
+        pipe: Transport { engine: job.engine.clone() }, descriptor: job.descriptor.clone()
+    }
+    let result = try execute_job(mut client, job, cancelled)
+    if reuse && result.is_ok() && !cancelled() {
+        session = .Some(move client)
+    } else {
+        disconnect(mut client.pipe)
+        if client.pipe.cleanup_failed { fail cleanup_error("Worker cleanup failed") }
+    }
+    if result is .Err(reason) && reason.code == "worker_cleanup_failed" { fail reason.clone() }
+    if cancelled() { fail job_stopped() }
+    match result {
+        .Ok(value) => value,
+        .Err(reason) => fail reason,
+    }
+}
+
+priv fn perform_job(mut session: Option<QueryClient>, move job: Job, cancelled: () -> bool)
+    -> Completion needs { Processes } {
+    let result = try run_job(mut session, job, cancelled)
+    Completion { job, result }
+}

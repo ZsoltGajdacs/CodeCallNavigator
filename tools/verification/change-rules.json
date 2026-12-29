@@ -130,6 +130,7 @@
       "id": "blood-desktop",
       "patterns": [
         "blood/desktop/*.blood",
+        "tools/verification/desktop_jobs_probe.blood",
         "tools/verification/desktop_probe.blood"
       ],
       "correctness": [

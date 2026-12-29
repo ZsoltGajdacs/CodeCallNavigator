@@ -1,0 +1,81 @@
+namespace ccn_desktop
+
+priv fn cleanup_error(message: str) -> ClientError {
+    ClientError { kind: .Transport, code: "worker_cleanup_failed", message: message.clone() }
+}
+
+priv fn job_stopped() -> ClientError { ClientError { kind: .Cancelled, message: "Desktop job cancelled" } }
+
+priv fn job_exit(handle: u64, move result: Result<str, ClientError>, cancelled: () -> bool)
+    -> str needs { Processes } fails { ClientError } {
+    let owner = Transport { engine: "", handle }
+    disconnect(mut owner)
+    if owner.cleanup_failed { fail cleanup_error("Worker could not confirm descendant cleanup") }
+    if cancelled() { fail job_stopped() }
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}
+
+priv fn analyze_project(engine: str, descriptor: Descriptor, targets: [ccn_core.BuildTarget], cancelled: () -> bool)
+    -> str needs { Processes } fails { ClientError } {
+    if cancelled() { fail job_stopped() }
+    if engine.is_empty() || engine.contains("\0") { fail protocol("Invalid analysis executable") }
+    let input = analysis_input(descriptor, targets)?
+    let child = Processes.spawn("$engine\0serve-once\0", [], 1, [])
+    if child <= 0 { fail transport_error("Cannot launch serve-once ($child)") }
+    let handle = child.to_u64()
+    let result = try run_analysis_job(handle, descriptor, move input, cancelled)
+    job_exit(handle, move result, cancelled)?
+}
+
+// Unlike a one-shot query, EOF here is a cancellation request. Keep stdin
+// open and append at most one explicit cancel frame after the full request.
+priv fn run_analysis_job(handle: u64, descriptor: Descriptor, move input: Vec<u8>, cancelled: () -> bool)
+    -> str needs { Processes } fails { ClientError } {
+    let state = JobAnalysis {}
+    let started = std.perf.now_ns()
+    let finishing: Option<u64> = .None
+    let stopping = false
+    let sent = 0u64
+    let scratch = Vec.filled<u8>(65536, 0)
+    let diagnostic = std.bytes.Bytes.new()
+    loop {
+        let now = std.perf.now_ns()
+        let status = Processes.poll(handle)
+        if status < -1 { fail transport_error("Analysis ownership lost") }
+        if !stopping && cancelled() {
+            stopping = true
+            if finishing.is_none() { finishing = .Some(now) }
+            if status < 0 && !analysis_terminal(state) {
+                if Processes.capture(handle) != 0 && Processes.poll(handle) < 0 {
+                    fail transport_error("Cannot capture analysis children")
+                }
+                input.push_str("{\"command\":\"cancel\",\"version\":2}\n")
+            }
+        }
+        if finishing is .Some(at) && now-at >= 5000000000 {
+            fail ClientError { kind: .Timeout, message: "Analysis did not stop in five seconds" }
+        }
+        if !state.hello && now-started >= 120000000000 {
+            fail ClientError { kind: .Timeout, message: "Analysis did not send its hello" }
+        }
+        let err = Processes.io(handle, 2, mut scratch)
+        if err < -1 { fail transport_error("Cannot read analysis diagnostics") }
+        if err > 0 && diagnostic.len() < 4096 {
+            diagnostic.push_bytes(scratch[..std.num.min(err.to_u64(), 4096-diagnostic.len())])
+        }
+        let n = Processes.io(handle, 1, mut scratch)
+        if n < -1 { fail transport_error("Cannot read analysis events") }
+        if n > 0 { analysis_chunk(mut state, descriptor, scratch[..n.to_u64()])? }
+        if finishing.is_none() && (analysis_terminal(state) || n == 0 || status >= 0) { finishing = .Some(now) }
+        if status >= 0 && n <= 0 && err <= 0 {
+            if stopping { fail job_stopped() }
+            if sent != input.len() { fail protocol("Analysis closed before receiving the request") }
+            return analysis_result(state, status, diagnostic.into_str_lossy())?
+        }
+        let before = sent
+        if status < 0 && sent < input.len() && !analysis_terminal(state) {
+            sent = send_chunk(handle, mut input, sent, true)?
+        }
+        if n <= 0 && err <= 0 && before == sent { Processes.pause() }
+    }
+}

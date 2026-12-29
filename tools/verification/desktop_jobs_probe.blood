@@ -1,0 +1,170 @@
+namespace ccn_desktop
+
+// Link only into the isolated desktop probe. Hold actual completed values to
+// control delivery order independently of scheduler speed or CLI latency.
+priv struct ProbeProjects { engine: str, first: str, second: str }
+
+priv fn probe_submit(lane: WorkerLane, move job: Job) fails { ClientError } {
+    if !submit(lane, move job) { fail protocol("Worker refused request") }
+}
+
+priv fn probe_wait(lane: WorkerLane) -> Completion needs { Processes } fails { ClientError } {
+    let start = std.perf.now_ns()
+    loop {
+        if poll(lane) is .Some(done) { return done }
+        if std.perf.now_ns() - start > 120000000000 { fail protocol("Worker deadline expired") }
+        Processes.pause()
+    }
+}
+
+priv fn probe_success(lane: WorkerLane) -> Completion needs { Processes } fails { ClientError } {
+    let done = probe_wait(lane)?
+    if done.result is .Err(e) { fail e.clone() }
+    done
+}
+
+priv fn probe_open(mut desk: Desktop, workers: Workers, engine: str, project: str) needs { Processes } fails { ClientError } {
+    let target = descriptor_for(project, [], .None)?
+    probe_submit(workers.foreground, schedule(mut desk, engine, target, .Open)?)?
+    let done = probe_success(workers.foreground)?
+    if !receive_job(mut desk, workers, move done) || desk.project != project || !ccn_core.history_digest(desk.generation) {
+        fail protocol("Failed to adopt open result")
+    }
+}
+
+priv fn probe_analysis(mut desk: Desktop, workers: Workers, projects: ProbeProjects, pinned: Descriptor) fails { ClientError } {
+    let path = projects.first.clone()
+    path.push("/tsconfig.json")
+    let target = ccn_core.BuildTarget { label: "tsconfig.json", path, kind: "typescript", language: "typescript" }
+    probe_submit(workers.foreground, schedule(mut desk, projects.engine, pinned, .Analyze([target]))?)?
+}
+
+priv fn probe_swaps(mut desk: Desktop, workers: Workers, projects: ProbeProjects)
+    -> str needs { Processes } fails { ClientError } {
+    let first = desk.generation.clone()
+    let context = descriptor_for(projects.first, [], .Some(first.clone()))?
+    let path = projects.first.clone()
+    path.push("/main.ts")
+    probe_submit(workers.preview, schedule(mut desk, projects.engine, context, .Preview(path.clone()))?)?
+    let old = probe_success(workers.preview)?
+    probe_open(mut desk, workers, projects.engine, projects.second)?
+    let second = desk.generation.clone()
+    probe_open(mut desk, workers, projects.engine, projects.first)?
+    let revision = desk.revision
+    if receive_job(mut desk, workers, move old) || desk.revision != revision || desk.saved != .Some(context.clone()) || desk.preview.is_some() {
+        fail protocol("Preview crossed a round trip between projects")
+    }
+
+    // Supersede a real successful open before it reaches the owner.
+    let other = descriptor_for(projects.second, [], .None)?
+    probe_submit(workers.foreground, schedule(mut desk, projects.engine, other, .Open)?)?
+    let late = probe_success(workers.foreground)?
+    let missing = projects.second.clone()
+    missing.push("/missing")
+    let unavailable = descriptor_for(missing, [], .None)?
+    probe_submit(workers.foreground, schedule(mut desk, projects.engine, unavailable, .Open)?)?
+    let failed = probe_wait(workers.foreground)?
+    if !failed.result.is_err() || !receive_job(mut desk, workers, move failed) || desk.issue.is_none() ||
+        receive_job(mut desk, workers, move late) || desk.project != projects.first || desk.saved != .Some(context.clone()) {
+        fail protocol("Failed replacement lost the previous workspace")
+    }
+    second
+}
+
+priv fn probe_refresh(mut desk: Desktop, workers: Workers, projects: ProbeProjects)
+    needs { Processes } fails { ClientError } {
+    let previous = desk.saved.clone() ?? fail protocol("Missing adopted address")
+    let path = projects.first.clone()
+    path.push("/main.ts")
+    if !dispatch(mut desk, .Pan(35.0, -12.0)) { fail protocol("Could not adjust camera") }
+    let x = desk.camera.x
+    let y = desk.camera.y
+    let epoch = desk.epoch
+    let frame = Frame { width: 800.0, height: 600.0, scale: 2.0, now_ms: 10 }
+    let metrics = TextMetrics { width: 50.0, ascent: 12.0, descent: 4.0 }
+    let open = publish(desk, frame, metrics)
+    let held = try probe_concurrent(mut desk, workers, projects, previous, path)
+    let unchanged = open.with({ view => previous.generation == .Some(view.generation.clone()) && view.project == projects.first })
+    open.release()
+    if held is .Err(e) { fail e.clone() }
+    if !unchanged || desk.epoch != epoch + 1 || desk.camera.x != x || desk.camera.y != y ||
+        desk.saved == .Some(previous.clone()) || desk.project != projects.first || desk.issue.is_some() {
+        fail protocol("Refresh damaged presentation or project binding")
+    }
+}
+
+priv fn probe_concurrent(mut desk: Desktop, workers: Workers, projects: ProbeProjects, previous: Descriptor, path: str)
+    needs { Processes } fails { ClientError } {
+    probe_submit(workers.preview, schedule(mut desk, projects.engine, previous, .Preview(path.clone()))?)?
+    probe_submit(workers.layout, schedule(mut desk, projects.engine, previous, .Layout)?)?
+    probe_analysis(mut desk, workers, projects, previous)?
+    let preview = probe_success(workers.preview)?
+    let layout = probe_success(workers.layout)?
+    let refresh = probe_success(workers.foreground)?
+    let .Ok(.Preview(text)) = preview.result else { fail protocol("Missing live preview") }
+    if text.file != path || !text.content.contains("function leaf") { fail protocol("Wrong preview source") }
+    let .Ok(.Layout(size)) = layout.result else { fail protocol("Missing graph layout") }
+    if size.width <= 0.0 || size.height <= 0.0 { fail protocol("Empty graph layout") }
+    if !receive_job(mut desk, workers, move refresh) { fail protocol("Analysis result rejected") }
+    let revision = desk.revision
+    let current = descriptor_for(projects.first, desk.roots, .Some(desk.generation.clone()))?
+    if receive_job(mut desk, workers, move layout) || receive_job(mut desk, workers, move preview) || revision != desk.revision ||
+        desk.layout.is_some() || desk.preview.is_some() || desk.saved != .Some(current.clone()) {
+        fail protocol("Obsolete presentation job mutated adopted generation")
+    }
+}
+
+priv fn probe_shutdown(mut desk: Desktop, workers: Workers, projects: ProbeProjects)
+    needs { Processes, std.sys.Stdio } fails { ClientError } {
+    let previous = desk.saved.clone() ?? fail protocol("Missing adopted address")
+    probe_analysis(mut desk, workers, projects, previous)?
+    // The test releases this barrier after observing the compiler grandchild.
+    let input = std.bytes.Bytes.new()
+    let count = std.sys.Stdio.read_in_max(mut input, 1) ?? fail protocol("Shutdown read failed")
+    if count != 1 || input.view_of()[0] != 81 || lane_running(workers.foreground) == 0 { fail protocol("No active analysis at shutdown") }
+    if !cancel_foreground(mut desk, workers) { fail protocol("Cancellation rejected") }
+    shutdown(mut desk)
+    let done = probe_wait(workers.foreground)?
+    let .Err(error) = done.result else { fail protocol("Cancelled analysis succeeded") }
+    if error.kind != .Cancelled { fail error.clone() }
+    let revision = desk.revision
+    if receive_job(mut desk, workers, move done) || desk.revision != revision || desk.saved != .Some(previous.clone()) {
+        fail protocol("Closed desktop accepted a completion")
+    }
+}
+
+priv fn probe_jobs_case(workers: Workers, projects: ProbeProjects, scenario: str)
+    -> str needs { Processes, std.sys.Stdio } fails { ClientError } {
+    let desk = desktop()
+    probe_open(mut desk, workers, projects.engine, projects.first)?
+    if scenario == "shutdown" {
+        probe_shutdown(mut desk, workers, projects)?
+        return r#"{"cancelled":true}"#
+    }
+    if scenario != "swap" { fail protocol("Unknown job scenario") }
+    let initial = desk.generation.clone()
+    let second = probe_swaps(mut desk, workers, projects)?
+    probe_refresh(mut desk, workers, projects)?
+    let generation = desk.generation.clone()
+    close_workspace(mut desk, workers)
+    "{\"initial\":\"$initial\",\"second\":\"$second\",\"generation\":\"$generation\"}"
+}
+
+priv fn jobs_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, Processes, std.tasks.Tasks } {
+    let scenario = std.sys.Env.arg(1) ?? return 2
+    let projects = ProbeProjects { engine: std.sys.Env.arg(2) ?? return 2, first: std.sys.Env.arg(3) ?? return 2,
+        second: std.sys.Env.arg(4) ?? return 2 }
+    with_workers({ workers =>
+        let outcome = try probe_jobs_case(workers, projects, scenario)
+        stop_workers(workers)
+        let text = match outcome {
+            .Ok(value) => value,
+            .Err(error) => probe_error(error),
+        }
+        let status: u8 = if outcome.is_err() { 1 } else { 0 }
+        match try std.sys.Stdio.write_out_no_sigpipe("$text\n") {
+            .Ok(_) => status,
+            .Err(_) => 3,
+        }
+    })
+}

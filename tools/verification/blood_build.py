@@ -192,11 +192,12 @@ def stage_desktop_probe(source: Path, workspace: Path):
     (workspace / 'workspace.blood').write_text(
         f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "desktop"] }}\n')
     desktop = workspace / 'desktop'
-    shutil.copyfile(ROOT / 'tools/verification/desktop_probe.blood', desktop / 'desktop_probe.blood')
+    for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood'):
+        shutil.copyfile(ROOT / 'tools/verification' / probe, desktop / probe)
     manifest = desktop / 'package.blood'
-    manifest.write_text(manifest.read_text().replace('caps: []', 'caps: [.Stdio, .Env]'))
+    manifest.write_text(manifest.read_text().replace('caps: []', 'caps: [.Stdio, .Env, .Scheduler]'))
     main = desktop / 'main.blood'
-    entry = 'pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } { provide { Processes } { desktop_probe() } }'
+    entry = 'pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } { provide { Processes, std.tasks.PoolTasks } { if std.sys.Env.arg(0) == .Some("jobs") { jobs_probe() } else { desktop_probe() } } }'
     if main.read_text().count('pub fn main() {}') != 1:
         raise ValueError('Expected the headless desktop entry point')
     main.write_text(main.read_text().replace('pub fn main() {}', entry))

@@ -24919,6 +24919,50 @@
       "purpose": "Real pipe fault probe for desktop capabilities limit and process teardown."
     },
     {
+      "id": "tests/test_blood_desktop_jobs.py::DesktopJobs.test_project_swaps_and_concurrent_refresh",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_jobs.py",
+      "test_name": "test_blood_desktop_jobs.DesktopJobs.test_project_swaps_and_concurrent_refresh",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "graphviz",
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only concurrent real engine, preview and Graphviz jobs can prove CLI generation binding across swaps and delayed delivery."
+    },
+    {
+      "id": "tests/test_blood_desktop_jobs.py::DesktopJobs.test_shutdown_cancels_active_workers",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_jobs.py",
+      "test_name": "test_blood_desktop_jobs.DesktopJobs.test_shutdown_cancels_active_workers",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "graphviz",
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only a running compiler and its engine can prove shutdown reaps descendants and preserves the readable generation."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

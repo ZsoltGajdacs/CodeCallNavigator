@@ -1,6 +1,6 @@
 namespace ccn_desktop
 
-priv extern service Processes {
+priv shareable extern service Processes {
     fn spawn(argv: [u8], cwd: [u8], protocol: u64, environment: [u8]) -> i64 = "ccn_proc_spawn"
     fn io(handle: u64, channel: u64, mut data: [u8]) -> i64 = "ccn_proc_io"
     fn poll(handle: u64) -> i64 = "ccn_proc_poll"

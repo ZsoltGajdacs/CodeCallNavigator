@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T21:29:05Z'
+updated_date: '2026-12-29T21:44:51Z'
 ---
 ## TASK-150 reference and restore
 
@@ -566,3 +566,11 @@ DesktopCost used the same saved 300-symbol 6000-edge generation through the Bloo
 | Blood one-shot | 138.972 | 16.910 | 16.872 | 8704 | No session |
 
 Both persistent sessions released all retained flow bytes (Rust 161724, Blood 104520). No one-shot process was launched for idle release. The UI can link desktop but cannot call its private foreign service. Retain the shared OS bridge until the SDK supplies bounded partial writes and descendant cleanup that pass the same pipe tests. Analysis and observation have independent lifetimes in TASK-187.
+
+## TASK-185 desktop jobs and generation adoption
+
+Reference cases in src/jobs, src/background_work.rs, src/workspace.rs, src/graph_install.rs and src/generation_reload.rs. Open, pinned reload and successful analysis install only a complete indexed CLI snapshot. Active descriptor, epoch and lane tickets gate publication. Compatible projects keep the camera and surviving navigation identities. Switching projects clears them. Queued work has a single replaceable slot. Cancellation, retirement and shutdown release process ownership on workers.
+
+On macOS arm64 Blood 0.0.26, the development selector passed 39 desktop cases. Focused final changes-_2npsr2u passed 16 stages against the local tooling checkpoint. Setup 11.47 s, compilation 175.87 s, tests 71.49 s, cleanup 2.57 s and other 0.13 s. DesktopJobs ran project round trips, concurrent TypeScript analysis, live source and Graphviz, late delivery during a held view and shutdown with an observed Node descendant against Rust and Blood. Rust read back the retained or refreshed digest. Full-base tooling and native verification remain at phase end.
+
+The private process bridge and latest-pending worker policy can be replaced when standard APIs pass the same cancellation, retirement, descendant cleanup and stale completion tests. This slice uses explicit analysis roots and publishes stage labels and preview identity. TASK-187 owns initial root inference and detailed progress, later projection and source tasks own presentation content. Layout currently reports measured bounds. No native framework is involved.

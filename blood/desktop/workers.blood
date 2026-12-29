@@ -1,0 +1,165 @@
+namespace ccn_desktop
+
+// A single coordinator submits and polls. The worker exclusively owns the CLI
+// session and publishes only completed values. IDs are positive and never reused.
+priv struct WorkerLane {
+    current: std.sync.Atomic<u64>
+    cancelled: std.sync.Atomic<u64>
+    running: std.sync.Atomic<u64>
+    incoming: std.sync.Channel<Option<Job>>
+    completed: std.sync.Channel<Completion>
+}
+
+priv struct Workers {
+    foreground: WorkerLane
+    preview: WorkerLane
+    layout: WorkerLane
+}
+
+priv fn new_lane() -> WorkerLane {
+    WorkerLane {
+        current: std.sync.Atomic.new(0u64)
+        cancelled: std.sync.Atomic.new(0u64)
+        running: std.sync.Atomic.new(0u64)
+        incoming: std.sync.Channel.new<Option<Job>>(1)
+        completed: std.sync.Channel.new<Completion>(1)
+    }
+}
+
+priv fn lane_running(lane: WorkerLane) -> u64 { lane.running.load(.Acquire) }
+
+priv fn lane_busy(lane: WorkerLane) -> bool {
+    lane.current.load(.Acquire) != 0 || lane_running(lane) != 0
+}
+
+priv fn submit(lane: WorkerLane, move job: Job) -> bool {
+    if job.id == 0 || lane.incoming.is_closed() { return false }
+    lane.current.store(job.id, .Release)
+    // The worker may already have taken the previous item. In that case the
+    // current id also cancels it, without waiting for its subprocess to exit.
+    let _ = lane.incoming.try_recv()
+    if lane.incoming.try_send(.Some(move job)).is_ok() { return true }
+    lane.current.store(0, .Release)
+    false
+}
+
+// An explicit cancellation preserves the terminal reply, unlike supersession.
+priv fn cancel_job(lane: WorkerLane) -> bool {
+    let id = lane.current.load(.Acquire)
+    if id == 0 { return false }
+    lane.cancelled.store(id, .Release)
+    true
+}
+
+priv fn invalidate(lane: WorkerLane) {
+    lane.current.store(0, .Release)
+    let _ = lane.incoming.try_recv()
+    let _ = lane.completed.try_recv()
+}
+
+priv fn poll(lane: WorkerLane) -> Option<Completion> {
+    let reply = lane.completed.try_recv().ok() ?? return .None
+    // Publishing may race a newer submission, so also check at delivery.
+    if reply.job.id != lane.current.load(.Acquire) { return .None }
+    lane.current.store(0, .Release)
+    .Some(move reply)
+}
+
+// A retirement wakes an idle lane to release its graph and child. If a
+// newer job replaces the wakeup, run_job rechecks the context before reuse.
+priv fn retire_lane(lane: WorkerLane) {
+    invalidate(lane)
+    let _ = lane.incoming.try_send(.None)
+}
+
+priv fn receive_job(mut desk: Desktop, workers: Workers, move reply: Completion) -> bool {
+    let epoch = desk.epoch
+    if !deliver(mut desk, move reply) { return false }
+    if epoch != desk.epoch {
+        retire_lane(workers.preview)
+        retire_lane(workers.layout)
+    }
+    true
+}
+
+priv fn cancel_foreground(mut desk: Desktop, workers: Workers) -> bool {
+    if !dispatch(mut desk, .Cancel) { return false }
+    let _ = cancel_job(workers.foreground)
+    true
+}
+
+priv fn close_workspace(mut desk: Desktop, workers: Workers) {
+    shutdown(mut desk)
+    stop_workers(workers)
+}
+
+priv fn release_session(mut session: Option<QueryClient>) -> bool needs { Processes } {
+    let client = session.take() ?? return true
+    disconnect(mut client.pipe)
+    !client.pipe.cleanup_failed
+}
+
+priv fn worker_loop(lane: WorkerLane) -> bool needs { Processes } {
+    let clean = true
+    let session: Option<QueryClient> = .None
+    loop {
+        let next = lane.incoming.recv() ?? break
+        let .Some(job) = next else {
+            if !release_session(mut session) { clean = false }
+            continue
+        }
+        let id = job.id
+        if lane.current.load(.Acquire) != id { continue }
+        lane.running.store(id, .Release)
+        let reply = perform_job(mut session, move job, { =>
+            lane.current.load(.Acquire) != id || lane.cancelled.load(.Acquire) == id
+        })
+        if reply.result is .Err(reason) && reason.code == "worker_cleanup_failed" { clean = false }
+        if lane.current.load(.Acquire) == id {
+            // Only this worker publishes. Any older unread result is stale.
+            let _ = lane.completed.try_recv()
+            let _ = lane.completed.try_send(move reply)
+        }
+        lane.running.store(0, .Release)
+    }
+    release_session(mut session) && clean
+}
+
+priv fn stop_lane(lane: WorkerLane) {
+    if lane.incoming.is_closed() { return }
+    invalidate(lane)
+    lane.incoming.close()
+    lane.completed.close()
+}
+
+priv fn stop_workers(workers: Workers) {
+    stop_lane(workers.foreground)
+    stop_lane(workers.preview)
+    stop_lane(workers.layout)
+}
+
+priv fn release_lane(move lane: WorkerLane) {
+    let WorkerLane { incoming, completed, .. } = move lane
+    std.sync.Channel.release(move incoming)
+    std.sync.Channel.release(move completed)
+}
+
+priv fn with_workers(body: Workers -> u8 from { body }) -> u8 needs { Processes, std.tasks.Tasks } {
+    let workers = Workers { foreground: new_lane(), preview: new_lane(), layout: new_lane() }
+    let status = scope(max_concurrency = 3) {
+        let foreground = fork { worker_loop(workers.foreground) }
+        let preview = fork { worker_loop(workers.preview) }
+        let layout = fork { worker_loop(workers.layout) }
+        let outcome = body(workers)
+        stop_workers(workers)
+        let first = std.tasks.Task.join_ok(move foreground)
+        let second = std.tasks.Task.join_ok(move preview)
+        let third = std.tasks.Task.join_ok(move layout)
+        if first && second && third { outcome } else { 2u8 }
+    }
+    let Workers { foreground, preview, layout } = move workers
+    release_lane(move foreground)
+    release_lane(move preview)
+    release_lane(move layout)
+    status
+}

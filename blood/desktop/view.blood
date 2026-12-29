@@ -1,6 +1,10 @@
 namespace ccn_desktop
 
 pub struct Prepared {
+    epoch: u64
+    layout: Option<LayoutSize>
+    preview_file: Option<str>
+    camera: Camera
     revision: u64
     project: str
     generation: str
@@ -32,7 +36,8 @@ pub fn publish(desk: Desktop, frame: Frame, metrics: TextMetrics) -> std.sync.Sh
     let commands = Commands { back: !desk.past.is_empty(), forward: !desk.future.is_empty(),
         cancel: desk.progress.is_some(), retry: desk.issue.is_some(), graph: !desk.generation.is_empty() }
     let heading = measured_target(frame, heading_role(desk), Point { x: 8.0, y: 8.0 }, metrics)
-    std.sync.Shared.new(Prepared { revision: desk.revision, project: desk.project.clone(),
+    let preview_file: Option<str> = match desk.preview { .Some(source) => .Some(source.file.clone()), .None => .None }
+    std.sync.Shared.new(Prepared { preview_file, layout: desk.layout, epoch: desk.epoch, camera: desk.camera, revision: desk.revision, project: desk.project.clone(),
         generation: desk.generation.clone(), progress: desk.progress.clone(), issue: desk.issue.clone(),
         commands, location: desk.here.clone(), selection: desk.selection.clone(), pane: desk.pane.clone(),
         frame, heading })

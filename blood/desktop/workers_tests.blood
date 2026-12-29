@@ -1,0 +1,30 @@
+namespace ccn_desktop
+
+test "desktop pending lane retains only the newest job and rejects work after stop" {
+    let desk = desktop()
+    let context = job_context("/project", "current")?
+    let first = schedule(mut desk, "cli", context, .Open)?
+    let second = schedule(mut desk, "cli", context, .Open)?
+    let last = schedule(mut desk, "cli", context, .Open)?
+    let latest = second.id
+    let lane = new_lane()
+    assert !lane_busy(lane) && !cancel_job(lane)
+    assert submit(lane, move first) && cancel_job(lane)
+    assert submit(lane, move second)
+    assert lane_busy(lane) && lane_running(lane) == 0
+    assert lane.incoming.len() == 1 && lane.cancelled.load(.Acquire) != latest
+    if lane.incoming.try_recv() is .Ok(.Some(job)) {
+        assert job.id == latest
+        assert cancel_job(lane) && lane.cancelled.load(.Acquire) == latest
+        let reply = Completion { job, result: .Err(protocol("retired")) }
+        invalidate(lane)
+        assert lane.completed.try_send(move reply).is_ok()
+        assert poll(lane).is_none() && !lane_busy(lane)
+    } else {
+        assert false
+    }
+    stop_lane(lane)
+    stop_lane(lane)
+    assert !submit(lane, move last)
+    release_lane(move lane)
+}

@@ -67,7 +67,7 @@ def check_source(member, text):
     if member == 'desktop':
         # The UI's dependency grant allows linking the bridge, never calling
         # it. Bare declarations are public in Blood.
-        private_removed = re.sub(r'\bpriv\s+extern\s+service\b', '', text)
+        private_removed = re.sub(r'\bpriv\s+(?:shareable\s+)?extern\s+service\b', '', text)
         if re.search(r'\bextern\s+service\b', private_removed):
             raise ValueError('Desktop foreign services must be private')
     names = set(re.findall(r'\bccn_(\w+)\b', text))

@@ -1,0 +1,98 @@
+namespace ccn_desktop
+
+priv struct JobAnalysis {
+    pending: Vec<u8> = []
+    hello: bool = false
+    progress: str = ""
+    digest: Option<str> = .None
+    failure: Option<ClientError> = .None
+}
+
+priv fn analysis_input(descriptor: Descriptor, targets: [ccn_core.BuildTarget]) -> Vec<u8> fails { ClientError } {
+    if targets.is_empty() { fail protocol("Select a build target") }
+    let linked = Vec.new<str>()
+    for root in descriptor.roots { linked.push("[${std.json.encode(root.name)},${std.json.encode(root.path)}]") }
+    let request = "{\"version\":2,\"command\":\"analyze\",\"failure_version\":2,\"infer_linked_roots\":false"
+    request.push(",\"project\":${std.json.encode(descriptor.project)},\"roots\":[${std.text.join(linked, ",")}]")
+    request.push(",\"targets\":${std.json.encode(targets.to_vec())},\"expected_generation\":${std.json.encode(descriptor.generation)}}\n")
+    if !request_fits(request.len()) { fail ClientError { kind: .Limit, message: "Analysis request exceeds 4 MiB" } }
+    let input = Vec.new<u8>()
+    input.push_str(request)
+    input
+}
+
+// The worker cannot install a result produced with a different addressing map.
+priv fn completed_digest(descriptor: Descriptor, row: std.json.DocNode) -> str fails { ClientError } {
+    let digest = string_value(row, "digest")?
+    if !ccn_core.history_digest(digest) { fail protocol("Invalid analysis digest") }
+    let _ = nav_list(row, "fingerprints")?
+    let _ = string_value(row, "engine_versions")?
+    if !attribute(row, "metrics")?.is_object() { fail protocol("Invalid analysis metrics") }
+    let expected = Map.new<str,str>()
+    expected.insert("repo", descriptor.project.clone())
+    for root in descriptor.roots { expected.insert(root.name.clone(), root.path.clone()) }
+    let roots = nav_list(row, "roots")?
+    let it = roots.elems()
+    while it.next(roots) is .Some(pair) {
+        if !pair.is_array() || pair.len() != 2 { fail protocol("Invalid analysis root") }
+        let name = pair.at(0) ?? fail protocol("Missing analysis root name")
+        let path = pair.at(1) ?? fail protocol("Missing analysis root path")
+        let key = name.as_str() ?? fail protocol("Invalid analysis root name")
+        let actual = path.as_str() ?? fail protocol("Invalid analysis root path")
+        if expected.remove(key) != .Some(actual) {
+            fail protocol("Analysis roots differ from selected project")
+        }
+    }
+    if !expected.is_empty() { fail protocol("Missing analysis root") }
+    digest
+}
+
+priv fn analysis_terminal(state: JobAnalysis) -> bool { state.digest.is_some() || state.failure.is_some() }
+
+priv fn analysis_event(mut state: JobAnalysis, descriptor: Descriptor, line: str) fails { ClientError } {
+    let doc = client_document(line)?
+    let row = doc.root()
+    let event = string_value(row, "event")?
+    if !state.hello {
+        if event != "hello" || number_value(row, "version")? != 2 { fail protocol("Expected analysis hello v2") }
+        state.hello = true
+        return
+    }
+    match event {
+        "progress" => { state.progress = string_value(row, "message")? },
+        "complete" => { state.digest = .Some(completed_digest(descriptor, row)?) },
+        "failed" => {
+            let code = string_value(row, "code")?
+            let message = string_value(row, "message")?
+            if code.is_empty() || message.is_empty() { fail protocol("Incomplete analysis failure") }
+            let kind = if code == "cancelled" { FailureKind.Cancelled } else { FailureKind.Engine }
+            state.failure = .Some(ClientError { kind, code, message })
+        },
+        _ => fail protocol("Unexpected analysis event $event"),
+    }
+}
+
+priv fn analysis_chunk(mut state: JobAnalysis, descriptor: Descriptor, chunk: [u8]) fails { ClientError } {
+    let start = 0u64
+    while start < chunk.len() {
+        if analysis_terminal(state) { fail protocol("Data after terminal analysis event") }
+        let next = std.bytes.find_byte_opt(chunk[start..], 10)
+        let count = next ?? (chunk.len() - start)
+        if !response_fits("serve-once", state.pending.len(), count+1) {
+            fail ClientError { kind: .Limit, message: "Analysis event exceeds 512 MiB" }
+        }
+        state.pending.push_bytes(chunk[start..start+count])
+        if next.is_none() { break }
+        let text = std.bytes.to_str(state.pending) ?? fail protocol("Invalid analysis event encoding")
+        state.pending.clear()
+        analysis_event(mut state, descriptor, text)?
+        start += count+1
+    }
+}
+
+priv fn analysis_result(state: JobAnalysis, status: i64, diagnostic: str) -> str fails { ClientError } {
+    if !state.pending.is_empty() { fail protocol("Incomplete analysis event") }
+    if state.failure is .Some(error) { fail error.clone() }
+    if status != 0 { fail transport_error("Analysis exited ($status) $diagnostic") }
+    state.digest.clone() ?? fail protocol("Analysis exited without a result")
+}

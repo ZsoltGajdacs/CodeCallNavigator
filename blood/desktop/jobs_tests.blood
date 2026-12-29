@@ -1,0 +1,100 @@
+namespace ccn_desktop
+
+priv fn job_context(path: str, seed: str) -> Descriptor fails { ClientError } {
+    descriptor_for(path, [], .Some(ccn_core.graph_digest(seed)))?
+}
+
+priv fn loaded_example(context: Descriptor) -> Loaded fails { ClientError } {
+    let graph = navigation_graph() ?? fail protocol("Invalid fixture")
+    Loaded { descriptor: context.clone(), graph }
+}
+
+priv fn install_example(mut desk: Desktop, context: Descriptor) fails { ClientError } {
+    let job = schedule(mut desk, "cli", context, .Open)?
+    assert deliver(mut desk, Completion { job, result: .Ok(.Adopt(loaded_example(context)?)) })
+}
+
+test "open, reload and analysis share the same epoch barrier even after A B A" {
+    let desk = desktop()
+    let a = job_context("/a", "initial")?
+    let b = job_context("/b", "next")?
+    install_example(mut desk, a)?
+    let late = schedule(mut desk, "cli", a, .Layout)?
+    let old = schedule(mut desk, "cli", a, .Preview("/a/main.ts"))?
+    let superseded = schedule(mut desk, "cli", a, .Analyze([]))?
+    install_example(mut desk, b)?
+    install_example(mut desk, a)?
+    let revision = desk.revision
+    assert !deliver(mut desk, Completion { job: late, result: .Ok(.Layout(LayoutSize { width: 40.0, height: 50.0 })) })
+    assert !deliver(mut desk, Completion { job: old, result: .Err(protocol("old preview")) })
+    assert !deliver(mut desk, Completion { job: superseded, result: .Ok(.Adopt(loaded_example(b)?)) })
+    assert desk.revision == revision && desk.layout.is_none() && desk.saved == .Some(a.clone())
+    let reload = schedule(mut desk, "cli", job_context("/a", "new")?, .Reload)?
+    assert !deliver(mut desk, Completion { job: reload, result: .Ok(.Adopt(loaded_example(a)?)) })
+    assert desk.saved == .Some(a.clone()) && desk.epoch == 3
+}
+
+test "compatible adoption reconciles symbol history and preserves the camera" {
+    let desk = desktop()
+    let a = job_context("/a", "original")?
+    install_example(mut desk, a)?
+    assert dispatch(mut desk, .Focus("z"))
+    assert dispatch(mut desk, .Focus("removed"))
+    assert dispatch(mut desk, .Inspect("a"))
+    assert dispatch(mut desk, .Pan(35.0, -12.0))
+    let changed = descriptor_for("/a", [RootPath { name: "shared", path: "/common" }],
+        .Some(ccn_core.graph_digest("updated")))?
+    let refresh = schedule(mut desk, "cli", a, .Analyze([]))?
+    let same = job_context("/a", "updated")?
+    assert deliver(mut desk, Completion { job: refresh, result: .Ok(.Adopt(loaded_example(same)?)) })
+    assert desk.here.focus.is_none() && desk.selection == .Some("a")
+    assert dispatch(mut desk, .Back)
+    assert desk.here.focus == .Some("z")
+    install_example(mut desk, changed)?
+    assert desk.camera.x == 59.0 && desk.camera.y == 12.0 && !desk.auto_fit
+    assert desk.roots == changed.roots
+    install_example(mut desk, job_context("/b", "new")?)?
+    assert desk.camera.x == 24.0 && desk.auto_fit && desk.here.focus.is_none() && desk.past.is_empty()
+}
+
+test "obsolete preview and layout cannot change a newer selection or camera" {
+    let desk = desktop()
+    let a = job_context("/a", "first")?
+    install_example(mut desk, a)?
+    let first = schedule(mut desk, "cli", a, .Preview("/a/first"))?
+    let newer = schedule(mut desk, "cli", a, .Preview("/a/new"))?
+    assert !deliver(mut desk, Completion { job: first, result: .Err(protocol("cancelled")) })
+    let layout = schedule(mut desk, "cli", a, .Layout)?
+    assert dispatch(mut desk, .Pan(9.0, 0.0))
+    assert !deliver(mut desk, Completion { job: layout, result: .Ok(.Layout(LayoutSize { width: 15.0, height: 12.0 })) })
+    assert dispatch(mut desk, .Inspect("z"))
+    assert !deliver(mut desk, Completion { job: newer, result: .Err(protocol("cancelled")) })
+    assert desk.camera.x == 33.0 && desk.layout.is_none()
+}
+
+test "cancel, failure and shutdown preserve the last accepted graph and save address" {
+    let desk = desktop()
+    let prior = job_context("/a", "active")?
+    let other = job_context("/b", "next")?
+    install_example(mut desk, prior)?
+    let cancelled = schedule(mut desk, "cli", other, .Open)?
+    assert dispatch(mut desk, .Cancel)
+    assert !deliver(mut desk, Completion { job: cancelled, result: .Ok(.Adopt(loaded_example(other)?)) })
+    let bad = schedule(mut desk, "cli", other, .Open)?
+    assert deliver(mut desk, Completion { job: bad, result: .Err(protocol("read failed")) })
+    assert desk.saved == .Some(prior.clone()) && desk.issue.is_some() && desk.epoch == 1
+    let final_job = schedule(mut desk, "cli", other, .Open)?
+    shutdown(mut desk)
+    assert !deliver(mut desk, Completion { job: final_job, result: .Ok(.Adopt(loaded_example(other)?)) })
+    assert (try schedule(mut desk, "cli", prior, .Layout)).is_err()
+    assert !dispatch(mut desk, .Open("/c")) && desk.saved == .Some(prior.clone())
+}
+
+test "cancel before worker execution starts no process" {
+    let desk = desktop()
+    let job = schedule(mut desk, "cli", job_context("/a", "initial")?, .Open)?
+    let session: Option<QueryClient> = .None
+    let done = provide { Processes } { perform_job(mut session, move job, { => true }) }
+    assert done.result is .Err(reason) && reason.kind == .Cancelled
+    assert session.is_none()
+}

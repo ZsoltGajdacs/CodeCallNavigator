@@ -1,0 +1,141 @@
+namespace ccn_desktop
+
+@derive(Copy)
+pub struct Camera { x: f64 = 24.0, y: f64 = 24.0, zoom: f64 = 1.0 }
+priv struct Loaded { descriptor: Descriptor, graph: ccn_core.GraphIndex }
+priv enum Work { Open, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str), Layout }
+priv struct Job {
+    id: u64
+    epoch: u64
+    ticket: u64
+    binding: Option<Descriptor>
+    engine: str
+    descriptor: Descriptor
+    work: Work
+}
+priv enum Output { Adopt(Loaded), Preview(SourceText), Layout(LayoutSize) }
+priv struct Completion { job: Job, result: Result<Output, ClientError> }
+
+priv fn schedule(mut desk: Desktop, engine: str, descriptor: Descriptor, work: Work) -> Job fails { ClientError } {
+    if desk.closing || engine.is_empty() { fail protocol("Desktop unavailable") }
+    let id = desk.sequence + 1
+    match work {
+        .Preview(_) | .Layout => {
+            if desk.saved != .Some(descriptor.clone()) { fail protocol("Inactive project") }
+            if work is .Layout { desk.layout_id = id } else { desk.preview_id = id }
+        },
+        _ => {
+            if work is .Reload && (descriptor.generation.is_none() ||
+                descriptor.project != desk.project || descriptor.roots != desk.roots) {
+                fail protocol("Reload requires an active project and a target generation")
+            }
+            if !dispatch(mut desk, .Open(descriptor.project.clone())) { fail protocol("Cannot start open") }
+            if work is .Analyze(_) { let token = desk.ticket
+                let _ = report_open(mut desk, token, "Analyzing project") }
+        },
+    }
+    desk.sequence = id
+    Job { id, epoch: desk.epoch, ticket: desk.ticket, binding: desk.saved.clone(),
+        engine: engine.clone(), descriptor: descriptor.clone(), work: work.clone() }
+}
+
+priv fn survives(graph: ccn_core.GraphIndex, focus: Option<str>) -> bool {
+    if focus is .Some(id) { return ccn_core.node_index(graph, id).is_some() }
+    true
+}
+
+priv fn retained_locations(graph: ccn_core.GraphIndex, history: [Location], here: Location) -> Vec<Location> {
+    let kept = Vec.new<Location>()
+    for point in history {
+        if survives(graph, point.focus) && (kept.is_empty() || kept[kept.len()-1] != point) {
+            kept.push(point.clone())
+        }
+    }
+    if !kept.is_empty() && kept[kept.len()-1] == here { let _ = try kept.pop() }
+    kept
+}
+
+// All fallible work precedes this transition. Publish once after replacing the
+// graph, the navigation addresses and the descriptor eligible for persistence.
+priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
+    if desk.closing || desk.ticket != ticket { return false }
+    let .Some(task) = desk.progress else { return false }
+    let .Some(digest) = loaded.descriptor.generation else { return false }
+    if loaded.descriptor.project != task.project { return false }
+    if desk.project == task.project {
+        desk.auto_fit = false
+        if !survives(loaded.graph, desk.here.focus) { desk.here.focus = .None }
+        if !survives(loaded.graph, desk.selection) { desk.selection = .None }
+        desk.past = retained_locations(loaded.graph, desk.past, desk.here)
+        desk.future = retained_locations(loaded.graph, desk.future, desk.here)
+    } else {
+        desk.here = Location {}
+        desk.past.clear()
+        desk.future.clear()
+        desk.selection = .None
+        desk.camera = Camera {}
+        desk.auto_fit = true
+    }
+    desk.project = loaded.descriptor.project.clone()
+    desk.generation = digest.clone()
+    desk.roots = loaded.descriptor.roots.clone()
+    desk.saved = .Some(loaded.descriptor.clone())
+    desk.loaded = .Some(move loaded)
+    desk.progress = .None
+    desk.issue = .None
+    desk.pane = .Graph
+    desk.preview_id = 0
+    desk.layout_id = 0
+    desk.preview = .None
+    desk.layout = .None
+    desk.epoch += 1
+    desk.revision += 1
+    true
+}
+
+priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
+    let Completion { job, result } = move done
+    if desk.closing || desk.epoch != job.epoch || desk.saved != job.binding { return false }
+    match job.work {
+        .Preview(_) => {
+            if job.id != desk.preview_id { return false }
+            desk.preview_id = 0
+            desk.preview = match result {
+                .Ok(.Preview(text)) => .Some(move text),
+                .Err(_) => .None,
+                _ => return false,
+            }
+        },
+        .Layout => {
+            if job.id != desk.layout_id { return false }
+            desk.layout_id = 0
+            desk.layout = match result {
+                .Ok(.Layout(size)) => .Some(move size),
+                .Err(_) => .None,
+                _ => return false,
+            }
+        },
+        _ => {
+            if job.ticket != desk.ticket || desk.progress.is_none() { return false }
+            match result {
+                .Err(e) => return fail_open(mut desk, job.ticket, e.message),
+                .Ok(.Adopt(loaded)) => {
+                    if loaded.descriptor.project != job.descriptor.project ||
+                        loaded.descriptor.roots != job.descriptor.roots { return false }
+                    if !(job.work is .Analyze(_)) && job.descriptor.generation.is_some() &&
+                        loaded.descriptor.generation != job.descriptor.generation { return false }
+                    return adopt(mut desk, job.ticket, move loaded)
+                },
+                _ => return false,
+            }
+        },
+    }
+    desk.revision += 1
+    true
+}
+
+priv fn shutdown(mut desk: Desktop) {
+    desk.closing = true
+    desk.progress = .None
+    desk.revision += 1
+}
