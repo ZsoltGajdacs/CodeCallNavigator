@@ -25211,6 +25211,85 @@
       "purpose": "Compare compiler-proven Spring events and JAX-RS facts from real multi-module sources"
     },
     {
+      "id": "tests/test_blood_ts_worker.py::TypeScriptWorker.test_worker_epochs",
+      "runner": "python",
+      "file": "tests/test_blood_ts_worker.py",
+      "test_name": "test_blood_ts_worker.TypeScriptWorker.test_worker_epochs",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "typescript"
+      ],
+      "purpose": "Verify real worker reuse after edits and diagnostics, toolchain replacement and recovery after killing the owned Node child"
+    },
+    {
+      "id": "tests/test_blood_typescript.py::TypeScriptGraph.test_corpus",
+      "runner": "python",
+      "file": "tests/test_blood_typescript.py",
+      "test_name": "test_blood_typescript.TypeScriptGraph.test_corpus",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "node",
+        "typescript",
+        "rust-reference"
+      ],
+      "purpose": "Compare actual TypeScript project-local compilation, React, Next, observers and callable graphs with Rust"
+    },
+    {
+      "id": "tests/test_blood_typescript.py::TypeScriptGraph.test_references_and_shared_ownership",
+      "runner": "python",
+      "file": "tests/test_blood_typescript.py",
+      "test_name": "test_blood_typescript.TypeScriptGraph.test_references_and_shared_ownership",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "node",
+        "typescript",
+        "rust-reference"
+      ],
+      "purpose": "Compare the older supported compiler with references and shared source ownership"
+    },
+    {
+      "id": "tests/test_blood_typescript.py::TypeScriptGraph.test_diagnostic_groups_and_recovery",
+      "runner": "python",
+      "file": "tests/test_blood_typescript.py",
+      "test_name": "test_blood_typescript.TypeScriptGraph.test_diagnostic_groups_and_recovery",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "node",
+        "typescript",
+        "rust-reference"
+      ],
+      "purpose": "Compare real compiler diagnostic grouping and preservation of prior generations during repair"
+    },
+    {
+      "id": "tests/test_blood_typescript.py::TypeScriptGraph.test_unsupported_js_and_mismatched_version",
+      "runner": "python",
+      "file": "tests/test_blood_typescript.py",
+      "test_name": "test_blood_typescript.TypeScriptGraph.test_unsupported_js_and_mismatched_version",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "node",
+        "typescript",
+        "rust-reference"
+      ],
+      "purpose": "Verify JS policy and compiler package version mismatch at the real compiler boundary"
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

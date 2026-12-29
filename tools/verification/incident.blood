@@ -158,6 +158,9 @@ priv fn evaluate(input: str) -> str fails { std.Malformed, std.json.Bad, ccn_cor
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
     try {
+        if std.sys.Env.var("CCN_TS_SESSION_CONFIG") is .Some(config) {
+            return provide { ccn_engine.Storage, ccn_engine.Processes } { ccn_engine.ts_session_probe(config) }
+        }
         if std.sys.Env.var("CCN_PROCESS_PROBE") is .Some(request) {
             let result = provide { ccn_engine.Processes } { process_probe(request)? }
             std.sys.Stdio.write_out(result)?

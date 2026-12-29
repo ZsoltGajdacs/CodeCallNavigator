@@ -1,0 +1,33 @@
+namespace ccn_core
+
+test "TypeScript worker binds replies to the exact protocol epoch and operation" {
+    let reply = r#"{"version":1,"sequence":0,"status":"success","affected":1,"metadata":{"configs":["/p/tsconfig.json"],"watch_roots":["/p"],"sources":["/p/app.js"],"inputs":[],"dependency_inputs":[],"manifest_probes":[],"owners":{"/p/app.js":"/p/tsconfig.json"},"versions":{"adapter":"7","input_policy":"scoped_v1","boundary_rules":"1","build_evidence":"1","architecture_type_facts":"2","typescript":"5.9.3"}}}"#
+    let initial = ts_worker_reply(reply, 0, false)?
+    assert initial is .Success { metadata, graph } && graph.is_none() && metadata.owners.lookup("/p/app.js") == .Some("/p/tsconfig.json")
+    assert (try ts_worker_reply(reply, 1, false)).is_err()
+    assert (try ts_worker_reply(reply, 0, true)).is_err()
+}
+
+test "TypeScript compiler diagnostics preserve typed locations and grouped counts" {
+    let diagnostics = r#"{"compiler_version":"6.0.2","counts":{"project":1,"dependency":0,"unlocated":0},"examples":[{"group":"project","path":"/p/app.ts","line":2,"column":3,"code":2322,"message":"Bad type"}]}"#
+    let reply = "{\"version\":1,\"sequence\":2,\"status\":\"error\",\"error\":{\"code\":\"compiler_diagnostics\",\"message\":\"Cannot compile\",\"typescript\":$diagnostics}}"
+    let failure = ts_worker_reply(reply, 2, true)?
+    assert failure is .Failure { typescript, .. } && typescript == .Some(diagnostics)
+    let restart = r#"{"version":1,"sequence":3,"status":"restart","error":{"code":"restart_required","message":"Compiler changed","path":"/p/compiler.js"}}"#
+    let stale = ts_worker_reply(restart, 3, false)?
+    assert stale is .Failure { code, typescript, .. } && code == "restart_required" && typescript.is_none()
+}
+
+test "TypeScript worker rejects malformed failures and unexpected output" {
+    for reply in [
+        r#"{"version":2,"sequence":1,"status":"error","error":{"code":"adapter_failed","message":"bad"}}"#,
+        r#"{"version":1,"sequence":1,"status":"error","extra":false,"error":{"code":"adapter_failed","message":"bad"}}"#,
+        r#"{"version":1,"sequence":1,"status":"error","error":{"code":"adapter_failed","message":"bad","extra":3}}"#,
+        r#"{"version":1,"sequence":1,"status":"error","error":{"code":"compiler_diagnostics","message":"bad"}}"#,
+        r#"{"version":1,"sequence":1,"status":"error","error":{"code":"compiler_diagnostics","message":"bad","typescript":{"compiler_version":"6","counts":{"project":1,"dependency":0,"unlocated":0},"examples":[{"group":"project","code":7,"line":4294967296,"message":"bad"}]}}}"#,
+        r#"{"version":1,"sequence":1,"status":"error","graph":{},"error":{"code":"inputs_changed","message":"bad"}}"#,
+        r#"{"version":1,"sequence":1,"status":"restart","error":{"code":"analysis_failed","message":"bad"}}"#,
+    ] {
+        assert (try ts_worker_reply(reply, 1, false)).is_err()
+    }
+}

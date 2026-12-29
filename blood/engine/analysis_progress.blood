@@ -15,6 +15,7 @@ priv fn phase_name(phase: AnalysisPhase) -> str {
 priv struct StageCost { calls: u64 = 1, milliseconds: f64 }
 
 priv struct AnalysisRun {
+    ts: TsSession = TsSession {}
     channel: str
     maven_sources: Map<str, Vec<ccn_core.FileFingerprint>> = Map.new()
     started: u64
@@ -95,7 +96,11 @@ priv fn failure_fields(error: AnalysisError, version: u64) -> str {
     let out = ""
     if version >= 1 && error.target is .Some(target) && error.code == "failed" {
         out.push(",\"target\":{\"target\":${std.json.encode(target)},\"phase\":${std.json.encode(error.phase)}}")
-        if version >= 2 { out.push(",\"details\":{\"origin\":\"analysis_engine\"}") }
+        if version >= 2 && !error.origin.is_empty() {
+            out.push(",\"details\":{\"origin\":${std.json.encode(error.origin)}")
+            if error.typescript is .Some(details) { out.push(",\"typescript\":$details") }
+            out.push("}")
+        }
     }
     out
 }

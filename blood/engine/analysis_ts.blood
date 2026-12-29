@@ -7,44 +7,114 @@ priv struct TsPreparation {
     inputs: Vec<ccn_core.FileFingerprint>
 }
 
-priv fn ts_prepare_metadata(config: str, cancelled: () -> bool) -> ccn_core.TsMetadata
-    needs { Storage, Processes, std.sys.Env, std.sys.Process } fails { AnalysisError } {
-    let text = ts_adapter("prepare", config, cancelled)?
-    match try ccn_core.compiler_ts_metadata(text) {
-        .Ok(value) => value,
-        .Err(error) => fail AnalysisError { message: error.message },
+priv struct TsEpoch { metadata: ccn_core.TsMetadata, graph: Option<ccn_core.GraphData> }
+
+// Keep one compiler resident. An inactive target retains its observed inputs,
+// never an additional Node process. Startup must prove the same membership
+// when extraction resumes for a previously evicted target.
+priv struct TsSession { worker: Option<TsWorker> = .None }
+
+priv fn ts_release(mut session: TsSession)
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    if session.worker.take() is .Some(worker) { ts_close(move worker)? }
+}
+
+priv fn ts_active(session: TsSession, config: str) -> bool {
+    if session.worker is .Some(worker) { return worker.config == config }
+    false
+}
+
+priv fn ts_epoch(mut session: TsSession, config: str, action: str, cancelled: () -> bool) -> TsEpoch
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let command = action.clone()
+    loop {
+        check_attempt(cancelled)?
+        if !ts_active(session, config) {
+            ts_release(mut session)?
+            if command != "update" { fail ts_transport_error("TypeScript request without a prepared project") }
+            session.worker = .Some(ts_open(config, cancelled)?)
+            command = ""
+        }
+        let worker = session.worker.take() ?? fail ts_transport_error("Missing compiler process")
+        let text = match try ts_exchange(mut worker, command, cancelled) {
+            .Ok(value) => value,
+            .Err(error) => {
+                ts_close(move worker)?
+                fail error
+            },
+        }
+        let reply = match try ccn_core.ts_worker_reply(text, worker.sequence, command == "analyze") {
+            .Ok(value) => value,
+            .Err(error) => {
+                ts_close(move worker)?
+                fail ts_transport_error("Invalid TypeScript worker response: ${error.message}")
+            },
+        }
+        match reply {
+            .Success { metadata, graph } => {
+                session.worker = .Some(move worker)
+                return TsEpoch { metadata, graph }
+            },
+            .Failure { code, message, typescript } => {
+                if code == "restart_required" {
+                    ts_close(move worker)?
+                    if command == "update" { continue }
+                    fail AnalysisError { message, code: "inputs_changed" }
+                }
+                session.worker = .Some(move worker)
+                if code == "inputs_changed" { fail AnalysisError { message, code } }
+                if code == "adapter_failed" { fail ts_transport_error(message) }
+                if code == "compiler_diagnostics" {
+                    fail AnalysisError { message, origin: "project_typescript", typescript }
+                }
+                fail AnalysisError { message, origin: "" }
+            },
+        }
     }
 }
 
-priv fn prepare_ts(target: ccn_core.BuildTarget, cancelled: () -> bool) -> TsPreparation
+priv fn prepare_ts(mut session: TsSession, target: ccn_core.BuildTarget, cancelled: () -> bool) -> TsPreparation
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
-    let metadata = ts_prepare_metadata(target.path, cancelled)?
+    let metadata = ts_epoch(mut session, target.path, "update", cancelled)?.metadata
     let inputs = capture_excluding_inputs(metadata.paths, [])?
-    inputs.append_move(capture_excluding_inputs(metadata.watch_roots, metadata.output_roots)?)
     TsPreparation { target: target.clone(), membership: metadata.membership, owners: metadata.owners, inputs }
 }
 
-priv fn ts_same_inputs(prepared: TsPreparation, current: ccn_core.TsMetadata) -> bool {
-    if prepared.membership != current.membership || current.owners.len() != prepared.owners.len() { return false }
+priv fn ts_check_epoch(prepared: TsPreparation, current: ccn_core.TsMetadata) fails { AnalysisError } {
+    let changed = AnalysisError { message: "TypeScript preparation changed for ${prepared.target.path}", code: "inputs_changed" }
+    if prepared.membership != current.membership || current.owners.len() != prepared.owners.len() { fail changed.clone() }
     for file in prepared.owners.keys_view() {
-        if current.owners.lookup(file) != prepared.owners.lookup(file) { return false }
+        if current.owners.lookup(file) != prepared.owners.lookup(file) { fail changed.clone() }
     }
-    true
 }
 
-priv fn extract_ts(prepared: TsPreparation, cancelled: () -> bool) -> ccn_core.GraphData
+priv fn ts_resume(mut session: TsSession, prepared: TsPreparation, cancelled: () -> bool)
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
     verify_inputs(prepared.inputs)?
-    let text = ts_adapter("analyze", prepared.target.path, cancelled)?
-    // One-shot analysis creates its own compiler context. Re-enumerate the
-    // selected files as well as verifying the original content observations.
-    let current = ts_prepare_metadata(prepared.target.path, cancelled)?
-    if !ts_same_inputs(prepared, current) {
-        fail AnalysisError { message: "TypeScript preparation changed during extraction", code: "inputs_changed" }
+    if !ts_active(session, prepared.target.path) {
+        let fresh = ts_epoch(mut session, prepared.target.path, "update", cancelled)?
+        ts_check_epoch(prepared, fresh.metadata)?
     }
+}
+
+priv fn extract_ts(mut session: TsSession, prepared: TsPreparation, cancelled: () -> bool) -> ccn_core.TargetResult
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    ts_resume(mut session, prepared, cancelled)?
+    let epoch = ts_epoch(mut session, prepared.target.path, "analyze", cancelled)?
+    ts_check_epoch(prepared, epoch.metadata)?
     verify_inputs(prepared.inputs)?
-    match try ccn_core.compiler_ts_graph(text, prepared.membership.versions) {
-        .Ok(value) => value,
-        .Err(error) => fail AnalysisError { message: error.message },
-    }
+    let graph = epoch.graph ?? fail ts_transport_error("Missing TypeScript graph")
+    let inputs = prepared.inputs.clone()
+    inputs.append_move(capture_excluding_inputs(epoch.metadata.watch_roots, epoch.metadata.output_roots)?)
+    let resources = discover_resources(engine_build()) ?? fail ts_transport_error("Cannot resolve analyzer resources")
+    let versions = compiler_versions(resources) ?? fail ts_transport_error("Invalid analyzer versions")
+    ccn_core.TargetResult { target: prepared.target.clone(), graph, inputs, shared_versions: versions.versions }
+}
+
+priv fn ts_verify(mut session: TsSession, prepared: TsPreparation, cancelled: () -> bool)
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    ts_resume(mut session, prepared, cancelled)?
+    let epoch = ts_epoch(mut session, prepared.target.path, "verify", cancelled)?
+    ts_check_epoch(prepared, epoch.metadata)?
+    verify_inputs(prepared.inputs)?
 }

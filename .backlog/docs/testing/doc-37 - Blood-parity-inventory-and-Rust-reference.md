@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T14:34:10Z'
+updated_date: '2026-12-29T15:23:16Z'
 ---
 ## TASK-150 reference and restore
 
@@ -464,3 +464,9 @@ Linux ARM64 passed 13/13 stages including 100 integrations. macOS ARM64 from 643
 JavaGraph compares seven real projects with Rust Java analysis, including snapshot fields, selected flows, class hashes, ownership, BCEL bridges, compiler attribution, lambda and Reactor relationships. Keep the pinned helper until equivalent javac and bytecode evidence matches this corpus. Automatic output refresh belongs to TASK-176.
 
 Linux ARM64 passed 13/13 stages including 106 integrations. macOS ARM64 from 643232f passed 85/88 stages including 387 Python integrations. C#, flow comparison and flow expansion desktop checks remain pending on a locked desktop.
+
+## TASK-173 TypeScript compiler sessions
+
+TypeScriptGraph and TypeScriptWorker compare the real worker and Rust engine for TypeScript 5.9.3 and 6.0.3, config references, shared sources, JS policy, class and callable identities, React, Next, grouped failures, input edits and recovery after killing Node. Single-run commands release workers before publication. TASK-176 retains sessions across refresh epochs. Keep Node until another adapter preserves compiler resolution, exact graph and flow evidence, version detection and recovery. Blood preserves failure targets and phases but omits ephemeral Rust scratch log paths.
+
+Linux ARM64 passed 13/13 stages including 111 integrations. Mac ARM64 passed 87 of 90 stages from 643232f including 392 Python integrations. C#, flow comparison and flow expansion desktop acceptance remain pending while locked.

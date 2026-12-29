@@ -3,6 +3,10 @@ WORKDIR /opt/ts
 RUN npm install --ignore-scripts --no-audit --no-fund --save-exact \
     typescript@6.0.3 react@19.3.1 react-dom@19.3.1 next@16.5.3
 
+FROM compiler AS compiler_matrix
+RUN npm install --ignore-scripts --no-audit --no-fund --save-exact @types/node@24.19.5 @types/react@19.3.4 && \
+    npm install --prefix /opt/ts59 --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.3
+
 FROM python:3.13-slim-trixie
 COPY --from=compiler /usr/local/bin/node /usr/local/bin/node
 COPY --from=compiler /opt/ts/node_modules /opt/ts/node_modules
@@ -73,3 +77,7 @@ COPY fixtures/jax-rs/ /opt/ccn/fixtures/jax-rs/
 RUN set -e; cd /opt/ccn; for project in java-duplicates reactive-inventory spring-events jax-rs; do \
     MAVEN_USER_HOME=/opt/maven-cache mvn -B -s settings.xml -f "fixtures/$project/pom.xml" test-compile; \
     done; rm -rf /opt/ccn/fixtures
+
+COPY --from=compiler_matrix /opt/ts/node_modules /opt/ts/node_modules
+COPY --from=compiler_matrix /opt/ts59/node_modules /opt/ts59/node_modules
+ENV CODECALLNAVIGATOR_TS59_NODE_MODULES=/opt/ts59/node_modules

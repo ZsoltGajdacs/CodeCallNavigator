@@ -116,6 +116,7 @@ def stage_engine(engine):
 def stage_probe_engine(workspace):
     shutil.copytree(WORKSPACE / 'engine', workspace / 'engine')
     shutil.copyfile(ROOT / 'tools/verification/java_build_probe.blood', workspace / 'engine/java_build_probe.blood')
+    shutil.copyfile(ROOT / 'tools/verification/ts_session_probe.blood', workspace / 'engine/ts_session_probe.blood')
     stage_engine(workspace / 'engine')
 
 
@@ -174,7 +175,7 @@ def compile_blood(build, mode, members):
             # Since 0.0.26 a main with services must be a root. The probe
             # imports the engine, so build its CLI from the same staged inputs
             # without the differential package. Reuse the native archives.
-            shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'java_build_probe.blood'))
+            shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'java_build_probe.blood', 'ts_session_probe.blood'))
             (engine / 'workspace.blood').write_text(
                 f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
     for member in members:

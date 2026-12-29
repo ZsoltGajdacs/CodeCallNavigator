@@ -57,7 +57,10 @@ priv fn ts_versions(n: std.json.DocNode) -> str fails { ArtifactError } {
 
 pub fn compiler_ts_metadata(text: str) -> TsMetadata fails { ArtifactError } {
     let doc = artifact_document(text)?
-    let n = doc.root()
+    ts_metadata_node(doc.root())?
+}
+
+priv fn ts_metadata_node(n: std.json.DocNode) -> TsMetadata fails { ArtifactError } {
     let membership = TsMembership { configs: ts_paths(n, "configs")?, sources: ts_paths(n, "sources")?,
         inputs: ts_paths(n, "inputs")?, dependency_inputs: ts_paths(n, "dependency_inputs")?,
         manifest_probes: ts_paths(n, "manifest_probes")?, versions: ts_versions(n)? }
@@ -96,7 +99,10 @@ priv fn ts_candidates(mut graph: GraphData) {
 
 pub fn compiler_ts_graph(text: str, versions: str) -> GraphData fails { ArtifactError } {
     let doc = artifact_document(text)?
-    let n = doc.root()
+    ts_graph_node(doc.root(), versions)?
+}
+
+priv fn ts_graph_node(n: std.json.DocNode, versions: str) -> GraphData fails { ArtifactError } {
     if saved_text(n, "schema")? != "codecallnavigator.typescript.v2" {
         fail ArtifactError { message: "Unsupported TypeScript adapter schema" }
     }

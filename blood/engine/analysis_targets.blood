@@ -13,7 +13,7 @@ priv fn prepare_target(mut run: AnalysisRun, target: ccn_core.BuildTarget, prefl
             if target.kind == "maven" { run.maven_sources.insert(target.path.clone(), maven_authored(job)) }
             .Java { job: move job }
         },
-        "typescript" => .TypeScript { job: prepare_ts(target, cancelled)? },
+        "typescript" => .TypeScript { job: prepare_ts(mut run.ts, target, cancelled)? },
         "csharp" => .CSharp { job: prepare_cs(mut run, target, cancelled)? },
         _ => fail AnalysisError { message: "Compiler adapter unavailable for ${target.language}" },
     }
@@ -49,7 +49,7 @@ priv fn prepare_targets(mut run: AnalysisRun, targets: [ccn_core.BuildTarget], c
             for file in job.owners.keys_view() {
                 let config = job.owners.lookup(file) ?? fail AnalysisError { message: "Missing compiler owner for $file" }
                 if owners.lookup(file) is .Some(previous) && previous != config {
-                    fail attributed(AnalysisError { message: "Ambiguous TypeScript owner for $file" }, target, "preparation")
+                    fail AnalysisError { message: "Selected TypeScript configurations overlap at $file" }
                 }
                 owners.insert(file.clone(), config)
             }
@@ -64,7 +64,7 @@ priv fn extract_target(mut run: AnalysisRun, prepared: PreparedTarget, cancelled
     let target = prepared.target.clone()
     match prepared.data {
         .Java { job } => extract_java(mut run, target, job, cancelled)?,
-        .TypeScript { job } => ccn_core.TargetResult { target, graph: extract_ts(job, cancelled)?, inputs: job.inputs.clone() },
+        .TypeScript { job } => extract_ts(mut run.ts, job, cancelled)?,
         .CSharp { job } => {
             let graph = extract_cs(job, target, cancelled)?
             ccn_core.TargetResult { target, graph, inputs: job.observed.inputs.clone() }

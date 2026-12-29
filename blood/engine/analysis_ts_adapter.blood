@@ -1,44 +1,54 @@
 namespace ccn_engine
 
-priv fn ts_run(job: CompilerJob, output: str, cancelled: () -> bool) -> str
-    needs { Processes, Storage } fails { AnalysisError } {
-    if (try run_compilers([job.clone()], false, cancelled)) is .Err(error) {
-        let code = if error.message == "Analysis cancelled" { "cancelled" }
-            else if error.message.contains("TypeScript input changed") { "inputs_changed" }
-            else { "failed" }
-        fail AnalysisError { message: error.message, code }
-    }
-    match try compiler_output(output) {
-        .Ok(text) => text,
-        .Err(error) => fail AnalysisError { message: "Reading TypeScript compiler output: ${error.message}" },
-    }
+// One owner per process. A worker awaiting a response cannot be recycled
+// after cancellation, because the adapter may still publish the old epoch.
+priv struct TsWorker {
+    config: str
+    handle: u64
+    sequence: u64 = 0
+    folder: str
+    response: str
+    pending: bool = true
+}
+
+priv fn ts_transport_error(message: str) -> AnalysisError {
+    AnalysisError { message: message.clone(), origin: "analysis_engine" }
 }
 
 priv fn ts_script() -> str needs { Storage, std.sys.Env, std.sys.Process } fails { StoreError } {
     analyzer_path(discover_resources(engine_build())?, .TypeScript)?
 }
 
-priv fn ts_adapter(mode: str, config: str, cancelled: () -> bool) -> str
-    needs { Storage, Processes, std.sys.Env, std.sys.Process } fails { AnalysisError } {
+priv fn ts_open(config: str, cancelled: () -> bool) -> TsWorker
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    if cancelled() || engine_cancelled() { fail cancelled_analysis() }
     let script = match try ts_script() {
         .Ok(path) => path,
-        .Err(error) => fail AnalysisError { message: error.message },
+        .Err(error) => fail ts_transport_error(error.message),
     }
+    if script.contains("\0") || config.contains("\0") { fail ts_transport_error("Invalid TypeScript worker argument") }
     let base = store_realpath(std.sys.Env.var("TMPDIR") ?? "/tmp") ??
-        fail AnalysisError { message: "Cannot resolve compiler temporary directory" }
-    let output = "$base/ccn-ts-${std.perf.now_ns()}.json"
-    let staging = "$output.tmp"
-    // The pinned adapter truncates staging, then renames it over output.
-    // Exclusively reserve both as private files before spawning Node.
-    store_reserve(output) ?? fail AnalysisError { message: "Cannot reserve TypeScript output" }
-    if (try store_reserve(staging)) is .Err(error) {
-        store_remove(output) ?? fail AnalysisError { message: "Cannot clean up TypeScript output" }
-        fail AnalysisError { message: error.message }
+        fail ts_transport_error("Cannot resolve compiler temporary directory")
+    let folder = "$base/ccn-ts-${std.perf.now_ns()}"
+    let response = "$folder/typescript-response.json"
+    let argv = "node\0$script\0worker\0$config\0$response\0"
+    if cancelled() || engine_cancelled() { fail cancelled_analysis() }
+    std.sys.Fs.create_dir_mode(folder, 448u32) ?? fail ts_transport_error("Cannot reserve TypeScript workspace")
+    let id = Processes.spawn(argv, "", 1, "")
+    if id <= 0 {
+        std.sys.Fs.remove_tree(folder) ?? fail ts_transport_error("TypeScript workspace cleanup unverified")
+        fail ts_transport_error("Cannot start TypeScript worker ($id). TypeScript analysis requires installed Node 24+")
     }
-    let job = CompilerJob { argv: ["node", script, mode.clone(), config.clone(), output.clone()] }
-    let result = try ts_run(job, output, cancelled)
-    let staged = try store_remove(staging)
-    let finished = try store_remove(output)
-    if staged.is_err() || finished.is_err() { fail AnalysisError { message: "Cannot clean up TypeScript output" } }
-    match result { .Ok(value) => value, .Err(error) => fail error }
+    TsWorker { config: config.clone(), handle: id.to_u64(), folder, response }
+}
+
+priv fn ts_close(move worker: TsWorker)
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let shutdown = try ts_finish(worker)
+    // Always reap the process tree, even if graceful shutdown timed out.
+    if Processes.close(worker.handle) != 0 {
+        fail ts_transport_error("TypeScript worker cleanup unverified. Retained ${worker.folder}")
+    }
+    std.sys.Fs.remove_tree(worker.folder) ?? fail ts_transport_error("TypeScript workspace cleanup unverified")
+    if shutdown is .Err(error) { fail error }
 }

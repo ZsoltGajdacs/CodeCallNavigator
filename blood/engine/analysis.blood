@@ -24,9 +24,16 @@ priv fn check_expected(lease: ProjectLease, expected: Option<str>) needs { Stora
     }
 }
 
+priv fn analyze(mut run: AnalysisRun, request: EngineRequest, cancelled: () -> bool) -> Publication
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    let result = try analyze_attempt(mut run, request, cancelled)
+    ts_release(mut run.ts)?
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}
+
 // One caller owns the lease through verification and the catalog commit.
 // Compiler adapters return observations and graph data only.
-priv fn analyze(mut run: AnalysisRun, request: EngineRequest, cancelled: () -> bool) -> Publication
+priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled: () -> bool) -> Publication
     needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     check_attempt(cancelled)?
     let project = project_canonical(request.project) ?? fail AnalysisError { message: "Cannot open project" }
@@ -73,6 +80,13 @@ priv fn analyze(mut run: AnalysisRun, request: EngineRequest, cancelled: () -> b
     transition(mut run, .Verification)
     check_attempt(cancelled)?
     progress(mut run, "Validating analyzed inputs…")?
+    for prepared in jobs {
+        if prepared.data is .TypeScript { job } && (try ts_verify(mut run.ts, job, cancelled)) is .Err(reason) {
+            fail attributed(move reason, prepared.target, "extraction")
+        }
+    }
+    // A one-shot process must prove worker cleanup before changing the catalog.
+    ts_release(mut run.ts)?
     verify_inputs(combined.inputs)?
     check_expected(lease, request.expected_generation)?
     transition(mut run, .Publication)

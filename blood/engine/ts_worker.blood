@@ -1,0 +1,102 @@
+namespace ccn_engine
+
+priv fn ts_request(mut worker: TsWorker, command: str) -> Vec<u8> needs { Storage } fails { AnalysisError } {
+    let request = Vec.new<u8>()
+    if command.is_empty() {
+        if worker.pending && worker.sequence == 0 { return request }
+        fail ts_transport_error("Unexpected TypeScript worker preparation")
+    }
+    if worker.pending || (command != "update" && command != "analyze" && command != "verify") {
+        fail ts_transport_error("Invalid TypeScript worker command")
+    }
+    // JavaScript requires Number.isSafeInteger for each request sequence.
+    if worker.sequence >= 9007199254740991 { fail ts_transport_error("TypeScript worker sequence overflow") }
+    worker.pending = true
+    store_remove(worker.response) ?? fail ts_transport_error("Cannot clear TypeScript worker response")
+    worker.sequence += 1
+    let sequence = worker.sequence
+    request.push_str("{\"version\":1,\"sequence\":$sequence,\"command\":\"$command\"}\n")
+    request
+}
+
+// A busy diagnostic stream must not starve cancellation or the other pipe.
+priv fn ts_drain(handle: u64, mut buffer: Vec<u8>, mut tail: Vec<u8>) -> bool needs { Processes } fails { AnalysisError } {
+    let progress = false
+    for channel in 1..3 {
+        let n = Processes.io(handle, channel, mut buffer)
+        if n < -1 { fail ts_transport_error("Cannot read TypeScript worker diagnostics") }
+        if n > 0 {
+            progress = true
+            if channel == 2 { keep_tail(mut tail, buffer[..n.to_u64()]) }
+        }
+    }
+    progress
+}
+
+priv fn ts_exit_error(status: i64, tail: [u8]) -> AnalysisError {
+    let detail = std.bytes.to_str(tail) ?? "Invalid UTF-8 diagnostic"
+    ts_transport_error("TypeScript worker exited unexpectedly ($status): $detail")
+}
+
+priv fn ts_exchange(mut worker: TsWorker, command: str, cancelled: () -> bool) -> str
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let start = std.perf.now_ns()
+    let request = ts_request(mut worker, command)?
+    let sent = 0u64
+    let buffer = Vec.filled<u8>(65536, 0)
+    let tail = Vec.new<u8>()
+    loop {
+        if cancelled() || engine_cancelled() { fail cancelled_analysis() }
+        if (std.perf.now_ns() - start) / 1000000 >= 1800000 {
+            fail ts_transport_error("TypeScript worker deadline exceeded")
+        }
+        let status = Processes.poll(worker.handle)
+        if status < -1 { fail ts_transport_error("TypeScript worker ownership unverified") }
+        let progress = ts_drain(worker.handle, mut buffer, mut tail)?
+        if sent < request.len() && status == -1 {
+            let remaining = request.slice_mut(sent, request.len())
+            let written = Processes.io(worker.handle, 0, mut remaining)
+            if written < -1 { fail ts_transport_error("TypeScript worker input pipe failed") }
+            if written > 0 {
+                sent += written.to_u64()
+                progress = true
+            }
+        }
+        // worker.js renames the complete file into place before accepting
+        // another command. Observe it after polling to cover concurrent exit.
+        if sent == request.len() && status <= 0 {
+            let ready = store_exists(worker.response) ?? fail ts_transport_error("Cannot inspect TypeScript worker response")
+            if ready {
+                let text = match try compiler_output(worker.response) {
+                    .Ok(value) => value,
+                    .Err(error) => fail ts_transport_error("Cannot read TypeScript worker response: ${error.message}"),
+                }
+                if cancelled() || engine_cancelled() { fail cancelled_analysis() }
+                worker.pending = false
+                return text
+            }
+        }
+        if status >= 0 { fail ts_exit_error(status, tail) }
+        if !progress { Processes.pause() }
+    }
+}
+
+priv fn ts_finish(worker: TsWorker) needs { Processes } fails { AnalysisError } {
+    if worker.pending { return }
+    let eof = Vec.new<u8>()
+    if Processes.io(worker.handle, 0, mut eof) != 0 { fail ts_transport_error("Cannot close TypeScript worker input") }
+    let start = std.perf.now_ns()
+    let buffer = Vec.filled<u8>(65536, 0)
+    let tail = Vec.new<u8>()
+    loop {
+        let progress = ts_drain(worker.handle, mut buffer, mut tail)?
+        let status = Processes.poll(worker.handle)
+        if status == 0 { return }
+        if status < -1 { fail ts_transport_error("TypeScript worker ownership unverified") }
+        if status > 0 { fail ts_exit_error(status, tail) }
+        if (std.perf.now_ns() - start) / 1000000 >= 5000 {
+            fail ts_transport_error("TypeScript worker timed out after closing input")
+        }
+        if !progress { Processes.pause() }
+    }
+}

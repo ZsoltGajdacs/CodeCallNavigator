@@ -1,0 +1,46 @@
+namespace ccn_engine
+
+// Expose the production adapter's epoch boundaries to an external fixture.
+// No compiler response or graph is manufactured in this transport.
+priv fn ts_probe_step(mut session: TsSession, mut before: Option<TsPreparation>, target: ccn_core.BuildTarget, action: str) -> str
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    if action == "prepare" {
+        before = .None
+        before = .Some(prepare_ts(mut session, target, { => false })?)
+        return "{\"prepared\":true}"
+    }
+    let job = before ?? fail AnalysisError { message: "Missing preparation" }
+    if action == "verify" {
+        ts_verify(mut session, job, { => false })?
+        return "{\"verified\":true}"
+    }
+    let result = extract_ts(mut session, job, { => false })?
+    let names = Vec.new<str>()
+    for node in result.graph.nodes { names.push(node.label.clone()) }
+    "{\"names\":${std.json.encode(names)}}"
+}
+
+pub fn ts_session_probe(config: str) -> u8
+    needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let target = ccn_core.BuildTarget { path: config.clone(), language: "typescript", kind: "typescript" }
+    let frames = Frames {}
+    let session = TsSession {}
+    let before: Option<TsPreparation> = .None
+    let exit = 0u8
+    loop {
+        let line = match try read_frame(mut frames, false, false) {
+            .Ok(value) => value ?? break,
+            .Err(_) => { exit = 2
+                break },
+        }
+        let text = std.bytes.to_str(line) ?? break
+        let result = match try ts_probe_step(mut session, mut before, target, text.trim()) {
+            .Ok(response) => response,
+            .Err(error) => failure_event(attributed(move error, target, "preparation"), 2),
+        }
+        if (try emit_line(result)).is_err() { exit = 2
+            break }
+    }
+    if (try ts_release(mut session)).is_err() { return 2 }
+    exit
+}

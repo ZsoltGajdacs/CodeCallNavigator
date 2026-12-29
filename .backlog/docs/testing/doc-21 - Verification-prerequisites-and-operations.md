@@ -3,7 +3,7 @@ id: doc-21
 title: Verification prerequisites and operations
 type: guide
 created_date: '2026-11-16T07:06:00Z'
-updated_date: '2026-12-28T10:42:07Z'
+updated_date: '2026-12-29T14:34:18Z'
 ---
 # Verification prerequisites and operations
 
@@ -92,6 +92,8 @@ user and global settings, so contributor mirrors and profiles do not affect
 fixture builds. Maven 3.9+ or 4 must be available on PATH. The verification cache
 is reused across runs. For direct fixture builds, invoke the checked-in
 `tools/verification/maven-bin/mvn` launcher.
+
+For paired Blood worker checks use the primary compiler from `tools/cloud/Dockerfile` (TypeScript 6.0.3 with React 19, Next 16, `@types/react@19.3.4` and `@types/node@24.19.5`). Install the second compiler with `npm install --prefix target/verification/sdks/ts59 --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.3`. Set `CODECALLNAVIGATOR_TS59_NODE_MODULES` when the secondary node_modules directory is elsewhere.
 
 The profiling source is an application data directory with `catalog.sqlite3`,
 saved navigation and an active published graph with relationships. You can also

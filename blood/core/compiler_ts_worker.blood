@@ -1,0 +1,92 @@
+namespace ccn_core
+
+pub enum TsReply {
+    Success { metadata: TsMetadata, graph: Option<GraphData> },
+    Failure { code: str, message: str, typescript: Option<str> },
+}
+
+priv fn ts_worker_fields(n: std.json.DocNode, allowed: [str]) fails { ArtifactError } {
+    if !n.is_object() { fail invalid_field("TypeScript worker response") }
+    let seen = Set.new<str>()
+    let fields = n.fields()
+    while fields.next(n) is .Some(field) {
+        let key = field.key_str()
+        let known = false
+        for name in allowed { if name == key { known = true } }
+        if !known || seen.contains(key) { fail invalid_field(key) }
+        seen.insert(key)
+    }
+}
+
+// Re-emit the public protocol fields only. An absent location is omitted,
+// including when the worker supplied a null optional value.
+priv fn ts_example(n: std.json.DocNode) -> str fails { ArtifactError } {
+    let group = saved_text(n, "group")?
+    if group != "project" && group != "dependency" && group != "unlocated" { fail invalid_field("group") }
+    let result = "{\"group\":\"$group\""
+    if nullable_text(n, "path")? is .Some(path) { result.push(",\"path\":${std.json.encode(path)}") }
+    for key in ["line", "column"] {
+        if present_field(n, key).is_some() {
+            let number = saved_u32(n, key)?
+            result.push(",\"$key\":$number")
+        }
+    }
+    let code = saved_u32(n, "code")?
+    let message = saved_text(n, "message")?
+    result.push(",\"code\":$code,\"message\":${std.json.encode(message)}}")
+    result
+}
+
+priv fn ts_diagnostics(n: std.json.DocNode) -> str fails { ArtifactError } {
+    let compiler = saved_text(n, "compiler_version")?
+    let counts = saved_field(n, "counts")?
+    let project = saved_number(counts, "project")?
+    let dependency = saved_number(counts, "dependency")?
+    let unlocated = saved_number(counts, "unlocated")?
+    let examples = saved_array(n, "examples")?
+    let rows = Vec.new<str>()
+    let iter = examples.elems()
+    while iter.next(examples) is .Some(item) { rows.push(ts_example(item)?) }
+    let out = "{\"compiler_version\":${std.json.encode(compiler)},\"counts\":{\"project\":$project,\"dependency\":$dependency,\"unlocated\":$unlocated}"
+    out.push(",\"examples\":[${std.text.join(rows, ",")}]}")
+    out
+}
+
+priv fn ts_worker_failure(n: std.json.DocNode, restart: bool) -> TsReply fails { ArtifactError } {
+    if present_field(n, "graph").is_some() { fail invalid_field("graph") }
+    let error = saved_field(n, "error")?
+    ts_worker_fields(error, ["code", "message", "path", "typescript"])?
+    let code = saved_text(error, "code")?
+    let message = saved_text(error, "message")?
+    let _ = nullable_text(error, "path")?
+    if restart != (code == "restart_required") { fail invalid_field("restart_required") }
+    let details = present_field(error, "typescript")
+    if (code == "compiler_diagnostics") != details.is_some() { fail invalid_field("typescript") }
+    let typescript: Option<str> = .None
+    if details is .Some(diagnostics) { typescript = .Some(ts_diagnostics(diagnostics)?) }
+    .Failure { code, message, typescript }
+}
+
+// Sequence 0 is the unsolicited initial preparation. Only an analyze
+// request can yield a graph, tied to the metadata of that same epoch.
+pub fn ts_worker_reply(text: str, sequence: u64, analyze: bool) -> TsReply fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let n = doc.root()
+    ts_worker_fields(n, ["version", "sequence", "status", "metadata", "graph", "error", "affected"])?
+    if saved_number(n, "version")? != 1 || saved_number(n, "sequence")? != sequence {
+        fail ArtifactError { message: "TypeScript worker returned a different version or response sequence" }
+    }
+    if present_field(n, "affected").is_some() { let _ = saved_number(n, "affected")? }
+    let status = saved_text(n, "status")?
+    if status == "error" || status == "restart" {
+        if present_field(n, "metadata") is .Some(previous) { let _ = ts_metadata_node(previous)? }
+        return ts_worker_failure(n, status == "restart")?
+    }
+    if status != "success" || present_field(n, "error").is_some() { fail invalid_field("status") }
+    let metadata = ts_metadata_node(saved_field(n, "metadata")?)?
+    let output = present_field(n, "graph")
+    if output.is_some() != analyze { fail ArtifactError { message: "TypeScript worker returned the wrong output" } }
+    let graph: Option<GraphData> = .None
+    if output is .Some(node) { graph = .Some(ts_graph_node(node, metadata.membership.versions)?) }
+    .Success { metadata, graph }
+}

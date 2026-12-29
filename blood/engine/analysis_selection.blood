@@ -1,6 +1,8 @@
 namespace ccn_engine
 
 priv struct AnalysisError {
+    origin: str = "analysis_engine"
+    typescript: Option<str> = .None
     message: str
     code: str = "failed"
     target: Option<ccn_core.BuildIdentity> = .None
