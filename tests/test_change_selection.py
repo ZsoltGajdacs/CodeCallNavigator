@@ -88,6 +88,29 @@ class RepositoryPolicyTests(unittest.TestCase):
                 self.assertTrue(names.isdisjoint(forbidden))
                 self.assertTrue({'unit-test-python', 'integration-test-python'} <= names)
 
+    def test_desktop_only_retries_existing_app_without_builds(self):
+        options = verify_changes.Options(desktop_only=True)
+        context = ChangePlan(options, 'HEAD', [], self.policy, self.selection(), self.inventory)
+        steps = build_steps(verify, context, ROOT / 'target/verification/PLAN')
+        report = report_plan(context, steps)
+        self.assertEqual(report['scope'], 'desktop-only')
+        self.assertTrue(report['final_verification_required'])
+        self.assertEqual(report['selected']['tests'], [])
+        gates = [g for g in self.inventory['gates'] if g.get('requires_desktop')]
+        self.assertEqual(report['selected']['gates'], sorted(g['id'] for g in gates))
+        self.assertEqual([s.name for s in steps], ['acceptance-prerequisites', 'acceptance-prepare',
+                         *['acceptance-gate-' + g['test_name'] for g in gates], 'acceptance-category-cleanup'])
+        self.assertTrue(steps[-1].always)
+        self.assertTrue(all(s.requires_desktop for s in steps[2:-1]))
+        self.assertIn('existing-app', report['requirements'])
+        self.assertNotIn('typescript', report['requirements'])
+        self.assertIn('--desktop-only', verify_changes.execution_command(options))
+        for flags in (['--headless'], ['--phase', 'development'], ['--phase', 'cloud']):
+            result = subprocess.run([sys.executable, str(ROOT / 'tools/verify_changes.py'),
+                                     '--desktop-only', *flags], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('--desktop-only', result.stderr)
+
     def test_actual_component_consumers_and_performance_triggers(self):
         ui = self.selection('src/view/activity.rs')
         self.assertEqual({c for _, c in ui.pairs}, {'ui'})

@@ -26,6 +26,7 @@ class SuiteSelection:
     timeout: int = 1800
     keep_artifacts: bool = False
     cloud: bool = False
+    desktop_only: bool = False
 
     @classmethod
     def from_args(cls, category, args):
@@ -35,7 +36,8 @@ class SuiteSelection:
             component = component_names(component)
         return cls(category, component, ordinary,
                    getattr(args, 'timeout', 1800), getattr(args, 'keep_artifacts', False),
-                   getattr(args, 'cloud', False) or getattr(args, 'phase', '').startswith('cloud'))
+                   getattr(args, 'cloud', False) or getattr(args, 'phase', '').startswith('cloud'),
+                   getattr(args, 'desktop_only', False))
 
     @property
     def profile(self):
@@ -50,6 +52,8 @@ class SuiteSelection:
                 command.extend(['--component', component])
         if self.ordinary:
             command.append('--ordinary')
+        if self.desktop_only:
+            command.append('--desktop-only')
         if self.cloud:
             command.append('--cloud')
         return command
@@ -81,11 +85,16 @@ class SuiteContext:
 
     def selected_tests(self):
         choice = self.selection
+        if choice.desktop_only:
+            return []
         return select_tests(self.root, choice.category, choice.component, not choice.ordinary)
 
     def selected_gates(self):
         choice = self.selection
-        return select_gates(self.root, choice.category, choice.component, not choice.ordinary)
+        gates = select_gates(self.root, choice.category, choice.component, not choice.ordinary)
+        if choice.desktop_only:
+            return [gate for gate in gates if gate.get('requires_desktop')]
+        return gates
 
 
 def category_steps(root, category, output, args):
@@ -96,9 +105,9 @@ def category_steps(root, category, output, args):
     if getattr(args, 'suite_preflight', True) and getattr(args, 'mode', None) != 'full':
         result.insert(0, prerequisite_step(context, args))
     requirements = requirements_for(report['selected'] + report['blood_consumers'], report['gates'])
-    if needs_bootstrap(context, requirements, args):
+    if not context.selection.desktop_only and needs_bootstrap(context, requirements, args):
         result.append(bootstrap_step(context, requirements, bool(report['blood_consumers'])))
-    setup = gate_setup_steps(context, report['gates'], args)
+    setup = [] if context.selection.desktop_only else gate_setup_steps(context, report['gates'], args)
     for step in setup:
         step.environment = gate_environment(context) | step.environment
     result.extend(setup)

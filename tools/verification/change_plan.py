@@ -113,7 +113,20 @@ def development_steps(legacy, context, output):
     return steps
 
 
+def desktop_gates(context):
+    gates = [gate for gate in context.inventory['gates'] if gate.get('requires_desktop')]
+    if not gates or any(gate['category'] != 'acceptance' for gate in gates):
+        raise ValueError('Expected windowed acceptance gates in the verification inventory')
+    return gates
+
+
 def build_steps(legacy, context, output):
+    if getattr(context.settings, 'desktop_only', False):
+        desktop_gates(context)
+        steps = category_steps(legacy.ROOT, 'acceptance', output, context.settings)
+        for step in steps:
+            step.environment = legacy.environment(legacy.ROOT, output) | step.environment
+        return steps
     if context.settings.phase != 'final':
         return development_steps(legacy, context, output)
     # Vendor edits select full, but upstream files must never be formatted.
@@ -126,6 +139,8 @@ def build_steps(legacy, context, output):
 
 
 def report_scope(context):
+    if getattr(context.settings, 'desktop_only', False):
+        return 'desktop-only'
     if context.settings and context.settings.phase.startswith('cloud'):
         return context.settings.phase
     if context.decision.full:
@@ -180,9 +195,22 @@ def development_selection(context):
     return active.pairs, actual | labels
 
 
+def plan_selection(context):
+    if getattr(context.settings, 'desktop_only', False):
+        gates = desktop_gates(context)
+        pairs = sorted({(gate['category'], gate['component']) for gate in gates})
+        ids = dict(tests=[], gates=row_ids(gates))
+        excluded = {key: excluded_ids(context.inventory[key], ids[key]) for key in ids}
+        return pairs, dict(selected=ids, excluded_by_policy=excluded, blood_consumers=[],
+                           requirements=sorted(requirements_for([], gates, desktop_only=True)),
+                           phase='desktop-only', final_verification_required=True)
+    if context.settings.phase != 'final':
+        return development_selection(context)
+    return context.decision.pairs, selected_identities(context.inventory, context.decision)
+
+
 def report_plan(context, steps):
-    pairs, selection = (development_selection(context) if context.settings.phase != 'final'
-                        else (context.decision.pairs, selected_identities(context.inventory, context.decision)))
+    pairs, selection = plan_selection(context)
     return dict(version=1, policy_version=context.policy['version'], base=context.settings.base,
                 resolved_base=context.revision, scope=report_scope(context),
                 changes=[dict(path=c.path, status=c.status, origin=c.origin) for c in context.changes],

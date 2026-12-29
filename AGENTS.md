@@ -205,6 +205,12 @@ Agents must use the deterministic selector for verification and test execution:
 ./verify-changes.sh --base origin/main --run
 ```
 
+To retry windowed acceptance after unlocking the Mac, use
+`./verify-changes.sh --desktop-only --run` with the existing
+`dist/CodeCallNavigator.app` from the revision under test. This works even on a
+clean checkout. It skips builds and other checks. Pair its partial results with
+the original final run and rebuild through normal verification if the app changed.
+
 Reporting is the default and creates no build/evidence artifacts. The default
 comparison is HEAD plus staged, unstaged and nonignored untracked changes; use
 `--base REF` to include committed changes. All commands work from any directory

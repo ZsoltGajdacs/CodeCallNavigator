@@ -36,6 +36,7 @@ class Options:
     phase: str = 'final'
     suite_preflight: bool = True
     headless: bool = False
+    desktop_only: bool = False
 
 
 def arguments():
@@ -50,16 +51,21 @@ def arguments():
     parser.add_argument('--timeout', type=int, default=1800)
     parser.add_argument('--profile-source', type=Path, default=os.environ.get('CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE'))
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--headless', action='store_true', help='Defer window stages before launch and report incomplete')
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument('--desktop-only', action='store_true',
+                         help='Retry windowed acceptance against the existing dist/CodeCallNavigator.app without rebuilding')
+    display.add_argument('--headless', action='store_true', help='Defer window stages before launch and report incomplete')
     parser.add_argument('--keep-artifacts', action='store_true')
     args = parser.parse_args()
+    if args.desktop_only and args.phase != 'final':
+        parser.error('--desktop-only cannot be combined with development or cloud phases')
     if args.timeout <= 0:
         parser.error('--timeout must be positive')
     return args
 
 
 def options(args):
-    names = ('base', 'timeout', 'profile_source', 'output', 'keep_artifacts', 'phase', 'headless')
+    names = ('base', 'timeout', 'profile_source', 'output', 'keep_artifacts', 'phase', 'headless', 'desktop_only')
     values = {name: getattr(args, name) for name in names}
     for name in ('profile_source', 'output'):
         if values[name] is not None:
@@ -75,7 +81,7 @@ def prepare(settings, output):
     snapshots = [inventory_at(ROOT, ref, INVENTORY) for ref in (revision, ':')]
     previous = tuple(json.loads(value) if value is not None else None for value in snapshots)
     decision = select_changes(paths, policy, inventory, previous)
-    if decision.pairs or settings.phase.startswith('cloud'):
+    if settings.desktop_only or decision.pairs or settings.phase.startswith('cloud'):
         validate_inventory(ROOT)
     context = ChangePlan(settings, revision, changes, policy, decision, inventory)
     steps = build_steps(legacy, context, output)
@@ -94,6 +100,8 @@ def execution_command(settings):
     for flag, value in (('--profile-source', settings.profile_source), ('--output', settings.output)):
         if value is not None:
             command.extend([flag, str(value)])
+    if settings.desktop_only:
+        command.append('--desktop-only')
     if settings.headless:
         command.append('--headless')
     if settings.keep_artifacts:
@@ -137,7 +145,7 @@ def run(settings, report, steps, output):
         legacy.configure_maven(ROOT, steps)
         result = Runner(ROOT, output, steps, headless=settings.headless).run()
         (output / 'change-plan.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
-        write_summary(ROOT, output, verification_phase=settings.phase,
+        write_summary(ROOT, output, verification_phase='desktop-only' if settings.desktop_only else settings.phase,
                       tool_path=steps[0].environment.get('PATH'))
     return result
 

@@ -18864,6 +18864,19 @@
       ]
     },
     {
+      "id": "tests/test_change_selection.py::RepositoryPolicyTests.test_desktop_only_retries_existing_app_without_builds",
+      "runner": "python",
+      "file": "tests/test_change_selection.py",
+      "test_name": "test_change_selection.RepositoryPolicyTests.test_desktop_only_retries_existing_app_without_builds",
+      "ignored": false,
+      "component": "tooling",
+      "category": "integration",
+      "purpose": "Exercise real CLI option conflicts and inventory-backed window selection without running a build.",
+      "requirements": [
+        "git"
+      ]
+    },
+    {
       "id": "tests/test_change_selection.py::RepositoryPolicyTests.test_verification_tooling_selects_no_application_build_or_runtime_checks",
       "runner": "python",
       "file": "tests/test_change_selection.py",

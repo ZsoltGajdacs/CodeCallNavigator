@@ -17,8 +17,12 @@ from verification.graphviz import locked_version
 from verification.inventory import COMPONENTS, SUITES, load_gates, selected, validate_inventory
 
 
-def requirements_for(rows, gates):
+def requirements_for(rows, gates, *, desktop_only=False):
     requirements = {requirement for row in [*rows, *gates] for requirement in row['requirements']}
+    if desktop_only:
+        # Retry an existing bundle without requiring its build toolchains.
+        requirements.discard('packaged')
+        requirements.add('existing-app')
     if 'packaged' in requirements:
         # The independently installed CLI package contains all analyzer
         # resource sets, even when its consumer is an MCP-only journey.
@@ -100,9 +104,9 @@ def missing_tools(tools):
     return [f'Missing executable: {tool}' for tool in sorted(tools) if not shutil.which(tool)]
 
 
-def problems(root, rows, gates, profile_source=None):
+def problems(root, rows, gates, profile_source=None, *, desktop_only=False):
     root = Path(root)
-    requirements = requirements_for(rows, gates)
+    requirements = requirements_for(rows, gates, desktop_only=desktop_only)
     runners = {row['runner'] for row in rows}
     if 'node' in runners:
         requirements.add('node')
@@ -123,6 +127,8 @@ def selected_inputs(root, args):
         pairs = set(args.selection)
         chosen, gates = ([row for row in rows if f"{row['category']}/{row['component']}" in pairs]
                          for rows in (tests, gates))
+    if getattr(args, 'desktop_only', False):
+        return [], [gate for gate in gates if gate.get('requires_desktop')]
     return chosen + consumer_rows(tests, chosen, args.cloud), gates
 
 
@@ -134,13 +140,16 @@ def main():
     scope.add_argument('--selection', action='append',
                        choices=[f'{suite}/{component}' for suite in SUITES for component in COMPONENTS])
     parser.add_argument('--component', choices=COMPONENTS, action='append')
+    parser.add_argument('--desktop-only', action='store_true')
     parser.add_argument('--cloud', action='store_true')
     parser.add_argument('--ordinary', action='store_true')
     parser.add_argument('--profile-source', type=Path, default=os.environ.get('CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE'))
     args = parser.parse_args()
     try:
         rows, gates = selected_inputs(args.root, args)
-        errors = problems(args.root, rows, gates, args.profile_source)
+        errors = problems(args.root, rows, gates, args.profile_source, desktop_only=args.desktop_only)
+        if args.desktop_only and not (args.root / 'dist/CodeCallNavigator.app/Contents/MacOS/CodeCallNavigator').is_file():
+            errors.append('Desktop retry needs an existing dist/CodeCallNavigator.app from the revision under test')
     except (OSError, ValueError, KeyError) as error:
         errors = [str(error)]
     if errors:
