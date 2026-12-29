@@ -1,0 +1,32 @@
+namespace ccn_mcp
+
+test "Operation deadlines and cooperative cleanup are specific to the installed CLI command" {
+    assert deadline_ms(.Capabilities) == 15000
+    assert deadline_ms(.Query) == 120000 && deadline_ms(.Discover) == 120000
+    assert deadline_ms(.Analyze) == 1800000 && deadline_ms(.Snapshot) == 1800000
+    assert grace_ms(.Query) == 0 && grace_ms(.Discover) == 0
+    assert grace_ms(.Analyze) == 5000 && grace_ms(.Snapshot) == 160000
+}
+
+test "Analysis streams wait for an exact hello and forward progress with the original token" {
+    let child = Child { handle: 1, mode: .Analyze, started: 0 }
+    let queue = Outbox {}
+    accept_stdout(mut child, "{\"event\":\"hel", "42", mut queue)?
+    assert !child.ready
+    accept_stdout(mut child, "lo\",\"version\":2}\n{\"event\":\"progress\",\"message\":\"Preparing\"}\n", "42", mut queue)?
+    assert child.ready && child.progress == 1
+    let message = std.bytes.to_str(queue.bytes)?
+    assert message.contains("\"progressToken\":42") && message.contains("Preparing")
+    let bad = Child { handle: 1, mode: .Snapshot, started: 0 }
+    assert (try accept_stdout(mut bad, "{\"event\":\"hello\",\"version\":1}\n", "", mut queue)).is_err()
+    assert !bad.ready
+    let oversized = Child { handle: 1, mode: .Analyze, started: 0 }
+    assert (try accept_stdout(mut oversized, std.text.repeat("x", 4096), "", mut queue)).is_err()
+}
+
+test "Capture bounds stderr independently of stdout and request cancellation" {
+    let child = Child { handle: 1, mode: .Query, started: 0 }
+    accept_stderr(mut child, std.text.repeat("z", 65535))
+    accept_stderr(mut child, "tail")
+    assert child.stderr.len() == 65536 && child.stderr[65535] == 116
+}

@@ -24,6 +24,8 @@ def display_plan(report, form):
         print(f"  Required: {selection['category']} / {selection['component']}")
     if consumers := report.get('blood_consumers'):
         print(f'  Packaged Blood CLI: {len(consumers)} existing Rust consumer cases')
+    if adapters := report.get('blood_mcp_consumers'):
+        print(f'  Blood MCP with Rust CLI and fault probes: {len(adapters)} existing Rust stdio cases')
     print('Requirements: ' + (', '.join(report['requirements']) or 'none'))
     for stage in report['stages']:
         desktop = " (requires accessible desktop)" if stage['requires_desktop'] else ""

@@ -1,0 +1,130 @@
+namespace ccn_mcp
+
+priv struct Pending {
+    call: RpcAction
+    child: Child
+    cancelled: bool = false
+}
+
+priv fn command_mode(tool: str) -> Operation {
+    match tool {
+        "refresh_graph" | "discover_builds" => .Discover,
+        "prepare_graph_snapshot" => .Snapshot,
+        _ => .Query,
+    }
+}
+
+// One owner closes each handle exactly once, including protocol failures,
+// dropped requests, disconnected clients, and startup negotiation.
+priv fn release_cli(mut child: Child, status: i64) needs { Processes } {
+    if Processes.close(child.handle) != 0 {
+        child.cleanup = .Some("Descendant cleanup could not be confirmed")
+    } else if status != 0 && grace_ms(child.mode) > 0 && child.stopping.is_none() {
+        child.cleanup = .Some("Analysis CLI exited before live descendant inventory; independently grouped descendants cannot be confirmed stopped")
+    }
+    child.handle = 0
+}
+
+priv fn shutdown_step(mut child: Child, mut scratch: [u8]) -> bool needs { Processes } {
+    let stop = child.stopping ?? return false
+    let grace = grace_ms(child.mode)
+    let status = Processes.poll(child.handle)
+    if status == -1 && (std.perf.now_ns() - stop) / 1000000 < grace {
+        // Keep draining during cooperative shutdown, even if the request was
+        // cancelled due to excess output. No more payload is retained.
+        for channel in 1..3 { let _ = Processes.io(child.handle, channel, mut scratch) }
+        return false
+    }
+    if status == -1 && child.mode is .Snapshot {
+        child.cleanup = .Some("Snapshot preparation exceeded its worktree cleanup deadline")
+    }
+    release_cli(mut child, status)
+    true
+}
+
+priv fn child_error(child: Child, reason: str) -> str {
+    let message = reason.clone()
+    let stderr = std.bytes.to_str(child.stderr) ?? "Invalid UTF-8 CLI diagnostic"
+    if !stderr.trim().is_empty() { message.push(": ${stderr.trim()}") }
+    if child.cleanup is .Some(issue) { message.push("; descendant cleanup could not be confirmed: $issue") }
+    message
+}
+
+priv fn next_result(engine: str, mut pending: Pending, status: i64) -> Option<str> needs { Processes } fails { WireError } {
+    let output = std.bytes.to_str(pending.child.stdout) ?? fail reply_error("Invalid CLI output encoding")
+    let request = reply_document(pending.call.request)?
+    if pending.child.mode is .Discover && pending.call.tool == "refresh_graph" {
+        if status != 0 { fail reply_error("CLI exited unsuccessfully") }
+        let discovery = reply_document(output)?
+        let input = arg_refresh_request(request.root(), discovery.root())?
+        pending.child = spawn_cli(engine, .Analyze, input)?
+        return .None
+    }
+    if grace_ms(pending.child.mode) > 0 {
+        let reply = reply_analysis(output, status == 0, pending.child.mode is .Snapshot, pending.child.cleanup)?
+        if pending.child.cleanup.is_some() && status == 0 { fail reply_error("Unverified CLI cleanup") }
+        return .Some(move reply)
+    }
+    .Some(cli_reply(pending.call.tool, request.root(), output, status == 0)?)
+}
+
+priv fn transport_failure(call: RpcAction, reason: str) -> str {
+    rpc_complete(call, failure_json("cli_transport_error", reason))
+}
+
+priv fn finish_failure(pending: Pending, reason: str, mut queue: Outbox) needs { std.sys.Stdio } {
+    let message = child_error(pending.child, reason)
+    if pending.child.cleanup.is_some() { queue.uncertain_cleanup = true }
+    if !pending.cancelled { enqueue(mut queue, transport_failure(pending.call, message)) }
+}
+
+priv fn tick(engine: str, mut pending: Pending, mut queue: Outbox, mut scratch: [u8]) -> bool
+    needs { Processes, std.sys.Stdio } {
+    if pending.child.stopping.is_none() {
+        let state = try exchange(mut pending.child, pending.call.progress, mut queue, mut scratch)
+        match state {
+            .Err(e) => stop_child(mut pending.child, e.message),
+            .Ok(.None) => return false,
+            .Ok(.Some(status)) => {
+                release_cli(mut pending.child, status)
+                if pending.child.cleanup.is_some() && grace_ms(pending.child.mode) == 0 {
+                    finish_failure(pending, "Unverified CLI cleanup", mut queue)
+                    return true
+                }
+                match try next_result(engine, mut pending, status) {
+                    .Ok(.None) => return false,
+                    .Ok(.Some(reply)) => enqueue(mut queue, rpc_complete(pending.call, reply)),
+                    .Err(error) => finish_failure(pending, error.message, mut queue),
+                }
+                return true
+            },
+        }
+    }
+    if !shutdown_step(mut pending.child, mut scratch) { return false }
+    finish_failure(pending, pending.child.failure, mut queue)
+    true
+}
+
+priv fn negotiate(engine: str, mut scratch: [u8]) -> Capabilities needs { Processes } fails { WireError } {
+    let child = spawn_cli(engine, .Capabilities, "")?
+    let queue = Outbox {}
+    loop {
+        if Processes.interrupt(0) != 0 {
+            release_cli(mut child, -1)
+            fail reply_error("MCP startup interrupted")
+        }
+        match try exchange(mut child, "", mut queue, mut scratch) {
+            .Ok(.None) => Processes.pause(),
+            .Ok(.Some(status)) => {
+                release_cli(mut child, status)
+                if status != 0 || child.cleanup.is_some() { fail reply_error(child_error(child, "CLI capabilities failed")) }
+                let text = std.bytes.to_str(child.stdout) ?? fail reply_error("Invalid CLI capabilities encoding")
+                return capabilities(text)?
+            },
+            .Err(e) => {
+                release_cli(mut child, -1)
+                fail reply_error(child_error(child, e.message))
+            },
+        }
+    }
+}

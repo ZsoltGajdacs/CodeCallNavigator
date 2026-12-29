@@ -141,11 +141,29 @@ def stage_engine(engine, *, standalone=False):
     stage_native(engine)
     stage_sqlite(engine)
     stage_storage(engine)
-    native = engine.resolve() / "native"
+    stage_process(engine)
+
+
+def stage_process(member: Path):
+    native = member.resolve() / "native"
+    native.mkdir(exist_ok=True)
+    env = os.environ.copy()
+    if sys.platform == "darwin":
+        env["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
     with tempfile.TemporaryDirectory(dir=native) as work:
         obj = Path(work) / "process.o"
-        subprocess.run(["cc", "-O2", "-fPIC", "-c", engine / "process.c", "-o", obj], check=True)
+        subprocess.run(["cc", "-O2", "-fPIC", "-c", WORKSPACE / "native/process.c", "-o", obj],
+                       env=env, check=True)
         subprocess.run(["ar", "rcs", native / "libccn_process.a", obj], check=True)
+
+
+def stage_mcp(workspace: Path):
+    """Keep MCP's build independent of the engine, its sources and its archives."""
+    shutil.copytree(WORKSPACE / 'mcp', workspace / 'mcp', ignore=shutil.ignore_patterns('native'))
+    shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
+    (workspace / 'workspace.blood').write_text(
+        f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["mcp"] }}\n')
+    stage_process(workspace / 'mcp')
 
 
 def stage_probe_engine(workspace):
@@ -204,6 +222,9 @@ def compile_blood(build, mode, members):
     output.mkdir(parents=True)
     workspace = scratch / 'probe-workspace'
     engine = scratch / 'engine-workspace'
+    mcp = scratch / 'mcp-workspace'
+    if mode == 'cold' and 'mcp' in members:
+        stage_mcp(mcp)
     probe = 'core' in members or 'engine' in members
     if mode == 'cold' and probe:
         probe_workspace(scratch)
@@ -214,8 +235,9 @@ def compile_blood(build, mode, members):
             shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'codecallnavigator-rust-analyzer', 'rust_locked_probe.blood', 'java_build_probe.blood', 'ts_session_probe.blood'))
             (engine / 'workspace.blood').write_text(
                 f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
+    staged = {'engine': engine, 'mcp': mcp}
     for member in members:
-        build_entry(engine if member == 'engine' else WORKSPACE, f'ccn_{member}.main', output / member, scratch / 'stores' / member)
+        build_entry(staged.get(member, WORKSPACE), f'ccn_{member}.main', output / member, scratch / 'stores' / member)
     if probe:
         build_entry(workspace, 'differential.main', output / 'probe', scratch / 'stores/probe')
 

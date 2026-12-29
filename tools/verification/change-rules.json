@@ -82,6 +82,7 @@
     {
       "id": "blood-engine",
       "patterns": [
+        "blood/native/process.c",
         "blood/engine/*.blood"
       ],
       "correctness": [

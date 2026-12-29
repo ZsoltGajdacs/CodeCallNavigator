@@ -1,0 +1,176 @@
+namespace ccn_mcp
+
+// The independent adapter shares only OS primitives with the engine. CLI
+// commands, deadlines, framing, and the lifetime of each request live here.
+priv extern service Processes {
+    fn spawn(argv: [u8], cwd: [u8], protocol: u64, environment: [u8]) -> i64 = "ccn_proc_spawn"
+    fn io(handle: u64, channel: u64, mut data: [u8]) -> i64 = "ccn_proc_io"
+    fn poll(handle: u64) -> i64 = "ccn_proc_poll"
+    fn capture(handle: u64) -> i64 = "ccn_proc_capture"
+    fn close(handle: u64) -> i64 = "ccn_proc_close"
+    fn pause() = "ccn_proc_pause"
+    fn output(bytes: [u8]) -> i64 = "ccn_proc_output"
+    fn interrupt(install: u64) -> i64 = "ccn_proc_interrupt"
+    fn ready(timeout_ms: u64) -> i64 = "ccn_proc_ready"
+    fn disconnected() -> i64 = "ccn_proc_disconnected"
+}
+
+priv enum Operation { Capabilities, Discover, Query, Analyze, Snapshot }
+
+priv fn deadline_ms(mode: Operation) -> u64 {
+    match mode {
+        .Capabilities => 15000,
+        .Discover | .Query => 120000,
+        .Analyze | .Snapshot => 1800000,
+    }
+}
+
+priv fn grace_ms(mode: Operation) -> u64 {
+    match mode { .Analyze => 5000, .Snapshot => 160000, _ => 0 }
+}
+
+priv struct Child {
+    handle: u64
+    mode: Operation
+    started: u64
+    stdin: Vec<u8> = []
+    sent: u64 = 0
+    ready: bool = false
+    closed: bool = false
+    stdout: Vec<u8> = []
+    stderr: Vec<u8> = []
+    cursor: u64 = 0
+    progress: u64 = 0
+    cleanup: Option<str> = .None
+    stopping: Option<u64> = .None
+    failure: str = ""
+}
+
+priv fn spawn_cli(engine: str, mode: Operation, data: str) -> Child needs { Processes } fails { WireError } {
+    let argv = Vec.new<u8>()
+    argv.push_str(engine)
+    argv.push(0)
+    let input = Vec.new<u8>()
+    match mode {
+        .Capabilities => argv.push_str("capabilities\0"),
+        .Discover => {
+            let doc = reply_document(data)?
+            let path = field(doc.root(), "project") ?? fail reply_error("Missing discovery project")
+            argv.push_str("discover\0$path\0")
+        },
+        .Query => {
+            argv.push_str("query\0")
+            input.push_str(data)
+        },
+        .Analyze | .Snapshot => {
+            argv.push_str("serve-once\0")
+            input.push_str(data)
+            input.push(10)
+        },
+    }
+    if !rpc_request_fits(input.len()) { fail reply_error("CLI request exceeds 4 MiB") }
+    let closed = input.is_empty()
+    let started = std.perf.now_ns()
+    let handle = Processes.spawn(argv, [], if closed { 0 } else { 1 }, [])
+    if handle <= 0 { fail reply_error("Cannot launch configured CLI ($handle)") }
+    Child { handle: handle.to_u64(), mode: mode.clone(), started, stdin: move input, closed, ready: grace_ms(mode) == 0 }
+}
+
+priv fn accept_stderr(mut child: Child, bytes: [u8]) {
+    let left = 65536 - child.stderr.len()
+    child.stderr.push_bytes(bytes[..if left < bytes.len() { left } else { bytes.len() }])
+}
+
+priv fn accept_stdout(mut child: Child, bytes: [u8], token: str, mut queue: Outbox) fails { WireError } {
+    let start = child.stdout.len()
+    if !reply_fits(start + bytes.len()) { fail reply_error("CLI response exceeds 32 MiB") }
+    child.stdout.push_bytes(bytes)
+    if grace_ms(child.mode) == 0 { return }
+    // Scan each byte once, even when a large record arrives in tiny fragments.
+    let scan = start
+    while scan < child.stdout.len() {
+        let end = std.bytes.find_byte(child.stdout, scan, child.stdout.len(), 10)
+        if !child.ready && end >= 4096 { fail reply_error("CLI hello exceeds 4 KiB") }
+        if end == child.stdout.len() { break }
+        if !child.ready {
+            let line = std.bytes.to_str(child.stdout[..end]) ?? fail reply_error("Invalid CLI protocol hello")
+            analysis_hello(line)?
+            child.ready = true
+        } else if !token.is_empty() && queue.bytes.len() - queue.sent < 65536 {
+            let line = std.bytes.to_str(child.stdout[child.cursor..end]) ?? fail reply_error("Invalid CLI event")
+            let doc = reply_document(line)?
+            if reply_progress(doc.root())? is .Some(message) {
+                child.progress += 1
+                let params = "{\"progressToken\":$token,\"progress\":${child.progress},\"message\":${std.json.encode(message)}}"
+                let notification = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":$params}"
+                if queue.bytes.len() - queue.sent + notification.len() < 65536 { enqueue(mut queue, notification) }
+            }
+        }
+        child.cursor = end + 1
+        scan = child.cursor
+    }
+}
+
+priv fn close_input(mut child: Child) needs { Processes } {
+    if child.closed { return }
+    let empty = Vec.new<u8>()
+    let _ = Processes.io(child.handle, 0, mut empty)
+    child.closed = true
+}
+
+priv fn stop_child(mut child: Child, reason: str) needs { Processes } {
+    if child.stopping.is_some() { return }
+    child.failure = reason.clone()
+    child.stopping = .Some(std.perf.now_ns())
+    if grace_ms(child.mode) > 0 && Processes.capture(child.handle) != 0 {
+        child.cleanup = .Some("Live descendant inventory unavailable")
+    }
+    close_input(mut child)
+}
+
+priv fn write_request(mut child: Child) needs { Processes } fails { WireError } {
+    if child.closed || !child.ready { return }
+    if child.sent < child.stdin.len() {
+        let remaining = child.stdin.slice_mut(child.sent, child.stdin.len())
+        let written = Processes.io(child.handle, 0, mut remaining)
+        if written < -1 { fail reply_error("CLI input pipe failed") }
+        if written > 0 { child.sent += written.to_u64() }
+    }
+    if child.sent == child.stdin.len() && grace_ms(child.mode) == 0 { close_input(mut child) }
+}
+
+// Each turn services all three pipes. An undrained stderr must never block a
+// hello, and a pending write must never delay a cancellation or a deadline.
+priv fn exchange(mut child: Child, token: str, mut queue: Outbox, mut buffer: [u8]) -> Option<i64>
+    needs { Processes } fails { WireError } {
+    let status = Processes.poll(child.handle)
+    if status < -1 { fail reply_error("CLI process ownership unverified") }
+    if (std.perf.now_ns() - child.started) / 1000000 >= deadline_ms(child.mode) {
+        fail reply_error("CLI operation timed out")
+    }
+    let drained = true
+    for channel in 1..3 {
+        let n = Processes.io(child.handle, channel, mut buffer)
+        if n < -1 { fail reply_error("CLI output pipe failed") }
+        if n > 0 {
+            drained = false
+            queue.moved = true
+            let bytes = buffer[..n.to_u64()]
+            if channel == 1 { accept_stdout(mut child, bytes, token, mut queue)? }
+            else { accept_stderr(mut child, bytes) }
+        }
+    }
+    // After leader exit a descendant may still hold the pipe. Drain all
+    // immediately available bytes, then reap the tree instead of waiting for EOF.
+    if status < 0 {
+        let before = child.sent
+        write_request(mut child)?
+        if child.sent > before { queue.moved = true }
+    }
+    if status >= 0 && drained {
+        if !child.ready { fail reply_error("CLI omitted protocol hello") }
+        if child.sent != child.stdin.len() { fail reply_error("CLI exited before reading its request") }
+        return .Some(status)
+    }
+    .None
+}

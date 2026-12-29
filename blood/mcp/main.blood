@@ -1,3 +1,140 @@
 namespace ccn_mcp
 
-pub fn main() {}
+// Each loop turn reads at most one chunk from each descriptor. A slow
+// client cannot block cancellation, progress draining or the child deadline.
+priv struct Outbox {
+    bytes: Vec<u8> = []
+    sent: u64 = 0
+    overflow: bool = false
+    uncertain_cleanup: bool = false
+    moved: bool = false
+}
+
+priv fn enqueue(mut queue: Outbox, response: str) {
+    if response.is_empty() || queue.overflow { return }
+    if queue.sent > 0 && queue.sent >= queue.bytes.len() / 2 {
+        let remaining = Vec.new<u8>()
+        remaining.push_bytes(queue.bytes[queue.sent..])
+        queue.bytes = move remaining
+        queue.sent = 0
+    }
+    if queue.bytes.len() - queue.sent + response.len() + 1 > 67108864 {
+        queue.overflow = true
+        return
+    }
+    queue.bytes.push_str(response)
+    queue.bytes.push(10)
+}
+
+priv fn flush_queue(mut queue: Outbox) -> bool needs { Processes } {
+    if queue.overflow { return false }
+    let count = Processes.output(queue.bytes[queue.sent..])
+    if count < -1 { return false }
+    if count > 0 { queue.sent += count.to_u64(); queue.moved = true }
+    if queue.sent == queue.bytes.len() && queue.sent > 0 {
+        queue.bytes = []
+        queue.sent = 0
+    }
+    true
+}
+
+priv fn cancel_job(mut job: Pending) needs { Processes } {
+    job.cancelled = true
+    stop_child(mut job.child, "CLI operation cancelled")
+}
+
+priv fn dispatch(engine: str, action: RpcAction, mut jobs: Vec<Pending>, mut queue: Outbox) needs { Processes } {
+    if !action.cancel.is_empty() {
+        for i in 0..jobs.len() {
+            if jobs[i].call.id == action.cancel { cancel_job(mut jobs[i]) }
+        }
+        return
+    }
+    if action.request.is_empty() { enqueue(mut queue, action.response); return }
+    for job in jobs {
+        if job.call.id == action.id && !job.cancelled {
+            enqueue(mut queue, rpc_error(action.id, -32600, "Duplicate request ID").response)
+            return
+        }
+    }
+    if jobs.len() >= 16 {
+        enqueue(mut queue, transport_failure(action, "Too many pending CLI operations"))
+        return
+    }
+    match try spawn_cli(engine, command_mode(action.tool), action.request) {
+        .Err(reason) => enqueue(mut queue, transport_failure(action, reason.message)),
+        .Ok(child) => jobs.push(Pending { call: action.clone(), child: move child }),
+    }
+}
+
+priv fn serve(engine: str) needs { Processes, std.sys.Stdio } fails { WireError } {
+    if Processes.interrupt(1) != 0 { fail reply_error("Cannot install shutdown handler") }
+    let scratch = Vec.filled<u8>(65536, 0)
+    let session = RpcSession { caps: negotiate(engine, mut scratch)? }
+    let frame = StdioFrame {}
+    let jobs = Vec.new<Pending>()
+    let queue = Outbox {}
+    let disconnected = false
+    loop {
+        queue.moved = false
+        if !disconnected {
+            if Processes.interrupt(0) != 0 || !flush_queue(mut queue) {
+                disconnected = true
+            } else {
+                let ready = Processes.ready(if jobs.is_empty() && queue.bytes.is_empty() { 250 } else { 0 })
+                if ready < 0 { disconnected = true }
+                if ready > 0 {
+                    let bytes = std.bytes.Bytes.new()
+                    let count = std.sys.Stdio.read_in_max(mut bytes, 8192) ?? 0
+                    if count == 0 { disconnected = true }
+                    else {
+                        queue.moved = true
+                        let lines = rpc_feed(mut frame, bytes.view_of())
+                        for line in lines {
+                            dispatch(engine, rpc_action(mut session, line), mut jobs, mut queue)
+                            if queue.overflow { disconnected = true; break }
+                        }
+                    }
+                }
+            }
+        }
+        if disconnected {
+            for j in 0..jobs.len() { cancel_job(mut jobs[j]) }
+        }
+        let i = 0u64
+        while i < jobs.len() {
+            if tick(engine, mut jobs[i], mut queue, mut scratch) {
+                let _ = jobs.remove(i) ?? fail reply_error("Missing completed request")
+            } else { i += 1 }
+        }
+        if disconnected && jobs.is_empty() { break }
+        if !queue.moved && (!jobs.is_empty() || !queue.bytes.is_empty()) { Processes.pause() }
+    }
+    if queue.uncertain_cleanup { std.sys.Stdio.eprintln("MCP descendant cleanup could not be confirmed") }
+    if queue.overflow { fail reply_error("MCP output queue exhausted") }
+}
+
+priv fn adapter_main() needs { Processes, std.sys.Stdio, std.sys.Env } fails { WireError } {
+    let args = Vec.new<str>()
+    while std.sys.Env.arg_bytes(args.len()) is .Some(raw) {
+        args.push(raw.to_str() ?? fail reply_error("Invalid argument encoding"))
+    }
+    let text = match startup(args)? {
+        .Help => "Usage: codecallnavigator-mcp --engine CLI\nStdio MCP server; supply an absolute project path in each tool call.",
+        .Version => "codecallnavigator-mcp 0.1.0",
+        .Engine(engine) => { serve(engine)?; return },
+    }
+    std.sys.Stdio.write_out_no_sigpipe("$text\n") ?? fail reply_error("Cannot write MCP output")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    provide { Processes } {
+        match try adapter_main() {
+            .Ok(_) => 0,
+            .Err(e) => {
+                std.sys.Stdio.eprintln(e.message)
+                2
+            },
+        }
+    }
+}

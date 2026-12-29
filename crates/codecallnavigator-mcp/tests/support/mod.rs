@@ -16,8 +16,14 @@ pub fn engine() -> PathBuf {
         .expect("Build the real CLI and set CODECALLNAVIGATOR_TEST_ENGINE")
 }
 
+pub fn adapter() -> PathBuf {
+    std::env::var_os("CODECALLNAVIGATOR_TEST_MCP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_codecallnavigator-mcp")))
+}
+
 pub fn command(engine: &Path, project: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_codecallnavigator-mcp"));
+    let mut command = Command::new(adapter());
     command
         .arg("--engine")
         .arg(engine)

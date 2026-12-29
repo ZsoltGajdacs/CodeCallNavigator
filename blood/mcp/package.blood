@@ -1,6 +1,12 @@
 Package {
     name: "ccn_mcp"
     entry: "ccn_mcp.main"
-    caps: []
+    caps: [.Stdio, .Env]
+    ffi: Ffi {
+        symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
+            "ccn_proc_close", "ccn_proc_pause", "ccn_proc_output", "ccn_proc_interrupt",
+            "ccn_proc_ready", "ccn_proc_disconnected"]
+        common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+    }
     deps: [Dep { name: "jsonrpc", source: .Blood }]
 }

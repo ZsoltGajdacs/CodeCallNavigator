@@ -1,4 +1,4 @@
-"""Replay existing headless Rust clients against the relocated Blood engine."""
+"""Replay existing headless Rust clients with one Blood executable at a time."""
 import hashlib
 import os
 from pathlib import Path
@@ -26,6 +26,39 @@ MCP = (
 )
 CONSUMERS = (tuple('codecallnavigator/bin:codecallnavigator::' + name for name in DESKTOP)
              + tuple('codecallnavigator-mcp/test:' + name for name in MCP))
+TEST_MCP = 'CODECALLNAVIGATOR_TEST_MCP'
+
+
+def mcp_consumer_rows(inventory, selected, cloud=False):
+    # Exercise every stdio target, including ignored acceptance journeys and
+    # process fault probes. The adapter is the only substitution in this run.
+    if cloud or sys.platform != 'darwin' or not any(
+            row['category'] == 'integration' and row['component'] == 'blood-mcp' for row in selected):
+        return []
+    rows = [row for row in inventory if row['id'].startswith('codecallnavigator-mcp/test:stdio_')]
+    if not rows or any(row['runner'] != 'rust' or 'native' in row['requirements'] for row in rows):
+        raise ValueError('Expected registered headless Rust MCP stdio tests')
+    return rows
+
+
+def mcp_environment(build):
+    return {TEST_MCP: str(build / 'warm/mcp')}
+
+
+def verify_mcp_environment(output):
+    build = output / 'build'
+    expected = mcp_environment(build)
+    if os.environ.get(TEST_MCP) != expected[TEST_MCP]:
+        raise ValueError('Blood MCP executable binding changed')
+    adapter = Path(expected[TEST_MCP])
+    engine = build / 'release/codecallnavigator-engine'
+    for key in ('CODECALLNAVIGATOR_ENGINE', 'CODECALLNAVIGATOR_TEST_ENGINE'):
+        if os.environ.get(key) != str(engine):
+            raise ValueError(f'Rust reference engine binding changed: {key}')
+    for binary in (adapter, engine):
+        if binary.parent.is_symlink() or binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ValueError(f'Missing or redirected consumer executable: {binary}')
+    print(f'Running Rust stdio clients with {adapter} and {engine}', flush=True)
 
 
 def consumer_rows(inventory, selected, cloud=False):

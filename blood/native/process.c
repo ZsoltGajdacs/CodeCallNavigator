@@ -1,4 +1,4 @@
-// The engine owns deadlines, output budgets, job scheduling and cancellation.
+// Callers own deadlines, output budgets, job scheduling and cancellation.
 // Each handle pins one session leader until its final descendant observation.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -286,7 +286,7 @@ int64_t ccn_proc_io(uint64_t handle, uint64_t channel, uint8_t *data, size_t n) 
     else if (fd < 0 || !n) result = -2;
     else {
         result = channel ? read(fd, data, n) : write_input(fd, data, n);
-        if (result < 0) result = errno == EAGAIN || errno == EINTR ? -1 : -2;
+        if (result < 0) result = errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
     }
     release(job);
     return result;
@@ -489,6 +489,18 @@ static int64_t millis(void) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+// Sample immediately before a cooperative shutdown. Once stdin closes, the
+// leader may exit and leave a detached child without a traceable parent.
+int64_t ccn_proc_capture(uint64_t handle) {
+    Job *job = acquire(handle);
+    if (!job) return -1;
+    int status = leader_status(job);
+    int result = status == -2 ? -1 : track(job);
+    if (status != -1) result = -1;
+    release(job);
+    return result;
 }
 
 int64_t ccn_proc_poll(uint64_t handle) {

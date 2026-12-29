@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 import sys
 
-from verification.blood_consumers import consumer_rows
+from verification.blood_consumers import consumer_rows, mcp_consumer_rows
 from verification.checks import static_steps
 from verification.inventory import SUITES
 from verification.runner import Step
@@ -164,8 +164,10 @@ def selected_identities(inventory, decision, cloud=False):
     ids = {key: row_ids(rows) for key, rows in selected.items()}
     excluded = {key: excluded_ids(inventory[key], ids[key]) for key in ids}
     consumers = consumer_rows(inventory['tests'], selected['tests'], cloud)
+    mcp = mcp_consumer_rows(inventory['tests'], selected['tests'], cloud)
     return dict(selected=ids, excluded_by_policy=excluded, blood_consumers=row_ids(consumers),
-                requirements=sorted(requirements_for(selected['tests'] + consumers, selected['gates'])))
+                blood_mcp_consumers=row_ids(mcp),
+                requirements=sorted(requirements_for(selected['tests'] + consumers + mcp, selected['gates'])))
 
 
 def final_check_groups(context):
@@ -188,6 +190,8 @@ def development_selection(context):
     deferred['checks'] = final_check_groups(context)
     if planned['blood_consumers']:
         deferred['blood_consumers'] = planned['blood_consumers']
+    if planned['blood_mcp_consumers']:
+        deferred['blood_mcp_consumers'] = planned['blood_mcp_consumers']
     labels = dict(phase=context.settings.phase, deferred_until_final=deferred,
                   final_verification_required=True)
     if context.settings.phase == 'development':
@@ -201,7 +205,7 @@ def plan_selection(context):
         pairs = sorted({(gate['category'], gate['component']) for gate in gates})
         ids = dict(tests=[], gates=row_ids(gates))
         excluded = {key: excluded_ids(context.inventory[key], ids[key]) for key in ids}
-        return pairs, dict(selected=ids, excluded_by_policy=excluded, blood_consumers=[],
+        return pairs, dict(selected=ids, excluded_by_policy=excluded, blood_consumers=[], blood_mcp_consumers=[],
                            requirements=sorted(requirements_for([], gates, desktop_only=True)),
                            phase='desktop-only', final_verification_required=True)
     if context.settings.phase != 'final':

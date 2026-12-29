@@ -58,9 +58,32 @@ class BloodSelection(unittest.TestCase):
                 self.assertNotIn('unsupported_code_health_files', report)
                 self.assert_consumers(report, consumers)
                 self.assert_build_order(steps, member == 'core')
+                self.assert_mcp_binding(steps, report, 'mcp' in consumers and sys.platform == 'darwin')
                 if member == 'desktop':
                     self.assertTrue({'native', 'profile'}.isdisjoint(report['requirements']))
                     self.assertFalse(any(step.requires_desktop for step in steps))
+        cloud = replace(self.context('blood/mcp/main.blood'), settings=Options(phase='cloud'))
+        steps = build_steps(verify, cloud, OUTPUT)
+        self.assert_mcp_binding(steps, report_plan(cloud, steps), False)
+
+    def assert_mcp_binding(self, steps, report, enabled):
+        names = [step.name for step in steps]
+        stage = 'integration-test-blood-mcp-consumers'
+        self.assertEqual(stage in names, enabled)
+        expected = sorted(row['id'] for row in self.inventory['tests']
+                          if row['id'].startswith('codecallnavigator-mcp/test:stdio_'))
+        self.assertEqual(report['blood_mcp_consumers'], expected if enabled else [])
+        if enabled:
+            self.assertTrue({'cli', 'java', 'typescript', 'process-table'} <= set(report['requirements']))
+            for name in ('compile-blood-warm', 'compile-cli', 'compile-rust'):
+                self.assertLess(names.index('integration-' + name), names.index(stage))
+            env = steps[names.index(stage)].environment
+            build = OUTPUT / 'integration/build'
+            self.assertEqual(env['CODECALLNAVIGATOR_TEST_MCP'], str(build / 'warm/mcp'))
+            self.assertEqual(env['CODECALLNAVIGATOR_TEST_ENGINE'], str(build / 'release/codecallnavigator-engine'))
+        for step in steps:
+            if step.name != stage:
+                self.assertNotIn('CODECALLNAVIGATOR_TEST_MCP', step.environment)
 
     def assert_consumers(self, report, consumers):
         expected = {'blood-' + name for name in consumers} | {'blood-boundaries'}

@@ -24526,6 +24526,110 @@
       "purpose": "Compile and link the pinned engine entry point in a disposable store"
     },
     {
+      "id": "tests/test_blood_mcp_process.py::BloodMcpProcess.test_capabilities_deadline",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_process.py",
+      "test_name": "test_blood_mcp_process.BloodMcpProcess.test_capabilities_deadline",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Use owned child processes to verify MCP capability timeout with a stalled CLI. In-memory tests cannot establish pipe or descendant cleanup behavior."
+    },
+    {
+      "id": "tests/test_blood_mcp_process.py::BloodMcpProcess.test_cancel_blocked_write",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_process.py",
+      "test_name": "test_blood_mcp_process.BloodMcpProcess.test_cancel_blocked_write",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Use owned child processes to verify MCP cancel blocked write. In-memory tests cannot establish pipe or descendant cleanup behavior."
+    },
+    {
+      "id": "tests/test_blood_mcp_process.py::BloodMcpProcess.test_drop_client",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_process.py",
+      "test_name": "test_blood_mcp_process.BloodMcpProcess.test_drop_client",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Use owned child processes to verify MCP drop client. In-memory tests cannot establish pipe or descendant cleanup behavior."
+    },
+    {
+      "id": "tests/test_blood_mcp_process.py::BloodMcpProcess.test_stderr_before_hello",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_process.py",
+      "test_name": "test_blood_mcp_process.BloodMcpProcess.test_stderr_before_hello",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Use owned child processes to verify MCP stderr before hello. In-memory tests cannot establish pipe or descendant cleanup behavior."
+    },
+    {
+      "id": "tests/test_blood_mcp_process.py::BloodMcpProcess.test_oversized_reply",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_process.py",
+      "test_name": "test_blood_mcp_process.BloodMcpProcess.test_oversized_reply",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Use owned child processes to verify MCP oversized reply. In-memory tests cannot establish pipe or descendant cleanup behavior."
+    },
+    {
+      "id": "tests/test_blood_mcp_process.py::BloodMcpProcess.test_invalid_hello",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_process.py",
+      "test_name": "test_blood_mcp_process.BloodMcpProcess.test_invalid_hello",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Use owned child processes to verify MCP invalid hello. In-memory tests cannot establish pipe or descendant cleanup behavior."
+    },
+    {
+      "id": "tests/test_blood_mcp_process.py::BloodMcpProcess.test_abrupt_exit",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_process.py",
+      "test_name": "test_blood_mcp_process.BloodMcpProcess.test_abrupt_exit",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Use owned child processes to verify MCP abrupt exit. In-memory tests cannot establish pipe or descendant cleanup behavior."
+    },
+    {
+      "id": "tests/test_blood_mcp_process.py::BloodMcpProcess.test_cancel_detached_child",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_process.py",
+      "test_name": "test_blood_mcp_process.BloodMcpProcess.test_cancel_detached_child",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Use owned child processes to verify MCP cancel detached child. In-memory tests cannot establish pipe or descendant cleanup behavior."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

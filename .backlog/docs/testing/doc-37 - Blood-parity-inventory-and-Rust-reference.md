@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T18:03:24Z'
+updated_date: '2026-12-29T18:14:05Z'
 ---
 ## TASK-150 reference and restore
 
@@ -520,3 +520,9 @@ On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.5
 The Rust tools/list result exported from the installed adapter on 5fb1c8d defines 22 tools. BloodUnits.test_mcp_wire checks its complete compact UTF-8 digest, all request mappings, argument limits, generation and comparison binding, analysis events, reply metadata, typed failures and legacy negotiation. The development selector passed 32 native cases on macOS ARM64. The MCP manifest grants no product dependency. Invalid argument messages can use different field wording from Serde. The wire code preserves the error code. Server identity identifies the actual adapter.
 
 Blood 0.0.26 jsonrpc provides typed request parsing, IDs and result encoding. Its sibling mcp.Version omits 2024-11-05 and 2025-03-26. Keep local negotiation, window-independent framing and tool dispatch until mcp.stdio passes the same discovery, limits, cancellation and disconnect checks. The public catalog can be regenerated from a reviewed Rust tools/list response when the contract changes. TASK-181 connects the process entry point. TASK-182 exercises installed clients.
+
+## TASK-181 Bounded MCP processes
+
+The separate Blood MCP binary now serves stdio. The existing Rust clients ran all 14 stdio cases against it and the Rust CLI, including failed refresh preserving the previous graph, cancellation and disconnect during analysis and Git read, stale generation, malformed replies, comparison, and legacy capabilities. All eight BloodMcpProcess integration cases passed, covering a 15-second stalled capabilities process, blocked stdin, dropped client, stderr pressure, oversized output, invalid hello, abrupt exit with an inherited pipe and a detached TERM-resistant child. The macOS ARM64 adapter selector passed 16 stages with 35 native cases. Setup 9.661 s, compilation 59.410 s, execution 74.372 s, cleanup 1.762 s and other checks 0.146 s.
+
+The shared OS bridge in blood/native/process.c is independently compiled into each consumer. No application package import or source inclusion is required. The MCP event loop limits active children to 16, pending output to 64 MiB, CLI input to 4 MiB, stdout to 32 MiB and stderr capture to 64 KiB. A failed analysis that exits before live descendant capture carries a cleanup diagnostic. Blood 0.0.26 IoChild ownership alone does not verify separately grouped descendants, and blocking mcp.stdio reads cannot supervise concurrent requests. Replace the bridge only after a standard implementation passes the real disconnect, deadline and fault cases, including detached descendants and cleanup diagnostics.

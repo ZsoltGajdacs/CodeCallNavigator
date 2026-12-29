@@ -11,11 +11,20 @@ from verification.blood_boundaries import check_manifest, check_source, check_wo
 def manifest(member, dependency='', extra=''):
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
     native = 'ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_source_open", "ccn_file_source_read", "ccn_file_source_stamp", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] } }' if member == 'engine' else ''
-    if member == 'mcp' and not dependency:
-        dep = 'Dep { name: "jsonrpc", source: .Blood }'
+    if member == 'mcp':
+        native = '''ffi: Ffi {
+            symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
+                      "ccn_proc_close", "ccn_proc_pause", "ccn_proc_output", "ccn_proc_interrupt",
+                      "ccn_proc_ready", "ccn_proc_disconnected"]
+            common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+        }'''
+        if not dependency:
+            dep = 'Dep { name: "jsonrpc", source: .Blood }'
     if member == 'core' and not dependency:
         dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }'
     caps = '[.Stdio, .Env, .Process, .Fs]' if member == 'engine' else '[]'
+    if member == 'mcp':
+        caps = '[.Stdio, .Env]'
     return f'''Package {{
         name: "ccn_{member}"
         entry: "ccn_{member}.main"
@@ -37,6 +46,14 @@ class BloodBoundary(unittest.TestCase):
         for change in (engine.replace('ccn_zstd_bound', '*'), engine.replace('ccn_zstd"', 'other"')):
             with self.assertRaises(ValueError):
                 check_manifest('engine', change)
+
+        mcp = manifest('mcp')
+        for change in (mcp.replace('ccn_proc_capture', 'ccn_file_read'),
+                       mcp.replace('ccn_proc_capture', '*'),
+                       mcp.replace('ccn_process', 'ccn_engine'),
+                       mcp.replace('.Env', '.Env, .Fs')):
+            with self.assertRaises(ValueError):
+                check_manifest('mcp', change)
 
         core = manifest('core')
         for change in (core.replace('regex', 'http'), core.replace('.Blood', '.Path'),

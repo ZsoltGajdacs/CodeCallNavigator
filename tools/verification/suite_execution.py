@@ -14,7 +14,8 @@ from functools import partial
 from itertools import groupby
 from urllib.parse import unquote, urlparse
 
-from verification.blood_consumers import consumer_rows, verify_consumer_environment
+from verification.blood_consumers import (TEST_MCP, consumer_rows, mcp_consumer_rows,
+                                          verify_consumer_environment, verify_mcp_environment)
 from verification.inventory import environment_append, load_inventory, serial_group, validate_inventory, select_tests, verify_registered
 from rust_worker import MANIFEST as RUST_WORKER_MANIFEST, NAME as RUST_WORKER_NAME
 
@@ -68,8 +69,8 @@ def cargo_message(line):
     return item
 
 
-def artifact_tests(artifact):
-    result = subprocess.check_output([artifact['executable'], '--list', '--format=terse'], text=True)
+def artifact_tests(artifact, *options):
+    result = subprocess.check_output([artifact['executable'], '--list', '--format=terse', *options], text=True)
     return {line[:-6] for line in result.splitlines() if line.endswith(': test')}
 
 
@@ -100,6 +101,13 @@ def artifact_groups(root, artifact, rows, inventory):
     target = rust_target(root, artifact)
     verify_registered(inventory, artifact_tests(artifact), target)
     selected = [row for row in rows if row_target(row) == target]
+    if selected and TEST_MCP in os.environ:
+        # libtest can return success for a selection containing only ignored
+        # cases. Check the actual binary before replaying either kind of case.
+        ignored = artifact_tests(artifact, '--ignored')
+        for row in selected:
+            if bool(row.get('ignored')) != (row['test_name'] in ignored):
+                raise ValueError(f'Stdio test ignore status changed: {row["id"]}')
     groups = []
     for _, group in groupby(sorted(selected, key=rust_group_key), key=rust_group_key):
         groups.extend(rust_group_invocations(artifact['executable'], list(group)))
@@ -330,7 +338,7 @@ def node_file_run(root, rows, file):
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['build', 'rust', 'blood-consumers', 'python', 'node'])
+    parser.add_argument('operation', choices=['build', 'rust', 'blood-consumers', 'blood-mcp-consumers', 'python', 'node'])
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--suite', required=True)
@@ -348,20 +356,28 @@ def release_suite(args):
 
 def main():
     args = arguments()
+    if args.operation != 'blood-mcp-consumers':
+        os.environ.pop(TEST_MCP, None)
     inventory = validate_inventory(args.root)
     rows = select_tests(args.root, args.suite, args.component, not args.ordinary)
     runner = 'rust' if args.operation == 'build' else args.operation
     selected = [row for row in rows if row['runner'] == runner]
-    if args.operation in ('build', 'blood-consumers'):
+    if args.operation in ('build', 'blood-consumers', 'blood-mcp-consumers'):
         consumers = consumer_rows(inventory, rows, args.cloud)
+        mcp = mcp_consumer_rows(inventory, rows, args.cloud)
+        if args.operation == 'blood-mcp-consumers':
+            if not mcp:
+                raise ValueError('No Blood MCP consumers selected')
+            verify_mcp_environment(args.output)
+            return rust_run(args.root, args.output, mcp, inventory)
         if args.operation == 'blood-consumers':
             if not consumers:
                 raise ValueError('No packaged Blood consumers selected')
             verify_consumer_environment(args.output)
             return rust_run(args.root, args.output, consumers, inventory)
-        # One artifact manifest serves both invocations, including a focused
+        # One artifact manifest serves all invocations, including a focused
         # Blood plan which otherwise has no Rust runner rows.
-        selected = list({row['id']: row for row in selected + consumers}.values())
+        selected = list({row['id']: row for row in selected + consumers + mcp}.values())
     if not selected:
         return
     operations = {

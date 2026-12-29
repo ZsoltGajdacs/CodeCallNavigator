@@ -11,7 +11,7 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification import prerequisites as shared
-from verification.blood_consumers import consumer_rows
+from verification.blood_consumers import consumer_rows, mcp_consumer_rows
 from verification.cleanup import lsof_path
 from verification.graphviz import locked_version
 from verification.inventory import COMPONENTS, SUITES, load_gates, selected, validate_inventory
@@ -129,7 +129,7 @@ def selected_inputs(root, args):
                          for rows in (tests, gates))
     if getattr(args, 'desktop_only', False):
         return [], [gate for gate in gates if gate.get('requires_desktop')]
-    return chosen + consumer_rows(tests, chosen, args.cloud), gates
+    return chosen + consumer_rows(tests, chosen, args.cloud) + mcp_consumer_rows(tests, chosen, args.cloud), gates
 
 
 def main():

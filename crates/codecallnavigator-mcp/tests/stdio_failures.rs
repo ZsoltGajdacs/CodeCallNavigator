@@ -91,9 +91,9 @@ fn incompatible_cli_is_rejected_before_serving_mcp_tools() {
 
 #[test]
 fn help_and_version_do_not_require_a_configured_cli_or_project() {
-    let executable = env!("CARGO_BIN_EXE_codecallnavigator-mcp");
+    let executable = support::adapter();
     for flag in ["--help", "-h", "--version"] {
-        let output = Command::new(executable)
+        let output = Command::new(&executable)
             .arg(flag)
             .stdin(Stdio::null())
             .output()

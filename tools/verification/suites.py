@@ -7,7 +7,7 @@ import sys
 from verification.inventory import COMPONENTS, validate_inventory, select_tests, select_gates, load_gates, component_names
 from verification.runner import Step
 from verification.blood_build import compilation_steps
-from verification.blood_consumers import consumer_rows, consumer_environment
+from verification.blood_consumers import consumer_rows, consumer_environment, mcp_consumer_rows, mcp_environment
 from verification.category_cleanup import temporary_path
 from verification.suite_prerequisites import requirements_for
 from rust_worker import NAME as RUST_WORKER_NAME, build_command as rust_worker_build_command
@@ -104,9 +104,10 @@ def category_steps(root, category, output, args):
     result = [preparation_step(context)]
     if getattr(args, 'suite_preflight', True) and getattr(args, 'mode', None) != 'full':
         result.insert(0, prerequisite_step(context, args))
-    requirements = requirements_for(report['selected'] + report['blood_consumers'], report['gates'])
+    bindings = report['blood_consumers'] + report['blood_mcp_consumers']
+    requirements = requirements_for(report['selected'] + bindings, report['gates'])
     if not context.selection.desktop_only and needs_bootstrap(context, requirements, args):
-        result.append(bootstrap_step(context, requirements, bool(report['blood_consumers'])))
+        result.append(bootstrap_step(context, requirements, bool(bindings)))
     setup = [] if context.selection.desktop_only else gate_setup_steps(context, report['gates'], args)
     for step in setup:
         step.environment = gate_environment(context) | step.environment
@@ -156,26 +157,34 @@ def execution_steps(context):
     inventory = validate_inventory(context.root)
     rows = context.selected_tests()
     consumers = consumer_rows(inventory, rows, context.selection.cloud)
-    steps = test_operation_steps(context, rows, consumers)
+    mcp = mcp_consumer_rows(inventory, rows, context.selection.cloud)
+    steps = test_operation_steps(context, rows, consumers, mcp)
     steps.append(category_cleanup_step(context))
-    return steps, selection_report(context, inventory, rows, consumers)
+    return steps, selection_report(context, inventory, rows, consumers, mcp)
 
 
-def test_operation_steps(context, rows, consumers=()):
-    steps = compilation_steps(context, rows)
-    if any('cli' in row['requirements'] for row in rows):
+def test_operation_steps(context, rows, consumers=(), mcp=()):
+    # A joint Blood CLI + MCP plan can use the regular Rust CLI build for
+    # both the adapter and the reference comparisons.
+    inputs = [*rows, *mcp]
+    steps = compilation_steps(context, inputs)
+    if any('cli' in row['requirements'] for row in inputs):
         steps.append(cli_compilation_step(context))
     if any('rust-analyzer' in row['requirements'] for row in rows):
         # Stage the worker digest before compiling Blood's resource identity.
         steps.insert(0, rust_worker_compilation_step(context))
     runners = {row['runner'] for row in rows}
-    if consumers or 'rust' in runners:
+    if consumers or mcp or 'rust' in runners:
         steps.append(operation_step(context, 'build'))
     if 'rust' in runners:
         steps.append(operation_step(context, 'rust'))
     if consumers:
         step = operation_step(context, 'blood-consumers')
         step.environment.update(consumer_environment(context.build))
+        steps.append(step)
+    if mcp:
+        step = operation_step(context, 'blood-mcp-consumers')
+        step.environment.update(mcp_environment(context.build))
         steps.append(step)
     for operation in ('python', 'node'):
         if operation in runners:
@@ -211,12 +220,13 @@ def category_cleanup_step(context):
     return Step('category-cleanup', command, 600, always=True)
 
 
-def selection_report(context, inventory, rows, consumers):
+def selection_report(context, inventory, rows, consumers, mcp):
     choice = context.selection
     gates = context.selected_gates()
     return {'category': choice.category, 'component': choice.component, 'selected': rows,
             'components': list(component_names(choice.component)),
             'blood_consumers': consumers,
+            'blood_mcp_consumers': mcp,
             'not_run': [],
             'excluded_by_policy': excluded_rows(inventory, choice.category, rows),
             'timing_goal': 'Approximately one minute of warm unit execution is aspirational, not a gate.',
