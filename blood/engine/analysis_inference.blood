@@ -5,7 +5,7 @@ priv fn resolve_relationships(mut run: AnalysisRun, library: str, project: str, 
     needs { Storage, Database, std.sys.Env } fails { AnalysisError } {
     let started = std.perf.now_ns()
     let cache: Option<ccn_core.DecisionCache> = .None
-    if (std.sys.Env.var("CODECALLNAVIGATOR_DISABLE_INFERENCE_CACHE") ?? "") == "1" {
+    if run.detached || (std.sys.Env.var("CODECALLNAVIGATOR_DISABLE_INFERENCE_CACHE") ?? "") == "1" {
         run.counters.insert("inference.cache_disabled", 1)
         if (try ccn_core.resolve_boundaries(mut graph, config)) is .Err(reason) {
             fail AnalysisError { message: reason.message }

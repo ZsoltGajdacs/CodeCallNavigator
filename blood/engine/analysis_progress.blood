@@ -17,6 +17,7 @@ priv struct StageCost { calls: u64 = 1, milliseconds: f64 }
 priv struct AnalysisRun {
     published_roots: Option<Vec<ccn_core.LogicalRoot>> = .None
     human_progress: bool = false
+    detached: bool = false
     retain: bool = false
     retained: Vec<PreparedTarget> = []
     notice: RefreshNotice = RefreshNotice {}

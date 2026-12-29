@@ -1,6 +1,8 @@
 namespace ccn_engine
 
-priv fn java_dependencies(mut entries: Vec<ccn_core.DependencyInput>, kind: str, job: CompiledJava)
+priv struct JavaRoles { dependencies: Vec<str>, generated: Vec<str>, classes: Vec<str> }
+
+priv fn java_roles(kind: str, job: CompiledJava) -> JavaRoles
     needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
     let roots = Vec.new<str>()
     roots.push(java_home({ => false })?)
@@ -34,18 +36,24 @@ priv fn java_dependencies(mut entries: Vec<ccn_core.DependencyInput>, kind: str,
         generated.append_move(source.generated_roots.clone())
         classes.append_move(source.class_dirs.clone())
     }
-    // Generated source and bytecode participate in dependency identity.
-    // Scheduling watches and directory-only extraction guards do not.
-    let evidence = job.inputs.clone()
-    for output in job.outputs {
-        if output.kind != .Directory { evidence.push(output.clone()) }
+    JavaRoles { dependencies: move roots, generated, classes }
+}
+
+priv fn java_evidence_role(roles: JavaRoles, input: ccn_core.FileFingerprint) -> SnapshotRole {
+    if journal_beneath(input.path, roles.dependencies) { return .Dependency }
+    if input.kind == .File && (
+        (input.path.ends_with(".java") && journal_beneath(input.path, roles.generated)) ||
+        (input.path.ends_with(".class") && journal_beneath(input.path, roles.classes))) {
+        return .Generated
     }
-    for input in evidence {
-        let product = input.kind == .File && (
-            (input.path.ends_with(".java") && journal_beneath(input.path, generated)) ||
-            (input.path.ends_with(".class") && journal_beneath(input.path, classes)))
-        if input.kind != .Missing && (product || journal_beneath(input.path, roots)) {
-            entries.push(ccn_core.DependencyInput { path: input.path.clone(), hash: input.hash.clone() })
-        }
+    .Revision
+}
+
+priv fn java_dependencies(mut entries: Vec<ccn_core.DependencyInput>, kind: str, job: CompiledJava)
+    needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    let roles = java_roles(kind, job)?
+    for input in job.inputs { record_dependency(mut entries, input, java_evidence_role(roles, input)) }
+    for input in job.outputs {
+        if input.kind != .Directory { record_dependency(mut entries, input, java_evidence_role(roles, input)) }
     }
 }

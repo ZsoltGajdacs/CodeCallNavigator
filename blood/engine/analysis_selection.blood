@@ -45,7 +45,9 @@ priv fn cli_targets(project: str, paths: [str]) -> Vec<ccn_core.BuildTarget> nee
             fail AnalysisError { message: "Cannot open selected target $path" }
         if selected.directory {
             let builds = project_builds(selected.path) ?? fail AnalysisError { message: "Cannot discover builds in $path" }
-            inspect_cargo_workspaces(mut builds) ?? fail AnalysisError { message: "Unable to inspect Cargo workspaces" }
+            if (try inspect_cargo_workspaces(mut builds)) is .Err(reason) {
+                fail AnalysisError { message: reason.message }
+            }
             targets.append_move(ccn_core.default_targets(move builds))
         } else {
             let bytes = std.sys.Fs.read(selected.path) ?? fail AnalysisError { message: "Cannot read $path" }

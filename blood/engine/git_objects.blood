@@ -1,0 +1,129 @@
+namespace ccn_engine
+
+priv struct GitEntry { mode: str, oid: str }
+
+// Git paths may contain tabs and newlines. Split on NUL before decoding
+// UTF-8 so a scalar split across pipe reads never becomes a malformed path.
+priv fn git_records(repo: GitRepository, args: [str], cancelled: () -> bool, consume: ([u8]) -> bool)
+    needs { Processes } fails { AnalysisError } {
+    let job = git_job(repo.root, args, 30000)
+    let record = Vec.new<u8>()
+    let result = try process_job(job, false, cancelled, .Stream, { chunk =>
+        for byte in chunk {
+            if byte == 0 {
+                if !consume(record) { return false }
+                record.truncate(0)
+            } else {
+                if record.len() >= 4194304 { return false }
+                record.push(byte)
+            }
+        }
+        true
+    })
+    if result is .Err(reason) { fail git_failure(reason) }
+    if !record.is_empty() { fail git_error("Truncated Git path record") }
+}
+
+priv fn git_tree_entry(mut entries: Map<str, GitEntry>, bytes: [u8]) -> bool {
+    let line = std.bytes.to_str(bytes) ?? return false
+    let tab = line.find("\t") ?? return false
+    let fields = line[..tab].clone().split(" ")
+    if fields.len() != 3 || !ccn_core.history_commit(fields[2]) || tab+1 == line.len() { return false }
+    entries.insert(line[tab+1..].clone(), GitEntry { mode: fields[0].clone(), oid: fields[2].clone() })
+    true
+}
+
+priv fn git_tree(repo: GitRepository, commit: str, cancelled: () -> bool) -> Map<str, GitEntry>
+    needs { Processes } fails { AnalysisError } {
+    if !ccn_core.history_commit(commit) { fail git_error("Invalid Git tree revision") }
+    let entries = Map.new<str, GitEntry>()
+    git_records(repo, ["ls-tree", "-rtz", commit.clone()], cancelled,
+        { bytes => git_tree_entry(mut entries, bytes) })?
+    entries
+}
+
+priv fn git_ignored(repo: GitRepository, cancelled: () -> bool) -> Vec<str> needs { Processes } fails { AnalysisError } {
+    let files = Vec.new<str>()
+    git_records(repo, ["ls-files", "--others", "--ignored", "--exclude-per-directory=.gitignore", "--directory", "-z"],
+        cancelled, { bytes =>
+            if (try std.bytes.to_str(bytes)) is .Ok(path) && !path.ends_with("/") { files.push(path.clone()) }
+            true
+        })?
+    files
+}
+
+// Incremental cat-file --batch decoder. Retain at most the header and
+// current hash state regardless of the total size of the selected blobs.
+priv struct GitBatch {
+    header: Vec<u8> = []
+    remaining: Option<u64> = .None
+    digest: std.hash.Blake3 = std.hash.Blake3.new()
+    index: u64 = 0
+    mismatch: bool = false
+}
+
+priv fn git_batch(mut batch: GitBatch, ids: [str], expected: Map<str, str>, bytes: [u8]) -> bool {
+    let i = 0u64
+    while i < bytes.len() {
+        if batch.index >= ids.len() { return false }
+        let id = ids[batch.index]
+        if batch.remaining is .Some(left) {
+            if left == 0 {
+                if bytes[i] != 10 { return false }
+                let digest = std.enc.hex_str_in(batch.digest.finish(), .Lower)
+                if expected.lookup(id) != .Some(digest) {
+                    batch.mismatch = true
+                    return false
+                }
+                batch.digest = std.hash.Blake3.new()
+                batch.index += 1
+                batch.remaining = .None
+                i += 1
+            } else {
+                let count = if left > bytes.len()-i { bytes.len()-i } else { left }
+                batch.digest.update(bytes[i..i+count])
+                batch.remaining = .Some(left-count)
+                i += count
+            }
+        } else {
+            if bytes[i] == 10 {
+                let text = std.bytes.to_str(batch.header) ?? return false
+                let prefix = "$id blob "
+                if !text.starts_with(prefix) { return false }
+                let size = std.num.parse_u64(text[prefix.len()..]) ?? return false
+                batch.remaining = .Some(size)
+                batch.header.truncate(0)
+            } else {
+                if batch.header.len() >= 128 { return false }
+                batch.header.push(bytes[i])
+            }
+            i += 1
+        }
+    }
+    true
+}
+
+priv fn git_verify_blobs(repo: GitRepository, expected: Map<str, str>, cancelled: () -> bool)
+    needs { Processes } fails { AnalysisError } {
+    let ids = expected.keys()
+    if ids.is_empty() { return }
+    ids.sort()
+    let input = Vec.new<u8>()
+    for id in ids {
+        if !ccn_core.history_commit(id) { fail git_error("Invalid Git object identifier") }
+        input.push_str(id)
+        input.push(10)
+    }
+    let job = git_job(repo.root, ["cat-file", "--batch"], 30000)
+    job.input = .Protocol { request: move input }
+    let batch = GitBatch {}
+    let result = try process_job(job, false, cancelled, .Stream,
+        { bytes => git_batch(mut batch, ids, expected, bytes) })
+    if result is .Err(reason) {
+        if batch.mismatch && !reason.message.contains("cleanup unverified") {
+            fail git_error("An analyzed input differs from its Git blob ${ids[batch.index]}")
+        }
+        fail git_failure(reason)
+    }
+    if batch.index != ids.len() { fail git_error("Truncated Git blob batch") }
+}

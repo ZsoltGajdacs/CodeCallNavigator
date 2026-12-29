@@ -3,6 +3,7 @@ namespace ccn_engine
 priv struct PreparedRust { result: ccn_core.TargetResult, evidence: RustEvidence }
 
 priv struct RustEvidence {
+    inputs: Vec<ccn_core.FileFingerprint>
     dependencies: Vec<ccn_core.DependencyInput>
     toolchain: str
     attribution_limit: Option<str>
@@ -53,6 +54,7 @@ priv fn rust_analyze(project: str, worker: str, request: [u8], cancelled: () -> 
     let scratch = "$base/ccn-rust-${std.perf.now_ns()}"
     std.sys.Fs.create_dir_mode(scratch, 448u32) ?? fail AnalysisError { message: "Cannot reserve Rust workspace" }
     let output = try rust_launch(project, worker, "$scratch/request.json", request, cancelled)
+    if output is .Err(fault) && cleanup_uncertain(fault) { fail AnalysisError { code: "cleanup_unconfirmed", message: fault.message.clone() } }
     std.sys.Fs.remove_tree(scratch) ?? fail AnalysisError { message: "Rust workspace cleanup unverified" }
     let text = match output { .Ok(value) => value, .Err(error) => fail error }
     match ccn_core.rust_worker_reply(text) {
@@ -77,7 +79,6 @@ priv fn rust_inputs(facts: ccn_core.RustFacts, config: [str], locked: bool) -> V
         let code = if reason.message == "A Rust snapshot requires a committed Cargo.lock" { "failed" } else { "inputs_changed" }
         fail AnalysisError { code, message: reason.message }
     }
-    inputs.append_move(capture_excluding_inputs(facts.watch_dirs, [])?)
     inputs
 }
 
@@ -93,13 +94,14 @@ priv fn prepare_rust(target: ccn_core.BuildTarget, locked: bool, cancelled: () -
     check_attempt(cancelled)?
     verify_inputs(before)?
     let inputs = rust_inputs(facts, config, locked)?
-    let result = ccn_core.TargetResult { target: target.clone(), graph: move facts.graph, inputs, shared_versions: versions.versions }
     let dependencies = Vec.new<ccn_core.DependencyInput>()
-    for item in result.inputs {
+    for item in inputs {
         if !item.missing && (std.path.file_name(item.path) ?? "") == "Cargo.lock" {
             dependencies.push(ccn_core.DependencyInput { path: item.path.clone(), hash: item.hash.clone() })
         }
     }
-    let evidence = RustEvidence { dependencies, toolchain: facts.toolchain, attribution_limit: facts.attribution_limit }
+    let evidence = RustEvidence { inputs: inputs.clone(), dependencies, toolchain: facts.toolchain, attribution_limit: facts.attribution_limit }
+    inputs.append_move(capture_excluding_inputs(facts.watch_dirs, [])?)
+    let result = ccn_core.TargetResult { target: target.clone(), graph: move facts.graph, inputs, shared_versions: versions.versions }
     PreparedRust { result: move result, evidence }
 }

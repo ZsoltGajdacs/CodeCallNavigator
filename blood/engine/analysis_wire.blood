@@ -1,7 +1,5 @@
 namespace ccn_engine
 
-priv const WORKING_RETENTION: str = r#"{"status":"working_only","reason":"Git snapshot attribution unavailable in this engine build"}"#
-
 priv fn fingerprint_wire(inputs: [ccn_core.FileFingerprint]) -> str {
     let rows = Vec.new<str>()
     for input in inputs {
@@ -30,10 +28,10 @@ priv fn complete_event(mut run: AnalysisRun, product: Publication) -> str {
     if run.channel == "cli" { return "Published working graph (${product.digest})" }
     if run.channel == "analysis_session" {
         let elapsed = (run.last - run.started).to_f64() / 1000000.0
-        return activity(mut run, "\"state\":\"published\",\"generation\":$digest,\"roots\":$roots,\"metrics\":$metrics,\"analysis_milliseconds\":$elapsed,\"retention\":$WORKING_RETENTION")
+        return activity(mut run, "\"state\":\"published\",\"generation\":$digest,\"roots\":$roots,\"metrics\":$metrics,\"analysis_milliseconds\":$elapsed,\"retention\":${product.retention}")
     }
     let facts = fingerprint_wire(product.inputs)
-    "{\"event\":\"complete\",\"roots\":$roots,\"digest\":$digest,\"fingerprints\":$facts,\"engine_versions\":${std.json.encode(product.versions)},\"metrics\":$metrics,\"retention\":$WORKING_RETENTION}"
+    "{\"event\":\"complete\",\"roots\":$roots,\"digest\":$digest,\"fingerprints\":$facts,\"engine_versions\":${std.json.encode(product.versions)},\"metrics\":$metrics,\"retention\":${product.retention}}"
 }
 
 priv fn analysis_failed(mut run: AnalysisRun, error: AnalysisError, contract: u64) -> str {
@@ -54,18 +52,11 @@ priv struct AnalyzerChoice {
 // A source or configuration selected by this compiler belongs to the project
 // even when the dependency enumerator also reached it via a package alias.
 priv fn ts_dependencies(mut entries: Vec<ccn_core.DependencyInput>, job: TsPreparation) {
-    let paths = Set.new<str>()
-    for path in job.membership.dependency_inputs { let _ = paths.insert(path.clone()) }
-    for path in job.membership.configs { let _ = paths.remove(path) }
-    for path in job.membership.sources { let _ = paths.remove(path) }
-    for item in job.inputs {
-        if item.kind != .Missing && paths.contains(item.path) {
-            entries.push(ccn_core.DependencyInput { path: item.path.clone(), hash: item.hash.clone() })
-        }
-    }
+    let roles = ts_roles(job)
+    for input in job.inputs { record_dependency(mut entries, input, ts_evidence_role(roles, input)) }
 }
 
-priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [PreparedTarget], owners: ccn_core.Roots) -> str needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [PreparedTarget], owners: ccn_core.Roots, verified: Option<str>) -> str needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
     let analyzers = Vec.new<AnalyzerChoice>()
     let entries = Vec.new<ccn_core.DependencyInput>()
     for prepared in jobs {
@@ -101,7 +92,7 @@ priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [PreparedTarget], o
     }
     analyzers.sort_by { a, b => a.path.cmp(b.path).then(a.kind.cmp(b.kind)).then(a.language.cmp(b.language)) }
     let project = ccn_core.local_path(owners, "@repo/") ?? fail AnalysisError { message: "Missing project root" }
-    let identity = ccn_core.dependency_identity(std.path.normalize(project), move entries)
+    let identity = verified ?? ccn_core.dependency_identity(std.path.normalize(project), move entries)
     let builds = if analysis.selection is .Some(selection) { ccn_core.export_selection(selection) } else { "null" }
     let out = "{\"builds\":$builds,\"targets\":${std.json.encode(analysis.targets)},\"roots\":${std.json.encode(analysis.roots)}"
     out.push(",\"analyzers\":${std.json.encode(analyzers)},\"evidence_policy\":\"evaluated_build.v1\",\"engine_version\":${std.json.encode(engine_version())}")

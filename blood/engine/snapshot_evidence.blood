@@ -1,0 +1,167 @@
+namespace ccn_engine
+
+priv struct SnapshotProof {
+    root: str
+    detached: bool
+    tree: Map<str, GitEntry>
+    directories: Map<str, Vec<str>> = Map.new()
+    hashes: Map<str, str> = Map.new()
+    dependencies: Vec<ccn_core.DependencyInput> = []
+    observed: RecordedInputs = RecordedInputs {}
+    checked: u64 = 0
+}
+
+priv fn snapshot_evidence(repo: GitRepository, commit: str, targets: [ccn_core.BuildTarget], jobs: [PreparedTarget],
+                          analysis: ccn_core.Analysis, owners: ccn_core.Roots, extra: [ccn_core.FileFingerprint],
+                          detached: bool, cancelled: () -> bool) -> str
+    needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    let observed = Vec.new<ccn_core.BuildTarget>()
+    for job in jobs { observed.push(job.target.clone()) }
+    if (try ccn_core.check_snapshot_selection(analysis, owners, targets, observed)) is .Err(reason) {
+        fail AnalysisError { message: reason.message }
+    }
+    let proof = SnapshotProof { root: repo.root.clone(), detached, tree: git_tree(repo, commit, cancelled)? }
+    proof.directories = snapshot_directories(proof.tree, cancelled)?
+    for input in extra {
+        if (try snapshot_input(mut proof, input, .Revision, cancelled)) is .Err(reason) {
+            reason.message = "Project configuration attribution failed: ${reason.message}"
+            fail reason
+        }
+    }
+    for job in jobs {
+        check_attempt(cancelled)?
+        if (try snapshot_target(mut proof, job, cancelled)) is .Err(reason) {
+            reason.message = "${job.target.label}: Git input attribution failed: ${reason.message}"
+            fail reason
+        }
+    }
+    git_verify_blobs(repo, proof.hashes, cancelled)?
+    if git_resolve(repo, "HEAD")? != commit { fail AnalysisError { message: "HEAD changed during analysis" } }
+    ccn_core.dependency_identity(repo.root, move proof.dependencies)
+}
+
+priv fn snapshot_directories(tree: Map<str, GitEntry>, cancelled: () -> bool) -> Map<str, Vec<str>> fails { AnalysisError } {
+    let members = Map.new<str, Vec<str>>()
+    for path in tree.keys_view() {
+        check_attempt(cancelled)?
+        let entry = tree.lookup(path) ?? fail AnalysisError { message: "Missing Git tree entry $path" }
+        if !ccn_core.includes_scoped_tree_entry(path, entry.mode == "040000", (entry.mode == "120000" || entry.mode == "160000")) { continue }
+        let name = std.path.file_name(path) ?? fail AnalysisError { message: "Invalid Git path $path" }
+        let parent = if path.len() == name.len() { "" } else { path[..path.len()-name.len()-1].clone() }
+        let names = members.remove(parent) ?? []
+        names.push(move name)
+        members.insert(move parent, move names)
+    }
+    members
+}
+
+priv fn evidence_relative(root: str, path: str) -> Option<str> {
+    if path == root { return .Some("") }
+    let prefix = if root == "/" { "/" } else { "$root/" }
+    if path.starts_with(prefix) { return .Some(path[prefix.len()..].clone()) }
+    .None
+}
+
+priv fn snapshot_tracked_link(proof: SnapshotProof, key: str) -> bool {
+    let path = key.clone()
+    while !path.is_empty() {
+        if proof.tree.get_view(path) is .Some(entry) && (entry.mode == "120000" || entry.mode == "160000") { return true }
+        let parent = std.path.parent(path) ?? break
+        if parent == path { break }
+        path = move parent
+    }
+    false
+}
+
+priv fn snapshot_generated(proof: SnapshotProof, path: str) -> bool {
+    if !proof.detached || std.path.normalize(path) != path { return false }
+    let relative = evidence_relative(proof.root, path) ?? return false
+    !relative.is_empty() && !proof.tree.contains(relative) && !snapshot_tracked_link(proof, relative)
+}
+
+priv fn snapshot_unlinked(mut state: RecordedInputs, path: str, key: str) needs { std.sys.Fs } fails { AnalysisError } {
+    let current = "/"
+    for component in path.split("/") {
+        if component.is_empty() { continue }
+        current = std.path.join(current, component)
+        let i = recorded_entry(mut state, current)
+        let kind = state.entries[i].kind
+        if kind == .Missing { return }
+        if kind == .Link { fail AnalysisError { message: "Linked input cannot be attributed: $key" } }
+        if kind == .Unreadable || (kind != .Directory && current != path) {
+            fail AnalysisError { message: "Cannot inspect Git input $key" }
+        }
+    }
+}
+
+// Dependencies may live outside Git and may use a package-manager symlink.
+// A spelling outside the tree must never hide an input tracked by this repo.
+priv fn snapshot_dependency_alias(proof: SnapshotProof, input: ccn_core.FileFingerprint)
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let path = input.path
+    let resolved = match try store_realpath(path) {
+        .Ok(value) => value,
+        .Err(_) => {
+            if input.kind == .Missing && (try std.sys.Fs.stat(path)) is .Err(error) && error.kind == .NotFound { return }
+            fail AnalysisError { message: "Cannot resolve dependency $path" }
+        },
+    }
+    if evidence_relative(proof.root, resolved) is .Some(key) && (proof.tree.contains(key) || snapshot_tracked_link(proof, key)) {
+        fail AnalysisError { message: "Dependency alias resolves to a tracked path: $path -> $key" }
+    }
+}
+
+priv fn snapshot_input(mut proof: SnapshotProof, input: ccn_core.FileFingerprint, role: SnapshotRole, cancelled: () -> bool)
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    if role == .Watch { return }
+    check_attempt(cancelled)?
+    let path = input.path
+    if !std.path.is_abs(path) || path != std.path.normalize(path) || input.observation_policy != .ScopedV1 {
+        fail AnalysisError { message: "Unscoped or non-normalized input path: $path" }
+    }
+    proof.checked += 1
+    record_dependency(mut proof.dependencies, input, role)
+    let .Some(key) = evidence_relative(proof.root, path) else {
+        if role != .Dependency { fail AnalysisError { message: "Input outside Git checkout: $path" } }
+        snapshot_dependency_alias(proof, input)?
+        return
+    }
+    if snapshot_tracked_link(proof, key) {
+        fail AnalysisError { message: "Tracked link prevents exact input attribution: $key" }
+    }
+    if !proof.tree.contains(key) && role == .Dependency {
+        snapshot_dependency_alias(proof, input)?
+        return
+    }
+    snapshot_unlinked(mut proof.observed, path, key)?
+    if !proof.tree.contains(key) && role == .Generated {
+        if input.kind != .File { fail AnalysisError { message: "Missing generated product: $key" } }
+        return
+    }
+    if !snapshot_matches(mut proof, key, input) {
+        fail AnalysisError { message: "Input differs from the Git revision: $key" }
+    }
+}
+
+priv fn snapshot_matches(mut proof: SnapshotProof, key: str, input: ccn_core.FileFingerprint) -> bool {
+    let entry = proof.tree.lookup(key)
+    match input.kind {
+        .Missing => entry.is_none(),
+        .Directory => {
+            if !key.is_empty() {
+                let .Some(item) = entry else { return false }
+                if item.mode != "040000" { return false }
+            }
+            let members = proof.directories.lookup(key) ?? []
+            members.retain { name => !input.excluded_children.contains(name) }
+            ccn_core.directory_names_hash(move members) == input.hash
+        },
+        .File => {
+            let item = entry ?? return false
+            if item.mode != "100644" && item.mode != "100755" { return false }
+            if proof.hashes.lookup(item.oid) is .Some(previous) { return previous == input.hash }
+            proof.hashes.insert(item.oid, input.hash.clone())
+            true
+        },
+    }
+}

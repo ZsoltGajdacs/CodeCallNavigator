@@ -1,0 +1,100 @@
+namespace ccn_engine
+
+// Scheduling watches remain in publication fingerprints, but are never
+// counted as compiler evidence or included in the dependency identity.
+@derive(Eq, Copy)
+priv enum SnapshotRole { Revision, Dependency, Generated, Watch }
+
+priv fn record_dependency(mut entries: Vec<ccn_core.DependencyInput>, input: ccn_core.FileFingerprint, role: SnapshotRole) {
+    if (role == .Dependency || role == .Generated) && input.kind != .Missing {
+        entries.push(ccn_core.DependencyInput { path: input.path.clone(), hash: input.hash.clone() })
+    }
+}
+
+priv struct TsRoles { dependencies: Set<str>, probes: Set<str> }
+
+priv fn ts_roles(job: TsPreparation) -> TsRoles {
+    let deps = Set.new<str>()
+    let probes = Set.new<str>()
+    for path in job.membership.dependency_inputs { let _ = deps.insert(path.clone()) }
+    for path in job.membership.manifest_probes { let _ = probes.insert(path.clone()) }
+    for path in job.membership.configs {
+        let _ = deps.remove(path)
+        let _ = probes.remove(path)
+    }
+    for path in job.membership.sources {
+        let _ = deps.remove(path)
+        let _ = probes.remove(path)
+    }
+    TsRoles { dependencies: deps, probes }
+}
+
+priv fn ts_evidence_role(roles: TsRoles, input: ccn_core.FileFingerprint) -> SnapshotRole {
+    if roles.dependencies.contains(input.path) || (input.kind == .Missing && roles.probes.contains(input.path)) {
+        return .Dependency
+    }
+    .Revision
+}
+
+priv fn cs_evidence_role(proof: SnapshotProof, inputs: CsInputs, managed: [str], i: u64) -> SnapshotRole {
+    if i >= inputs.compiler_count { return .Watch }
+    let input = inputs.inputs[i]
+    if input.kind == .File && (inputs.generated.contains(input.path) || inputs.restore.contains(input.path)) &&
+        snapshot_generated(proof, input.path) {
+        return .Generated
+    }
+    if cs_dependency(managed, inputs.restore, input.path) { return .Dependency }
+    .Revision
+}
+
+priv fn java_output_evidence(proof: SnapshotProof, job: CompiledJava) needs { std.sys.Fs } fails { AnalysisError } {
+    if !proof.detached {
+        if job.observed.limit is .Some(reason) { fail AnalysisError { message: reason.clone() } }
+        return
+    }
+    // A build plugin may register generated sources after metadata export.
+    // Only the clean detached checkout can prove such roots started empty.
+    if job.baseline.limit is .Some(reason) { fail AnalysisError { message: reason.clone() } }
+    for source in job.metadata.source_sets {
+        for root in source.class_dirs { journal_proven_output(root, false, job.baseline, job.observed.journal)? }
+        for root in source.generated_roots {
+            if snapshot_generated(proof, root) { journal_unlinked(root)? }
+            else { journal_proven_output(root, true, job.baseline, job.observed.journal)? }
+        }
+    }
+}
+
+priv fn snapshot_target(mut proof: SnapshotProof, prepared: PreparedTarget, cancelled: () -> bool)
+    needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    let initial = proof.checked
+    match prepared.data {
+        .Rust { job } => {
+            if job.attribution_limit is .Some(reason) { fail AnalysisError { message: reason.clone() } }
+            for input in job.inputs {
+                let role: SnapshotRole = if (std.path.file_name(input.path) ?? "") == "Cargo.lock" { .Dependency } else { .Revision }
+                snapshot_input(mut proof, input, role, cancelled)?
+            }
+        },
+        .TypeScript { job } => {
+            let roles = ts_roles(job)
+            for input in job.inputs { snapshot_input(mut proof, input, ts_evidence_role(roles, input), cancelled)? }
+        },
+        .CSharp { job } => {
+            if job.observed.attribution_limit is .Some(reason) { fail AnalysisError { message: reason.clone() } }
+            let managed = cs_managed_roots(job.dotnet)
+            for i in 0..job.observed.inputs.len() {
+                let role = cs_evidence_role(proof, job.observed, managed, i)
+                snapshot_input(mut proof, job.observed.inputs[i], role, cancelled)?
+            }
+        },
+        .Java { job } => {
+            java_output_evidence(proof, job)?
+            let roles = java_roles(prepared.target.kind, job)?
+            for input in job.inputs { snapshot_input(mut proof, input, java_evidence_role(roles, input), cancelled)? }
+            for input in job.outputs {
+                if input.kind != .Directory { snapshot_input(mut proof, input, java_evidence_role(roles, input), cancelled)? }
+            }
+        },
+    }
+    if initial == proof.checked { fail AnalysisError { message: "No compiler or build input evidence" } }
+}

@@ -9,6 +9,8 @@ priv struct CsInputs {
     projects: Vec<CsProject> = []
     watch: Vec<str> = []
     restore: Set<str> = Set.new()
+    generated: Set<str> = Set.new()
+    compiler_count: u64 = 0
 }
 
 @derive(Eq)
@@ -171,6 +173,7 @@ priv fn cs_inputs(context: CsContext, target: ccn_core.BuildTarget, cancelled: (
     observed.inputs.append_move(capture_excluding_inputs(plan.exact, [])?)
     observed.watch.append_move(plan.watch)
     observed.restore = plan.restore
+    observed.generated = plan.generated
     observed.owners = plan.owners
     for i in 0..observed.owners.len() {
         let file = observed.owners[i].file.clone()

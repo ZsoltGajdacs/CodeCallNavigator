@@ -1,0 +1,110 @@
+namespace ccn_engine
+
+priv fn snapshot_modules(original: str, checkout: str, target: str)
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let directory = std.path.parent(target) ?? fail AnalysisError { message: "Missing TypeScript directory" }
+    loop {
+        if directory != checkout && !directory.starts_with("$checkout/") {
+            fail AnalysisError { message: "TypeScript target outside checkout" }
+        }
+        let source = std.path.join(std.path.join(original, std.path.relative(checkout, directory)), "node_modules")
+        let destination = "$directory/node_modules"
+        if (try store_realpath(source)) is .Ok(canonical) && (store_is_dir(canonical) ?? false) {
+            if (try std.sys.Fs.lstat(destination)) is .Err(reason) {
+                if reason.kind != .NotFound { fail AnalysisError { message: "Cannot inspect $destination" } }
+                std.sys.Fs.symlink(canonical, destination) ?? fail AnalysisError { message: "Cannot link checkout dependencies" }
+            }
+        }
+        if directory == checkout { break }
+        directory = std.path.parent(directory) ?? fail AnalysisError { message: "Invalid checkout ancestry" }
+    }
+}
+
+priv fn detached_analysis(mut run: AnalysisRun, library: str, project: str, original: GitRepository, revision: str,
+                          commit: str, checkout: GitCheckout, selection: SnapshotSelection, cancelled: () -> bool) -> StagedAnalysis
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    check_attempt(cancelled)?
+    let repo = git_repository(checkout.project)?
+    if repo.common_dir != original.common_dir || repo.project != original.project || repo.root != checkout.root {
+        fail AnalysisError { message: "Snapshot checkout does not belong to the requested project" }
+    }
+    let targets = snapshot_targets(selection, checkout.project, revision)?
+    for target in targets {
+        if target.language == "typescript" { snapshot_modules(project, checkout.project, target.path)? }
+    }
+    let roots = analysis_roots(checkout.project, [])?
+    let request = EngineRequest { kind: "prepare_snapshot", project: checkout.project.clone() }
+    let claim = SnapshotClaim { repository: .Some(repo.clone()), commit: commit.clone() }
+    let output = stage_analysis(mut run, request, checkout.project, library, mut roots, targets, move claim, cancelled)?
+    current_commit(repo, commit)?
+    output
+}
+
+// Checkout and compiler ownership end before any revision becomes visible.
+// Cleanup must still run after cancellation. Unconfirmed descendants keep
+// their checkout for inspection rather than losing files under a live process.
+priv fn prepare_checkout(mut run: AnalysisRun, library: str, project: str, repo: GitRepository, revision: str, commit: str,
+                         selection: SnapshotSelection, cancelled: () -> bool) -> StagedAnalysis
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    let checkout = git_checkout(repo, commit, cancelled)?
+    let outcome = try detached_analysis(mut run, library, project, repo, revision, commit, checkout, selection, cancelled)
+    let retained = "Retained snapshot checkout at ${checkout.temporary}"
+    if (try ts_release(mut run.ts)) is .Err(error) {
+        fail AnalysisError { code: "cleanup_unconfirmed", message: "${error.message}. $retained" }
+    }
+    if outcome is .Err(error) && (error.code == "cleanup_unconfirmed" || error.message.contains("cleanup unverified")) {
+        fail AnalysisError { code: "cleanup_unconfirmed", message: "${error.message}. $retained" }
+    }
+    git_cleanup(repo, checkout)?
+    match move outcome { .Ok(value) => move value, .Err(reason) => fail reason }
+}
+
+priv fn prepare_snapshot(request: EngineRequest, channel: str, cancelled: () -> bool) -> str
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    let selection = snapshot_selection(request)?
+    let project = project_canonical(request.project) ?? fail AnalysisError { message: "Cannot open snapshot project" }
+    if request.revision == "WORKTREE" || request.revision.len() > 16384 {
+        fail AnalysisError { message: "Snapshot preparation requires a local commit revision" }
+    }
+    let repo = git_repository(project)?
+    let commit = git_resolve(repo, request.revision)?
+    let library = project_library() ?? fail AnalysisError { message: "Cannot open graph library" }
+    let path = "$library/repos/${ccn_core.graph_digest(repo.common_dir)}/preparation"
+    store_directory(path, true) ?? fail AnalysisError { message: "Cannot create snapshot preparation directory" }
+    let key = snapshot_lock_key(selection, commit, project, repo.project)
+    let run = start_run(channel)
+    run.detached = true
+    let lock = "$path/$key.lock"
+    let lease = match try store_lock(lock, true, false, cancelled) {
+        .Ok(fd) => fd,
+        .Err(reason) => {
+            check_attempt(cancelled)?
+            if reason.reason != .Busy { fail storage_failure(reason) }
+            progress(mut run, "Waiting for snapshot preparation at $commit")?
+            match try store_lock(lock, true, true, cancelled) {
+                .Ok(fd) => fd,
+                .Err(error) => {
+                    check_attempt(cancelled)?
+                    fail storage_failure(error)
+                },
+            }
+        },
+    }
+    defer store_close(lease)
+    progress(mut run, "Preparing local snapshot at $commit")?
+    check_attempt(cancelled)?
+    let staged = prepare_checkout(mut run, library, project, repo, request.revision, commit, selection, cancelled)?
+    let verified = staged.claim.repository ?? fail AnalysisError { message: "Unverified snapshot" }
+    if verified.common_dir != repo.common_dir || verified.project != repo.project || staged.claim.commit != commit {
+        fail AnalysisError { message: "Verified snapshot does not match the requested project and commit" }
+    }
+    let identity = revision_identity(repo, commit, staged.metadata)?
+    check_attempt(cancelled)?
+    match try retain_revision(library, repo.common_dir, identity, staged.bundle, staged.metadata, cancelled) {
+        .Ok(record) => snapshot_record_wire(record),
+        .Err(reason) => {
+            check_attempt(cancelled)?
+            fail storage_failure(reason)
+        },
+    }
+}

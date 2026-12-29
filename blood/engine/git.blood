@@ -1,0 +1,95 @@
+namespace ccn_engine
+
+priv struct GitRepository { root: str, common_dir: str, project: str }
+
+priv fn git_error(message: str) -> AnalysisError {
+    AnalysisError { code: "revision_unavailable", message: message.clone() }
+}
+
+// Scrub only the child environment. An application launched from a hook must
+// not inherit the invoking repository's index, object database or worktree.
+priv fn git_job(directory: str, args: [str], timeout: u64) -> CompilerJob {
+    let argv: Vec<str> = ["/usr/bin/env"]
+    for key in ["GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_ATTR_SOURCE", "GIT_CEILING_DIRECTORIES",
+                "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+                "GIT_GRAFT_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE",
+                "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_QUARANTINE_PATH", "GIT_REPLACE_REF_BASE",
+                "GIT_SHALLOW_FILE", "GIT_WORK_TREE"] {
+        argv.push("-u")
+        argv.push(key.clone())
+    }
+    for value in ["GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1",
+                  "GIT_LFS_SKIP_SMUDGE=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "git", "--no-pager",
+                  "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
+                  "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-C"] {
+        argv.push(value.clone())
+    }
+    argv.push(directory.clone())
+    for arg in args { argv.push(arg.clone()) }
+    CompilerJob { argv, cwd: directory.clone(), timeout_ms: timeout, output_limit: 4194304 }
+}
+
+priv fn git_failure(error: ProcessError) -> AnalysisError {
+    if error.message.contains("cleanup unverified") {
+        return AnalysisError { code: "cleanup_unconfirmed", message: error.message.clone() }
+    }
+    if error.message == "Analysis cancelled" { return cancelled_analysis() }
+    git_error("Git: ${error.message}")
+}
+
+priv fn git_line(directory: str, args: [str], timeout: u64, mode: JobMode, cancelled: () -> bool)
+    -> str needs { Processes } fails { AnalysisError } {
+    let job = git_job(directory, args, timeout)
+    match try process_job(job, false, cancelled, mode, { bytes => true }) {
+        .Ok(result) => std.bytes.to_str(result.stdout) ?? fail git_error("Invalid Git response encoding"),
+        .Err(reason) => fail git_failure(reason),
+    }
+}
+
+priv fn git_parse(directory: str, args: [str]) -> str needs { Processes } fails { AnalysisError } {
+    let line = git_line(directory, args, 30000, .Capture, { => false })?
+    if !line.ends_with("\n") { fail git_error("Invalid Git path response") }
+    line[..line.len()-1].clone()
+}
+
+priv fn git_repository(path: str) -> GitRepository needs { Storage, Processes } fails { AnalysisError } {
+    let project = store_realpath(path) ?? fail git_error("Cannot open Git project")
+    let top = git_parse(project, ["rev-parse", "--show-toplevel"])?
+    let common = git_parse(project, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+    let prefix = git_parse(project, ["rev-parse", "--show-prefix"])?
+    if prefix.ends_with("/") { prefix = prefix[..prefix.len()-1].clone() }
+    let root = store_realpath(top) ?? fail git_error("Cannot open Git worktree")
+    let common_dir = store_realpath(common) ?? fail git_error("Cannot open Git directory")
+    let selected = if prefix.is_empty() { root.clone() } else { std.path.join(root, prefix) }
+    if selected != project { fail git_error("Git worktree does not contain the selected project") }
+    GitRepository { root, common_dir, project: move prefix }
+}
+
+priv fn git_detect(path: str) -> Option<GitRepository> needs { Storage, Processes } fails { AnalysisError } {
+    let current = store_realpath(path) ?? fail git_error("Cannot open Git project")
+    loop {
+        if (try store_realpath(std.path.join(current, ".git"))) is .Ok(_) {
+            match try git_repository(path) {
+                .Ok(repo) => return .Some(move repo),
+                .Err(reason) => {
+                    if reason.message.contains("not a git repository") { return .None }
+                    fail reason
+                },
+            }
+        }
+        let parent = std.path.parent(current) ?? return .None
+        if parent == current { return .None }
+        current = parent.clone()
+    }
+}
+
+priv fn git_resolve(repo: GitRepository, revision: str) -> str needs { Processes } fails { AnalysisError } {
+    if revision.is_empty() || revision.starts_with("-") || revision.contains(":") ||
+       revision.contains("\0") || revision.contains("\n") || revision.contains("\r") {
+        fail AnalysisError { code: "invalid_request", message: "Invalid Git revision" }
+    }
+    let commit = git_parse(repo.root, ["rev-parse", "--verify", "--end-of-options", "$revision^{commit}"])?
+    if !ccn_core.history_commit(commit) { fail git_error("Git returned an invalid commit identity") }
+    commit
+}

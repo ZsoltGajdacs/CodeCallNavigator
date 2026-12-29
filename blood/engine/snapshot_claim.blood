@@ -1,0 +1,88 @@
+namespace ccn_engine
+
+// A failed proof still allows ordinary working publication. A detached
+// checkout has no working generation and therefore requires a full proof.
+priv struct SnapshotClaim {
+    repository: Option<GitRepository> = .None
+    commit: str = ""
+    reason: str = ""
+}
+
+priv fn working_claim(project: str) -> SnapshotClaim needs { Storage, Processes } fails { AnalysisError } {
+    let candidate = try git_detect(project)
+    let repo = match move candidate {
+        .Err(reason) => {
+            if reason.code == "cleanup_unconfirmed" || reason.code == "cancelled" { fail reason }
+            return SnapshotClaim { reason: reason.message }
+        },
+        .Ok(value) => value ?? return SnapshotClaim { reason: "The analysis project is outside a Git repository" },
+    }
+    match try git_resolve(repo, "HEAD") {
+        .Ok(commit) => SnapshotClaim { repository: .Some(repo), commit },
+        .Err(reason) => {
+            if reason.code == "cleanup_unconfirmed" || reason.code == "cancelled" { fail reason }
+            SnapshotClaim { reason: reason.message }
+        },
+    }
+}
+
+priv fn prove_claim(mut run: AnalysisRun, mut claim: SnapshotClaim, targets: [ccn_core.BuildTarget],
+                    jobs: [PreparedTarget], analysis: ccn_core.Analysis, owners: ccn_core.Roots,
+                    extra: [ccn_core.FileFingerprint], cancelled: () -> bool) -> Option<str>
+    needs { Storage, Processes, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    let .Some(repo) = claim.repository else { return .None }
+    progress(mut run, "Verifying Git snapshot attribution…")?
+    check_attempt(cancelled)?
+    match try snapshot_evidence(repo, claim.commit, targets, jobs, analysis, owners, extra, run.detached, cancelled) {
+        .Ok(identity) => .Some(identity),
+        .Err(reason) => {
+            if run.detached || reason.code == "cleanup_unconfirmed" || reason.code == "cancelled" ||
+                reason.message.contains("cleanup unverified") { fail reason }
+            claim.reason = reason.message
+            claim.repository = .None
+            .None
+        },
+    }
+}
+
+priv fn revision_identity(repo: GitRepository, commit: str, metadata: str) -> ccn_core.RevisionIdentity fails { AnalysisError } {
+    let selection = ccn_core.canonical_metadata(metadata) ?? fail AnalysisError { message: "Invalid revision selection metadata" }
+    let analyzer = "${engine_version()}:${ccn_core.graph_digest(selection)}"
+    ccn_core.RevisionIdentity { commit: commit.clone(), project: repo.project.clone(), analyzer, selection }
+}
+
+priv fn current_commit(repo: GitRepository, commit: str) needs { Storage, Processes } fails { AnalysisError } {
+    if git_resolve(repo, "HEAD")? != commit {
+        fail AnalysisError { message: "Git HEAD changed during analysis" }
+    }
+}
+
+priv fn publish_claim(lease: ProjectLease, claim: SnapshotClaim, bundle: ccn_core.EncodedArtifact,
+                      metadata: str, cancelled: () -> bool) -> str needs { Storage, Processes, Database } fails { AnalysisError } {
+    let reason = claim.reason.clone()
+    if claim.repository is .Some(repo) {
+        match try current_commit(repo, claim.commit) {
+            .Ok(_) => {
+                let identity = revision_identity(repo, claim.commit, metadata)?
+                let record = match try publish_verified(lease, repo.common_dir, identity, bundle, metadata, cancelled) {
+                    .Ok(value) => value,
+                    .Err(error) => {
+                        check_attempt(cancelled)?
+                        fail storage_failure(error)
+                    },
+                }
+                return "{\"status\":\"verified\",\"commit\":\"${claim.commit}\",\"snapshot\":\"${record.id}\"}"
+            },
+            .Err(error) => {
+                if error.code == "cleanup_unconfirmed" || error.code == "cancelled" { fail error }
+                reason = error.message
+            },
+        }
+    }
+    check_attempt(cancelled)?
+    if (try publish_locked(lease, bundle, metadata, cancelled)) is .Err(error) {
+        check_attempt(cancelled)?
+        fail storage_failure(error)
+    }
+    "{\"status\":\"working_only\",\"reason\":${std.json.encode(reason)}}"
+}

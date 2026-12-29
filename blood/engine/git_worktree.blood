@@ -1,0 +1,106 @@
+namespace ccn_engine
+
+priv struct GitCheckout {
+    temporary: str
+    root: str
+    project: str
+    identity: str
+}
+
+priv fn git_directory_identity(path: str) -> str needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let bad = git_error("Cannot confirm ownership of snapshot directory $path")
+    let info = std.sys.Fs.lstat(path) ?? fail bad.clone()
+    if info.kind != .Dir || (store_realpath(path) ?? "") != path { fail bad }
+    "${info.dev}:${info.inode}:${info.inode_hi}"
+}
+
+// Match a whole NUL-delimited name, even for paths containing newlines.
+// During cleanup a partial checkout can be registered without a HEAD.
+priv fn git_registered(repo: GitRepository, path: str, expected: Option<str>, cancelled: () -> bool)
+    -> bool needs { Processes } fails { AnalysisError } {
+    let mode: JobMode = if expected.is_some() { .Capture } else { .Cleanup }
+    let list = git_line(repo.root, ["worktree", "list", "--porcelain", "-z"], 30000, mode, cancelled)?
+    let selected = false
+    let detached = false
+    let head = ""
+    for field in list.split("\0") {
+        if field.starts_with("worktree ") {
+            if selected { break }
+            selected = field == "worktree $path"
+        } else if selected {
+            if field == "detached" { detached = true }
+            if field.starts_with("HEAD ") { head = field.clone() }
+        }
+    }
+    if expected is .Some(commit) { return selected && detached && head == "HEAD $commit" }
+    selected
+}
+
+priv fn git_prepare(repo: GitRepository, checkout: GitCheckout, commit: str, cancelled: () -> bool)
+    needs { Storage, Processes, std.sys.Fs } fails { AnalysisError } {
+    let path = checkout.root
+    let _ = git_line(repo.root, ["worktree", "add", "--detach", path.clone(), commit.clone()], 600000, .Capture, cancelled)?
+    if !git_registered(repo, path, .Some(commit.clone()), cancelled)? {
+        fail git_error("Temporary worktree is not registered at the requested revision")
+    }
+    let _ = git_directory_identity(path)?
+    let actual = git_repository(path)?
+    if actual.root != path || actual.common_dir != repo.common_dir {
+        fail git_error("Temporary worktree belongs to another repository")
+    }
+    let head = git_line(path, ["rev-parse", "--verify", "HEAD"], 30000, .Capture, cancelled)?
+    if head != "$commit\n" { fail git_error("Temporary worktree HEAD differs from the requested revision") }
+    // Never run clean from the caller's repository, a symlink, or a subproject.
+    let _ = git_line(path, ["clean", "-ffdx"], 600000, .Capture, cancelled)?
+    let _ = git_directory_identity(checkout.project) ??
+        fail git_error("Project must be a directory at the same path in the requested revision")
+    check_attempt(cancelled)?
+}
+
+priv fn git_remove_checkout(repo: GitRepository, checkout: GitCheckout) needs { Storage, Processes, std.sys.Fs } fails { AnalysisError } {
+    let path = checkout.root
+    if path != "${checkout.temporary}/checkout" || path == repo.root ||
+       git_directory_identity(checkout.temporary)? != checkout.identity {
+        fail git_error("Snapshot preparation directory changed")
+    }
+    if (try std.sys.Fs.lstat(path)) is .Ok(_) { let _ = git_directory_identity(path)? }
+    if git_registered(repo, path, .None, { => false })? {
+        let _ = git_line(repo.root, ["worktree", "remove", "--force", path.clone()], 120000, .Cleanup, { => false })?
+        if git_registered(repo, path, .None, { => false })? { fail git_error("Git still lists the temporary worktree") }
+    }
+    if git_directory_identity(checkout.temporary)? != checkout.identity { fail git_error("Snapshot directory replaced") }
+    std.sys.Fs.remove_tree(checkout.temporary) ?? fail git_error("Cannot remove snapshot preparation directory")
+}
+
+priv fn git_cleanup(repo: GitRepository, checkout: GitCheckout) needs { Storage, Processes, std.sys.Fs } fails { AnalysisError } {
+    if (try git_remove_checkout(repo, checkout)) is .Err(reason) {
+        fail AnalysisError { code: "cleanup_unconfirmed",
+            message: "Snapshot cleanup unverified at ${checkout.temporary}: ${reason.message}" }
+    }
+}
+
+// Ownership transfers to the caller only on success. Never race removal
+// against a child whose termination and descendant cleanup were unverified.
+priv fn git_checkout(repo: GitRepository, commit: str, cancelled: () -> bool) -> GitCheckout
+    needs { Storage, Processes, std.sys.Fs, std.sys.Env } fails { AnalysisError } {
+    if !ccn_core.history_commit(commit) { fail git_error("Invalid Git checkout revision") }
+    check_attempt(cancelled)?
+    let base = store_realpath(std.sys.Env.var("TMPDIR") ?? "/tmp") ?? fail git_error("Cannot open temporary directory")
+    let temporary = std.path.join(base, "ccnavigator-snapshot-${std.perf.now_ns()}")
+    std.sys.Fs.create_dir_mode(temporary, 448u32) ?? fail git_error("Cannot create snapshot preparation directory")
+    let identity = git_directory_identity(temporary) ?? fail AnalysisError { code: "cleanup_unconfirmed",
+        message: "Snapshot directory ownership unverified at $temporary" }
+    let root = "$temporary/checkout"
+    let project = if repo.project.is_empty() { root.clone() } else { std.path.join(root, repo.project) }
+    let checkout = GitCheckout { temporary, root, project, identity }
+    if (try git_prepare(repo, checkout, commit, cancelled)) is .Err(error) {
+        if error.code == "cleanup_unconfirmed" {
+            fail AnalysisError { code: "cleanup_unconfirmed", message: "${error.message}. Snapshot retained at ${checkout.temporary}" }
+        }
+        if (try git_cleanup(repo, checkout)) is .Err(reason) {
+            fail AnalysisError { code: "cleanup_unconfirmed", message: "${error.message}. ${reason.message}" }
+        }
+        fail error
+    }
+    checkout
+}

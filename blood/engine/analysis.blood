@@ -1,6 +1,15 @@
 namespace ccn_engine
 
+priv struct StagedAnalysis {
+    publication: Publication
+    bundle: ccn_core.EncodedArtifact
+    metadata: str
+    claim: SnapshotClaim
+    cache: Option<ccn_core.DecisionCache>
+}
+
 priv struct Publication {
+    retention: str = ""
     digest: str
     roots: Vec<ccn_core.LogicalRoot>
     versions: str
@@ -46,18 +55,35 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
     defer release_project(move lease)
     check_expected(lease, request.expected_generation)?
     let targets = select_analysis(project, request)?
+    let claim = working_claim(project)?
+    let staged = stage_analysis(mut run, request, project, library, mut roots, targets, move claim, cancelled)?
+    check_expected(lease, request.expected_generation)?
+    transition(mut run, .Publication)
+    progress(mut run, "Publishing the graph…")?
+    check_attempt(cancelled)?
+    staged.publication.retention = publish_claim(lease, staged.claim, staged.bundle, staged.metadata, cancelled)?
+    finish_inference(mut run, lease, move staged.cache)
+    transition(mut run, .Complete)
+    move staged.publication
+}
+
+// Detached preparation shares compiler verification and encoding. Only its
+// owner can publish, after the temporary checkout has been removed.
+priv fn stage_analysis(mut run: AnalysisRun, request: EngineRequest, project: str, library: str,
+                       mut roots: AnalysisRoots, targets: [ccn_core.BuildTarget], move claim: SnapshotClaim, cancelled: () -> bool) -> StagedAnalysis
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     transition(mut run, .Preparation)
     progress(mut run, "Preparing analysis inputs…")?
     let extra = application_inputs(project, targets)?
     let jobs = prepare_targets(mut run, targets, cancelled)?
-    let result = try publish_attempt(mut run, request, project, library, lease, mut roots, targets, extra, mut jobs, cancelled)
+    let result = try encode_attempt(mut run, request, project, library, mut roots, targets, extra, mut jobs, move claim, cancelled)
     if run.retain { run.retained = move jobs }
-    match result { .Ok(value) => value, .Err(error) => fail error }
+    match move result { .Ok(value) => move value, .Err(error) => fail error }
 }
 
-priv fn publish_attempt(mut run: AnalysisRun, request: EngineRequest, project: str, library: str, lease: ProjectLease,
-                        mut roots: AnalysisRoots, targets: [ccn_core.BuildTarget], extra: ApplicationInputs,
-                        mut jobs: Vec<PreparedTarget>, cancelled: () -> bool) -> Publication
+priv fn encode_attempt(mut run: AnalysisRun, request: EngineRequest, project: str, library: str,
+                       mut roots: AnalysisRoots, targets: [ccn_core.BuildTarget], extra: ApplicationInputs,
+                       mut jobs: Vec<PreparedTarget>, move claim: SnapshotClaim, cancelled: () -> bool) -> StagedAnalysis
     needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     transition(mut run, .Normalization)
     let results = extract_targets(mut run, mut jobs, cancelled)?
@@ -75,7 +101,6 @@ priv fn publish_attempt(mut run: AnalysisRun, request: EngineRequest, project: s
     transition(mut run, .Encoding)
     check_attempt(cancelled)?
     progress(mut run, "Encoding the graph…")?
-    let metadata = analysis_metadata(combined.analysis, jobs, roots.owners)?
     let artifact = match try ccn_core.export_graph(combined.graph, roots.owners, combined.analysis) {
         .Ok(text) => text,
         .Err(error) => fail AnalysisError { message: error.message },
@@ -84,6 +109,8 @@ priv fn publish_attempt(mut run: AnalysisRun, request: EngineRequest, project: s
         .Ok(encoded) => encoded,
         .Err(error) => fail AnalysisError { message: error.message },
     }
+    let dependency = prove_claim(mut run, mut claim, targets, jobs, combined.analysis, roots.owners, extra.inputs, cancelled)?
+    let metadata = analysis_metadata(combined.analysis, jobs, roots.owners, dependency)?
     transition(mut run, .Verification)
     check_attempt(cancelled)?
     progress(mut run, "Validating analyzed inputs…")?
@@ -91,17 +118,8 @@ priv fn publish_attempt(mut run: AnalysisRun, request: EngineRequest, project: s
     collect_ts_metrics(mut run)
     // A one-shot process must prove worker cleanup before changing the catalog.
     if !run.retain { ts_release(mut run.ts)? }
-    verify_inputs(combined.inputs)?
-    check_expected(lease, request.expected_generation)?
-    transition(mut run, .Publication)
-    progress(mut run, "Publishing the graph…")?
-    check_attempt(cancelled)?
-    if (try publish_locked(lease, bundle, metadata, cancelled)) is .Err(error) {
-        check_attempt(cancelled)?
-        fail storage_failure(error)
-    }
-    finish_inference(mut run, lease, move cache)
-    transition(mut run, .Complete)
-    Publication { digest: ccn_core.generation_id(bundle), roots: roots.entries.clone(),
+    verify_inputs_cancellable(combined.inputs, cancelled)?
+    let publication = Publication { digest: ccn_core.generation_id(bundle), roots: roots.entries.clone(),
         versions: move combined.graph.engine_versions, inputs: move combined.inputs }
+    StagedAnalysis { publication: move publication, claim: move claim, bundle: move bundle, metadata, cache: move cache }
 }

@@ -1,9 +1,21 @@
 namespace ccn_engine
 
+// A failed process may still own files inside a detached checkout or adapter workspace.
+priv fn cleanup_uncertain(error: AnalysisError) -> bool {
+    error.code == "cleanup_unconfirmed" || error.message.contains("cleanup unverified")
+}
+
 priv fn observed_tree(paths: [str]) -> ccn_core.Snapshot needs { std.sys.Fs } fails { AnalysisError } {
+    observed_tree_cancellable(paths, { => false })?
+}
+
+priv fn observed_tree_cancellable(paths: [str], cancelled: () -> bool) -> ccn_core.Snapshot needs { std.sys.Fs } fails { AnalysisError } {
     let state = RecordedInputs {}
     for path in paths {
-        record_input(mut state, path, false) ?? fail AnalysisError { message: "Cannot observe $path" }
+        if (try capture_input(mut state, path, false, cancelled)) is .Err(_) {
+            check_attempt(cancelled)?
+            fail AnalysisError { message: "Cannot observe $path" }
+        }
     }
     match try ccn_core.snapshot(state.entries) {
         .Ok(tree) => tree,
@@ -20,10 +32,14 @@ priv fn capture_excluding_inputs(paths: [str], outputs: [str]) -> Vec<ccn_core.F
 }
 
 priv fn verify_inputs(inputs: [ccn_core.FileFingerprint]) needs { std.sys.Fs } fails { AnalysisError } {
+    verify_inputs_cancellable(inputs, { => false })?
+}
+
+priv fn verify_inputs_cancellable(inputs: [ccn_core.FileFingerprint], cancelled: () -> bool) needs { std.sys.Fs } fails { AnalysisError } {
     // Includes external compiler inputs that have no portable checkout mapping.
     let paths = Vec.new<str>()
     for input in inputs { paths.push(input.path.clone()) }
-    let tree = observed_tree(paths)?
+    let tree = observed_tree_cancellable(paths, cancelled)?
     match try ccn_core.first_changed(tree, inputs) {
         .Err(error) => fail AnalysisError { message: error.message },
         .Ok(change) => {

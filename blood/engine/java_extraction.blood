@@ -121,6 +121,7 @@ priv fn extract_java(mut run: AnalysisRun, build: ccn_core.BuildTarget, job: Com
     std.sys.Fs.create_dir_mode(scratch, 448u32) ?? fail AnalysisError { message: "Cannot reserve Java extraction directory" }
     let runtime = JavaRuntime { java, libs, owners, scratch }
     let result = try java_graph(mut run, runtime, build, job, cancelled)
+    if result is .Err(fault) && cleanup_uncertain(fault) { fail AnalysisError { code: "cleanup_unconfirmed", message: fault.message.clone() } }
     std.sys.Fs.remove_tree(runtime.scratch) ?? fail AnalysisError { message: "Java extraction cleanup unverified" }
     let graph = match result { .Ok(value) => value, .Err(reason) => fail reason }
     let inputs = job.inputs.clone()

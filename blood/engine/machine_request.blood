@@ -2,6 +2,8 @@ namespace ccn_engine
 
 priv struct EngineRequest {
     paths: Vec<str> = []
+    revision: str = ""
+    exact: bool = false
     kind: str, project: str, failure_version: u64 = 0,
     targets: Vec<ccn_core.BuildTarget> = [], roots: Vec<ccn_core.LogicalRoot> = [],
     cargo: Option<ccn_core.CargoOptions> = .None,
@@ -58,15 +60,19 @@ priv fn machine_request(input: str, session: bool) -> EngineRequest fails { CliE
         },
         "prepare_snapshot" => {
             request_fields(n, ["command","version","project","revision","targets","exact_targets","cargo"])?
-            let _ = query_string(n, "revision") ?? fail invalid.clone()
+            result.revision = query_string(n, "revision") ?? fail invalid.clone()
             if n.get("targets") is .Some(paths) {
-                let _ = std.json.decode<Vec<str>>(paths.encode()) ?? fail invalid.clone()
+                result.paths = std.json.decode<Vec<str>>(paths.encode()) ?? fail invalid.clone()
             }
             if n.get("exact_targets") is .Some(items) && !items.is_null() {
+                result.exact = true
                 if !items.is_array() { fail invalid.clone() }
                 let it = items.elems()
                 while it.next(items) is .Some(item) {
                     request_fields(item, ["path","language","kind","cargo"])?
+                    if item.get("cargo") is .Some(options) && !options.is_null() {
+                        request_fields(options, ["features", "target_triple", "no_default_features"])?
+                    }
                     result.targets.push(std.json.decode<ccn_core.BuildTarget>(item.encode()) ?? fail invalid.clone())
                 }
             }

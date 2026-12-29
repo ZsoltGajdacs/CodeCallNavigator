@@ -25527,6 +25527,74 @@
       "purpose": "Prove EOF interrupts an analysis session after cancellation while another coordinator owns the project lease."
     },
     {
+      "id": "tests/test_blood_snapshots.py::BloodSnapshots.test_packed_variants_linked_checkout_and_dirty_publication",
+      "runner": "python",
+      "file": "tests/test_blood_snapshots.py",
+      "test_name": "test_blood_snapshots.BloodSnapshots.test_packed_variants_linked_checkout_and_dirty_publication",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "node",
+        "typescript"
+      ],
+      "purpose": "Verify linked checkouts and packed revisions share variants while dirty graphs remain working only."
+    },
+    {
+      "id": "tests/test_blood_snapshots.py::BloodSnapshots.test_missing_and_redirected_targets_are_isolated",
+      "runner": "python",
+      "file": "tests/test_blood_snapshots.py",
+      "test_name": "test_blood_snapshots.BloodSnapshots.test_missing_and_redirected_targets_are_isolated",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "node",
+        "typescript"
+      ],
+      "purpose": "Reject missing and redirected targets inside a real disposable Git worktree without replacing live graphs."
+    },
+    {
+      "id": "tests/test_blood_snapshots.py::BloodSnapshots.test_preparation_lease_allows_readers_and_cancellation_removes_checkout",
+      "runner": "python",
+      "file": "tests/test_blood_snapshots.py",
+      "test_name": "test_blood_snapshots.BloodSnapshots.test_preparation_lease_allows_readers_and_cancellation_removes_checkout",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "node",
+        "typescript"
+      ],
+      "purpose": "Prove real preparation lease contention leaves readers available and cancellation removes the owned checkout."
+    },
+    {
+      "id": "tests/test_blood_snapshots.py::BloodSnapshots.test_detached_cargo_requires_committed_lock",
+      "runner": "python",
+      "file": "tests/test_blood_snapshots.py",
+      "test_name": "test_blood_snapshots.BloodSnapshots.test_detached_cargo_requires_committed_lock",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "typescript",
+        "rust-analyzer"
+      ],
+      "purpose": "Prove detached Cargo lock enforcement, cross-engine revision readability and isolation from local untracked inputs."
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

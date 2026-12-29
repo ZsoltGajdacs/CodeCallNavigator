@@ -21,7 +21,7 @@ priv fn prepare_target(mut run: AnalysisRun, target: ccn_core.BuildTarget, prefl
         "rust" => {
             progress(mut run, "Analyzing Cargo source ${target.label}")?
             // Cargo produces a normalized graph during preparation.
-            let prepared = prepare_rust(target, false, cancelled)?
+            let prepared = prepare_rust(target, run.detached, cancelled)?
             return PreparedTarget { target: target.clone(), data: .Rust { job: move prepared.evidence },
                 extracted: .Some(move prepared.result) }
         },

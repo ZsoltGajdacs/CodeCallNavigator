@@ -1,0 +1,117 @@
+namespace ccn_engine
+
+// Exact selection is never empty. Empty paths request normal build discovery.
+priv struct SnapshotSelection {
+    paths: Vec<str> = []
+    targets: Vec<ccn_core.BuildTarget> = []
+    cargo: Option<ccn_core.CargoOptions> = .None
+}
+
+priv fn relative_snapshot_path(path: str) fails { AnalysisError } {
+    if std.path.is_abs(path) || path.contains("\0") || query_allowed("..", path.split("/")) {
+        fail AnalysisError { message: "Snapshot targets must be project-relative paths without parent traversal" }
+    }
+}
+
+// PathBuf compares components, retaining an initial CurDir in legacy paths.
+// NUL separates components without changing their byte ordering.
+priv fn snapshot_path_key(path: str) -> str {
+    let key = ""
+    if path == "." || path.starts_with("./") { key.push("\0") }
+    for component in path.split("/") {
+        if component.is_empty() || component == "." { continue }
+        key.push(component)
+        key.push("\0")
+    }
+    key
+}
+
+priv fn snapshot_selection(request: EngineRequest) -> SnapshotSelection fails { AnalysisError } {
+    let selection = SnapshotSelection {}
+    if request.cargo is .Some(configured) {
+        let options = configured.clone()
+        if (try ccn_core.normalize_cargo(mut options)) is .Err(reason) { fail AnalysisError { message: reason.message } }
+        selection.cargo = .Some(move options)
+    }
+    if !request.exact {
+        let seen = Set.new<str>()
+        for path in request.paths {
+            relative_snapshot_path(path)?
+            if seen.insert(snapshot_path_key(path)) { selection.paths.push(path.clone()) }
+        }
+        selection.paths.sort_by { a, b => snapshot_path_key(a).cmp(snapshot_path_key(b)) }
+        return selection
+    }
+    if !request.paths.is_empty() { fail AnalysisError { message: "Cannot combine snapshot paths and exact targets" } }
+    if request.targets.is_empty() { fail AnalysisError { message: "Select at least one exact snapshot target" } }
+    let targets = request.targets.clone()
+    for i in 0..targets.len() {
+        let path = targets[i].path.clone()
+        if path.is_empty() || path.contains("\0") {
+            fail AnalysisError { message: "Exact snapshot paths must be nonempty and contain no NUL bytes" }
+        }
+        relative_snapshot_path(path)?
+        targets[i].path = std.path.normalize(path)
+    }
+    if (try ccn_core.configure_cargo(mut targets, .None)) is .Err(reason) { fail AnalysisError { message: reason.message } }
+    targets.sort_by { a, b => snapshot_path_key(a.path).cmp(snapshot_path_key(b.path)).then(a.kind.cmp(b.kind)) }
+    targets.dedup()
+    for i in 1..targets.len() {
+        if targets[i].path == targets[i-1].path && targets[i].kind == targets[i-1].kind {
+            fail AnalysisError { message: "Duplicate exact snapshot target with conflicting options" }
+        }
+    }
+    selection.targets = move targets
+    selection
+}
+
+priv fn snapshot_selection_wire(selection: SnapshotSelection) -> str {
+    let value = std.json.encode(selection.paths)
+    if !selection.targets.is_empty() {
+        let items = Vec.new<str>()
+        for target in selection.targets {
+            let item = "{\"path\":${std.json.encode(target.path)},\"kind\":${std.json.encode(target.kind)},\"language\":${std.json.encode(target.language)}"
+            if target.cargo is .Some(cargo) { item.push(",\"cargo\":${std.json.encode(cargo)}") }
+            item.push("}")
+            items.push(move item)
+        }
+        value = query_list(items)
+    }
+    if selection.cargo is .Some(cargo) { return "{\"selection\":$value,\"cargo\":${std.json.encode(cargo)}}" }
+    value
+}
+
+// Rust serializes the canonical checkout OS string as a byte array here.
+// Equivalent preparations from different engines must contend on one lease.
+priv fn snapshot_lock_key(selection: SnapshotSelection, commit: str, project: str, relative: str) -> str {
+    let bytes = Vec.new<str>()
+    for i in 0..project.len() { bytes.push("${project.byte(i)}") }
+    let wire = snapshot_selection_wire(selection)
+    ccn_core.graph_digest("[${std.json.encode(commit)},${query_list(bytes)},${std.json.encode(relative)},$wire,${std.json.encode(engine_version())}]")
+}
+
+priv fn snapshot_targets(selection: SnapshotSelection, checkout: str, revision: str) -> Vec<ccn_core.BuildTarget>
+    needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    if selection.targets.is_empty() {
+        for path in selection.paths {
+            let actual = store_realpath(std.path.join(checkout, path)) ?? fail AnalysisError { message: "Cannot open snapshot target $path" }
+            if actual != checkout && !actual.starts_with("$checkout/") {
+                fail AnalysisError { message: "Snapshot target resolves outside its project" }
+            }
+        }
+        let request = EngineRequest { kind: "cli", project: checkout.clone(), paths: selection.paths.clone(), cargo: selection.cargo.clone() }
+        return select_analysis(checkout, request)?
+    }
+    let targets = Vec.new<ccn_core.BuildTarget>()
+    for item in selection.targets {
+        let context = "Cannot resolve selected ${item.kind} target ${item.path} in revision $revision"
+        let path = std.path.normalize(std.path.join(checkout, item.path))
+        let canonical = store_realpath(path) ?? fail AnalysisError { message: "$context: Target path is unavailable" }
+        if canonical != path { fail AnalysisError { message: "$context: Target path is redirected in the checkout" } }
+        let target = item.clone()
+        target.path = move canonical
+        targets.push(exact_target(target) ?? fail AnalysisError { message: "$context: The exact recorded target is no longer available" })
+    }
+    if (try ccn_core.configure_cargo(mut targets, selection.cargo)) is .Err(reason) { fail AnalysisError { message: reason.message } }
+    targets
+}

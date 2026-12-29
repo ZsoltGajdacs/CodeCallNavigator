@@ -33,7 +33,7 @@ pub fn working_binding(project: str, current: str, previous: Option<str>) -> str
     graph_digest("[${std.json.encode(project)},${std.json.encode(current)},${std.json.encode(previous)}]")
 }
 
-priv fn history_metadata(text: str) -> str fails { ArtifactError } {
+pub fn canonical_metadata(text: str) -> str fails { ArtifactError } {
     let doc = artifact_document(text)?
     canonical_node(doc.root(), FieldOrder {}, GraphSlot {})?
 }
@@ -45,7 +45,7 @@ priv fn history_wire(location: str, metadata: str, manifest: str) -> str {
 pub fn working_entry(checkout: str, project: str, manifest: str, metadata: str) -> CatalogEntry fails { ArtifactError } {
     if !history_digest(checkout) || !history_digest(project) { fail invalid_field("working location") }
     let _manifest = read_manifest(manifest)?
-    let meta = history_metadata(metadata)?
+    let meta = canonical_metadata(metadata)?
     let id = graph_digest("[\"$checkout\",\"$project\",\"${graph_digest(manifest)}\",$meta]")
     let location = "{\"Working\":{\"checkout\":\"$checkout\",\"project\":\"$project\"}}"
     CatalogEntry { id, path: "worktrees/$checkout/$project/$id/graph.json",
@@ -55,7 +55,7 @@ pub fn working_entry(checkout: str, project: str, manifest: str, metadata: str) 
 pub fn revision_entry(clone_key: str, identity: RevisionIdentity, manifest: str, metadata: str) -> CatalogEntry fails { ArtifactError } {
     if !history_digest(clone_key) || !history_commit(identity.commit) { fail invalid_field("revision location") }
     let _manifest = read_manifest(manifest)?
-    let meta = history_metadata(metadata)?
+    let meta = canonical_metadata(metadata)?
     let digest = graph_digest(manifest)
     let id = graph_digest("[\"$clone_key\",${std.json.encode(identity)},\"$digest\",$meta]")
     let record = RevisionRecord { id: id.clone(), identity: identity.clone(), digest }

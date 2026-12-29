@@ -1,10 +1,11 @@
 ---
 id: TASK-177
 title: Restore local Git snapshots, preparation and retention
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-12-27T19:04:48Z'
-updated_date: '2026-12-29T10:03:51Z'
+updated_date: '2026-12-29T15:32:19Z'
 labels:
   - blood
   - 02-engine
@@ -28,14 +29,20 @@ Keep revision analysis separate from read-only comparison and protect the user's
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Verify local ref resolution, variants, build selection, linked roots, snapshot-status, prepare-snapshot, detached worktrees and dependency reuse across checkouts.
-- [ ] #2 Test dirty worktrees, missing commits, unsupported lockfiles, changed inputs, cancellation, concurrent readers, retention and owned temporary worktree removal. Preserve user changes and live graph state.
+- [x] #1 Verify local ref resolution, variants, build selection, linked roots, snapshot-status, prepare-snapshot, detached worktrees and dependency reuse across checkouts.
+- [x] #2 Test dirty worktrees, missing commits, unsupported lockfiles, changed inputs, cancellation, concurrent readers, retention and owned temporary worktree removal. Preserve user changes and live graph state.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+- [x] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Use the shared catalog and immutable artifact format. Resolve local Git revisions and normalized target selections, own detached worktrees with verified cleanup, and support status and preparation via the CLI and protocol. Require compiler input evidence and Git content proofs before retaining a generation. Test dirty, unavailable and changed revisions, variants, concurrency, linked checkouts and cancellation. Commit after TASK-176.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -43,4 +50,6 @@ Keep revision analysis separate from read-only comparison and protect the user's
 Blood 0.0.26 substitution review (TASK-221)
 
 Evaluate pkg/git for local refs, objects, history and status alongside the Git CLI. Compare packed objects, dirty and linked worktrees, detached heads and missing commits. Keep unsupported checkout operations with Git and preserve repository ownership.
+
+Doc-37 records the Rust reference cases and replacement conditions. Blood 0.0.26 changes on 32efe1a passed Mac development. Linux verification from 70f5275 included preceding changes. Setup 14.184 s, compilation 234.843 s, execution 678.309 s, cleanup 0.983 s. Linux ARM64 passed 14/14 stages including 130 integrations. Native verification remains open for the cumulative macOS selector from 643232f. Mac development setup 3.791 s, compilation 0 s, execution 10.406 s and cleanup 0.652 s.
 <!-- SECTION:NOTES:END -->

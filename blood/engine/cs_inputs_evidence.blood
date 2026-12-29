@@ -82,6 +82,7 @@ priv fn cs_evidence(mut inputs: CsInputs, context: CsContext, text: str)
             inputs.dependencies.push(ccn_core.DependencyInput { path: item.path.clone(), hash: item.hash.clone() })
         }
     }
+    inputs.compiler_count = inputs.inputs.len()
     inputs.inputs.append_move(build_inputs(inputs.watch, [], true)?)
     verify_inputs(inputs.inputs)?
 }

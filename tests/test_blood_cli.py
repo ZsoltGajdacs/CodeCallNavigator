@@ -70,7 +70,7 @@ class EngineCli(unittest.TestCase):
             self.assertEqual(self.invoke(self.blood, flag), expected)
         # Blood intentionally advertises just the currently available subset.
         exposed = {'--version', 'capabilities', 'query', 'query-session', 'discover',
-                   'analyze', 'clear-cache', 'graph-path', 'watch', 'observe', 'verify'}
+                   'analyze', 'clear-cache', 'graph-path', 'watch', 'observe', 'verify', 'snapshot-status', 'prepare-snapshot'}
         lines = self.invoke(self.rust, '--help').decode().splitlines()
         usage = [line.split(' ', 1)[1] for line in lines if line.split()[1] in exposed]
         self.assertEqual({line.split()[0] for line in usage}, exposed)
@@ -85,12 +85,12 @@ class EngineCli(unittest.TestCase):
         features = {key: reference[key] for key in supported}
         for kind in ('entry_points', 'invocation_boundaries', 'architecture_boundaries',
                      'flow_expansion', 'flow_languages', 'source_origins', 'generation_binding',
-                     'flow_resources', 'generation_required', 'freshness', 'automatic_refresh', 'analysis_session'):
+                     'flow_resources', 'generation_required', 'freshness', 'automatic_refresh', 'analysis_session', 'local_snapshots'):
             features[kind] = reference[kind]
         features['operations'] = (
             'flow_resources status snapshot inspect live_source architecture search entry_points '
             'invocation_boundaries architecture_boundaries symbol source explorer selection '
-            'render_selection neighbors flow flow_expansion freshness'
+            'render_selection neighbors flow flow_expansion freshness snapshot_status'
         ).split()
         self.assertTrue(set(features['operations']).issubset(reference['operations']))
         self.assertEqual(json.loads(self.invoke(self.blood, 'capabilities')), features)

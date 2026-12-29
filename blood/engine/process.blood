@@ -31,8 +31,13 @@ pub fn compiler_workers() -> u64 needs { Processes } {
     if count < 2 { 1 } else { count.to_u64() / 2 }
 }
 
-priv fn check_job(start: u64, job: CompilerJob, watch: bool, cancelled: () -> bool) needs { Processes } fails { ProcessError } {
-    if cancelled() || engine_cancelled() { fail ProcessError { message: "Analysis cancelled" } }
+// Only owned-resource cleanup may outlive cancellation. It still runs under
+// the same wall clock, output and descendant ownership checks.
+@derive(Copy, Eq)
+priv enum JobMode { Capture, Stream, Cleanup }
+
+priv fn check_job(start: u64, job: CompilerJob, watch: bool, cancelled: () -> bool, cleanup: bool) needs { Processes } fails { ProcessError } {
+    if !cleanup && (cancelled() || engine_cancelled()) { fail ProcessError { message: "Analysis cancelled" } }
     if watch && Processes.disconnected() != 0 { fail ProcessError { message: "Client disconnected" } }
     if (std.perf.now_ns() - start) / 1000000 >= job.timeout_ms {
         fail ProcessError { message: "Compiler deadline exceeded" }
@@ -53,7 +58,7 @@ priv fn keep_tail(mut tail: Vec<u8>, bytes: [u8]) {
     tail.push_bytes(bytes)
 }
 
-priv fn exchange(handle: u64, start: u64, job: CompilerJob, watch: bool, cancelled: () -> bool) -> CompilerOutput needs { Processes } fails { ProcessError } {
+priv fn exchange(handle: u64, start: u64, job: CompilerJob, watch: bool, cancelled: () -> bool, mode: JobMode, consume: ([u8]) -> bool) -> CompilerOutput needs { Processes } fails { ProcessError } {
     let response = CompilerOutput {}
     let buffer = Vec.filled<u8>(65536, 0)
     let request = Vec.new<u8>()
@@ -64,7 +69,7 @@ priv fn exchange(handle: u64, start: u64, job: CompilerJob, watch: bool, cancell
     }
     let sent = 0u64
     loop {
-        check_job(start, job, watch, cancelled)?
+        check_job(start, job, watch, cancelled, mode == .Cleanup)?
         let status = Processes.poll(handle)
         if status < -1 { fail ProcessError { message: "Process ownership unverified" } }
         let progress = false
@@ -85,7 +90,9 @@ priv fn exchange(handle: u64, start: u64, job: CompilerJob, watch: bool, cancell
             if n <= 0 { continue }
             progress = true
             let bytes = buffer[..n.to_u64()]
-            if channel == 1 {
+            if channel == 1 && mode == .Stream {
+                if !consume(bytes) { fail ProcessError { message: "Invalid process output" } }
+            } else if channel == 1 {
                 if response.stdout.len() + bytes.len() > job.output_limit {
                     fail ProcessError { message: "Compiler output exceeds limit" }
                 }
@@ -110,7 +117,7 @@ priv fn exchange(handle: u64, start: u64, job: CompilerJob, watch: bool, cancell
     }
 }
 
-priv fn run_job(job: CompilerJob, watch: bool, cancelled: () -> bool) -> CompilerOutput needs { Processes } fails { ProcessError } {
+priv fn process_job(job: CompilerJob, watch: bool, cancelled: () -> bool, mode: JobMode, consume: ([u8]) -> bool) -> CompilerOutput needs { Processes } fails { ProcessError } {
     let argv = Vec.new<u8>()
     for arg in job.argv {
         if arg.contains("\0") { fail ProcessError { message: "NUL in argument" } }
@@ -123,16 +130,20 @@ priv fn run_job(job: CompilerJob, watch: bool, cancelled: () -> bool) -> Compile
     }
     if job.tool is .DotNet { environment = "DOTNET_PROCESSOR_COUNT=${compiler_workers()}" }
     let start = std.perf.now_ns()
-    check_job(start, job, watch, cancelled)?
+    check_job(start, job, watch, cancelled, mode == .Cleanup)?
     let id = Processes.spawn(argv, job.cwd, if job.input is .Closed { 0 } else { 1 }, environment)
     if id <= 0 { fail ProcessError { message: "Cannot launch compiler ($id)" } }
-    let result = try exchange(id.to_u64(), start, job, watch, cancelled)
+    let result = try exchange(id.to_u64(), start, job, watch, cancelled, mode, consume)
     let cleanup = Processes.close(id.to_u64())
     if cleanup != 0 {
         let reason = match result { .Ok(_) => "Compiler finished", .Err(e) => e.message }
         fail ProcessError { message: "$reason. Descendant cleanup unverified" }
     }
     match result { .Ok(value) => value, .Err(e) => fail e }
+}
+
+priv fn run_job(job: CompilerJob, watch: bool, cancelled: () -> bool) -> CompilerOutput needs { Processes } fails { ProcessError } {
+    process_job(job, watch, cancelled, .Capture, { bytes => true })?
 }
 
 // The Rust prepared analysis visits jobs in selection order. The worker

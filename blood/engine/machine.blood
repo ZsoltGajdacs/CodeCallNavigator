@@ -16,8 +16,7 @@ priv fn perform_request(mut frames: Frames, move request: EngineRequest) -> str 
         let removed = project_clear_cache(request.project)?
         return "{\"event\":\"cache_cleared\",\"removed_files\":$removed}"
     }
-    if cancellation_pending(mut frames) { fail CliError { message: "Analysis cancelled" } }
-    fail CliError { message: "Snapshot preparation unavailable in this engine build" }
+    fail CliError { message: "Unsupported engine request" }
 }
 
 priv fn analyze_command(cmd: Command) -> str needs { Processes, Storage, Database, Codec, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { CliError } {
@@ -63,6 +62,15 @@ priv fn serve_once() -> u8 needs { std.sys.Stdio, Processes, Storage, Database, 
         .Ok(value) => value ?? return serve_failure("No engine request received", 0)?,
     }
     if request.kind == "analyze" { return machine_attempt(mut frames, request)? }
+    if request.kind == "prepare_snapshot" {
+        match try prepare_snapshot(request, "machine", { => cancellation_pending(mut frames) }) {
+            .Ok(record) => {
+                emit_line("{\"event\":\"snapshot_prepared\",\"snapshot\":$record}")?
+                return 0
+            },
+            .Err(reason) => return serve_failure(reason.message, request.failure_version)?,
+        }
+    }
     let contract = request.failure_version
     match try perform_request(mut frames, move request) {
         .Err(error) => serve_failure(error.message, contract)?,

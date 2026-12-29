@@ -12,6 +12,7 @@ priv struct CompiledJava {
     watches: Vec<ccn_core.FileFingerprint>
     outputs: Vec<ccn_core.FileFingerprint>
     observed: JavaObservation
+    baseline: JavaOutputBaseline
 }
 
 priv struct JavaExport { metadata: ccn_core.JavaBuildMetadata, journal: str = "" }
@@ -22,6 +23,7 @@ priv fn java_export_at(build: ccn_core.BuildTarget, folder: str, attempt: str, c
     let text = match try java_command(build, folder, attempt, cancelled) {
         .Ok(value) => value,
         .Err(error) => {
+            if cleanup_uncertain(error) { fail error }
             if !attempt.is_empty() && error.code == "failed" && (try compiler_output(path)) is .Ok(journal) {
                 if java_observation_failure(journal, attempt) is .Some(reason) { fail reason }
             }
@@ -44,6 +46,7 @@ priv fn java_export(build: ccn_core.BuildTarget, attempt: str, cancelled: () -> 
     let folder = "$root/ccn-java-${std.perf.now_ns()}"
     std.sys.Fs.create_dir_mode(folder, 448u32) ?? fail AnalysisError { message: "Cannot reserve Java build workspace" }
     let result = try java_export_at(build, folder, attempt, cancelled)
+    if result is .Err(fault) && cleanup_uncertain(fault) { fail AnalysisError { code: "cleanup_unconfirmed", message: fault.message.clone() } }
     std.sys.Fs.remove_tree(folder) ?? fail AnalysisError { message: "Java workspace cleanup unverified" }
     match result { .Ok(value) => value, .Err(error) => fail error }
 }
@@ -112,7 +115,7 @@ priv fn java_compile(build: ccn_core.BuildTarget, before: JavaPreflight, cancell
         if journal_beneath(file.path, owned) { outputs.push(file.clone()) }
         else { inputs.push(file.clone()) }
     }
-    let job = CompiledJava { metadata, inputs, watches, outputs, contexts, observed }
+    let job = CompiledJava { metadata, inputs, watches, outputs, contexts, observed, baseline }
     java_verify(job)?
     job
 }

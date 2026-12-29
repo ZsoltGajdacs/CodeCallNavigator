@@ -1,0 +1,24 @@
+namespace ccn_engine
+
+priv fn snapshot_record_wire(record: ccn_core.RevisionRecord) -> str { std.json.encode(record) }
+
+// Status resolves a local ref and lists the common clone's catalog. It never
+// acquires a preparation lease or opens a working graph.
+priv fn snapshot_status(project: str, revision: str) -> str
+    needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { CliError } {
+    let repository = match try git_repository(project) {
+        .Ok(value) => move value,
+        .Err(error) => fail CliError { message: error.message },
+    }
+    let commit = match try git_resolve(repository, revision) {
+        .Ok(value) => move value,
+        .Err(error) => fail CliError { message: error.message },
+    }
+    let library = project_library()?
+    let path = "$library/repos/${ccn_core.graph_digest(repository.common_dir)}"
+    let records = match try list_revisions(library, repository.common_dir, commit, repository.project) {
+        .Ok(value) => move value,
+        .Err(error) => fail CliError { message: error.message },
+    }
+    "{\"cache_path\":${std.json.encode(path)},\"commit\":${std.json.encode(commit)},\"snapshots\":${std.json.encode(records)}}"
+}

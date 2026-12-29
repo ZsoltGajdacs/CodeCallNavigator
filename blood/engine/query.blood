@@ -87,7 +87,13 @@ priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, q
     let unavailable = query_error("unsupported_operation", "Query operation not available: ${request.kind}")
     // Saved revision and unbound live queries bypass the working catalog.
     match request.kind {
-        "snapshot_status" => return unavailable,
+        "snapshot_status" => {
+            let revision = query_string(query, "revision")?
+            match try snapshot_status(request.project, revision) {
+                .Ok(value) => return query_result("null", "null", value),
+                .Err(error) => fail query_error("snapshot_unavailable", error.message),
+            }
+        },
         "impact_preview" | "compare" | "comparison_changes" | "git_comparison_changes" |
         "flow_comparison" | "class_flow_comparison" | "class_comparison_source" => {
             query_revision_limits(query, request.kind, request.expected.is_some())?

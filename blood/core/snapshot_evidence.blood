@@ -1,0 +1,21 @@
+namespace ccn_core
+
+/// Revision attribution is meaningful only for the exact selection carried
+/// by the artifact. A polling scope alone cannot stand in for compiler input.
+pub fn check_snapshot_selection(analysis: Analysis, owners: Roots, targets: [BuildTarget], observed: [BuildTarget]) fails { InputError } {
+    validate_provenance(analysis)?
+    let unsupported = InputError { message: "Analysis inputs cannot be attributed to this revision" }
+    if analysis.observation_policy != .ScopedV1 { fail unsupported.clone() }
+    for limitation in analysis.limitations {
+        if limitation.code != "unmapped_input" { fail unsupported.clone() }
+    }
+    let selected = capture_selection(targets, owners)
+    if targets.is_empty() || !selected.complete || analysis.selection != .Some(selected.clone()) {
+        fail InputError { message: "Analyzed build selection cannot be fully attributed to this revision" }
+    }
+    let identities = Set.new<BuildIdentity>()
+    for target in observed { let _ = identities.insert(build_identity(target)) }
+    if identities.len() != observed.len() || targets.len() != observed.len() || selected != capture_selection(observed, owners) {
+        fail InputError { message: "Analyzed build selection has incomplete attribution evidence" }
+    }
+}

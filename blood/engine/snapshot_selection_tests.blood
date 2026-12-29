@@ -1,0 +1,40 @@
+namespace ccn_engine
+
+test "snapshot requests distinguish discovery from empty exact selection and reject mixed forms" {
+    let discovery = machine_request(r#"{"command":"prepare_snapshot","version":2,"project":"p","revision":"v1"}"#, false)?
+    assert !discovery.exact && discovery.revision == "v1"
+    assert snapshot_selection(discovery)?.paths.is_empty()
+    let empty = machine_request(r#"{"command":"prepare_snapshot","version":2,"project":"p","revision":"HEAD","exact_targets":[]}"#, false)?
+    assert (try snapshot_selection(empty)).is_err()
+    let mixed = machine_request(r#"{"command":"prepare_snapshot","version":2,"project":"p","revision":"HEAD","targets":["."],"exact_targets":[{"path":"tsconfig.json","kind":"typescript","language":"typescript"}]}"#, false)?
+    assert mixed.paths == ["."] && mixed.exact
+    assert (try snapshot_selection(mixed)).is_err()
+    for path in ["/outside", "child/../inside", "../escape"] {
+        let request = EngineRequest { kind: "prepare_snapshot", project: ".", paths: [path.clone()] }
+        assert (try snapshot_selection(request)).is_err()
+    }
+}
+
+test "snapshot leases normalize features and preserve Rust byte-array checkout identity" {
+    let request = machine_request(r#"{"command":"prepare_snapshot","version":2,"project":".","revision":"HEAD","exact_targets":[{"path":"./Cargo.toml","kind":"cargo","language":"rust","cargo":{"features":["b","a","b"]}},{"path":"Cargo.toml","kind":"cargo","language":"rust","cargo":{"features":["a","b"]}}]}"#, false)?
+    let selected = snapshot_selection(request)?
+    assert selected.targets.len() == 1
+    let wire = r#"[{"path":"Cargo.toml","kind":"cargo","language":"rust","cargo":{"features":["a","b"],"no_default_features":false,"target_triple":null}}]"#
+    assert snapshot_lock_key(selected, "x", "/é", "app") == ccn_core.graph_digest("[\"x\",[47,195,169],\"app\",$wire,${std.json.encode(engine_version())}]")
+    request.targets[0].cargo = .None
+    assert (try snapshot_selection(request)).is_err()
+    request.targets[0].path = ""
+    assert (try snapshot_selection(request)).is_err()
+    assert (try machine_request(r#"{"command":"prepare_snapshot","version":2,"project":".","revision":"HEAD","exact_targets":[{"path":"Cargo.toml","kind":"cargo","language":"rust","cargo":{"unknown":true}}]}"#, false)).is_err()
+}
+
+test "submodules and symbolic links cannot supply detached generated inputs" {
+    let proof = SnapshotProof { root: "/checkout", detached: true, tree: Map.new() }
+    proof.tree.insert("module", GitEntry { mode: "160000", oid: "gitlink" })
+    proof.tree.insert("alias", GitEntry { mode: "120000", oid: "link" })
+    assert snapshot_directories(proof.tree, { => false })?.is_empty()
+    assert snapshot_tracked_link(proof, "module/src/missing.rs")
+    assert !snapshot_generated(proof, "/checkout/module/generated")
+    assert !snapshot_generated(proof, "/checkout/alias/generated")
+    assert snapshot_generated(proof, "/checkout/module2/generated")
+}

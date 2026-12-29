@@ -36,6 +36,7 @@ priv fn prepare_cs(mut run: AnalysisRun, target: ccn_core.BuildTarget, cancelled
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     let context = cs_context(cs_dotnet()?, target)?
     let result = try cs_prepare_map(mut run, context, target, cancelled)
+    if result is .Err(fault) && cleanup_uncertain(fault) { fail AnalysisError { code: "cleanup_unconfirmed", message: fault.message.clone() } }
     cs_finish(context)?
     match result { .Ok(value) => value, .Err(error) => fail error }
 }
@@ -49,6 +50,7 @@ priv fn extract_cs(job: CsPreparation, target: ccn_core.BuildTarget, cancelled: 
     check_attempt(cancelled)?
     let context = cs_context(job.dotnet, target)?
     let verified = try cs_verify(context, job.observed, cancelled)
+    if verified is .Err(fault) && cleanup_uncertain(fault) { fail AnalysisError { code: "cleanup_unconfirmed", message: fault.message.clone() } }
     cs_finish(context)?
     if verified is .Err(error) { fail error }
     graph
