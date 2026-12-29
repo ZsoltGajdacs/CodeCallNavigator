@@ -1,0 +1,137 @@
+namespace ccn_desktop
+
+priv enum Found { Method(str), Class { build: str, project: str, container: str, file_container: bool, count: u64 } }
+priv struct MatchRow { name: str, detail: str, target: Found }
+@derive(std.Json)
+priv struct FileRow { label: str, kind: str, path: str }
+@derive(std.Json)
+priv struct DirectoryPage { path: str, origin: str, entries: Vec<FileRow>, total: u64, more: bool, offset: u64, limit: u64 }
+@derive(std.Json)
+priv struct SourceText {
+    file: str
+    content: str
+    origin: str
+    @std.Json(omit_empty)
+    symbol: Option<str> = .None
+    @std.Json(omit_empty)
+    line: Option<u64> = .None
+}
+@derive(std.Json)
+priv struct Residency { loaded: bool, functions: u64, retained_bytes: u64, load_milliseconds: f64 }
+
+priv enum Answer {
+    Snapshot,
+    Status { nodes: u64, edges: u64 },
+    Freshness { status: str, revision: Option<str> },
+    Resources(Residency),
+    Symbol { id: str, label: str, file: str },
+    Source(SourceText),
+    Explorer(DirectoryPage),
+    Search { rows: Vec<MatchRow>, offset: u64, more: bool },
+    Section { nodes: Vec<str>, roots: Vec<str>, links: Vec<SectionLink>, truncated: bool },
+    Render(RenderSelection),
+    Inspect(Inspection),
+    Boundary(BoundaryAnswer),
+    Revision(RevisionAnswer),
+}
+
+priv struct SectionLink { source: str, target: str, kind: str, certainty: str }
+
+priv fn decode_section(result: std.json.DocNode) -> Answer fails { ClientError } {
+    let ids = Vec.new<str>()
+    let nodes = nav_list(result, "nodes")?
+    let it = nodes.elems()
+    while it.next(nodes) is .Some(row) { ids.push(string_value(row, "id")?) }
+    let links = Vec.new<SectionLink>()
+    let edges = nav_list(result, "edges")?
+    let relations = edges.elems()
+    while relations.next(edges) is .Some(row) {
+        links.push(SectionLink { source: string_value(row, "from")?, target: string_value(row, "to")?,
+            kind: string_value(row, "kind")?, certainty: string_value(row, "certainty")? })
+    }
+    let truncated = attribute(result, "truncated")?.as_bool() ?? fail protocol("Missing section truncation")
+    .Section { nodes: ids, roots: string_rows(result, "roots")?, links, truncated }
+}
+
+priv fn decode_search(graph: Option<ccn_core.GraphIndex>, args: std.json.DocNode, result: std.json.DocNode) -> Answer fails { ClientError } {
+    let rows = Vec.new<MatchRow>()
+    let hits = nav_list(result, "hits")?
+    let it = hits.elems()
+    while it.next(hits) is .Some(hit) {
+        let n = attribute(hit, "target")?
+        let target = match string_value(n, "kind")? {
+            "method" => {
+                let symbol = string_value(n, "symbol")?
+                if graph is .Some(index) && ccn_core.node_index(index, symbol).is_none() {
+                    fail protocol("Search returned a missing symbol")
+                }
+                Found.Method(symbol)
+            },
+            "class" => Found.Class { build: string_value(n, "build")?, project: string_value(n, "project")?,
+                container: string_value(n, "container")?,
+                file_container: attribute(n, "file_container")?.as_bool() ?? fail protocol("Missing class kind"),
+                count: number_value(n, "member_count")? },
+            _ => fail protocol("Unknown search target"),
+        }
+        rows.push(MatchRow { name: string_value(hit, "name")?, detail: string_value(hit, "detail")?, target })
+    }
+    let more = attribute(result, "more")?.as_bool() ?? fail protocol("Missing search pagination")
+    if more && rows.is_empty() { fail protocol("Search did not advance") }
+    let offset = number_value(result, "offset")?
+    let limit = number_value(result, "limit")?
+    if offset != (number_value(args, "offset") ?? 0) || limit != (number_value(args, "limit") ?? 50) ||
+        rows.len() > limit { fail protocol("Unexpected search page") }
+    .Search { rows, offset, more }
+}
+
+priv fn decode_answer(graph: Option<ccn_core.GraphIndex>, op: Operation, args: std.json.DocNode, result: std.json.DocNode)
+    -> Answer fails { ClientError } {
+    match op {
+        .Snapshot => .Snapshot,
+        .Status => .Status { nodes: number_value(result, "nodes")?, edges: number_value(result, "edges")? },
+        .Freshness => .Freshness { status: string_value(result, "input_status")?,
+            revision: attribute(result, "input_revision")?.as_str() },
+        .FlowResources => {
+            let resource = std.json.decode_bytes<Residency>(result.raw_bytes()) ?? fail protocol("Invalid flow residency")
+            if string_value(args, "action")? == "unload" && (resource.loaded || resource.retained_bytes != 0) {
+                fail protocol("Engine retained unloaded flows")
+            }
+            .Resources(resource)
+        },
+        .Source | .LiveSource => {
+            let source = std.json.decode_bytes<SourceText>(result.raw_bytes()) ?? fail protocol("Invalid source preview")
+            if op == .Source && source.symbol != .Some(string_value(args, "symbol")?) {
+                fail protocol("Source belongs to another symbol")
+            }
+            let origin = if op == .LiveSource { "live" } else { string_value(args, "origin") ?? "analyzed" }
+            if source.origin != origin { fail protocol("Unexpected source origin") }
+            .Source(source)
+        },
+        .Symbol => {
+            let id = string_value(result, "id")?
+            if id != string_value(args, "symbol")? { fail protocol("Unexpected symbol") }
+            .Symbol { id, label: string_value(result, "label")?, file: string_value(result, "file")? }
+        },
+        .Explorer => {
+            let page = std.json.decode_bytes<DirectoryPage>(result.raw_bytes()) ?? fail protocol("Invalid file page")
+            if page.offset != (number_value(args, "offset") ?? 0) || page.entries.len() > page.limit ||
+                (page.more && page.entries.is_empty()) { fail protocol("Directory pagination did not advance") }
+            .Explorer(page)
+        },
+        .Search => decode_search(graph, args, result)?,
+        .Neighbors | .Selection => decode_section(result)?,
+        .RenderSelection => {
+            let .Some(index) = graph else { fail protocol("Render without snapshot") }
+            .Render(decode_render(index, result)?)
+        },
+        .Inspect => {
+            let .Some(index) = graph else { fail protocol("Inspection without snapshot") }
+            .Inspect(decode_inspection(index, string_value(args, "symbol")?, result)?)
+        },
+        .Architecture | .ArchitectureBoundaries | .EntryPoints | .InvocationBoundaries =>
+            .Boundary(decode_boundary(op, args, result)?),
+        .Compare | .ComparisonChanges | .GitComparisonChanges | .ClassFlowComparison | .ClassComparisonSource |
+        .FlowComparison | .ImpactPreview | .SnapshotStatus | .Flow | .FlowExpansion =>
+            .Revision(decode_revision(op, args, result)?),
+    }
+}

@@ -1,0 +1,32 @@
+namespace ccn_desktop
+
+test "desktop request and response budgets use the Rust client boundaries" {
+    assert request_fits(4194304)
+    assert !request_fits(4194305)
+    assert response_fits("capabilities", 1048575, 1)
+    assert !response_fits("capabilities", 1048576, 1)
+    assert response_fits("query-session", 536870911, 1)
+    assert !response_fits("query", 536870911, 2)
+    assert !response_fits("query-session", std.u64.MAX, 1)
+    assert (try transport_input("query-session", "{}\n{}")).is_err()
+    assert transport_input("query-session", "{}")?.len() == 3
+    assert transport_input("query", "{}")?.len() == 2
+}
+
+test "split UTF-8 is decoded only at the end of one response" {
+    let output = std.bytes.Bytes.new()
+    assert !receive_bytes(mut output, "query-session", [34u8, 195])?
+    assert receive_bytes(mut output, "query-session", [169u8, 34, 10])?
+    assert output.to_str()? == "\"é\""
+    let extra = std.bytes.Bytes.new()
+    assert (try receive_bytes(mut extra, "query-session", "{}\n{")).is_err()
+    assert (try receive_bytes(mut extra, "query-session", "\n")).is_err()
+}
+
+test "query errors have structured exits while capabilities require success" {
+    assert transport_success("query", 2)
+    assert transport_success("capabilities", 0)
+    assert !transport_success("capabilities", 2)
+    assert !transport_success("query", 1)
+    assert !transport_success("query", 143)
+}

@@ -62,9 +62,33 @@ class BloodSelection(unittest.TestCase):
                 if member == 'desktop':
                     self.assertTrue({'native', 'profile'}.isdisjoint(report['requirements']))
                     self.assertFalse(any(step.requires_desktop for step in steps))
+                    self.assert_desktop_probe(steps, report)
+                if member == 'ui':
+                    names = {step.name for step in steps}
+                    self.assertTrue({'integration-compile-blood-package', 'integration-compile-rust-worker',
+                                     'integration-compile-engine-reference'}.isdisjoint(names))
+                    cold = next(step for step in steps if step.name == 'integration-compile-blood-cold')
+                    self.assertEqual(cold.command[cold.command.index('cold') + 1:], ['ui'])
+        context = self.context('tools/verification/desktop_probe.blood')
+        steps = build_steps(verify, context, OUTPUT)
+        self.assert_desktop_probe(steps, report_plan(context, steps))
         cloud = replace(self.context('blood/mcp/main.blood'), settings=Options(phase='cloud'))
         steps = build_steps(verify, cloud, OUTPUT)
         self.assert_mcp_binding(steps, report_plan(cloud, steps), False)
+
+    def assert_desktop_probe(self, steps, report):
+        self.assertEqual(report['scope'], 'focused')
+        self.assertTrue({'rust-analyzer', 'typescript'} <= set(report['requirements']))
+        names = [step.name for step in steps]
+        cold = names.index('integration-compile-blood-cold')
+        self.assertLess(names.index('integration-compile-rust-worker'), cold)
+        self.assertTrue({'desktop', 'engine'} <= set(steps[cold].command))
+        tests = names.index('integration-test-python')
+        self.assertLess(names.index('integration-compile-blood-package'), tests)
+        self.assertLess(names.index('integration-compile-engine-reference'), tests)
+        build = OUTPUT / 'integration/build'
+        self.assertEqual(steps[tests].environment['CODECALLNAVIGATOR_TEST_ENGINE'],
+                         str(build / 'release/codecallnavigator-engine'))
 
     def assert_mcp_binding(self, steps, report, enabled):
         names = [step.name for step in steps]

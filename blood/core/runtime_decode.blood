@@ -1,0 +1,11 @@
+namespace ccn_core
+
+/// Decode a public query snapshot in the runtime path and endpoint domain.
+/// This format already carries resolved file names and numeric edge indices.
+pub fn runtime_graph(node: std.json.DocNode) -> GraphData fails { ArtifactError } {
+    let graph = saved_graph(node, .Runtime)?
+    if node.get("engine_versions") is .Some(versions) {
+        graph.engine_versions = versions.as_str() ?? fail invalid_field("engine_versions")
+    }
+    graph
+}

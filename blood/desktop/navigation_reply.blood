@@ -1,0 +1,158 @@
+namespace ccn_desktop
+
+// All positions refer to the bound snapshot, never the order of the
+// returned subgraph. Classifications come from the CLI that owns the query.
+priv struct RenderSummary {
+    cyclic: Set<u32>
+    hidden_nodes: u64
+    hidden_edges: u64
+}
+
+priv struct RenderSelection {
+    nodes: Vec<u32>
+    edges: Vec<u32>
+    roots: Vec<u32>
+    omitted_nodes: u64
+    omitted_edges: u64
+    summary: RenderSummary
+    classifications: Map<u32, ccn_core.RelationshipClassification>
+}
+
+priv struct Inspection {
+    incoming: Vec<u32>
+    outgoing: Vec<u32>
+    relationships: Vec<u32>
+    classifications: Map<u32, ccn_core.RelationshipClassification>
+}
+
+priv fn nav_field(row: std.json.DocNode, key: str) -> std.json.DocNode from { row } fails { ClientError } {
+    row.get(key) ?? fail protocol("CLI navigation result omitted $key")
+}
+
+priv fn nav_list(row: std.json.DocNode, key: str) -> std.json.DocNode from { row } fails { ClientError } {
+    let list = nav_field(row, key)?
+    if !list.is_array() { fail protocol("Expected navigation array $key") }
+    list
+}
+
+priv fn nav_number(row: std.json.DocNode, key: str) -> u64 fails { ClientError } {
+    nav_field(row, key)?.as_u64() ?? fail protocol("Invalid navigation count $key")
+}
+
+priv fn nav_text(row: std.json.DocNode, key: str) -> str fails { ClientError } {
+    nav_field(row, key)?.as_str() ?? fail protocol("Expected text in $key")
+}
+
+priv fn nav_offsets(result: std.json.DocNode, key: str, limit: u64) -> Vec<u32> fails { ClientError } {
+    let rows = nav_list(result, key)?
+    let positions = Vec.with_capacity<u32>(rows.len())
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let id = row.as_u64() ?? fail protocol("Expected unsigned $key offset")
+        if id >= limit || id > std.u32.MAX.to_u64() { fail protocol("Invalid $key offset") }
+        positions.push(id.to_u32())
+    }
+    positions
+}
+
+priv fn nav_indices(graph: ccn_core.GraphIndex, row: std.json.DocNode, key: str) -> Vec<u32> fails { ClientError } {
+    let symbols = nav_list(row, key)?
+    let positions = Vec.with_capacity<u32>(symbols.len())
+    let it = symbols.elems()
+    while it.next(symbols) is .Some(symbol) {
+        let id = symbol.as_str() ?? fail protocol("Expected a symbol in $key")
+        let index = ccn_core.node_index(graph, id) ?? fail protocol("Unknown snapshot symbol in $key")
+        positions.push(index)
+    }
+    positions
+}
+
+priv fn nav_classification(row: std.json.DocNode) -> ccn_core.RelationshipClassification fails { ClientError } {
+    let label = nav_field(row, "classification")?
+    let kind: ccn_core.RelationshipKind = match nav_text(label, "kind")? {
+        "call" => .Call,
+        "function_reference" => .FunctionReference,
+        "framework_lifecycle" => .FrameworkLifecycle,
+        "http_navigation" => .HttpNavigation,
+        "other" => .Other,
+        _ => fail protocol("Invalid relationship classification"),
+    }
+    let resolution: ccn_core.TargetResolution = match nav_text(label, "resolution")? {
+        "direct" => .Direct,
+        "possible" => .Possible,
+        "virtual_dispatch" => .VirtualDispatch,
+        "other" => .Other,
+        _ => fail protocol("Invalid relationship resolution"),
+    }
+    ccn_core.RelationshipClassification { kind, resolution }
+}
+
+priv fn nav_classes(graph: ccn_core.GraphIndex, positions: [u32], rows: std.json.DocNode)
+    -> Map<u32, ccn_core.RelationshipClassification> fails { ClientError } {
+    if rows.len() != positions.len() { fail protocol("CLI classifications do not match returned edges") }
+    let classes = Map.new<u32, ccn_core.RelationshipClassification>()
+    let it = rows.elems()
+    for id in positions {
+        let row = it.next(rows) ?? fail protocol("Missing CLI relationship")
+        let edge = graph.data.edges[id.to_u64()]
+        if nav_text(row, "from")? != graph.data.nodes[edge.source.to_u64()].id ||
+           nav_text(row, "to")? != graph.data.nodes[edge.target.to_u64()].id {
+            fail protocol("CLI relationship does not match the snapshot edge")
+        }
+        if classes.contains(id) { fail protocol("Repeated snapshot edge") }
+        classes.insert(id, nav_classification(row)?)
+    }
+    classes
+}
+
+priv fn decode_render(graph: ccn_core.GraphIndex, result: std.json.DocNode) -> RenderSelection fails { ClientError } {
+    let nodes = nav_offsets(result, "snapshot_nodes", graph.data.nodes.len())?
+    let rows = nav_list(result, "nodes")?
+    if rows.len() != nodes.len() { fail protocol("CLI render nodes do not match snapshot offsets") }
+    let it = rows.elems()
+    for index in nodes {
+        let row = it.next(rows) ?? fail protocol("Missing CLI render node")
+        if nav_text(row, "id")? != graph.data.nodes[index.to_u64()].id {
+            fail protocol("CLI render node does not match its snapshot offset")
+        }
+    }
+    let edges = nav_offsets(result, "snapshot_edges", graph.data.edges.len())?
+    let classifications = nav_classes(graph, edges, nav_list(result, "edges")?)?
+    let roots = nav_indices(graph, result, "roots")?
+    // Cycles apply to the entire filtered snapshot, even outside this page.
+    let summary = nav_field(result, "summary")?
+    let cyclic = Set.new<u32>()
+    for index in nav_indices(graph, summary, "cyclic_symbols")? { cyclic.insert(index) }
+    RenderSelection { nodes, edges, roots, classifications,
+        omitted_nodes: nav_number(result, "omitted_nodes")?, omitted_edges: nav_number(result, "omitted_edges")?,
+        summary: RenderSummary { cyclic, hidden_nodes: nav_number(summary, "hidden_nodes")?,
+            hidden_edges: nav_number(summary, "hidden_edges")? } }
+}
+
+priv fn nav_neighbors(move expected: Set<u32>, actual: [u32]) fails { ClientError } {
+    for index in actual {
+        if !expected.remove(index) { fail protocol("Unexpected CLI inspector neighbor") }
+    }
+    if !expected.is_empty() { fail protocol("CLI inspector omitted a neighbor") }
+}
+
+priv fn decode_inspection(graph: ccn_core.GraphIndex, symbol: str, result: std.json.DocNode)
+    -> Inspection fails { ClientError } {
+    let root = ccn_core.node_index(graph, symbol) ?? fail protocol("Unknown inspection symbol")
+    let relationships = nav_offsets(result, "snapshot_edges", graph.data.edges.len())?
+    let classifications = nav_classes(graph, relationships, nav_list(result, "relationships")?)?
+    let incoming = nav_indices(graph, result, "incoming")?
+    let outgoing = nav_indices(graph, result, "outgoing")?
+    // Parallel edges share a neighbor. A self-loop contributes to both sides.
+    let sources = Set.new<u32>()
+    let targets = Set.new<u32>()
+    for id in relationships {
+        let edge = graph.data.edges[id.to_u64()]
+        if edge.target == root { sources.insert(edge.source) }
+        if edge.source == root { targets.insert(edge.target) }
+        if edge.source != root && edge.target != root { fail protocol("Unrelated CLI inspector edge") }
+    }
+    nav_neighbors(move sources, incoming)?
+    nav_neighbors(move targets, outgoing)?
+    Inspection { incoming, outgoing, relationships, classifications }
+}

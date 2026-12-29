@@ -1,0 +1,117 @@
+namespace ccn_desktop
+
+// Linked only in the verification workspace. Drive the same private
+// request/response path as the desktop with one controlled query per line.
+priv fn probe_operation(tag: str) -> Operation fails { ClientError } {
+    match tag {
+        "flow_resources" => .FlowResources,
+        "status" => .Status,
+        "freshness" => .Freshness,
+        "snapshot" => .Snapshot,
+        "inspect" => .Inspect,
+        "live_source" => .LiveSource,
+        "architecture" => .Architecture,
+        "search" => .Search,
+        "entry_points" => .EntryPoints,
+        "invocation_boundaries" => .InvocationBoundaries,
+        "architecture_boundaries" => .ArchitectureBoundaries,
+        "symbol" => .Symbol,
+        "source" => .Source,
+        "explorer" => .Explorer,
+        "selection" => .Selection,
+        "render_selection" => .RenderSelection,
+        "neighbors" => .Neighbors,
+        "flow" => .Flow,
+        "compare" => .Compare,
+        "comparison_changes" => .ComparisonChanges,
+        "git_comparison_changes" => .GitComparisonChanges,
+        "class_flow_comparison" => .ClassFlowComparison,
+        "class_comparison_source" => .ClassComparisonSource,
+        "flow_comparison" => .FlowComparison,
+        "flow_expansion" => .FlowExpansion,
+        "snapshot_status" => .SnapshotStatus,
+        "impact_preview" => .ImpactPreview,
+        _ => fail protocol("Unknown operation"),
+    }
+}
+
+priv fn probe_error(e: ClientError) -> str {
+    let code = match e.kind {
+        .Protocol => "protocol", .Transport => "transport", .Stale => "stale", .Capability => "capability",
+        .Cancelled => "cancelled", .Limit => "limit", .Timeout => "timeout", .Engine => e.code.clone(),
+    }
+    "{\"result\":null,\"error\":{\"code\":${std.json.encode(code)},\"message\":${std.json.encode(e.message)}}}"
+}
+
+priv fn probe_query(mut client: QueryClient, text: str) -> str needs { Processes } fails { ClientError } {
+    let doc = client_document(text)?
+    let n = doc.root()
+    let kind = string_value(n, "kind")?
+    if kind == "idle" {
+        let revision = client.activity
+        let released = release_idle(mut client, revision, { => false })?
+        return "{\"error\":null,\"result\":{\"released\":$released}}"
+    }
+    let fields = Vec.new<str>()
+    let rows = n.fields()
+    while rows.next(n) is .Some(field) {
+        let key = field.key_str()
+        if key == "kind" || key == "_cancel_ms" { continue }
+        fields.push("${std.json.encode(key)}:${field.value.encode()}")
+    }
+    let delay = number_value(n, "_cancel_ms") ?? std.u64.MAX
+    let start = std.perf.now_ns()
+    let args = "{${std.text.join(fields, ",")}}"
+    let reply = query_cli(mut client, probe_operation(kind)?, args, { => (std.perf.now_ns()-start)/1000000 >= delay })?
+    // The full reference comparison needs every field, including optional
+    // metadata. Emit only after the operation-specific conversion succeeded.
+    reply.wire
+}
+
+priv fn probe_start() -> QueryClient needs { std.sys.Env } fails { ClientError } {
+    let engine = std.sys.Env.arg(0) ?? fail protocol("Missing executable")
+    let project = std.sys.Env.arg(1) ?? fail protocol("Missing project")
+    let doc = client_document(std.sys.Env.arg(2) ?? "[]")?
+    let roots = Vec.new<RootPath>()
+    let pairs = doc.root()
+    let it = pairs.elems()
+    while it.next(pairs) is .Some(pair) {
+        let name = pair.at(0) ?? fail protocol("Missing name")
+        let path = pair.at(1) ?? fail protocol("Missing path")
+        roots.push(RootPath { name: name.as_str() ?? "", path: path.as_str() ?? "" })
+    }
+    let timeout = std.sys.Env.arg(4) ?? "120000"
+    let pipe = Transport { engine, timeout_ms: std.num.parse_u64(timeout) ?? fail protocol("Bad timeout") }
+    QueryClient { descriptor: descriptor_for(project, roots, std.sys.Env.arg(5))?, pipe,
+        once: std.sys.Env.arg(3) == .Some("once") }
+}
+
+priv fn desktop_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, Processes } {
+    let client = probe_start() ?? return 2
+    let status = probe_lines(mut client)
+    disconnect(mut client.pipe)
+    if client.pipe.cleanup_failed { 8 } else { status }
+}
+
+priv fn probe_lines(mut client: QueryClient) -> u8 needs { std.sys.Stdio, Processes } {
+    let line = Vec.new<u8>()
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let count = std.sys.Stdio.read_in_max(mut chunk, 32768) ?? return 3
+        if count == 0 { return if line.is_empty() { 0 } else { 4 } }
+        for b in chunk.view_of() {
+            if b != 10 {
+                if line.len() >= 8388608 { return 5 }
+                line.push(b)
+                continue
+            }
+            let input = std.bytes.to_str(line) ?? return 6
+            let value = match try probe_query(mut client, input) {
+                .Ok(answer) => answer,
+                .Err(e) => probe_error(e),
+            }
+            std.sys.Stdio.write_out_no_sigpipe("$value\n") ?? return 7
+            line.clear()
+        }
+    }
+}

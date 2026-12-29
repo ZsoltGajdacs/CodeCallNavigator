@@ -1,0 +1,133 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum FailureKind { Transport, Cancelled, Timeout, Limit, Protocol, Stale, Capability, Engine }
+pub struct ClientError { kind: FailureKind, code: str = "", message: str }
+@derive(Eq)
+pub struct RootPath { name: str, path: str }
+@derive(Eq)
+priv struct Descriptor { project: str, roots: Vec<RootPath>, generation: Option<str> }
+
+priv fn protocol(message: str) -> ClientError { ClientError { kind: .Protocol, message: message.clone() } }
+priv fn incompatible(message: str) -> ClientError { ClientError { kind: .Capability, message: message.clone() } }
+
+priv fn descriptor_for(project: str, roots: [RootPath], generation: Option<str>) -> Descriptor fails { ClientError } {
+    if project.contains("\0") { fail protocol("Invalid project path") }
+    if generation is .Some(digest) && !ccn_core.history_digest(digest) { fail protocol("Invalid generation") }
+    let entries = Vec.new<ccn_core.LogicalRoot>()
+    entries.push(ccn_core.LogicalRoot { name: "repo", path: project.clone() })
+    let linked = Vec.new<RootPath>()
+    for root in roots {
+        if root.name == "repo" { continue }
+        if root.path.contains("\0") { fail protocol("Invalid linked root") }
+        entries.push(ccn_core.LogicalRoot { name: root.name.clone(), path: root.path.clone() })
+        linked.push(root.clone())
+    }
+    let _ = ccn_core.roots(entries) ?? fail protocol("Invalid project or linked roots")
+    Descriptor { project: project.clone(), roots: linked, generation: generation.clone() }
+}
+
+@derive(Copy, Eq)
+priv enum Operation {
+    FlowResources,
+    Status,
+    Freshness,
+    Snapshot,
+    Inspect,
+    LiveSource,
+    Architecture,
+    Search,
+    EntryPoints,
+    InvocationBoundaries,
+    ArchitectureBoundaries,
+    Symbol,
+    Source,
+    Explorer,
+    Selection,
+    RenderSelection,
+    Neighbors,
+    Flow,
+    Compare,
+    ComparisonChanges,
+    GitComparisonChanges,
+    ClassFlowComparison,
+    ClassComparisonSource,
+    FlowComparison,
+    FlowExpansion,
+    SnapshotStatus,
+    ImpactPreview,
+}
+
+priv fn operation_name(op: Operation) -> str {
+    match op {
+        .FlowResources => "flow_resources",
+        .Status => "status",
+        .Freshness => "freshness",
+        .Snapshot => "snapshot",
+        .Inspect => "inspect",
+        .LiveSource => "live_source",
+        .Architecture => "architecture",
+        .Search => "search",
+        .EntryPoints => "entry_points",
+        .InvocationBoundaries => "invocation_boundaries",
+        .ArchitectureBoundaries => "architecture_boundaries",
+        .Symbol => "symbol",
+        .Source => "source",
+        .Explorer => "explorer",
+        .Selection => "selection",
+        .RenderSelection => "render_selection",
+        .Neighbors => "neighbors",
+        .Flow => "flow",
+        .Compare => "compare",
+        .ComparisonChanges => "comparison_changes",
+        .GitComparisonChanges => "git_comparison_changes",
+        .ClassFlowComparison => "class_flow_comparison",
+        .ClassComparisonSource => "class_comparison_source",
+        .FlowComparison => "flow_comparison",
+        .FlowExpansion => "flow_expansion",
+        .SnapshotStatus => "snapshot_status",
+        .ImpactPreview => "impact_preview",
+    }
+}
+
+priv fn desktop_request(context: Descriptor, op: Operation, fields: str) -> str fails { ClientError } {
+    let roots = Vec.new<str>()
+    for r in context.roots { roots.push("[${std.json.encode(r.name)},${std.json.encode(r.path)}]") }
+    let doc = client_document(fields)?
+    let value = doc.root()
+    if !value.is_object() || value.get("kind").is_some() { fail protocol("Expected query arguments") }
+    let body = ""
+    let args = value.fields()
+    while args.next(value) is .Some(field) {
+        body.push(",${std.json.encode(field.key_str())}:${field.value.encode()}")
+    }
+    let query = "{\"kind\":\"${operation_name(op)}\"$body}"
+    let json = "{\"version\":2,\"project\":${std.json.encode(context.project)},\"roots\":[${std.text.join(roots, ",")}]"
+    json.push(",\"expected_generation\":${std.json.encode(context.generation)},\"query\":$query}")
+    json
+}
+
+priv fn client_document(text: str) -> std.json.Doc fails { ClientError } {
+    std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) ?? fail protocol("Invalid CLI JSON")
+}
+
+priv fn attribute(n: std.json.DocNode, key: str) -> std.json.DocNode from { n } fails { ClientError } {
+    n.get(key) ?? fail protocol("Missing $key in CLI response")
+}
+
+priv fn string_value(n: std.json.DocNode, key: str) -> str fails { ClientError } {
+    attribute(n, key)?.as_str() ?? fail protocol("Invalid $key in CLI response")
+}
+
+priv fn number_value(n: std.json.DocNode, key: str) -> u64 fails { ClientError } {
+    attribute(n, key)?.as_u64() ?? fail protocol("Invalid $key in CLI response")
+}
+
+priv fn string_rows(n: std.json.DocNode, key: str) -> Vec<str> fails { ClientError } {
+    let arr = attribute(n, key)?
+    if !arr.is_array() { fail protocol("Invalid $key") }
+    let rows = Vec.new<str>()
+    let it = arr.elems()
+    while it.next(arr) is .Some(row) { rows.push(row.as_str() ?? fail protocol("Invalid $key entry")) }
+    rows
+}

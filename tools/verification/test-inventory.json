@@ -24751,6 +24751,174 @@
       "purpose": "Only real processes can prove migration, restart, comparison and rollback of an isolated Rust library."
     },
     {
+      "id": "tests/test_blood_desktop_queries.py::DesktopQueries.test_complete_render_inspection_and_generation_replacement",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_queries.py",
+      "test_name": "test_blood_desktop_queries.DesktopQueries.test_complete_render_inspection_and_generation_replacement",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Verify complete graph offsets, roots and stale replies through persistent desktop sessions with both engines."
+    },
+    {
+      "id": "tests/test_blood_desktop_queries.py::DesktopOperations.test_all_capability_operations_on_compiler_snapshots",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_queries.py",
+      "test_name": "test_blood_desktop_queries.DesktopOperations.test_all_capability_operations_on_compiler_snapshots",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Check every negotiated desktop query against real one-shot CLIs and a Git snapshot."
+    },
+    {
+      "id": "tests/test_blood_desktop_cost.py::DesktopCost.test_session_and_one_shot_costs",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_cost.py",
+      "test_name": "test_blood_desktop_cost.DesktopCost.test_session_and_one_shot_costs",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Observe first graph and refocus latency, session idle unload and CLI child RSS over one saved generation."
+    },
+    {
+      "id": "tests/test_blood_desktop_faults.py::BloodDesktopFaults.test_cancel_blocked_write",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_faults.py",
+      "test_name": "test_blood_desktop_faults.BloodDesktopFaults.test_cancel_blocked_write",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Real pipe fault probe for desktop cancel blocked write and process teardown."
+    },
+    {
+      "id": "tests/test_blood_desktop_faults.py::BloodDesktopFaults.test_cancel_waiting_response",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_faults.py",
+      "test_name": "test_blood_desktop_faults.BloodDesktopFaults.test_cancel_waiting_response",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Real pipe fault probe for desktop cancel waiting response and process teardown."
+    },
+    {
+      "id": "tests/test_blood_desktop_faults.py::BloodDesktopFaults.test_request_timeout",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_faults.py",
+      "test_name": "test_blood_desktop_faults.BloodDesktopFaults.test_request_timeout",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Real pipe fault probe for desktop request timeout and process teardown."
+    },
+    {
+      "id": "tests/test_blood_desktop_faults.py::BloodDesktopFaults.test_reset_after_malformed_stale_and_exit",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_faults.py",
+      "test_name": "test_blood_desktop_faults.BloodDesktopFaults.test_reset_after_malformed_stale_and_exit",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Real pipe fault probe for desktop reset after malformed stale and exit and process teardown."
+    },
+    {
+      "id": "tests/test_blood_desktop_faults.py::BloodDesktopFaults.test_capabilities_limit",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_faults.py",
+      "test_name": "test_blood_desktop_faults.BloodDesktopFaults.test_capabilities_limit",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Real pipe fault probe for desktop capabilities limit and process teardown."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

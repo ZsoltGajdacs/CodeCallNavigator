@@ -1,0 +1,144 @@
+namespace ccn_desktop
+
+// Store only the negotiated surface. No JSON views outlive the startup reply.
+priv struct Capabilities {
+    operations: Set<str>
+    required: Vec<str>
+    flow_languages: Vec<str>
+    architecture_styles: Vec<str> = []
+    class_flow_depth: u64 = 0
+    class_source_depth: u64 = 0
+    exact_targets: bool = false
+    observation: bool = false
+    automatic_refresh: bool = false
+    analysis_failure_version: u32 = 1
+}
+
+priv fn available(caps: Capabilities, op: Operation) -> bool {
+    caps.operations.contains(operation_name(op))
+}
+
+priv fn advertised_flag(n: std.json.DocNode, key: str) -> bool {
+    let v = n.get(key) ?? return false
+    v.as_bool() ?? false
+}
+
+priv fn advertised_version(n: std.json.DocNode, key: str) -> bool {
+    let detail = n.get(key) ?? return false
+    (number_value(detail, "version") ?? 0) == 1
+}
+
+priv fn snapshot_bound(n: std.json.DocNode, key: str) -> bool {
+    let detail = n.get(key) ?? return false
+    advertised_version(n, key) && advertised_flag(detail, "snapshot_binding")
+}
+
+priv fn snapshot_depth(n: std.json.DocNode, key: str) -> u64 {
+    let detail = n.get(key) ?? return 0
+    if !snapshot_bound(n, key) { return 0 }
+    let depth = number_value(detail, "maximum_depth") ?? 1
+    std.num.min(64u64, std.num.max(1u64, depth))
+}
+
+priv fn supports_flow_pair(n: std.json.DocNode) -> bool {
+    let pair = n.get("flow_comparison") ?? return false
+    let choices = string_rows(pair, "selections") ?? return false
+    snapshot_bound(n, "flow_comparison") &&
+        (string_value(pair, "correspondence") ?? "") == "exact_identity" &&
+        advertised_flag(pair, "manual_counterpart") && choices.contains("catalog") && choices.contains("detail")
+}
+
+priv fn supports_local_snapshots(n: std.json.DocNode) -> bool {
+    let detail = n.get("local_snapshots") ?? return false
+    advertised_version(n, "local_snapshots") &&
+        (string_value(detail, "status_query") ?? "") == "snapshot_status" &&
+        (string_value(detail, "prepare_command") ?? "") == "prepare_snapshot" &&
+        (string_value(detail, "cancel_command") ?? "") == "cancel"
+}
+
+priv fn supports_observation(n: std.json.DocNode) -> bool {
+    let fresh = n.get("freshness") ?? return false
+    advertised_version(n, "freshness") && advertised_flag(fresh, "streaming") &&
+        advertised_flag(fresh, "limited") && (string_value(fresh, "mode") ?? "") == "verified_polling" &&
+        (number_value(fresh, "reconcile_milliseconds") ?? 0) == 250 &&
+        (number_value(fresh, "heartbeat_milliseconds") ?? 0) == 5000
+}
+
+priv fn supports_automatic(n: std.json.DocNode) -> bool {
+    let session = n.get("analysis_session") ?? return false
+    let automatic = n.get("automatic_refresh") ?? return false
+    advertised_version(n, "analysis_session") && advertised_version(n, "automatic_refresh") &&
+        (number_value(session, "activity_version") ?? 0) == 1 &&
+        (string_value(session, "command") ?? "") == "analysis-session" &&
+        (string_value(session, "cancel_command") ?? "") == "cancel_refresh" &&
+        (number_value(automatic, "activity_version") ?? 0) == 1 &&
+        (number_value(automatic, "initial_session_version") ?? 0) == 1 &&
+        (string_value(automatic, "observe_flag") ?? "") == "--auto-refresh" &&
+        (string_value(automatic, "cancel_command") ?? "") == "cancel_refresh" &&
+        (number_value(automatic, "debounce_milliseconds") ?? 0) == 300
+}
+
+priv fn negotiated_styles(detail: std.json.DocNode) -> Vec<str> {
+    let legacy: Vec<str> = ["hexagonal", "clean_onion", "layered", "vertical_slice", "bounded_context", "modular_monolith"]
+    let styles = detail.get("styles") ?? return legacy
+    if !styles.is_array() { return legacy }
+    let known = Vec.new<str>()
+    let it = styles.elems()
+    while it.next(styles) is .Some(item) {
+        if item.as_str() is .Some(name) {
+            if legacy.contains(name) || name == "build_modules" || name == "functional_core_imperative_shell" {
+                known.push(name.clone())
+            }
+        }
+    }
+    known
+}
+
+// Older engines can still serve ordinary queries. A malformed optional
+// advertisement disables just that feature, never the entire client.
+priv fn negotiate_optional(mut caps: Capabilities, n: std.json.DocNode) {
+    for name in ["entry_points", "invocation_boundaries", "architecture_boundaries",
+                 "comparison_changes", "git_comparison_changes", "impact_preview"] {
+        if !advertised_version(n, name) { let _ = caps.operations.remove(name) }
+    }
+    if available(caps, .ArchitectureBoundaries) && n.get("architecture_boundaries") is .Some(detail) {
+        caps.architecture_styles = negotiated_styles(detail)
+    }
+    if !snapshot_bound(n, "comparison") { let _ = caps.operations.remove("compare") }
+    if available(caps, .ClassFlowComparison) { caps.class_flow_depth = snapshot_depth(n, "class_flow_comparison") }
+    if available(caps, .ClassComparisonSource) { caps.class_source_depth = snapshot_depth(n, "class_comparison_source") }
+    if caps.class_flow_depth == 0 { let _ = caps.operations.remove("class_flow_comparison") }
+    if caps.class_source_depth == 0 { let _ = caps.operations.remove("class_comparison_source") }
+    if !supports_flow_pair(n) { let _ = caps.operations.remove("flow_comparison") }
+    if !advertised_version(n, "flow_expansion") || !caps.required.contains("flow_expansion") ||
+        !(n.get("flow_expansion") is .Some(expansion) && advertised_flag(expansion, "expected_generation")) {
+        let _ = caps.operations.remove("flow_expansion")
+    }
+    if available(caps, .SnapshotStatus) && supports_local_snapshots(n) && n.get("local_snapshots") is .Some(local) {
+        caps.exact_targets = advertised_flag(local, "exact_targets")
+    } else { let _ = caps.operations.remove("snapshot_status") }
+    caps.observation = available(caps, .Freshness) && supports_observation(n)
+    caps.automatic_refresh = caps.observation && supports_automatic(n)
+    if (number_value(n, "analysis_failure_version") ?? 0) == 2 { caps.analysis_failure_version = 2 }
+}
+
+priv fn desktop_capabilities(text: str) -> Capabilities fails { ClientError } {
+    if !response_fits("capabilities", 0, text.len()) {
+        fail ClientError { kind: .Limit, message: "CLI capability response exceeds 1 MiB" }
+    }
+    let doc = client_document(text) ?? fail incompatible("Configured CLI does not expose compatible graph queries")
+    let n = doc.root()
+    if (number_value(n, "query_version") ?? 0) != 2 { fail incompatible("Unsupported CLI query version") }
+    let advertised = string_rows(n, "operations") ?? fail incompatible("CLI omitted query capabilities")
+    let operations = Set.new<str>()
+    for name in advertised { let _ = operations.insert(name.clone()) }
+    for key in ["snapshot", "render_selection", "inspect", "architecture", "live_source",
+                "explorer", "flow", "flow_resources", "search", "status"] {
+        if !operations.contains(key) { fail incompatible("Configured CLI lacks required desktop operation $key") }
+    }
+    let flow_languages = string_rows(n, "flow_languages") ?? fail incompatible("CLI omitted supported flow languages")
+    let required = string_rows(n, "generation_required") ?? []
+    let caps = Capabilities { operations: move operations, required: move required, flow_languages: move flow_languages }
+    negotiate_optional(mut caps, n)
+    caps
+}

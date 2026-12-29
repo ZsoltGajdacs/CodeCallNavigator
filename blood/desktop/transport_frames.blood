@@ -1,0 +1,52 @@
+namespace ccn_desktop
+
+priv fn request_fits(size: u64) -> bool { size <= 4194304 }
+
+priv fn response_fits(command: str, used: u64, count: u64) -> bool {
+    let limit = if command == "capabilities" { 1048576u64 } else { 536870912u64 }
+    used <= limit && count <= limit - used
+}
+
+priv fn transport_input(command: str, data: str) -> Vec<u8> fails { ClientError } {
+    if !request_fits(data.len()) {
+        fail ClientError { kind: .Limit, message: "CLI query request exceeds 4 MiB" }
+    }
+    let input = Vec.new<u8>()
+    if command == "capabilities" && data.is_empty() { return input }
+    if (command != "query" && command != "query-session") || data.is_empty() ||
+        data.contains("\n") || data.contains("\r") || data.contains("\0") {
+        fail ClientError { kind: .Protocol, message: "Invalid CLI request frame" }
+    }
+    input.push_str(data)
+    if command == "query-session" { input.push(10) }
+    input
+}
+
+// Session framing counts the LF toward the response limit. Only scan the
+// new chunk. A split UTF-8 scalar is valid until the complete frame arrives.
+priv fn receive_bytes(mut output: std.bytes.Bytes, command: str, bytes: [u8]) -> bool fails { ClientError } {
+    if !response_fits(command, output.len(), bytes.len()) {
+        let message = if command == "capabilities" { "CLI capability response exceeds 1 MiB" }
+            else { "CLI query response exceeds 512 MiB" }
+        fail ClientError { kind: .Limit, message }
+    }
+    if command == "query-session" && std.bytes.find_byte_opt(bytes, 10) is .Some(end) {
+        if end + 1 != bytes.len() || (output.is_empty() && end == 0) {
+            fail ClientError { kind: .Protocol, message: "Expected exactly one CLI response" }
+        }
+        output.push_bytes(bytes[..end])
+        return true
+    }
+    output.push_bytes(bytes)
+    false
+}
+
+priv fn transport_success(command: str, status: i64) -> bool {
+    status == 0 || (command == "query" && status == 2)
+}
+
+priv fn transport_text(move output: std.bytes.Bytes) -> str fails { ClientError } {
+    if output.is_empty() { fail ClientError { kind: .Protocol, message: "Missing CLI response" } }
+    if output.view_of()[output.len() - 1] == 10 { output.truncate(output.len() - 1) }
+    output.into_str() ?? fail ClientError { kind: .Protocol, message: "Invalid CLI response encoding" }
+}

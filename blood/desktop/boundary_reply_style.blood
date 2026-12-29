@@ -1,0 +1,36 @@
+namespace ccn_desktop
+
+@derive(std.Json)
+priv struct AutoFit {
+    signature_complete: bool, covered_entries: u64, total_entries: u64, violations: Vec<str>
+    missing: Vec<str>, observations: Vec<str>, qualification: Option<str>
+}
+@derive(std.Json)
+priv struct StyleCandidate {
+    style: str, score: i32, supporting: u64, conflicting: u64, unclassified: u64
+    distinguishing_evidence: bool, auto_assessment: Option<AutoFit> = .None
+}
+@derive(std.Json)
+priv struct StyleRole { class: ccn_core.ClassIdentity, role: str }
+@derive(std.Json)
+priv struct StyleGroup {
+    id: str, label: str, members: Vec<ccn_core.ClassIdentity>
+    entries: Vec<ccn_core.ClassIdentity>, roles: Vec<StyleRole>
+}
+@derive(std.Json)
+priv struct StyleLink {
+    from: ccn_core.ClassIdentity, to: ccn_core.ClassIdentity, kind: str, assessment: str
+    reason: str, provenance: Vec<str>, resolutions: Vec<str>
+}
+@derive(std.Json)
+priv struct StyleOverview {
+    ruleset_version: u32, selected: Option<str>, candidates: Vec<StyleCandidate>
+    groups: Vec<StyleGroup>, evidence: Vec<StyleLink>, gaps: Vec<str>, message: str
+    auto_available: bool, total_evidence: u64
+}
+@derive(std.Json)
+priv struct StyleDetail {
+    group: Option<StyleGroup>, evidence: Vec<StyleLink>, total_members: u64, total_evidence: u64, more: bool
+}
+@derive(std.Json)
+priv struct StyleEvidence { evidence: Vec<StyleLink>, total_evidence: u64, more: bool }

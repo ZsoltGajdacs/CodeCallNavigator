@@ -1,0 +1,136 @@
+namespace ccn_desktop
+
+// Exclusive mutable access is the serialization boundary. The owner lives on
+// the worker, never on a paint frame. Only a snapshot can pin a new context.
+priv struct QueryClient {
+    pipe: Transport
+    descriptor: Descriptor
+    capabilities: Option<Capabilities> = .None
+    graph: Option<ccn_core.GraphIndex> = .None
+    activity: u64 = 0
+    once: bool = false
+}
+
+priv struct Envelope { generation: Option<str>, document: std.json.Doc }
+priv struct ClientReply { generation: Option<str>, answer: Answer, wire: str }
+
+priv fn parse_envelope(context: Descriptor, op: Operation, text: str) -> Envelope from { text } fails { ClientError } {
+    let document = client_document(text)?
+    let root = document.root()
+    if number_value(root, "version")? != 2 { fail protocol("Unsupported CLI response version") }
+    let failure = attribute(root, "error")?
+    let result = attribute(root, "result")?
+    if !failure.is_null() {
+        if !result.is_null() { fail protocol("Contradictory CLI response") }
+        let code = string_value(failure, "code")?
+        let message = string_value(failure, "message")?
+        if code.is_empty() || message.is_empty() { fail protocol("Missing CLI failure details") }
+        fail ClientError { kind: .Engine, code, message }
+    }
+    let value = attribute(root, "generation")?
+    let generation = value.as_str()
+    if !value.is_null() && !ccn_core.history_digest(generation ?? "") { fail protocol("Invalid CLI generation") }
+    if context.generation.is_some() && context.generation != generation {
+        fail ClientError { kind: .Stale, message: "CLI returned another graph generation" }
+    }
+    if op == .Snapshot && generation.is_none() { fail protocol("Unbound CLI snapshot") }
+    if root.get("freshness") is .Some(freshness) && !freshness.is_null() {
+        if freshness.get("digest") is .Some(digest) && digest.as_str() != generation {
+            fail protocol("Freshness describes another graph")
+        }
+    }
+    if !result.is_object() { fail protocol("Missing CLI result") }
+    if op == .Freshness && generation != .Some(string_value(result, "generation")?) {
+        fail protocol("Observation belongs to another graph")
+    }
+    if op == .Compare || op == .ComparisonChanges || op == .FlowComparison ||
+        op == .ClassFlowComparison || op == .ClassComparisonSource {
+        let head = attribute(result, "head")?
+        if generation != .Some(string_value(head, "digest")?) { fail protocol("Comparison head digest mismatch") }
+    }
+    Envelope { generation, document }
+}
+
+priv fn request_cli(mut client: QueryClient, op: Operation, fields: str, cancelled: () -> bool)
+    -> ClientReply needs { Processes } fails { ClientError } {
+    let start = std.perf.now_ns()
+    if client.capabilities.is_none() {
+        let response = exchange(mut client.pipe, "capabilities", "", cancelled)?
+        client.capabilities = .Some(desktop_capabilities(response)?)
+    }
+    let .Some(caps) = client.capabilities else { fail incompatible("Missing capabilities") }
+    if !available(caps, op) { fail incompatible("Unsupported CLI operation: ${operation_name(op)}") }
+    if caps.required.contains(operation_name(op)) && client.descriptor.generation.is_none() {
+        fail protocol("This query requires an open graph")
+    }
+    let request = desktop_request(client.descriptor, op, fields)?
+    let command = if client.once { "query" } else { "query-session" }
+    let limit = client.pipe.timeout_ms
+    transport_active(start, limit, cancelled)?
+    let spent = (std.perf.now_ns() - start) / 1000000
+    if spent >= limit { fail ClientError { kind: .Timeout, message: "Query deadline elapsed" } }
+    client.pipe.timeout_ms = limit - spent
+    let response = try exchange(mut client.pipe, command, request, cancelled)
+    client.pipe.timeout_ms = limit
+    let text = match response { .Ok(value) => value, .Err(e) => fail e }
+    let decoded = decode_response(client, op, fields, move text)?
+    transport_active(start, limit, cancelled)?
+    if decoded.snapshot is .Some(_) {
+        client.graph = decoded.snapshot.take()
+        client.descriptor.generation = decoded.reply.generation.clone()
+    }
+    decoded.reply
+}
+
+priv struct DecodedResponse { reply: ClientReply, snapshot: Option<ccn_core.GraphIndex> }
+
+// Finish all reads of the existing descriptor and graph before replacing either.
+priv fn decode_response(client: QueryClient, op: Operation, fields: str, move text: str)
+    -> DecodedResponse fails { ClientError } {
+    let envelope = parse_envelope(client.descriptor, op, text)?
+    let params = client_document(fields)?
+    let result = attribute(envelope.document.root(), "result")?
+    let answer = decode_answer(client.graph, op, params.root(), result)?
+    let snapshot: Option<ccn_core.GraphIndex> = .None
+    if op == .Snapshot {
+        let graph = match try ccn_core.runtime_graph(result) {
+            .Ok(g) => g,
+            .Err(e) => fail protocol(e.message),
+        }
+        let index = ccn_core.graph_index(move graph) ?? fail protocol("Invalid CLI snapshot index")
+        snapshot = .Some(move index)
+    }
+    let generation = envelope.generation.clone()
+    DecodedResponse { reply: ClientReply { generation, answer, wire: move text }, snapshot }
+}
+
+priv fn query_cli(mut client: QueryClient, op: Operation, fields: str, cancelled: () -> bool)
+    -> ClientReply needs { Processes } fails { ClientError } {
+    if op == .Flow || op == .FlowExpansion || op == .FlowResources { client.activity += 1 }
+    match try request_cli(mut client, op, fields, cancelled) {
+        .Ok(reply) => reply,
+        .Err(reason) => {
+            if reason.kind != .Engine {
+                disconnect(mut client.pipe)
+                client.capabilities = .None
+            }
+            fail reason
+        },
+    }
+}
+
+// Recheck intent after taking exclusive ownership. A queued idle timer
+// cannot unload a newer flow or spawn a process just to tear it down.
+priv fn release_idle(mut client: QueryClient, revision: u64, cancelled: () -> bool)
+    -> bool needs { Processes } fails { ClientError } {
+    if revision != client.activity || !connected(client.pipe) || client.descriptor.generation.is_none() { return false }
+    match try query_cli(mut client, .FlowResources, r#"{"action":"unload"}"#, cancelled) {
+        .Ok(_) => true,
+        .Err(error) => {
+            if error.kind == .Engine && (error.code == "generation_mismatch" || error.code == "graph_missing") {
+                return false
+            }
+            fail error
+        },
+    }
+}

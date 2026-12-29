@@ -1,0 +1,63 @@
+namespace ccn_desktop
+
+// Entry and invocation pages include complete relationship evidence rather
+// than render offsets. Keep the sites and qualifiers with their owning edge.
+@derive(std.Json)
+priv struct BoundarySpan { start: u64, end: u64 }
+@derive(std.Json)
+priv struct BoundarySite { file: str, line: u32, column: Option<u32> = .None, span: Option<BoundarySpan> = .None }
+@derive(std.Json)
+priv struct BoundaryEvidence {
+    rule: str, version: u32, invocation: BoundarySite, registration: Option<BoundarySite> = .None
+    supporting_symbols: Vec<str> = [], channel: Option<str> = .None
+    qualifiers: Map<str, str> = Map.new(), semantics: str
+}
+@derive(std.Json)
+priv struct BoundaryClass { kind: str, resolution: str }
+@derive(std.Json)
+priv struct BoundaryEdge {
+    from: str, to: str, classification: BoundaryClass, kind: str
+    certainty: str, provenance: str, count: u32, evidence: Vec<BoundaryEvidence>
+}
+
+@derive(std.Json)
+priv struct EntryIdentity { symbol: str, name: str, handler: str, kind: str, routes: Vec<str> }
+@derive(std.Json)
+priv struct EntryOverview {
+    metadata_available: bool, entries: Vec<EntryIdentity>, snapshot_nodes: Vec<u32>, snapshot_edges: Vec<u32>
+}
+@derive(std.Json)
+priv struct EntryClass { identity: ccn_core.ClassIdentity, edges: Vec<BoundaryEdge> }
+@derive(std.Json)
+priv struct EntryRow { entry: EntryIdentity, classes: Vec<EntryClass>, omitted_classes: u64, omitted_edges: u64 }
+@derive(std.Json)
+priv struct EntryCatalog { metadata_available: bool, rows: Vec<EntryRow>, total_rows: u64, more: bool }
+@derive(std.Json)
+priv struct EntryMember { symbol: str, depth: u32 }
+@derive(std.Json)
+priv struct EntryFocus {
+    entry: EntryIdentity, members: Vec<EntryMember>, edges: Vec<BoundaryEdge>
+    omitted_nodes: u64, omitted_edges: u64
+}
+@derive(std.Json)
+priv struct EntryWitness { class: ccn_core.ClassIdentity, symbols: Vec<str>, certainty: str, truncated: bool }
+@derive(std.Json)
+priv struct EntryHit { entry: EntryIdentity, witness: Option<EntryWitness> }
+@derive(std.Json)
+priv struct EntrySearch { metadata_available: bool, hits: Vec<EntryHit>, more: bool, complete: bool }
+
+@derive(std.Json)
+priv struct RegionEdge {
+    from_class: ccn_core.ClassIdentity, to_class: ccn_core.ClassIdentity, relationship: BoundaryEdge
+}
+@derive(std.Json)
+priv struct InternalEdge { class: ccn_core.ClassIdentity, classification: BoundaryClass, count: u64 }
+@derive(std.Json)
+priv struct CallRegion {
+    gateway: ccn_core.ClassIdentity, members: Vec<ccn_core.ClassIdentity>, edges: Vec<RegionEdge>
+    within_class_edges: Vec<InternalEdge> = []
+    total_members: u64, omitted_members: u64, omitted_edges: u64, more: bool
+}
+@derive(std.Json)
+priv struct RegionCatalog { regions: Vec<CallRegion>, total_regions: u64, more: bool }
+priv struct RegionNeighborhood { area: Option<CallRegion>, eligible_members: u64 }

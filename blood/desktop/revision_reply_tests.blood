@@ -1,0 +1,46 @@
+namespace ccn_desktop
+
+test "snapshot choices stay bound to the requested commit" {
+    let args = client_document(r#"{"revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#)?
+    let ok = client_document(r#"{"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cache_path":"repo","snapshots":[]}"#)?
+    let other = client_document(r#"{"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","cache_path":"repo","snapshots":[]}"#)?
+    let answer = decode_revision(.SnapshotStatus, args.root(), ok.root())?
+    assert answer is .Snapshots { .. }
+    assert (try decode_revision(.SnapshotStatus, args.root(), other.root())).is_err()
+}
+
+test "revision pages reject a non advancing cursor and mismatched offset" {
+    let args = client_document(r#"{"offset":2}"#)?
+    let ok = client_document(r#"{"offset":2,"limit":100,"returned":1,"total":4,"more":true,"next_offset":3}"#)?
+    let wrong = client_document(r#"{"offset":2,"limit":100,"returned":1,"total":4,"more":true,"next_offset":2}"#)?
+    let first = client_document("{}")?
+    let page = rev_page(args.root(), ok.root(), 1, 100)?
+    assert page.next == .Some(3)
+    assert (try rev_page(args.root(), wrong.root(), 1, 100)).is_err()
+    assert (try rev_page(first.root(), ok.root(), 1, 100)).is_err()
+}
+
+test "flow chart links cannot index another chart" {
+    let chart = client_document(r#"{"symbol":"f","file":"x","entry":0,"steps":[{"id":0,"kind":"entry","label":"f","calls":[]}],"links":[{"from":0,"to":1,"kind":"normal","label":""}]}"#)?
+    assert (try rev_chart(chart.root(), "f")).is_err()
+}
+
+test "class graph checks each side of a call independently" {
+    let graph = client_document(r#"{"root":"a","nodes":[{"id":"a","name":"A","before":true,"after":false,"status":"removed"},{"id":"b","name":"B","before":true,"after":true,"status":"unchanged"}],"links":[{"from":"a","to":"b","before":{},"after":{"direct":1},"status":"added"}]}"#)?
+    assert (try rev_classes(graph.root(), "a")).is_err()
+}
+
+test "a missing flow and an unavailable flow have distinct comparison membership" {
+    let selection = client_document(r#"{"kind":"detail","symbol":"a","head_symbol":"b"}"#)?
+    let same = client_document(r#"{"kind":"detail","symbol":"a"}"#)?
+    let detail = client_document(r#"{"kind":"detail","correspondence":{"kind":"manual","symbol":"a","head_symbol":"b"},"before":{"status":"missing"},"after":{"status":"unavailable","membership":"present","node":{"symbol":"b"},"reason":"missing_source","message":"No source"}}"#)?
+    let answer = rev_comparison_flow(selection.root(), detail.root())?
+    assert answer is .Detail { .. }
+    assert (try rev_comparison_flow(same.root(), detail.root())).is_err()
+}
+
+test "flow catalog binds membership to known endpoints" {
+    let selection = client_document(r#"{"kind":"catalog"}"#)?
+    let catalog = client_document(r#"{"kind":"catalog","text":"","offset":0,"limit":50,"returned":1,"total":1,"more":false,"next_offset":null,"complete":false,"endpoints":{"before":{"status":"unavailable"},"after":{"status":"available"}},"records":[{"symbol":"f","membership":"added","before":{"status":"unknown"},"after":{"status":"present","flow":{"status":"recorded"}}}]}"#)?
+    assert (try rev_catalog(selection.root(), catalog.root())).is_err()
+}

@@ -2,5 +2,10 @@ Package {
     name: "ccn_desktop"
     entry: "ccn_desktop.main"
     caps: []
+    ffi: Ffi {
+        symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
+            "ccn_proc_close", "ccn_proc_pause"]
+        common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+    }
     deps: [Dep { name: "ccn_core" }]
 }

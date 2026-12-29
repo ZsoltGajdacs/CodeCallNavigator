@@ -2,5 +2,5 @@ Package {
     name: "ccn_ui"
     entry: "ccn_ui.main"
     caps: []
-    deps: [Dep { name: "ccn_desktop" }]
+    deps: [Dep { name: "ccn_desktop", allow_ffi: true }]
 }

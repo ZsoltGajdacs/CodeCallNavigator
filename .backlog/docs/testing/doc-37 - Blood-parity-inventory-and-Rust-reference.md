@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T21:08:41Z'
+updated_date: '2026-12-29T21:29:05Z'
 ---
 ## TASK-150 reference and restore
 
@@ -551,3 +551,18 @@ These are observations from one focused and two cumulative runs, with Blood firs
 ## TASK-213 Typed desktop boundary
 
 Rust app, workspace binding, navigation and graph interaction supply the reference. The Blood desktop contract separates inspection from focus, validates view revisions, tracks request progress and retry, and publishes typed source, flow and comparison destinations. BloodUnits.test_desktop_contract exercised eight cases including a Shared reader spanning cancellation, replacement and observed final release. Text placement and clipped hits agree at 1x and 2x with explicit time and metrics. The real UI consumer executes through desktop only. All ten macOS ARM64 selector stages passed from f7a5ab7. Setup 6.12 s, compilation 2.70 s, tests 42.27 s, cleanup 1.89 s, other 0.02 s. TASK-185 will reconcile surviving identities with an actual graph inventory. No custom ownership adapter is necessary.
+
+## TASK-184 Persistent desktop CLI
+
+Rust engine_client and graph_queries define capability negotiation, session limits, logical roots, snapshot positions and idle flow release. DesktopOperations covered the 27 operations on both executables and compared each validated reply to the corresponding one-shot result. DesktopQueries retained all 6001 filtered original offsets from 6002 edges. Five live pipe fault probes checked response and blocked-write cancellation, timeout, malformed, stale, abrupt and oversized cases, with lease checks after teardown. The focused macOS ARM64 run passed 18 stages with 29 Blood unit cases and 17 integration cases. Setup 11.02 s, compilation 154.28 s, execution 68.61 s, cleanup 2.85 s and other 0.23 s.
+
+DesktopCost used the same saved 300-symbol 6000-edge generation through the Blood client. First graph includes negotiation, conversion and probe transfer. Search and refocus are medians of five. Peak RSS samples only CLI descendants of the probe, 5 to 8 samples per run, so brief peaks may be missed.
+
+| CLI mode | First graph ms | Search ms | Refocus ms | Child peak KiB | Idle unload ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rust session | 121.025 | 7.633 | 7.836 | 23312 | 7.546 |
+| Rust one-shot | 131.259 | 24.188 | 24.374 | 21744 | No session |
+| Blood session | 129.185 | 7.569 | 7.817 | 12368 | 8.598 |
+| Blood one-shot | 138.972 | 16.910 | 16.872 | 8704 | No session |
+
+Both persistent sessions released all retained flow bytes (Rust 161724, Blood 104520). No one-shot process was launched for idle release. The UI can link desktop but cannot call its private foreign service. Retain the shared OS bridge until the SDK supplies bounded partial writes and descendant cleanup that pass the same pipe tests. Analysis and observation have independent lifetimes in TASK-187.

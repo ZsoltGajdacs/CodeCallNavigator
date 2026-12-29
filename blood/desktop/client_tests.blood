@@ -1,0 +1,71 @@
+namespace ccn_desktop
+
+test "the desktop binds exactly one immutable project and omits the repo mapping" {
+    let descriptor = descriptor_for("/repo", [RootPath { name: "repo", path: "/repo" },
+        RootPath { name: "other", path: "/linked" }], .None)?
+    let graph = desktop_request(descriptor, .Snapshot, "{}")?
+    assert graph.contains("\"roots\":[[\"other\",\"/linked\"]]")
+    assert (try descriptor_for("/repo", [], .Some("short"))).is_err()
+    assert (try descriptor_for("relative", [], .None)).is_err()
+    assert (try descriptor_for("/repo", [RootPath { name: "same", path: "/a" },
+        RootPath { name: "same", path: "/b" }], .None)).is_err()
+}
+
+test "never rebind stale generations or trust contradictory success and error envelopes" {
+    let digest = ccn_core.graph_digest("saved")
+    let wrong = ccn_core.graph_digest("other")
+    let request = descriptor_for("/repo", [], .Some(digest.clone()))?
+    let mismatched = "{\"version\":2,\"result\":{\"nodes\":1,\"edges\":0},\"generation\":\"$wrong\",\"error\":null}"
+    assert (try parse_envelope(request, .Status, mismatched)).is_err()
+    assert (try parse_envelope(request, .Status, "{\"version\":1}")).is_err()
+    let both = "{\"version\":2,\"result\":{},\"generation\":\"$digest\",\"error\":{\"code\":\"failed\",\"message\":\"bad\"}}"
+    assert (try parse_envelope(request, .Status, both)).is_err()
+    let missing = "{\"version\":2,\"result\":null,\"generation\":null,\"error\":{\"code\":\"graph_missing\",\"message\":\"Refresh\"}}"
+    let failure = try parse_envelope(request, .Status, missing)
+    assert failure is .Err(err) && err.kind == .Engine && err.code == "graph_missing"
+}
+
+test "incomplete capabilities and unadvertised subprotocols fail closed" {
+    assert (try desktop_capabilities("{}")).is_err()
+    let body = r#"{"query_version":2,"flow_languages":["java"],"operations":["snapshot","inspect","render_selection","architecture","live_source","explorer","flow","flow_resources","search","status","flow_expansion"]}"#
+    let capabilities = desktop_capabilities(body)?
+    assert !available(capabilities, .FlowExpansion)
+    assert available(capabilities, .Inspect)
+    assert !available(capabilities, .Compare)
+}
+
+test "discard incomplete flow release and invalid directory pagination" {
+    let args = client_document(r#"{"action":"unload"}"#)?
+    let loaded = client_document(r#"{"loaded":false,"retained_bytes":100,"functions":0,"load_milliseconds":0.0}"#)?
+    assert (try decode_answer(.None, .FlowResources, args.root(), loaded.root())).is_err()
+    let stalled = client_document(r#"{"path":"/repo","origin":"live","offset":0,"limit":10,"more":true,"total":1,"entries":[]}"#)?
+    assert (try decode_answer(.None, .Explorer, args.root(), stalled.root())).is_err()
+}
+
+test "generation mismatches in observation or comparison metadata invalidate a success" {
+    let digest = ccn_core.graph_digest("saved")
+    let context = descriptor_for("/repo", [], .Some(digest.clone()))?
+    let prefix = "{\"version\":2,\"generation\":\"$digest\",\"error\":null,\"result\":"
+    assert (try parse_envelope(context, .Freshness, "$prefix{\"generation\":\"wrong\"}}")).is_err()
+    assert (try parse_envelope(context, .Compare, "$prefix{\"head\":{\"digest\":\"wrong\"}}}")).is_err()
+}
+
+test "preserve file containers and reject a stale search page" {
+    let source = client_document(r#"{"offset":2,"limit":10,"more":false,"hits":[{"name":"module","detail":"main","target":{"kind":"class","build":"app","project":"app","container":"mod","file_container":true,"member_count":1}}]}"#)?
+    let args = client_document(r#"{"offset":2,"limit":10}"#)?
+    let page = decode_search(.None, args.root(), source.root())?
+    assert page is .Search { rows, .. } && rows[0].target is .Class { file_container, .. } && file_container
+    let stale = client_document(r#"{"offset":3,"limit":10}"#)?
+    assert (try decode_search(.None, stale.root(), source.root())).is_err()
+}
+
+test "cancel before startup and skip an unowned idle release without launching a process" {
+    provide { Processes } {
+        let context = descriptor_for("/repo", [], .None)?
+        let client = QueryClient { descriptor: context, pipe: Transport { engine: "ccnavigator" } }
+        assert !release_idle(mut client, 0, { => false })?
+        let reply = try query_cli(mut client, .Status, "{}", { => true })
+        assert reply is .Err(reason) && reason.kind == .Cancelled
+        assert !connected(client.pipe)
+    }
+}

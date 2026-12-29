@@ -1,0 +1,73 @@
+namespace ccn_desktop
+
+priv fn send_chunk(handle: u64, mut input: Vec<u8>, sent: u64, session: bool)
+    -> u64 needs { Processes } fails { ClientError } {
+    let remaining = input.slice_mut(sent, input.len())
+    let count = Processes.io(handle, 0, mut remaining)
+    if count == -1 { return sent }
+    if count <= 0 { fail transport_error("CLI request stream closed") }
+    let next = sent + count.to_u64()
+    if next == input.len() && !session {
+        let empty = Vec.new<u8>()
+        if Processes.io(handle, 0, mut empty) != 0 { fail transport_error("Cannot finish CLI request") }
+    }
+    next
+}
+
+priv fn check_quiet(handle: u64, mut buffer: [u8]) needs { Processes } fails { ClientError } {
+    let count = Processes.io(handle, 1, mut buffer)
+    if count > 0 { fail ClientError { kind: .Protocol, message: "Unsolicited CLI response" } }
+    if count != -1 || Processes.poll(handle) != -1 { fail transport_error("CLI query session disconnected") }
+}
+
+// Keep at most one frame, a bounded diagnostic and one reusable read buffer.
+// Poll each pipe once per turn so a full pipe cannot starve the other two.
+priv fn run_transport(handle: u64, command: str, move input: Vec<u8>, start: u64, timeout_ms: u64,
+                      cancelled: () -> bool) -> str needs { Processes } fails { ClientError } {
+    let session = command == "query-session"
+    let sent = 0u64
+    let scratch = Vec.filled<u8>(65536, 0)
+    let output = std.bytes.Bytes.new()
+    let diagnostic = std.bytes.Bytes.new()
+    loop {
+        transport_active(start, timeout_ms, cancelled)?
+        let status = Processes.poll(handle)
+        if status < -1 { fail transport_error("CLI ownership could not be verified") }
+        if session && status >= 0 { fail transport_error("CLI query session exited ($status)") }
+        let err = Processes.io(handle, 2, mut scratch)
+        if err < -1 { fail transport_error("Cannot read CLI diagnostic") }
+        if err > 0 && diagnostic.len() < 4096 {
+            let count = std.num.min(err.to_u64(), 4096 - diagnostic.len())
+            diagnostic.push_bytes(scratch[..count])
+        }
+        let n = Processes.io(handle, 1, mut scratch)
+        if n < -1 { fail transport_error("Cannot read CLI response") }
+        if n == 0 && session { fail transport_error("CLI query session closed its response stream") }
+        if n > 0 {
+            if sent < input.len() {
+                fail ClientError { kind: .Protocol, message: "CLI replied before receiving a request" }
+            }
+            if receive_bytes(mut output, command, scratch[..n.to_u64()])? {
+                check_quiet(handle, mut scratch)?
+                break
+            }
+        }
+        // A descendant can inherit the pipes. Once the leader exits, drain
+        // immediately available bytes only and let the owner reap the tree.
+        if status >= 0 && n <= 0 && err <= 0 {
+            if !transport_success(command, status) || sent != input.len() {
+                let detail = diagnostic.into_str_lossy()
+                fail transport_error("CLI $command exited ($status): $detail")
+            }
+            break
+        }
+        let before = sent
+        if status < 0 && sent < input.len() {
+            sent = send_chunk(handle, mut input, sent, session)?
+        }
+        if n <= 0 && err <= 0 && before == sent { Processes.pause() }
+    }
+    let text = transport_text(move output)?
+    transport_active(start, timeout_ms, cancelled)?
+    text
+}

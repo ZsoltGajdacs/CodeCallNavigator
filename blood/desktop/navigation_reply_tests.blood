@@ -1,0 +1,57 @@
+namespace ccn_desktop
+
+priv fn navigation_graph() -> ccn_core.GraphIndex fails { ccn_core.InvalidGraph } {
+    let data = ccn_core.GraphData {
+        nodes: [ccn_core.Node { id: "z" }, ccn_core.Node { id: "a" }, ccn_core.Node { id: "hidden" }],
+        edges: [
+            ccn_core.Edge { source: 0, target: 1, count: 1, certainty: .Direct },
+            ccn_core.Edge { source: 1, target: 1, count: 1, certainty: .Possible },
+            ccn_core.Edge { source: 1, target: 0, count: 1, certainty: .VirtualDispatch }
+        ]
+    }
+    ccn_core.graph_index(move data)?
+}
+
+test "render keeps ordered snapshot positions and summary for the whole filtered graph" {
+    let graph = navigation_graph()?
+    let text = r#"{"nodes":[{"id":"a"},{"id":"z"}],"snapshot_nodes":[1,0],"roots":["z"],"omitted_nodes":5,"omitted_edges":7,"snapshot_edges":[2],"edges":[{"from":"a","to":"z","classification":{"kind":"call","resolution":"virtual_dispatch"}}],"summary":{"cyclic_symbols":["a","hidden"],"hidden_nodes":1,"hidden_edges":2}}"#
+    let doc = std.json.Doc.parse(text.clone())?
+    let view = decode_render(graph, doc.root())?
+    assert view.nodes == [1u32, 0u32] && view.edges == [2u32] && view.roots == [0u32]
+    assert view.omitted_nodes == 5 && view.omitted_edges == 7
+    assert view.summary.cyclic.contains(1) && view.summary.cyclic.contains(2)
+    assert view.summary.hidden_nodes == 1 && view.summary.hidden_edges == 2
+    let fact = view.classifications.lookup(2) ?? fail protocol("Missing classification")
+    assert fact.kind == .Call && fact.resolution == .VirtualDispatch
+    for invalid in [
+        text.replace("[1,0]", "[1,3]"), text.replace("[1,0]", "[0,1]"),
+        text.replace("[1,0]", "[1]"), text.replace("[2]", "[]"),
+        text.replace("[2]", "[4294967296]"), text.replace("virtual_dispatch", "future"),
+        text.replace("\"to\":\"z\"", "\"to\":\"a\""), text.replace("hidden\"", "missing\""),
+        text.replace("[\"z\"]", "[\"unknown\"]"), text.replace(":7", ":-1"),
+    ] {
+        let bad = std.json.Doc.parse(invalid.clone())?
+        assert (try decode_render(graph, bad.root())).is_err()
+    }
+}
+
+test "inspection resolves symbols, preserves self-loops and rejects mismatched relationships" {
+    let graph = navigation_graph()?
+    let text = r#"{"incoming":["z","a"],"outgoing":["a"],"snapshot_edges":[0,1],"relationships":[{"from":"z","to":"a","classification":{"kind":"call","resolution":"direct"}},{"from":"a","to":"a","classification":{"kind":"call","resolution":"possible"}}]}"#
+    let doc = std.json.Doc.parse(text.clone())?
+    let view = decode_inspection(graph, "a", doc.root())?
+    assert view.incoming == [0u32, 1u32] && view.outgoing == [1u32]
+    assert view.relationships == [0u32, 1u32]
+    let fact = view.classifications.lookup(1) ?? fail protocol("Missing classification")
+    assert fact.resolution == .Possible
+    assert (try decode_inspection(graph, "missing", doc.root())).is_err()
+    assert (try decode_inspection(graph, "z", doc.root())).is_err()
+    for invalid in [
+        text.replace("[0,1]", "[0]"), text.replace("[0,1]", "[0,3]"),
+        text.replace("possible", "invalid"), text.replace("\"call\"", "\"invalid\""),
+        text.replace("[\"a\"]", "[\"z\"]"), text.replace("[\"z\",\"a\"]", "[\"absent\"]"),
+    ] {
+        let bad = std.json.Doc.parse(invalid.clone())?
+        assert (try decode_inspection(graph, "a", bad.root())).is_err()
+    }
+}

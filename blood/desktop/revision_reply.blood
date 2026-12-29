@@ -1,0 +1,514 @@
+namespace ccn_desktop
+
+priv enum RevisionAnswer {
+    Snapshots { commit: str, cache_path: str, records: Vec<ccn_core.RevisionRecord> },
+    Flow(RevisionFlow),
+    Expansion { chart: RevisionChart, sources: Vec<ccn_core.SourceSnapshot>, occurrences: Vec<OccurrenceRow>, origins: Vec<u64> },
+    Compared { base: RevisionSide, head: RevisionSide, comparison_id: Option<str>, detail: RevisionDetail },
+}
+
+priv struct RevisionSide { reference: str, commit: Option<str>, digest: Option<str>, snapshot: Option<ccn_core.RevisionRecord> }
+priv struct RevisionPage { offset: u64, total: u64, next: Option<u64> }
+priv struct RevisionFlow { chart: RevisionChart, source: SourceText }
+priv struct RevisionChart { symbol: str, file: str, entry: u64, steps: Vec<RevisionStep>, links: Vec<RevisionLink> }
+priv struct RevisionStep { kind: str, label: str, calls: u64 }
+priv struct RevisionLink { from_step: u64, to_step: u64, kind: str, label: str }
+priv struct OccurrenceRow { symbol: str, parent: Option<u64>, source: Option<u64>, outcome: str }
+priv struct RevisionChange { id: str, name: str, file: str, kind: str, status: str }
+priv struct RevisionClass { id: str, name: str, before: bool, after: bool, status: str }
+priv struct RevisionCall { caller: str, callee: str, before: Map<str,u64>, after: Map<str,u64> }
+priv struct ImpactRange { path: str, status: str, start: u64, count: u64, symbols: Vec<str> }
+priv struct CatalogItem { symbol: str, membership: str }
+priv struct DiffLine { kind: str, text: str }
+priv struct DiffBlock { before: u64, after: u64, lines: Vec<DiffLine> }
+priv enum ComparedFunction { Ready(RevisionFlow), Missing, Unavailable { reason: str, message: str } }
+
+priv enum RevisionDetail {
+    Difference { graph_equal: bool, metadata_equal: bool, page: RevisionPage, changes: Vec<RevisionChange> },
+    Changes { page: RevisionPage, complete: bool, changes: Vec<RevisionChange>, graph_id: Option<str> },
+    Classes { root: str, nodes: Vec<RevisionClass>, links: Vec<RevisionCall> },
+    Diff { id: str, file: str, blocks: Vec<DiffBlock> },
+    Excerpt { id: str, file: str, start: u64, text: str },
+    Unavailable { id: str, reason: str },
+    Impact { truncated: bool, records: Vec<ImpactRange> },
+    Catalog { page: RevisionPage, complete: bool, records: Vec<CatalogItem> },
+    Detail { symbol: str, head_symbol: str, before: ComparedFunction, after: ComparedFunction },
+}
+
+priv fn rev_bool(n: std.json.DocNode, key: str) -> bool fails { ClientError } {
+    attribute(n, key)?.as_bool() ?? fail protocol("Invalid revision flag $key")
+}
+
+priv fn rev_text(n: std.json.DocNode, key: str) -> Option<str> fails { ClientError } {
+    if n.get(key) is .Some(value) && !value.is_null() {
+        return .Some(value.as_str() ?? fail protocol("Invalid revision field $key"))
+    }
+    .None
+}
+
+priv fn rev_index(n: std.json.DocNode, key: str) -> Option<u64> fails { ClientError } {
+    if n.get(key) is .Some(value) && !value.is_null() {
+        return .Some(value.as_u64() ?? fail protocol("Invalid revision index $key"))
+    }
+    .None
+}
+
+priv fn rev_tag(n: std.json.DocNode, key: str, choices: [str]) -> str fails { ClientError } {
+    let value = string_value(n, key)?
+    for choice in choices { if value == choice { return value.clone() } }
+    fail protocol("Invalid revision tag $key")
+}
+
+priv fn rev_record(n: std.json.DocNode, commit: str) -> ccn_core.RevisionRecord fails { ClientError } {
+    let record = std.json.decode_bytes<ccn_core.RevisionRecord>(n.raw_bytes()) ?? fail protocol("Invalid snapshot")
+    if !ccn_core.history_digest(record.id) || !ccn_core.history_digest(record.digest) || record.identity.commit != commit {
+        fail protocol("Snapshot identity mismatch")
+    }
+    record
+}
+
+priv fn rev_snapshots(args: std.json.DocNode, n: std.json.DocNode) -> RevisionAnswer fails { ClientError } {
+    let commit = string_value(n, "commit")?
+    let reference = string_value(args, "revision")?
+    if !ccn_core.history_commit(commit) || (ccn_core.history_commit(reference) && reference != commit) {
+        fail protocol("Unexpected snapshot revision")
+    }
+    let rows = nav_list(n, "snapshots")?
+    let records = Vec.new<ccn_core.RevisionRecord>()
+    let ids = Set.new<str>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let record = rev_record(row, commit)?
+        if ids.contains(record.id) { fail protocol("Repeated snapshot") }
+        let _ = ids.insert(record.id.clone())
+        records.push(move record)
+    }
+    .Snapshots { commit, cache_path: string_value(n, "cache_path")?, records }
+}
+
+priv fn rev_endpoint(args: std.json.DocNode, n: std.json.DocNode, key: str, source_only: bool)
+    -> RevisionSide fails { ClientError } {
+    let side = attribute(n, key)?
+    let reference = string_value(side, "requested_ref")?
+    let requested = rev_text(args, key)? ?? "WORKTREE"
+    if requested != reference || (key == "base" && reference == "WORKTREE") { fail protocol("Wrong revision reference") }
+    let commit = rev_text(side, "commit")?
+    if reference == "WORKTREE" {
+        if commit.is_some() { fail protocol("Worktree cannot bind a commit") }
+    } else {
+        let sha = commit ?? fail protocol("Missing commit")
+        if !ccn_core.history_commit(sha) || (ccn_core.history_commit(reference) && sha != reference) {
+            fail protocol("Invalid resolved commit")
+        }
+    }
+    if source_only { return RevisionSide { reference, commit, digest: .None, snapshot: .None } }
+    let kind = if commit.is_some() { "commit" } else { "worktree" }
+    let digest = string_value(side, "digest")?
+    if string_value(side, "kind")? != kind || !ccn_core.history_digest(digest) || string_value(side, "path")?.is_empty() {
+        fail protocol("Invalid graph endpoint")
+    }
+    let selected = rev_text(args, if key == "base" { "base_snapshot" } else { "head_snapshot" })?
+    let snapshot: Option<ccn_core.RevisionRecord> = .None
+    if side.get("snapshot") is .Some(record) && !record.is_null() {
+        let value = rev_record(record, commit ?? fail protocol("Unexpected worktree snapshot"))?
+        if value.digest != digest || (selected.is_some() && selected != .Some(value.id.clone())) {
+            fail protocol("Wrong graph snapshot")
+        }
+        snapshot = .Some(move value)
+    } else if selected.is_some() { fail protocol("Unbound selected snapshot") }
+    RevisionSide { reference, commit, digest: .Some(digest), snapshot }
+}
+
+priv fn rev_page(request: std.json.DocNode, n: std.json.DocNode, count: u64, fallback: u64)
+    -> RevisionPage fails { ClientError } {
+    let offset = number_value(n, "offset")?
+    let limit = number_value(n, "limit")?
+    let total = number_value(n, "total")?
+    let next = rev_index(n, "next_offset")?
+    let remaining = if total > offset { total - offset } else { 0u64 }
+    if offset != (rev_index(request, "offset")? ?? 0) || limit != (rev_index(request, "limit")? ?? fallback) ||
+        limit == 0 || limit > 500 || count > limit || count > remaining || number_value(n, "returned")? != count ||
+        rev_bool(n, "more")? != (remaining > count) { fail protocol("Inconsistent revision page") }
+    if remaining > count {
+        if count == 0 || next != .Some(offset + count) { fail protocol("Non-advancing revision page") }
+    } else if next.is_some() { fail protocol("Unexpected continuation") }
+    RevisionPage { offset, total, next }
+}
+
+priv fn rev_chart(n: std.json.DocNode, symbol: str) -> RevisionChart fails { ClientError } {
+    let entry = number_value(n, "entry")?
+    let rows = nav_list(n, "steps")?
+    let edges = nav_list(n, "links")?
+    if string_value(n, "symbol")? != symbol || entry >= rows.len() || rows.len() > 1500 || edges.len() > 6000 {
+        fail protocol("Invalid flow chart binding or size")
+    }
+    let steps = Vec.new<RevisionStep>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        if number_value(row, "id")? != steps.len() { fail protocol("Invalid flow step index") }
+        steps.push(RevisionStep { kind: string_value(row, "kind")?, label: string_value(row, "label")?,
+            calls: nav_list(row, "calls")?.len() })
+    }
+    let links = Vec.new<RevisionLink>()
+    let iter = edges.elems()
+    while iter.next(edges) is .Some(edge) {
+        let start = number_value(edge, "from")?
+        let end = number_value(edge, "to")?
+        if start >= steps.len() || end >= steps.len() { fail protocol("Flow link leaves chart") }
+        links.push(RevisionLink { from_step: start, to_step: end, kind: string_value(edge, "kind")?, label: string_value(edge, "label")? })
+    }
+    RevisionChart { symbol: symbol.clone(), file: string_value(n, "file")?, entry, steps, links }
+}
+
+priv fn rev_span(n: std.json.DocNode, content: str) fails { ClientError } {
+    let span = attribute(n, "span")?
+    let start = number_value(span, "start")?
+    let end = number_value(span, "end")?
+    if start > end || end > content.len() || !std.text.is_char_boundary(content, start) || !std.text.is_char_boundary(content, end) {
+        fail protocol("Flow span outside analyzed source")
+    }
+}
+
+priv fn rev_flow(n: std.json.DocNode, symbol: str) -> RevisionFlow fails { ClientError } {
+    let chart = rev_chart(attribute(n, "chart")?, symbol)?
+    let function = attribute(n, "function")?
+    let source = std.json.decode_bytes<SourceText>(attribute(n, "source")?.raw_bytes()) ?? fail protocol("Invalid flow source")
+    if string_value(function, "symbol")? != symbol || string_value(function, "file")? != chart.file ||
+        source.symbol != .Some(symbol.clone()) || source.file != chart.file || source.line.is_none() || source.origin != "analyzed" {
+        fail protocol("Flow ownership mismatch")
+    }
+    rev_span(function, source.content)?
+    rev_span(attribute(n, "chart")?, source.content)?
+    RevisionFlow { chart, source }
+}
+
+priv fn rev_occurrences(n: std.json.DocNode, chart: RevisionChart, sources: [ccn_core.SourceSnapshot])
+    -> Vec<OccurrenceRow> fails { ClientError } {
+    let rows = nav_list(n, "occurrences")?
+    if rows.len() == 0 { fail protocol("Missing root occurrence") }
+    let occurrences = Vec.new<OccurrenceRow>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let id = number_value(row, "id")?
+        let parent = rev_index(row, "parent")?
+        let source = rev_index(row, "source")?
+        let symbol = string_value(row, "symbol")?
+        let outcome = rev_tag(attribute(row, "outcome")?, "kind", ["root", "expanded", "stopped"])?
+        if id != occurrences.len() || (id == 0) != (outcome == "root") ||
+            (id == 0 && (symbol != chart.symbol || parent.is_some())) || (id != 0 && (parent ?? id) >= id) {
+            fail protocol("Inconsistent expansion ancestry")
+        }
+        if source is .Some(index) {
+            if index >= sources.len() || outcome == "stopped" { fail protocol("Invalid occurrence source") }
+            let owner = std.json.decode_bytes<ccn_core.SourceOwner>(attribute(row, "owner")?.raw_bytes()) ?? fail protocol("Invalid occurrence owner")
+            if sources[index].owner != owner || (id == 0 && owner.file != chart.file) { fail protocol("Expansion source owner mismatch") }
+            rev_span(row, sources[index].content)?
+        } else if outcome != "stopped" { fail protocol("Missing expansion source") }
+        occurrences.push(OccurrenceRow { symbol, parent, source, outcome })
+    }
+    occurrences
+}
+
+priv fn rev_expansion(args: std.json.DocNode, n: std.json.DocNode) -> RevisionAnswer fails { ClientError } {
+    let symbol = string_value(args, "symbol")?
+    if number_value(n, "version")? != 1 || number_value(args, "expansion_version")? != 1 ||
+        string_value(n, "root_symbol")? != symbol { fail protocol("Unexpected expansion root or version") }
+    let chart = rev_chart(attribute(n, "chart")?, symbol)?
+    let sources = std.json.decode_bytes<Vec<ccn_core.SourceSnapshot>>(nav_list(n, "sources")?.raw_bytes()) ??
+        fail protocol("Invalid analyzed source inventory")
+    for source in sources {
+        if ccn_core.graph_digest(source.content) != source.digest { fail protocol("Expansion source digest mismatch") }
+    }
+    let occurrences = rev_occurrences(n, chart, sources)?
+    let rows = nav_list(n, "step_origins")?
+    if rows.len() != chart.steps.len() { fail protocol("Missing expansion origins") }
+    let origins = Vec.new<u64>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let index = number_value(row, "occurrence")?
+        if index >= occurrences.len() || nav_list(row, "calls")?.len() != chart.steps[origins.len()].calls {
+            fail protocol("Invalid expansion origin")
+        }
+        if rev_index(row, "source")? is .Some(source) && (source >= sources.len() || occurrences[index].source != .Some(source)) {
+            fail protocol("Inconsistent step source")
+        }
+        origins.push(index)
+    }
+    .Expansion { chart, sources, occurrences, origins }
+}
+
+priv fn rev_counts(n: std.json.DocNode, key: str, classes: Set<str>, caller: str, callee: str)
+    -> Map<str,u64> fails { ClientError } {
+    let counts = attribute(n, key)?
+    if !counts.is_object() || (counts.len() > 0 && (!classes.contains(caller) || !classes.contains(callee))) {
+        fail protocol("Class call outside its revision")
+    }
+    let entries = Map.new<str,u64>()
+    let it = counts.fields()
+    while it.next(counts) is .Some(pair) {
+        let kind = pair.key_str()
+        match kind {
+            "direct" | "possible" | "virtual_dispatch" | "other" => {
+                let value = pair.value.as_u64() ?? fail protocol("Invalid call count")
+                entries.insert(kind.clone(), value)
+            },
+            _ => fail protocol("Invalid class resolution"),
+        }
+    }
+    entries
+}
+
+priv fn rev_classes(graph: std.json.DocNode, root: str) -> RevisionDetail fails { ClientError } {
+    let before = Set.new<str>()
+    let after = Set.new<str>()
+    let nodes = Vec.new<RevisionClass>()
+    let rows = nav_list(graph, "nodes")?
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let id = string_value(row, "id")?
+        let old = rev_bool(row, "before")?
+        let new = rev_bool(row, "after")?
+        if id.is_empty() || (!old && !new) || before.contains(id) || after.contains(id) { fail protocol("Invalid class identity") }
+        if old { let _ = before.insert(id.clone()) }
+        if new { let _ = after.insert(id.clone()) }
+        nodes.push(RevisionClass { id, name: string_value(row, "name")?, before: old, after: new,
+            status: rev_tag(row, "status", ["unchanged", "modified", "added", "removed"])? })
+    }
+    if string_value(graph, "root")? != root || (!before.contains(root) && !after.contains(root)) {
+        fail protocol("Missing requested class")
+    }
+    let edges = nav_list(graph, "links")?
+    let iter = edges.elems()
+    let links = Vec.new<RevisionCall>()
+    let seen = Set.new<str>()
+    while iter.next(edges) is .Some(edge) {
+        let caller = string_value(edge, "from")?
+        let callee = string_value(edge, "to")?
+        let old = rev_counts(edge, "before", before, caller, callee)?
+        let new = rev_counts(edge, "after", after, caller, callee)?
+        let key = std.json.encode(caller)
+        if caller == callee || (old.len() == 0 && new.len() == 0) || !seen.insert("$key$callee") {
+            fail protocol("Invalid class call")
+        }
+        let _ = rev_tag(edge, "status", ["unchanged", "modified", "added", "removed"])?
+        links.push(RevisionCall { caller, callee, before: old, after: new })
+    }
+    .Classes { root: root.clone(), nodes, links }
+}
+
+priv fn rev_diff(n: std.json.DocNode, id: str) -> RevisionDetail fails { ClientError } {
+    let hunks = nav_list(n, "hunks")?
+    let it = hunks.elems()
+    let blocks = Vec.new<DiffBlock>()
+    while it.next(hunks) is .Some(hunk) {
+        let rows = nav_list(hunk, "lines")?
+        let iter = rows.elems()
+        let old = 0u64
+        let new = 0u64
+        let lines = Vec.new<DiffLine>()
+        while iter.next(rows) is .Some(row) {
+            let kind = rev_tag(row, "kind", ["context", "delete", "insert"])?
+            if kind != "insert" { old += 1 }
+            if kind != "delete" { new += 1 }
+            lines.push(DiffLine { kind, text: string_value(row, "text")? })
+        }
+        let before = attribute(hunk, "before")?
+        let after = attribute(hunk, "after")?
+        if number_value(before, "count")? != old || number_value(after, "count")? != new { fail protocol("Invalid diff range") }
+        blocks.push(DiffBlock { before: number_value(before, "start")?, after: number_value(after, "start")?, lines })
+    }
+    .Diff { id: id.clone(), file: string_value(n, "file")?, blocks }
+}
+
+priv fn rev_class_source(args: std.json.DocNode, n: std.json.DocNode) -> RevisionDetail fails { ClientError } {
+    for key in ["id", "node", "side"] {
+        if string_value(n, key)? != string_value(args, key)? { fail protocol("Unexpected class preview $key") }
+    }
+    let id = string_value(n, "node")?
+    let source = attribute(n, "source")?
+    match string_value(source, "kind")? {
+        "diff" => rev_diff(source, id)?,
+        "excerpt" => .Excerpt { id, file: string_value(source, "file")?, start: number_value(source, "start")?, text: string_value(source, "text")? },
+        "unavailable" => .Unavailable { id, reason: string_value(source, "reason")? },
+        _ => fail protocol("Unknown class source"),
+    }
+}
+
+priv fn rev_changes(selection: std.json.DocNode, n: std.json.DocNode, git: bool) -> RevisionDetail fails { ClientError } {
+    let kind = rev_tag(n, "kind", ["list", "source_diff"])?
+    if string_value(selection, "kind")? != kind { fail protocol("Wrong change selection") }
+    let graph_id = rev_text(n, "graph_comparison_id")?
+    if git && n.get("graph_comparison_id").is_none() { fail protocol("Missing graph binding") }
+    if graph_id is .Some(id) && !ccn_core.history_digest(id) { fail protocol("Invalid graph binding") }
+    if kind == "source_diff" {
+        let id = string_value(n, "id")?
+        if id != string_value(selection, "id")? { fail protocol("Wrong change identifier") }
+        if rev_tag(n, "status", ["ready", "unavailable"])? == "unavailable" {
+            if nav_list(n, "hunks")?.len() != 0 { fail protocol("Unexpected unavailable diff") }
+            return .Unavailable { id, reason: rev_text(n, "reason")? ?? "unavailable" }
+        }
+        return rev_diff(n, id)?
+    }
+    let rows = nav_list(n, "changes")?
+    let page = rev_page(selection, n, rows.len(), 100)?
+    let complete = rev_bool(attribute(n, "coverage")?, "entry_point_search_complete")?
+    let changes = Vec.new<RevisionChange>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        changes.push(RevisionChange { id: string_value(row, "id")?, name: string_value(row, "name")?,
+            file: string_value(row, "file")?, kind: rev_tag(row, "kind", ["method", "class", "file"])?,
+            status: rev_tag(row, "status", ["added", "removed", "modified"])? })
+    }
+    .Changes { page, complete, changes, graph_id }
+}
+
+priv fn rev_difference(args: std.json.DocNode, n: std.json.DocNode) -> RevisionDetail fails { ClientError } {
+    let rows = nav_list(n, "changes")?
+    let page = rev_page(args, n, rows.len(), 100)?
+    if !attribute(n, "summary")?.is_object() { fail protocol("Missing comparison summary") }
+    let changes = Vec.new<RevisionChange>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let status = rev_tag(row, "operation", ["add", "remove", "replace"])?
+        if row.get("before").is_some() != (status != "add") || row.get("after").is_some() != (status != "remove") {
+            fail protocol("Missing change value")
+        }
+        changes.push(RevisionChange { id: string_value(row, "entity")?, name: string_value(row, "section")?,
+            file: string_value(row, "path")?, kind: rev_tag(row, "scope", ["graph", "artifact"])?, status })
+    }
+    .Difference { graph_equal: rev_bool(n, "graph_equal")?, metadata_equal: rev_bool(n, "metadata_equal")?, page, changes }
+}
+
+priv fn rev_catalog_side(n: std.json.DocNode, symbol: str, available: bool) -> bool fails { ClientError } {
+    let status = rev_tag(n, "status", ["present", "missing", "unknown"])?
+    if (status == "unknown") == available { fail protocol("Contradictory flow availability") }
+    if status == "present" {
+        if n.get("node") is .Some(node) && !node.is_null() && string_value(node, "symbol")? != symbol {
+            fail protocol("Wrong catalog node")
+        }
+        let _ = rev_tag(attribute(n, "flow")?, "status", ["recorded", "unavailable"])?
+    }
+    status == "present"
+}
+
+priv fn rev_catalog(selection: std.json.DocNode, n: std.json.DocNode) -> RevisionDetail fails { ClientError } {
+    let rows = nav_list(n, "records")?
+    let page = rev_page(selection, n, rows.len(), 50)?
+    let endpoints = attribute(n, "endpoints")?
+    let old = rev_tag(attribute(endpoints, "before")?, "status", ["available", "unavailable"])? == "available"
+    let new = rev_tag(attribute(endpoints, "after")?, "status", ["available", "unavailable"])? == "available"
+    let complete = rev_bool(n, "complete")?
+    if complete != (old && new) || string_value(n, "text")? != (rev_text(selection, "text")? ?? "") {
+        fail protocol("Inconsistent flow catalog")
+    }
+    let records = Vec.new<CatalogItem>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let symbol = string_value(row, "symbol")?
+        if !records.is_empty() && records[records.len()-1].symbol.cmp(symbol) != .Less {
+            fail protocol("Duplicate or unordered flow catalog")
+        }
+        let before = rev_catalog_side(attribute(row, "before")?, symbol, old)?
+        let after = rev_catalog_side(attribute(row, "after")?, symbol, new)?
+        let membership = string_value(row, "membership")?
+        let expected = if !complete { "unknown" } else if before && after { "both" } else if before { "removed" } else { "added" }
+        if (!before && !after) || membership != expected { fail protocol("Invalid flow membership") }
+        records.push(CatalogItem { symbol, membership })
+    }
+    .Catalog { page, complete, records }
+}
+
+priv fn rev_function(n: std.json.DocNode, symbol: str) -> ComparedFunction fails { ClientError } {
+    let status = rev_tag(n, "status", ["missing", "unavailable", "ready"])?
+    if status == "missing" { return .Missing }
+    if n.get("node") is .Some(node) && !node.is_null() && string_value(node, "symbol")? != symbol {
+        fail protocol("Unexpected compared function")
+    }
+    if status == "unavailable" {
+        return .Unavailable { reason: string_value(n, "reason")?, message: string_value(n, "message")? }
+    }
+    let node = attribute(n, "node")?
+    let owner = attribute(node, "owner")?
+    let function = attribute(n, "function")?
+    for key in ["file", "project", "build", "language"] {
+        if string_value(owner, key)? != string_value(function, key)? { fail protocol("Mismatched flow owner") }
+    }
+    let flow = rev_flow(n, symbol)?
+    if flow.source.line != .Some(number_value(node, "line")?) || string_value(n, "membership")? != "present" {
+        fail protocol("Mismatched flow source")
+    }
+    .Ready(move flow)
+}
+
+priv fn rev_comparison_flow(selection: std.json.DocNode, n: std.json.DocNode) -> RevisionDetail fails { ClientError } {
+    let kind = rev_tag(n, "kind", ["catalog", "detail"])?
+    if kind != string_value(selection, "kind")? { fail protocol("Wrong flow comparison selection") }
+    if kind == "catalog" { return rev_catalog(selection, n)? }
+    let pair = attribute(n, "correspondence")?
+    let symbol = string_value(selection, "symbol")?
+    let head_symbol = rev_text(selection, "head_symbol")? ?? symbol.clone()
+    let expected = if symbol == head_symbol { "exact" } else { "manual" }
+    if string_value(pair, "symbol")? != symbol || string_value(pair, "head_symbol")? != head_symbol ||
+        string_value(pair, "kind")? != expected { fail protocol("Wrong flow correspondence") }
+    let before = rev_function(attribute(n, "before")?, symbol)?
+    let after = rev_function(attribute(n, "after")?, head_symbol)?
+    .Detail { symbol, head_symbol, before, after }
+}
+
+priv fn rev_impact(n: std.json.DocNode) -> RevisionDetail fails { ClientError } {
+    let coverage = attribute(n, "coverage")?
+    let _ = rev_bool(coverage, "tracked_only")?
+    for key in ["changed_paths", "mapped_ranges", "unmapped_ranges"] { let _ = number_value(coverage, key)? }
+    let rows = nav_list(n, "records")?
+    let records = Vec.new<ImpactRange>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let ids = Vec.new<str>()
+        let symbols = nav_list(row, "symbols")?
+        let iter = symbols.elems()
+        while iter.next(symbols) is .Some(node) {
+            ids.push(string_value(node, "id")?)
+            let _ = string_value(node, "label")?
+            let _ = number_value(node, "line")?
+            let callers = nav_list(node, "callers")?
+            let sites = callers.elems()
+            while sites.next(callers) is .Some(caller) {
+                let _ = string_value(caller, "id")?
+                let _ = string_value(caller, "label")?
+                let _ = rev_bool(caller, "possible")?
+                let _ = string_rows(caller, "path")?
+            }
+        }
+        records.push(ImpactRange { path: string_value(row, "path")?, status: string_value(row, "status")?,
+            start: number_value(row, "old_start")?, count: number_value(row, "old_count")?, symbols: ids })
+    }
+    .Impact { truncated: rev_bool(coverage, "truncated")?, records }
+}
+
+priv fn decode_revision(op: Operation, args: std.json.DocNode, result: std.json.DocNode)
+    -> RevisionAnswer fails { ClientError } {
+    if op == .SnapshotStatus { return rev_snapshots(args, result)? }
+    if op == .Flow { return .Flow(rev_flow(result, string_value(args, "symbol")?)?) }
+    if op == .FlowExpansion { return rev_expansion(args, result)? }
+    if number_value(result, "version")? != 1 { fail protocol("Unsupported comparison version") }
+    let git = op == .GitComparisonChanges
+    let base = rev_endpoint(args, result, "base", git)?
+    let head = rev_endpoint(args, result, "head", git || op == .ImpactPreview)?
+    let comparison_id = rev_text(result, "comparison_id")?
+    if op != .ImpactPreview {
+        let expected = rev_text(args, "expected_comparison")?
+        if !ccn_core.history_digest(comparison_id ?? "") || (expected.is_some() && expected != comparison_id) {
+            fail protocol("Wrong comparison binding")
+        }
+    }
+    let detail = match op {
+        .Compare => rev_difference(args, result)?,
+        .ComparisonChanges | .GitComparisonChanges => rev_changes(attribute(args, "selection")?, result, git)?,
+        .ClassFlowComparison => rev_classes(attribute(result, "graph")?, string_value(args, "id")?)?,
+        .ClassComparisonSource => rev_class_source(args, result)?,
+        .FlowComparison => rev_comparison_flow(attribute(args, "selection")?, result)?,
+        .ImpactPreview => rev_impact(result)?,
+        _ => fail protocol("Unexpected revision operation"),
+    }
+    .Compared { base, head, comparison_id, detail }
+}

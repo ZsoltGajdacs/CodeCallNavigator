@@ -1,0 +1,58 @@
+namespace ccn_desktop
+
+priv fn boundary_example(op: Operation, selection: str, payload: str) -> BoundaryAnswer fails { ClientError } {
+    let params = client_document("{\"selection\":$selection}")?
+    let answer = client_document(payload)?
+    decode_boundary(op, params.root(), answer.root())?
+}
+
+test "entry pages retain missing metadata, page limits, focus identity and incomplete search" {
+    let overview = boundary_example(.EntryPoints, r#"{"kind":"overview"}"#,
+        r#"{"metadata_available":false,"entries":[],"snapshot_nodes":[1],"snapshot_edges":[]}"#)?
+    assert overview is .EntryOverview(page) && !page.metadata_available && page.snapshot_nodes == [1u32]
+    let catalog = boundary_example(.EntryPoints, r#"{"kind":"catalog"}"#,
+        r#"{"metadata_available":true,"rows":[],"total_rows":7,"more":false}"#)?
+    assert catalog is .EntryCatalog(page) && page.total_rows == 7
+    let search = boundary_example(.EntryPoints, r#"{"kind":"search"}"#,
+        r#"{"metadata_available":true,"hits":[],"complete":false,"more":true}"#)?
+    assert search is .EntrySearch(page) && !page.complete && page.more
+    let focus = r#"{"kind":"focus","symbol":"a"}"#
+    let absent = boundary_example(.EntryPoints, focus, r#"{"focus":null}"#)?
+    assert absent is .EntryFocus(item) && item.is_none()
+    let other = r#"{"focus":{"entry":{"symbol":"b","name":"B","handler":"b","kind":"http","routes":[]},"members":[],"edges":[],"omitted_edges":0,"omitted_nodes":0}}"#
+    assert (try boundary_example(.EntryPoints, focus, other)).is_err()
+}
+
+test "invocation pages retain optional standalone and reject another gateway" {
+    let overview = boundary_example(.InvocationBoundaries, r#"{"kind":"overview"}"#,
+        r#"{"regions":[],"snapshot_edges":[]}"#)?
+    assert overview is .InvocationOverview(page) && page.standalone.is_none()
+    let catalog = boundary_example(.InvocationBoundaries, r#"{"kind":"catalog"}"#,
+        r#"{"regions":[],"total_regions":0,"more":false}"#)?
+    assert catalog is .InvocationCatalog(page) && page.total_regions == 0
+    let request = r#"{"kind":"detail","gateway":{"build":"b","project":"p","container":"A"}}"#
+    let response = r#"{"region":{"gateway":{"build":"b","project":"p","container":"A"},"members":[{"build":"b","project":"p","container":"A"}],"edges":[],"total_members":1,"omitted_members":0,"omitted_edges":0,"more":false}}"#
+    let detail = boundary_example(.InvocationBoundaries, request, response)?
+    assert detail is .InvocationDetail(value) && value is .Some(area) && area.within_class_edges.is_empty()
+    assert (try boundary_example(.InvocationBoundaries, request.replace("A", "B"), response)).is_err()
+    let page = boundary_example(.InvocationBoundaries, request.replace("detail", "neighborhood"),
+        r#"{"region":null,"eligible_members":0}"#)?
+    assert page is .InvocationNeighborhood(result) && result.area.is_none()
+}
+
+test "layer and style results distinguish no assignment, no selection and no detail" {
+    let none = r#"{"selection":"None","signature":"None","assignments":null}"#
+    assert boundary_example(.Architecture, "\"None\"", none)? is .Layers(page) && page.assignments.is_none()
+    assert (try boundary_example(.Architecture, "\"React\"", none)).is_err()
+    let summary = r#"{"ruleset_version":4,"selected":null,"candidates":[],"groups":[],"evidence":[],"gaps":[],"message":"No evidence","auto_available":false,"total_evidence":0}"#
+    let overview = boundary_example(.ArchitectureBoundaries, r#"{"kind":"overview"}"#, summary)?
+    assert overview is .StyleOverview(report) && report.selected.is_none()
+    let detail = r#"{"kind":"detail","group":"empty"}"#
+    let empty = r#"{"group":null,"total_members":0,"evidence":[],"total_evidence":0,"more":false}"#
+    let page = boundary_example(.ArchitectureBoundaries, detail, empty)?
+    assert page is .StyleDetail(result) && result.group.is_none()
+    let rows = r#"{"evidence":[],"total_evidence":5,"more":false}"#
+    let evidence = boundary_example(.ArchitectureBoundaries, r#"{"kind":"evidence"}"#, rows)?
+    assert evidence is .StyleEvidence(result) && result.total_evidence == 5
+    assert (try boundary_example(.ArchitectureBoundaries, detail, rows)).is_err()
+}

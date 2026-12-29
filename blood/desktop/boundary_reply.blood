@@ -1,0 +1,90 @@
+namespace ccn_desktop
+
+// Decode the requested page, never infer its type from a possibly empty result.
+priv enum BoundaryAnswer {
+    Layers(LayerPage),
+    EntryOverview(EntryOverview), EntryCatalog(EntryCatalog),
+    EntryFocus(Option<EntryFocus>), EntrySearch(EntrySearch),
+    InvocationOverview(ccn_core.InvocationBoundaryOverview), InvocationCatalog(RegionCatalog),
+    InvocationDetail(Option<CallRegion>), InvocationNeighborhood(RegionNeighborhood),
+    StyleOverview(StyleOverview), StyleDetail(StyleDetail), StyleEvidence(StyleEvidence),
+}
+
+@derive(std.Json)
+priv struct LayerPage {
+    selection: str
+    signature: str
+    assignments: Option<ccn_core.LayerAssignments>
+}
+
+priv fn boundary_value<T: std.Json>(result: std.json.DocNode) -> T fails { ClientError } {
+    std.json.decode_bytes<T>(result.raw_bytes()) ?? fail protocol("Invalid CLI boundary result")
+}
+
+priv fn decode_boundary(op: Operation, args: std.json.DocNode, result: std.json.DocNode)
+    -> BoundaryAnswer fails { ClientError } {
+    if op == .Architecture {
+        let _ = attribute(result, "assignments")?
+        let layers = boundary_value<LayerPage>(result)?
+        if args.get("selection") is .Some(expected) && !expected.is_null() && expected.as_str() != .Some(layers.selection.clone()) {
+            fail protocol("Layer selection mismatch")
+        }
+        if layers.selection == "None" {
+            if layers.assignments.is_some() { fail protocol("Unexpected layer assignments") }
+        } else if layers.assignments.is_none() ||
+            (layers.selection != "Spring" && layers.selection != "React" && layers.selection != "Repository") {
+            fail protocol("Invalid layer selection")
+        }
+        return .Layers(move layers)
+    }
+    let selection = attribute(args, "selection")?
+    let kind = string_value(selection, "kind")?
+    match op {
+        .EntryPoints => match kind {
+            "overview" => .EntryOverview(boundary_value<EntryOverview>(result)?),
+            "catalog" => .EntryCatalog(boundary_value<EntryCatalog>(result)?),
+            "search" => .EntrySearch(boundary_value<EntrySearch>(result)?),
+            "focus" => {
+                let focus = boundary_value<Option<EntryFocus>>(attribute(result, "focus")?)?
+                if focus is .Some(item) && item.entry.symbol != string_value(selection, "symbol")? {
+                    fail protocol("CLI focused another entry")
+                }
+                .EntryFocus(move focus)
+            },
+            _ => fail protocol("Invalid entry selection"),
+        },
+        .InvocationBoundaries => match kind {
+            "overview" => {
+                let _ = nav_list(result, "regions")?
+                let _ = nav_list(result, "snapshot_edges")?
+                .InvocationOverview(boundary_value<ccn_core.InvocationBoundaryOverview>(result)?)
+            },
+            "catalog" => .InvocationCatalog(boundary_value<RegionCatalog>(result)?),
+            "detail" | "neighborhood" => {
+                let area = boundary_value<Option<CallRegion>>(attribute(result, "region")?)?
+                let gateway = boundary_value<ccn_core.ClassIdentity>(attribute(selection, "gateway")?)?
+                if area is .Some(item) && item.gateway != gateway { fail protocol("CLI returned another gateway") }
+                if kind == "detail" { return .InvocationDetail(move area) }
+                .InvocationNeighborhood(RegionNeighborhood { area, eligible_members: number_value(result, "eligible_members")? })
+            },
+            _ => fail protocol("Invalid invocation selection"),
+        },
+        .ArchitectureBoundaries => match kind {
+            "overview" => {
+                let _ = attribute(result, "selected")?
+                .StyleOverview(boundary_value<StyleOverview>(result)?)
+            },
+            "detail" => {
+                let _ = attribute(result, "group")?
+                let page = boundary_value<StyleDetail>(result)?
+                if page.group is .Some(group) && group.id != string_value(selection, "group")? {
+                    fail protocol("CLI returned another architecture group")
+                }
+                .StyleDetail(move page)
+            },
+            "evidence" => .StyleEvidence(boundary_value<StyleEvidence>(result)?),
+            _ => fail protocol("Invalid architecture selection"),
+        },
+        _ => fail protocol("Not a boundary operation"),
+    }
+}

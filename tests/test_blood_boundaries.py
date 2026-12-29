@@ -11,6 +11,14 @@ from verification.blood_boundaries import check_manifest, check_source, check_wo
 def manifest(member, dependency='', extra=''):
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
     native = 'ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_source_open", "ccn_file_source_read", "ccn_file_source_stamp", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] } }' if member == 'engine' else ''
+    if member == 'desktop':
+        native = '''ffi: Ffi {
+            symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
+                      "ccn_proc_close", "ccn_proc_pause"]
+            common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+        }'''
+    if member == 'ui':
+        dep = f'Dep {{ name: "ccn_{dependency}", allow_ffi: true }}'
     if member == 'mcp':
         native = '''ffi: Ffi {
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
@@ -74,6 +82,22 @@ class BloodBoundary(unittest.TestCase):
                         check_manifest(member, manifest(member, extra=extra))
 
     def test_desktop_cannot_link_engine_by_dependency_or_native_link(self):
+        check_source('desktop', 'priv extern service Processes {}')
+        for declaration in ('pub extern service Processes {}', 'extern service Other {}'):
+            with self.assertRaises(ValueError):
+                check_source('desktop', declaration)
+        desktop = manifest('desktop', 'core')
+        for change in (desktop.replace('ccn_proc_io', 'ccn_file_read'),
+                       desktop.replace('ccn_proc_spawn', 'ccn_proc_*'),
+                       desktop.replace('ccn_process', 'ccn_engine'),
+                       desktop.replace('caps: []', 'caps: [.Process]')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_manifest('desktop', change)
+        for dependency in ('engine', 'core'):
+            with self.assertRaises(ValueError):
+                check_manifest('ui', manifest('ui', dependency))
+        with self.assertRaises(ValueError):
+            check_manifest('ui', manifest('ui', 'desktop', 'ffi: Ffi { symbols: ["ccn_proc_io"] }'))
         with self.assertRaises(ValueError):
             check_manifest('desktop', manifest('desktop', 'engine'))
         ffi = 'ffi: Ffi { macos: Link { libs: ["ccn_engine"] } }'

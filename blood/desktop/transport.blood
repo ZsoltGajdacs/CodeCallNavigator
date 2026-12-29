@@ -1,0 +1,74 @@
+namespace ccn_desktop
+
+priv extern service Processes {
+    fn spawn(argv: [u8], cwd: [u8], protocol: u64, environment: [u8]) -> i64 = "ccn_proc_spawn"
+    fn io(handle: u64, channel: u64, mut data: [u8]) -> i64 = "ccn_proc_io"
+    fn poll(handle: u64) -> i64 = "ccn_proc_poll"
+    fn capture(handle: u64) -> i64 = "ccn_proc_capture"
+    fn close(handle: u64) -> i64 = "ccn_proc_close"
+    fn pause() = "ccn_proc_pause"
+}
+
+// Only query-session survives an exchange. The caller owns this transport
+// exclusively and disconnects it when retiring its immutable query context.
+priv struct Transport {
+    engine: str
+    handle: u64 = 0
+    timeout_ms: u64 = 120000
+    cleanup_failed: bool = false
+}
+
+priv fn connected(pipe: Transport) -> bool { pipe.handle != 0 }
+
+priv fn transport_error(message: str) -> ClientError {
+    ClientError { kind: .Transport, message: message.clone() }
+}
+
+priv fn retire_handle(mut pipe: Transport, handle: u64) needs { Processes } {
+    if handle == pipe.handle { pipe.handle = 0 }
+    // Capture is meaningful only before a live leader sees EOF. If it exits
+    // between poll and capture, close still verifies the pinned process tree.
+    let missed = Processes.poll(handle) == -1 && Processes.capture(handle) != 0 &&
+        Processes.poll(handle) < 0
+    let empty = Vec.new<u8>()
+    let _ = Processes.io(handle, 0, mut empty)
+    let closed = Processes.close(handle)
+    if missed || closed != 0 { pipe.cleanup_failed = true }
+}
+
+priv fn disconnect(mut pipe: Transport) needs { Processes } {
+    let handle = pipe.handle
+    if handle != 0 { retire_handle(mut pipe, handle) }
+}
+
+priv fn transport_active(start: u64, timeout_ms: u64, cancelled: () -> bool) fails { ClientError } {
+    if cancelled() { fail ClientError { kind: .Cancelled, message: "CLI query cancelled" } }
+    if (std.perf.now_ns() - start) / 1000000 >= timeout_ms {
+        fail ClientError { kind: .Timeout, message: "CLI query timed out" }
+    }
+}
+
+priv fn exchange(mut pipe: Transport, command: str, data: str, cancelled: () -> bool)
+    -> str needs { Processes } fails { ClientError } {
+    if pipe.cleanup_failed { fail transport_error("Previous CLI cleanup could not be confirmed") }
+    if pipe.engine.is_empty() || pipe.engine.contains("\0") { fail transport_error("Invalid CLI executable") }
+    let start = std.perf.now_ns()
+    transport_active(start, pipe.timeout_ms, cancelled)?
+    let input = transport_input(command, data)?
+    let session = command == "query-session"
+    let handle = if session { pipe.handle } else { 0u64 }
+    if handle == 0 {
+        let argv = "${pipe.engine}\0$command\0"
+        let child = Processes.spawn(argv, [], if session || command == "query" { 1 } else { 0 }, [])
+        if child <= 0 { fail transport_error("Cannot launch CLI $command ($child)") }
+        handle = child.to_u64()
+        if session { pipe.handle = handle }
+    }
+    let result = try run_transport(handle, command, move input, start, pipe.timeout_ms, cancelled)
+    if !session || result.is_err() { retire_handle(mut pipe, handle) }
+    if pipe.cleanup_failed { fail transport_error("CLI descendant cleanup could not be confirmed") }
+    match result {
+        .Ok(reply) => reply,
+        .Err(reason) => fail reason,
+    }
+}

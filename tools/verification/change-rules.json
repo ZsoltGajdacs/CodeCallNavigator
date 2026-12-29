@@ -129,7 +129,8 @@
     {
       "id": "blood-desktop",
       "patterns": [
-        "blood/desktop/*.blood"
+        "blood/desktop/*.blood",
+        "tools/verification/desktop_probe.blood"
       ],
       "correctness": [
         "blood-boundaries",

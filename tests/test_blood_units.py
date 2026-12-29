@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from verification.blood_build import WORKSPACE, blood_environment, stage_mcp
+from verification.blood_build import WORKSPACE, blood_environment, stage_desktop, stage_mcp
 
 
 class BloodUnits(unittest.TestCase):
@@ -15,9 +15,10 @@ class BloodUnits(unittest.TestCase):
             # tests need the native libraries in the staged engine workspace.
             package = 'ccn_' + member
             workspace = WORKSPACE
-            if member == 'mcp':
-                workspace = Path(cache) / 'mcp-workspace'
-                stage_mcp(workspace)
+            if member in ('mcp', 'desktop'):
+                workspace = Path(cache) / f'{member}-workspace'
+                stage = stage_mcp if member == 'mcp' else stage_desktop
+                stage(workspace)
             subprocess.run(['blood', 'test', package, '-k', package + '.', '--frozen'],
                            cwd=workspace, env=env, check=True)
 

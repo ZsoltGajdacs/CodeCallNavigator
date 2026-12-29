@@ -26,6 +26,10 @@ def compilation_steps(context, rows):
     members = [name for name in BLOOD_PACKAGES if 'blood-' + name in components]
     if not members:
         return []
+    # Desktop integration compares the real CLI and the saved-query probe.
+    # A UI-only build just links desktop, without invoking any CLI.
+    if 'desktop' in members and 'engine' not in members:
+        members.append('engine')
     modes = ['cold', 'warm']
     if 'core' in members:
         modes.insert(0, 'reference')
@@ -171,6 +175,33 @@ def stage_mcp(workspace: Path):
     stage_process(workspace / 'mcp')
 
 
+def stage_desktop(workspace: Path):
+    """Use one headless workspace for the desktop library and its UI consumer."""
+    for member in ('core', 'desktop', 'ui'):
+        shutil.copytree(WORKSPACE / member, workspace / member, ignore=shutil.ignore_patterns('native'))
+    shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
+    (workspace / 'workspace.blood').write_text(
+        f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "desktop", "ui"] }}\n')
+    stage_process(workspace / 'desktop')
+
+
+def stage_desktop_probe(source: Path, workspace: Path):
+    # The probe exercises package-private operations. Keep its process entry
+    # and stdio/environment grants out of both production binaries.
+    shutil.copytree(source, workspace, ignore=shutil.ignore_patterns('ui'))
+    (workspace / 'workspace.blood').write_text(
+        f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "desktop"] }}\n')
+    desktop = workspace / 'desktop'
+    shutil.copyfile(ROOT / 'tools/verification/desktop_probe.blood', desktop / 'desktop_probe.blood')
+    manifest = desktop / 'package.blood'
+    manifest.write_text(manifest.read_text().replace('caps: []', 'caps: [.Stdio, .Env]'))
+    main = desktop / 'main.blood'
+    entry = 'pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } { provide { Processes } { desktop_probe() } }'
+    if main.read_text().count('pub fn main() {}') != 1:
+        raise ValueError('Expected the headless desktop entry point')
+    main.write_text(main.read_text().replace('pub fn main() {}', entry))
+
+
 def stage_probe_engine(workspace):
     shutil.copytree(WORKSPACE / 'engine', workspace / 'engine')
     shutil.copyfile(ROOT / 'tools/verification/rust_locked_probe.blood', workspace / 'engine/rust_locked_probe.blood')
@@ -228,6 +259,13 @@ def compile_blood(build, mode, members):
     workspace = scratch / 'probe-workspace'
     engine = scratch / 'engine-workspace'
     mcp = scratch / 'mcp-workspace'
+    desktop = scratch / 'desktop-workspace'
+    if mode == 'cold' and ('desktop' in members or 'ui' in members):
+        stage_desktop(desktop)
+        if 'desktop' in members:
+            probe_root = scratch / 'desktop-probe-workspace'
+            stage_desktop_probe(desktop, probe_root)
+            build_entry(probe_root, 'ccn_desktop.main', output / 'desktop-probe', scratch / 'stores/desktop-probe')
     if mode == 'cold' and 'mcp' in members:
         stage_mcp(mcp)
     probe = 'core' in members or 'engine' in members
@@ -240,7 +278,7 @@ def compile_blood(build, mode, members):
             shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'codecallnavigator-rust-analyzer', 'rust_locked_probe.blood', 'java_build_probe.blood', 'ts_session_probe.blood'))
             (engine / 'workspace.blood').write_text(
                 f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
-    staged = {'engine': engine, 'mcp': mcp}
+    staged = {'engine': engine, 'mcp': mcp, 'desktop': desktop, 'ui': desktop}
     for member in members:
         build_entry(staged.get(member, WORKSPACE), f'ccn_{member}.main', output / member, scratch / 'stores' / member)
     if probe:
