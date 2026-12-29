@@ -1,5 +1,15 @@
 namespace ccn_ui
 
+// Headless consumer until the native shell owns this composition.
 pub fn main() -> u8 {
-    if ccn_desktop.supports_query(2) { 0 } else { 1 }
+    if !ccn_desktop.supports_query(2) { return 1 }
+    let desk = ccn_desktop.desktop()
+    if !ccn_desktop.dispatch(mut desk, .Open("/workspace")) { return 2 }
+    let frame = ccn_desktop.Frame { width: 640.0, height: 480.0, scale: 2.0, now_ms: 10 }
+    let metrics = ccn_desktop.TextMetrics { width: 64.0, ascent: 12.0, descent: 4.0 }
+    let view = ccn_desktop.publish(desk, frame, metrics)
+    let ready = view.with({ v => v.commands.cancel && v.progress.is_some() && v.heading.is_some() })
+    let revision = view.with({ v => v.revision })
+    view.release()
+    if ready && ccn_desktop.dispatch_at(mut desk, revision, .Cancel) { 0 } else { 3 }
 }

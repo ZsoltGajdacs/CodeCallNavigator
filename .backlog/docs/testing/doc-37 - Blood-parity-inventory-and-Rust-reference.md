@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T19:46:55Z'
+updated_date: '2026-12-29T21:08:41Z'
 ---
 ## TASK-150 reference and restore
 
@@ -547,3 +547,7 @@ BloodMcpMemory sampled the simultaneous RSS of the server, CLI and TypeScript co
 | Rust warm | 1073 | 487.64 (454.83–499.27) | 7.05 |
 
 These are observations from one focused and two cumulative runs, with Blood first and variable machine load. The adapter itself used less memory. The compiler dominated the combined peak and there was no consistent reduction across runs. Timing samples are too few to claim a general speedup. In the final offline Linux ARM64 run, Blood sampled 436.33 MiB cold and 436.85 MiB warm at 1291 and 1122 ms. The Rust MCP comparison runs on macOS only.
+
+## TASK-213 Typed desktop boundary
+
+Rust app, workspace binding, navigation and graph interaction supply the reference. The Blood desktop contract separates inspection from focus, validates view revisions, tracks request progress and retry, and publishes typed source, flow and comparison destinations. BloodUnits.test_desktop_contract exercised eight cases including a Shared reader spanning cancellation, replacement and observed final release. Text placement and clipped hits agree at 1x and 2x with explicit time and metrics. The real UI consumer executes through desktop only. All ten macOS ARM64 selector stages passed from f7a5ab7. Setup 6.12 s, compilation 2.70 s, tests 42.27 s, cleanup 1.89 s, other 0.02 s. TASK-185 will reconcile surviving identities with an actual graph inventory. No custom ownership adapter is necessary.

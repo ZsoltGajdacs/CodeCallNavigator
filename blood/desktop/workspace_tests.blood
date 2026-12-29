@@ -1,0 +1,90 @@
+namespace ccn_desktop
+
+priv fn example_frame() -> Frame { Frame { width: 800.0, height: 600.0, scale: 2.0, now_ms: 10 } }
+priv fn example_metrics() -> TextMetrics { TextMetrics { width: 50.0, ascent: 12.0, descent: 4.0 } }
+
+test "opening keeps the old snapshot readable until the final paint ends" {
+    let desk = desktop()
+    assert dispatch(mut desk, .Open("/one"))
+    let token = desk.ticket
+    assert finish_open(mut desk, token, "alpha")
+    let published = publish(desk, example_frame(), example_metrics())
+    let reader = published.share()
+    assert reader.strong_count() == 2
+    assert dispatch(mut desk, .Open("/two"))
+    let stale = desk.ticket
+    assert dispatch(mut desk, .Cancel)
+    assert !finish_open(mut desk, stale, "cancelled")
+    assert dispatch(mut desk, .Open("/two"))
+    let current = desk.ticket
+    assert finish_open(mut desk, current, "beta")
+    let prior = std.mem.replace(mut published, publish(desk, example_frame(), example_metrics()))
+    prior.release()
+    assert reader.strong_count() == 1
+    assert reader.with({ v => v.generation == "alpha" && v.project == "/one" })
+    assert published.with({ v => v.generation == "beta" && v.project == "/two" })
+    let retired = std.cell.Cell.new(false)
+    reader.release_with({ move old => retired.set(old.generation == "alpha") })
+    assert retired.get()
+    published.release()
+}
+
+test "navigate, inspect and focus retain distinct history and drive typed panes" {
+    let desk = desktop()
+    assert !dispatch(mut desk, .Navigate(.Boundaries))
+    assert !dispatch(mut desk, .Open("relative"))
+    assert !dispatch(mut desk, .Open("/bad\0path"))
+    assert dispatch(mut desk, .Open("/repo"))
+    assert finish_open(mut desk, 1, "first")
+    assert dispatch(mut desk, .Navigate(.EntryPoints))
+    assert dispatch(mut desk, .Inspect("item"))
+    assert desk.selection == .Some("item") && desk.here.focus.is_none()
+    assert dispatch(mut desk, .Focus("method"))
+    assert dispatch(mut desk, .Back)
+    assert desk.here.mode == .EntryPoints && desk.selection.is_none()
+    assert dispatch(mut desk, .Forward)
+    assert desk.selection == .Some("method")
+    assert dispatch(mut desk, .ShowSource("method", .Analyzed))
+    let source = publish(desk, example_frame(), example_metrics())
+    assert source.with({ v => v.pane == .Source("method", .Analyzed) && v.commands.back })
+    let revision = source.with({ v => v.revision })
+    source.release()
+    assert dispatch_at(mut desk, revision, .ShowFlow("method"))
+    assert !dispatch_at(mut desk, revision, .Graph)
+    let flow = publish(desk, example_frame(), example_metrics())
+    assert flow.with({ v => v.pane == .Flow("method") })
+    flow.release()
+    assert dispatch(mut desk, .Compare("release", "WORKTREE"))
+    let comparison = publish(desk, example_frame(), example_metrics())
+    assert comparison.with({ v => v.pane == .Comparison("release", "WORKTREE") })
+    comparison.release()
+    assert dispatch(mut desk, .Open("/repo"))
+    assert finish_open(mut desk, 2, "second")
+    assert desk.here.mode == .EntryPoints && desk.here.focus.is_none()
+    assert !dispatch(mut desk, .Back)
+    assert desk.pane == .Graph && desk.selection.is_none()
+}
+
+test "progress, recoverable failure and retry are bound to the exact open request" {
+    let desk = desktop()
+    assert dispatch(mut desk, .Open("/saved"))
+    assert finish_open(mut desk, 1, "alpha")
+    assert dispatch(mut desk, .Open("/old"))
+    assert dispatch(mut desk, .Open("/new"))
+    assert !report_open(mut desk, 2, "obsolete")
+    assert !finish_open(mut desk, 2, "wrong")
+    assert report_open(mut desk, 3, "Loading")
+    let waiting = publish(desk, example_frame(), example_metrics())
+    assert waiting.with({ v => v.commands.cancel && v.progress is .Some(p) && p.message == "Loading" })
+    assert fail_open(mut desk, 3, "Graph unavailable")
+    let failed = publish(desk, example_frame(), example_metrics())
+    assert failed.with({ v => v.commands.retry && v.commands.graph && !v.commands.cancel &&
+        v.generation == "alpha" && v.issue is .Some(e) && e.message == "Graph unavailable" })
+    assert dispatch(mut desk, .Retry)
+    assert !fail_open(mut desk, 3, "late failure")
+    assert finish_open(mut desk, 4, "beta")
+    assert desk.project == "/new" && desk.issue.is_none()
+    assert waiting.with({ v => v.commands.cancel })
+    waiting.release()
+    failed.release()
+}

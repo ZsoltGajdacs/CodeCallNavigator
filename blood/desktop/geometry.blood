@@ -1,0 +1,69 @@
+namespace ccn_desktop
+
+/// Layout is in logical units. Scale is physical pixels per logical unit.
+/// The caller samples its monotonic clock once for all work in a frame.
+@derive(Copy)
+pub struct Frame { width: f64, height: f64, scale: f64, now_ms: u64 }
+
+@derive(Copy)
+pub struct Point { x: f64, y: f64 }
+
+@derive(Copy)
+pub struct Rect { x: f64, y: f64, width: f64, height: f64 }
+
+/// Ascent and descent are nonnegative distances from the text baseline.
+@derive(Copy)
+pub struct TextMetrics { width: f64, ascent: f64, descent: f64 }
+
+@derive(Copy, Eq)
+pub enum Role { Project, Navigation, Graph, Source, Flow, Comparison, Progress, Error }
+
+@derive(Copy)
+pub struct HitTarget { role: Role, bounds: Rect, baseline: Point }
+
+pub fn frame_elapsed(frame: Frame, started_ms: u64) -> u64 {
+    if frame.now_ms < started_ms { return 0 }
+    frame.now_ms - started_ms
+}
+
+priv fn valid_frame(frame: Frame) -> bool {
+    frame.width > 0.0 && frame.height > 0.0 && frame.scale > 0.0 &&
+        (frame.width * frame.scale).is_finite() && (frame.height * frame.scale).is_finite()
+}
+
+/// Clip the measured line box to the viewport without moving the text.
+/// An empty or unmeasurable line has neither a paint region nor a hit area.
+pub fn measured_target(frame: Frame, role: Role, origin: Point, metrics: TextMetrics) -> Option<HitTarget> {
+    if !valid_frame(frame) || !origin.x.is_finite() || !origin.y.is_finite() ||
+        metrics.ascent < 0.0 || metrics.descent < 0.0 { return .None }
+    let baseline = Point { x: origin.x, y: origin.y + metrics.ascent }
+    let right = origin.x + metrics.width
+    let bottom = baseline.y + metrics.descent
+    if !right.is_finite() || !bottom.is_finite() { return .None }
+    let x = std.f64.max(origin.x, 0.0)
+    let y = std.f64.max(origin.y, 0.0)
+    let width = std.f64.min(right, frame.width) - x
+    let height = std.f64.min(bottom, frame.height) - y
+    if width <= 0.0 || height <= 0.0 { return .None }
+    .Some(HitTarget { role, bounds: Rect { x, y, width, height }, baseline })
+}
+
+/// Targets are supplied in paint order. Shared edges belong to the box
+/// starting there, so adjacent targets never both own the same boundary.
+pub fn physical_hit(frame: Frame, targets: [HitTarget], physical: Point) -> Option<Role> {
+    if !valid_frame(frame) { return .None }
+    let x = physical.x / frame.scale
+    let y = physical.y / frame.scale
+    if !(x >= 0.0 && y >= 0.0 && x < frame.width && y < frame.height) { return .None }
+    let i = targets.len()
+    while i > 0 {
+        i -= 1
+        let rect = targets[i].bounds
+        let right = rect.x + rect.width
+        let bottom = rect.y + rect.height
+        if x >= rect.x && x < right && y >= rect.y && y < bottom && right.is_finite() && bottom.is_finite() {
+            return .Some(targets[i].role)
+        }
+    }
+    .None
+}

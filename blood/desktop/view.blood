@@ -1,0 +1,43 @@
+namespace ccn_desktop
+
+pub struct Prepared {
+    revision: u64
+    project: str
+    generation: str
+    progress: Option<Progress>
+    issue: Option<OpenFailure>
+    commands: Commands
+    location: Location
+    selection: Option<str>
+    pane: Pane
+    frame: Frame
+    heading: Option<HitTarget>
+}
+
+priv fn heading_role(desk: Desktop) -> Role {
+    if desk.progress.is_some() { return .Progress }
+    if desk.issue.is_some() { return .Error }
+    if desk.generation.is_empty() { return .Project }
+    match desk.pane {
+        .Graph => .Graph,
+        .Source(_, _) => .Source,
+        .Flow(_) => .Flow,
+        .Comparison(_, _) => .Comparison,
+    }
+}
+
+// Hold one owner until the next publication. Each painter shares that owner
+// and releases its own reference after drawing, even if a job was cancelled.
+pub fn publish(desk: Desktop, frame: Frame, metrics: TextMetrics) -> std.sync.Shared<Prepared> {
+    let commands = Commands { back: !desk.past.is_empty(), forward: !desk.future.is_empty(),
+        cancel: desk.progress.is_some(), retry: desk.issue.is_some(), graph: !desk.generation.is_empty() }
+    let heading = measured_target(frame, heading_role(desk), Point { x: 8.0, y: 8.0 }, metrics)
+    std.sync.Shared.new(Prepared { revision: desk.revision, project: desk.project.clone(),
+        generation: desk.generation.clone(), progress: desk.progress.clone(), issue: desk.issue.clone(),
+        commands, location: desk.here.clone(), selection: desk.selection.clone(), pane: desk.pane.clone(),
+        frame, heading })
+}
+
+pub fn dispatch_at(mut desk: Desktop, revision: u64, action: Action) -> bool {
+    revision == desk.revision && dispatch(mut desk, action)
+}

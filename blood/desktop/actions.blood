@@ -1,0 +1,159 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum Mode { Project, EntryPoints, Boundaries }
+@derive(Copy, Eq)
+pub enum Origin { Analyzed, Live }
+@derive(Eq)
+pub enum Pane {
+    Graph,
+    Source(str, Origin),
+    Flow(str),
+    Comparison(str, str),
+}
+pub enum Action {
+    Open(str), Retry, Cancel,
+    Navigate(Mode), Inspect(str), Focus(str), Back, Forward,
+    ShowSource(str, Origin), ShowFlow(str), Compare(str, str), Graph,
+}
+@derive(Eq)
+pub struct Location { mode: Mode = .Project, focus: Option<str> = .None }
+pub struct Commands { back: bool, forward: bool, cancel: bool, retry: bool, graph: bool }
+pub struct Progress { project: str, message: str }
+pub struct OpenFailure { project: str, message: str }
+
+// The active project remains usable while a different one is opening.
+// A request never owns a pointer into the frame that started it.
+pub struct Desktop {
+    priv ticket: u64 = 0
+    priv revision: u64 = 0
+    priv project: str = ""
+    priv generation: str = ""
+    priv progress: Option<Progress> = .None
+    priv issue: Option<OpenFailure> = .None
+    priv here: Location
+    priv past: Vec<Location>
+    priv future: Vec<Location>
+    priv selection: Option<str> = .None
+    priv pane: Pane = .Graph
+}
+
+pub fn desktop() -> Desktop {
+    Desktop { here: Location {}, past: Vec.new<Location>(), future: Vec.new<Location>() }
+}
+
+priv fn begin_open(mut desk: Desktop, path: str) -> bool {
+    if path.contains("\0") || !path.starts_with("/") { return false }
+    desk.ticket += 1
+    desk.progress = .Some(Progress { project: path.clone(), message: "Opening project" })
+    desk.issue = .None
+    true
+}
+
+priv fn report_open(mut desk: Desktop, ticket: u64, message: str) -> bool {
+    if ticket != desk.ticket { return false }
+    let .Some(task) = desk.progress else { return false }
+    desk.progress = .Some(Progress { project: task.project.clone(), message: message.clone() })
+    desk.revision += 1
+    true
+}
+
+priv fn fail_open(mut desk: Desktop, ticket: u64, message: str) -> bool {
+    if ticket != desk.ticket { return false }
+    let .Some(task) = desk.progress else { return false }
+    desk.issue = .Some(OpenFailure { project: task.project.clone(), message: message.clone() })
+    desk.progress = .None
+    desk.revision += 1
+    true
+}
+
+priv fn finish_open(mut desk: Desktop, ticket: u64, generation: str) -> bool {
+    if ticket != desk.ticket || generation.is_empty() { return false }
+    let .Some(task) = desk.progress else { return false }
+    if desk.project != task.project || desk.generation != generation {
+        // Until an inventory validates old identities, never carry symbol
+        // addresses into a new generation. The view mode is project-scoped.
+        let mode = if desk.project == task.project { desk.here.mode } else { Mode.Project }
+        desk.here = Location { mode }
+        desk.past.clear()
+        desk.future.clear()
+    }
+    desk.project = task.project.clone()
+    desk.generation = generation.clone()
+    desk.progress = .None
+    desk.pane = .Graph
+    desk.selection = desk.here.focus.clone()
+    desk.revision += 1
+    true
+}
+
+priv fn visit(mut desk: Desktop, move next: Location) {
+    if desk.here != next {
+        desk.past.push(desk.here.clone())
+        desk.future.clear()
+        desk.here = move next
+    }
+    desk.selection = desk.here.focus.clone()
+    desk.pane = .Graph
+}
+
+priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
+    if action is .Open(path) { return begin_open(mut desk, path) }
+    if action is .Retry {
+        let .Some(issue) = desk.issue else { return false }
+        let path = issue.project.clone()
+        return begin_open(mut desk, path)
+    }
+    if action is .Cancel {
+        if desk.progress.is_none() { return false }
+        desk.progress = .None
+        return true
+    }
+    if desk.generation.is_empty() { return false }
+    match action {
+        .Navigate(mode) => visit(mut desk, Location { mode }),
+        .Inspect(id) => {
+            if id.is_empty() { return false }
+            desk.selection = .Some(id.clone())
+        },
+        .Focus(id) => {
+            if id.is_empty() { return false }
+            let next = Location { mode: desk.here.mode, focus: .Some(id.clone()) }
+            visit(mut desk, move next)
+        },
+        .Back | .Forward => {
+            if action is .Back {
+                let prior = desk.past.pop() ?? return false
+                desk.future.push(desk.here.clone())
+                desk.here = move prior
+            } else {
+                let next = desk.future.pop() ?? return false
+                desk.past.push(desk.here.clone())
+                desk.here = move next
+            }
+            desk.selection = desk.here.focus.clone()
+            desk.pane = .Graph
+        },
+        .ShowSource(id, origin) => {
+            if id.is_empty() { return false }
+            desk.pane = .Source(id.clone(), origin)
+        },
+        .ShowFlow(id) => {
+            if id.is_empty() { return false }
+            desk.pane = .Flow(id.clone())
+        },
+        .Compare(base, head) => {
+            if base.is_empty() || head.is_empty() { return false }
+            desk.pane = .Comparison(base.clone(), head.clone())
+        },
+        .Graph => desk.pane = .Graph,
+        _ => return false,
+    }
+    true
+}
+
+pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
+    if !apply_action(mut desk, action) { return false }
+    desk.revision += 1
+    true
+}

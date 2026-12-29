@@ -1,0 +1,67 @@
+namespace ccn_desktop
+
+priv struct MissingTarget { role: Role }
+
+priv fn sample_frame(scale: f64) -> Frame {
+    Frame { width: 120.0, height: 50.0, scale, now_ms: 50 }
+}
+
+test "logical metrics and physical hits agree at one and two pixels per unit" {
+    let metrics = TextMetrics { width: 30.5, ascent: 9.0, descent: 3.5 }
+    for scale in [1.0f64, 2.0] {
+        let frame = sample_frame(scale)
+        let target = measured_target(frame, .Graph, Point { x: 4.5, y: 7.0 }, metrics) ??
+            fail MissingTarget { role: .Graph }
+        assert target.baseline.x == 4.5 && target.baseline.y == 16.0
+        assert target.bounds.width == 30.5 && target.bounds.height == 12.5
+        assert physical_hit(frame, [target], Point { x: 4.5 * scale, y: 7.0 * scale }) == .Some(.Graph)
+        assert physical_hit(frame, [target], Point { x: 34.5 * scale, y: 19.0 * scale }) == .Some(.Graph)
+        assert physical_hit(frame, [target], Point { x: 35.0 * scale, y: 7.0 * scale }).is_none()
+        assert physical_hit(frame, [target], Point { x: 4.5 * scale, y: 19.5 * scale }).is_none()
+    }
+}
+
+test "clipping keeps the original text baseline and last painted role wins" {
+    let frame = sample_frame(2.0)
+    let metrics = TextMetrics { width: 100.0, ascent: 10.0, descent: 2.0 }
+    let lower = measured_target(frame, .Source, Point { x: -3.0, y: -4.0 }, metrics) ??
+        fail MissingTarget { role: .Source }
+    let upper = measured_target(frame, .Flow, Point { x: 50.0, y: 1.0 }, metrics) ??
+        fail MissingTarget { role: .Flow }
+    assert lower.bounds.x == 0.0 && lower.bounds.y == 0.0
+    assert lower.bounds.width == 97.0 && lower.bounds.height == 8.0
+    assert lower.baseline.x == -3.0 && lower.baseline.y == 6.0
+    assert upper.bounds.width == 70.0
+    let pointer = Point { x: 102.0, y: 8.0 }
+    assert physical_hit(frame, [lower, upper], pointer) == .Some(.Flow)
+    assert physical_hit(frame, [upper, lower], pointer) == .Some(.Source)
+    assert physical_hit(frame, [upper], Point { x: 240.0, y: 8.0 }).is_none()
+    assert measured_target(frame, .Source, Point { x: 0.0, y: 50.0 }, metrics).is_none()
+}
+
+test "invalid geometry cannot produce a visible or interactive target" {
+    let origin = Point { x: 0.0, y: 0.0 }
+    let metrics = TextMetrics { width: 20.0, ascent: 7.0, descent: 2.0 }
+    let frame = sample_frame(1.0)
+    let target = measured_target(frame, .Project, origin, metrics) ?? fail MissingTarget { role: .Project }
+    for value in [0.0f64, -1.0, std.f64.NAN, std.f64.INFINITY] {
+        let invalid = sample_frame(value)
+        assert measured_target(invalid, .Project, origin, metrics).is_none()
+        assert physical_hit(invalid, [target], origin).is_none()
+        let bad = TextMetrics { width: value, ascent: 5.0, descent: 0.0 }
+        assert measured_target(frame, .Project, origin, bad).is_none()
+    }
+    assert physical_hit(frame, [target], Point { x: std.f64.NAN, y: 0.0 }).is_none()
+    assert measured_target(frame, .Project, Point { x: 0.0, y: std.f64.INFINITY }, metrics).is_none()
+    assert measured_target(frame, .Project, origin, TextMetrics { width: 1.0, ascent: 3.0, descent: -1.0 }).is_none()
+    frame.height = 0.0
+    assert measured_target(frame, .Project, origin, metrics).is_none()
+    assert physical_hit(frame, [target], origin).is_none()
+}
+
+test "elapsed time is supplied by the frame and never wraps on clock reset" {
+    let frame = sample_frame(1.0)
+    assert frame_elapsed(frame, 12) == 38
+    assert frame_elapsed(frame, 50) == 0
+    assert frame_elapsed(frame, std.u64.MAX) == 0
+}
