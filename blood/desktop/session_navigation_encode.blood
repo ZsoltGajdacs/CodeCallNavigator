@@ -1,0 +1,60 @@
+namespace ccn_desktop
+
+priv fn saved_style_json(mode: SavedStyle) -> str {
+    let name = match mode {
+        .Auto => return r#"{"kind":"auto"}"#, .Calls => return r#"{"kind":"calls"}"#,
+        .Hexagonal => "hexagonal", .CleanOnion => "clean_onion", .Layered => "layered",
+        .VerticalSlice => "vertical_slice", .BoundedContext => "bounded_context",
+        .ModularMonolith => "modular_monolith", .BuildModules => "build_modules",
+        .FunctionalCoreImperativeShell => "functional_core_imperative_shell",
+    }
+    "{\"kind\":\"explicit\",\"style\":\"$name\"}"
+}
+
+priv fn saved_focus_json(focus: Option<SavedFocus>) -> str {
+    let .Some(target) = focus else { return "null" }
+    match target {
+        .Method(id) => "{\"Method\":${std.json.encode(id)}}",
+        .FileClasses(id) => "{\"FileClasses\":${std.json.encode(id)}}",
+        .Group(id) => "{\"Group\":${std.json.encode(id)}}",
+        .GroupChildren(id) => "{\"GroupChildren\":${std.json.encode(id)}}",
+        .ClassMethods(id) => "{\"ClassMethods\":${std.json.encode(id)}}",
+    }
+}
+
+priv fn saved_camera_json(camera: Option<Camera>) -> str {
+    let .Some(c) = camera else { return "null" }
+    "{\"pan\":[${std.json.encode(c.x)},${std.json.encode(c.y)}],\"zoom\":${std.json.encode(c.zoom)}}"
+}
+
+priv fn saved_offset_json(offset: Option<Point>) -> str {
+    let .Some(p) = offset else { return "null" }
+    "[${std.json.encode(p.x)},${std.json.encode(p.y)}]"
+}
+
+priv fn saved_mode_name(connection: ConnectionView) -> str {
+    if connection.listing { "Listing" } else { "Overview" }
+}
+
+priv fn navigation_json(nav: SavedNavigation) -> str {
+    let view = match nav.location.mode { .Project => "Project", .EntryPoints => "EntryPoints", .Boundaries => "Boundaries" }
+    let template = match nav.boundary_overview_template {
+        .Adaptive => "adaptive", .VerticalSlice => "vertical_slice",
+        .FunctionalCoreImperativeShell => "functional_core_imperative_shell", .CallMap => "call_map",
+    }
+    let direction = if nav.direction == .Callers { "Callers" } else { "Callees" }
+    let out = "{\"view\":\"$view\",\"direction\":\"$direction\",\"depth\":${nav.depth},\"page\":${nav.page}"
+    out.push(",\"connection_modes\":[\"${saved_mode_name(nav.entries)}\",\"${saved_mode_name(nav.boundaries)}\"]")
+    out.push(",\"overview_depths\":[${std.json.encode(nav.entries.depth)},${std.json.encode(nav.boundaries.depth)}]")
+    out.push(",\"overview_cameras\":[${saved_camera_json(nav.entries.camera)},${saved_camera_json(nav.boundaries.camera)}]")
+    out.push(",\"boundary_overview_camera_layout\":4,\"boundary_overview_template\":\"$template\"")
+    out.push(",\"listing_offsets\":[${saved_offset_json(nav.entries.offset)},${saved_offset_json(nav.boundaries.offset)}]")
+    out.push(",\"entry_point\":${std.json.encode(nav.entry_point)},\"entry_witness\":${std.json.encode(nav.entry_witness)}")
+    out.push(",\"boundary_gateway\":${std.json.encode(nav.boundary_gateway)},\"boundary_style\":${saved_style_json(nav.boundary_style)}")
+    out.push(",\"architecture_group\":${std.json.encode(nav.architecture_group)},\"build_module_focus_all\":${nav.build_module_focus_all}")
+    out.push(",\"expanded\":${std.json.encode(nav.expanded)},\"focus\":${std.json.encode(nav.location.focus)}")
+    out.push(",\"focus_target\":${saved_focus_json(nav.focus_target)},\"selected\":${std.json.encode(nav.selection)}")
+    out.push(",\"path_from\":${std.json.encode(nav.path_from)},\"path_to\":${std.json.encode(nav.path_to)},\"show_path\":${nav.show_path}")
+    out.push(",\"filter\":${filter_json(nav.filter)},\"camera\":${saved_camera_json(.Some(nav.camera))}}")
+    out
+}

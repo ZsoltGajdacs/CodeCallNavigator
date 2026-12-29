@@ -17,8 +17,10 @@ class BloodUnits(unittest.TestCase):
             workspace = WORKSPACE
             if member in ('mcp', 'desktop'):
                 workspace = Path(cache) / f'{member}-workspace'
-                stage = stage_mcp if member == 'mcp' else stage_desktop
-                stage(workspace)
+                if member == 'mcp':
+                    stage_mcp(workspace)
+                else:
+                    stage_desktop(workspace, optimize=False)
             subprocess.run(['blood', 'test', package, '-k', package + '.', '--frozen'],
                            cwd=workspace, env=env, check=True)
 

@@ -12,7 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
-    Open(str), Retry, Cancel,
+    Open(str), Retry, Cancel, Restore, ImportCopy(str), Save, Retain, EditRoot(str),
     Pan(f64, f64), Navigate(Mode), Inspect(str), Focus(str), Back, Forward,
     ShowSource(str, Origin), ShowFlow(str), Compare(str, str), Graph,
 }
@@ -25,6 +25,9 @@ pub struct OpenFailure { project: str, message: str }
 // The active project remains usable while a different one is opening.
 // A request never owns a pointer into the frame that started it.
 pub struct Desktop {
+    priv settings: ProjectSettings
+    priv navigation: SavedNavigation
+    priv store: StorageState = StorageState {}
     priv closing: bool = false
     priv epoch: u64 = 0
     priv sequence: u64 = 0
@@ -51,7 +54,7 @@ pub struct Desktop {
 }
 
 pub fn desktop() -> Desktop {
-    Desktop { roots: Vec.new<RootPath>(), here: Location {}, past: Vec.new<Location>(), future: Vec.new<Location>() }
+    Desktop { settings: default_settings(), navigation: default_navigation(), roots: Vec.new<RootPath>(), here: Location {}, past: Vec.new<Location>(), future: Vec.new<Location>() }
 }
 
 priv fn begin_open(mut desk: Desktop, path: str) -> bool {
@@ -90,6 +93,18 @@ priv fn visit(mut desk: Desktop, move next: Location) {
 }
 
 priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
+    if action is .Restore { return queue_storage(mut desk, .Read(.None)) }
+    if action is .ImportCopy(path) {
+        if !path.starts_with("/") || !path.ends_with("/catalog.sqlite3") || path.contains("\0") { return false }
+        return queue_storage(mut desk, .Read(.Some(path.clone())))
+    }
+    if action is .Save { return queue_storage(mut desk, .Save) }
+    if action is .Retain { return queue_storage(mut desk, .Retain) }
+    if action is .EditRoot(path) {
+        if path.contains("\0") { return false }
+        desk.settings.root = path.clone()
+        return true
+    }
     if action is .Open(path) { return begin_open(mut desk, path) }
     if action is .Retry {
         let .Some(issue) = desk.issue else { return false }

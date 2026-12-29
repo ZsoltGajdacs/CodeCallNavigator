@@ -1,0 +1,68 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum SavedRelationship { Call, FunctionReference, FrameworkLifecycle, HttpNavigation, Other }
+@derive(Copy, Eq)
+pub enum SavedResolution { Direct, VirtualDispatch, Possible, Other }
+
+pub struct SavedFilter {
+    include_tests: bool = false
+    include_generated: bool = false
+    include_unavailable: bool = false
+    relationship_kinds: Vec<SavedRelationship> = [.Call, .FunctionReference, .FrameworkLifecycle, .HttpNavigation, .Other]
+    target_resolutions: Vec<SavedResolution> = [.Direct, .VirtualDispatch, .Possible, .Other]
+}
+
+priv fn saved_relationship(kind: SavedRelationship) -> str {
+    match kind {
+        .Call => "call", .FunctionReference => "function_reference", .FrameworkLifecycle => "framework_lifecycle",
+        .HttpNavigation => "http_navigation", .Other => "other",
+    }
+}
+
+priv fn saved_resolution(kind: SavedResolution) -> str {
+    match kind {
+        .Direct => "direct", .VirtualDispatch => "virtual_dispatch", .Possible => "possible", .Other => "other",
+    }
+}
+
+@derive(std.Json)
+priv struct FilterSettings {
+    version: Option<u32> = .None
+    include_tests: bool = false
+    include_generated: bool = false
+    include_unavailable: bool = false
+    relationship_kinds: Option<Vec<str>> = .None
+    target_resolutions: Option<Vec<str>> = .None
+}
+
+priv fn saved_filter(row: std.json.DocNode) -> SavedFilter {
+    let settings = saved_value<FilterSettings>(row, "filter") ?? return SavedFilter {}
+    let filter = SavedFilter { include_tests: settings.include_tests, include_generated: settings.include_generated,
+        include_unavailable: settings.include_unavailable }
+    // Before v2 relationship switches were coupled. Migrate only the three
+    // independent inclusion flags. Explicit empty v2 sets hide every edge.
+    if settings.version.is_none() { return filter }
+    if settings.version != .Some(2u32) { return SavedFilter {} }
+    let kinds = settings.relationship_kinds ?? return SavedFilter {}
+    let resolutions = settings.target_resolutions ?? return SavedFilter {}
+    let pending = Set.new<str>()
+    for kind in kinds { pending.insert(kind.clone()) }
+    filter.relationship_kinds.retain { kind => pending.contains(saved_relationship(kind)) }
+    if pending.len() != filter.relationship_kinds.len() { return SavedFilter {} }
+    pending.clear()
+    for resolution in resolutions { pending.insert(resolution.clone()) }
+    filter.target_resolutions.retain { resolution => pending.contains(saved_resolution(resolution)) }
+    if pending.len() != filter.target_resolutions.len() { return SavedFilter {} }
+    filter
+}
+
+priv fn filter_json(filter: SavedFilter) -> str {
+    let kinds = Vec.new<str>()
+    let resolutions = Vec.new<str>()
+    for kind in filter.relationship_kinds { kinds.push(saved_relationship(kind)) }
+    for kind in filter.target_resolutions { resolutions.push(saved_resolution(kind)) }
+    std.json.encode(FilterSettings { version: .Some(2), include_tests: filter.include_tests,
+        include_generated: filter.include_generated, include_unavailable: filter.include_unavailable,
+        relationship_kinds: .Some(move kinds), target_resolutions: .Some(move resolutions) })
+}

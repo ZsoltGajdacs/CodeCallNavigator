@@ -64,11 +64,17 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
     if loaded.descriptor.project != task.project { return false }
     if desk.project == task.project {
         desk.auto_fit = false
+        reconcile_navigation(mut desk.navigation, loaded.graph)
         if !survives(loaded.graph, desk.here.focus) { desk.here.focus = .None }
         if !survives(loaded.graph, desk.selection) { desk.selection = .None }
         desk.past = retained_locations(loaded.graph, desk.past, desk.here)
         desk.future = retained_locations(loaded.graph, desk.future, desk.here)
     } else {
+        desk.navigation = default_navigation()
+        desk.settings.selected_builds.clear()
+        desk.settings.selected_targets = .None
+        desk.settings.cargo_options = .None
+        desk.settings.root = task.project.clone()
         desk.here = Location {}
         desk.past.clear()
         desk.future.clear()
@@ -76,6 +82,17 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
         desk.camera = Camera {}
         desk.auto_fit = true
     }
+    desk.store.unavailable = .None
+    let key = project_identity(loaded.descriptor.project)
+    if loaded.descriptor.roots.is_empty() {
+        let _ = desk.settings.linked_roots.remove(key)
+    } else {
+        desk.settings.linked_roots.insert(key, loaded.descriptor.roots.clone())
+    }
+    desk.store.marker = .None
+    desk.store.retain = false
+    desk.settings.active_folder = .Some(loaded.descriptor.project.clone())
+    remember_project(mut desk.settings, loaded.descriptor.project)
     desk.project = loaded.descriptor.project.clone()
     desk.generation = digest.clone()
     desk.roots = loaded.descriptor.roots.clone()

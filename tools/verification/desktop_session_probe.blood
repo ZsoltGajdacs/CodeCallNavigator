@@ -1,0 +1,57 @@
+namespace ccn_desktop
+
+priv fn settle_workspace(mut desk: Desktop, lane: StoreLane) needs { Processes } fails { ClientError } {
+    let start = std.perf.now_ns()
+    while storage_busy(desk.store) {
+        pump_storage(mut desk, lane)
+        if desk.store.error is .Some(reason) { fail reason.clone() }
+        if std.perf.now_ns() - start > 60000000000 { fail protocol("Workspace deadline exceeded") }
+        Processes.pause()
+    }
+}
+
+priv fn workspace_case(lane: StoreLane, source: str, mode: str) -> str needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    let action: Action = if source == "-" { .Restore } else { .ImportCopy(source.clone()) }
+    if !dispatch(mut desk, action) { fail protocol("Cannot restore workspace") }
+    settle_workspace(mut desk, lane)?
+    if mode == "save" || mode == "queue" {
+        if !dispatch(mut desk, .Retain) { fail protocol("Missing graph to retain") }
+        pump_storage(mut desk, lane)
+        if mode == "queue" {
+            for path in ["/draft", "/latest"] {
+                if !dispatch(mut desk, .EditRoot(path.clone())) || !dispatch(mut desk, .Save) {
+                    fail protocol("Cannot queue save")
+                }
+            }
+        }
+        settle_workspace(mut desk, lane)?
+    } else if mode != "read" { fail protocol("Unknown workspace scenario") }
+    let frame = Frame { width: 800.0, height: 600.0, scale: 2.0, now_ms: 10 }
+    let metrics = TextMetrics { width: 50.0, ascent: 12.0, descent: 4.0 }
+    let view = publish(desk, frame, metrics)
+    let report = view.with({ v =>
+        let text = "{\"project\":${std.json.encode(v.project)},\"generation\":${std.json.encode(v.generation)}"
+        text.push(",\"root\":${std.json.encode(v.settings.root)},\"active_folder\":${std.json.encode(v.settings.active_folder)}")
+        text.push(",\"recents\":${std.json.encode(v.settings.recent_projects)},\"sidebar_width\":${std.json.encode(v.settings.sidebar_width)}")
+        text.push(",\"depth\":${v.navigation.depth},\"cache\":${std.json.encode(v.retained)}}")
+        text
+    })
+    view.release()
+    report
+}
+
+priv fn workspace_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, Processes, SessionDb, std.tasks.Tasks } {
+    let target = StoreTarget { engine: std.sys.Env.arg(1) ?? return 2, path: std.sys.Env.arg(2) ?? return 2 }
+    let source = std.sys.Env.arg(3) ?? return 2
+    let mode = std.sys.Env.arg(4) ?? return 2
+    with_storage(target, { lane =>
+        let result = try workspace_case(lane, source, mode)
+        let status: u8 = if result.is_err() { 1 } else { 0 }
+        let text = match result { .Ok(report) => report, .Err(reason) => probe_error(reason) }
+        match try std.sys.Stdio.write_out_no_sigpipe("$text\n") {
+            .Ok(_) => status,
+            .Err(_) => 3,
+        }
+    })
+}

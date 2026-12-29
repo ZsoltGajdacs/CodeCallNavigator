@@ -1,0 +1,117 @@
+namespace ccn_desktop
+
+priv enum StorageIntent { Read(Option<str>), Save, Retain }
+priv enum StoreRequest { Read(Option<str>), Write(WorkspaceSession), Retain(Descriptor, Option<CacheMarker>) }
+priv struct StoreJob { id: u64, request: StoreRequest }
+priv struct Restored { session: WorkspaceSession, loaded: Option<Loaded> }
+priv enum Stored { Opened(Restored), Written, Retained(CacheMarker) }
+priv struct StoreReply { id: u64, result: Result<Stored, ClientError> }
+priv struct StorageStamp { id: u64, epoch: u64, revision: u64, reading: bool }
+priv struct StorageState {
+    active: Option<StorageStamp> = .None
+    unavailable: Option<Descriptor> = .None
+    read_revision: u64 = 0
+    read: Option<StorageIntent> = .None
+    save: bool = false
+    retain: bool = false
+    marker: Option<CacheMarker> = .None
+    error: Option<ClientError> = .None
+}
+
+priv fn storage_busy(state: StorageState) -> bool {
+    state.active.is_some() || state.read.is_some() || state.save || state.retain
+}
+
+priv fn queue_storage(mut desk: Desktop, intent: StorageIntent) -> bool {
+    if desk.closing { return false }
+    if desk.store.read.is_some() || (desk.store.active is .Some(active) && active.reading) { return false }
+    match intent {
+        .Read(_) => {
+            if storage_busy(desk.store) || desk.progress.is_some() { return false }
+            desk.store.read_revision = desk.revision + 1
+            desk.store.read = .Some(intent.clone())
+        },
+        .Retain => {
+            if desk.saved.is_none() { return false }
+            desk.store.retain = true
+        },
+        .Save => desk.store.save = true,
+    }
+    desk.store.error = .None
+    true
+}
+
+priv fn current_session(desk: Desktop) -> WorkspaceSession {
+    let nav = desk.navigation.clone()
+    nav.location = desk.here.clone()
+    nav.selection = desk.selection.clone()
+    nav.camera = desk.camera
+    let context = if desk.loaded.is_some() { desk.saved.clone() } else { desk.store.unavailable.clone() }
+    WorkspaceSession { settings: desk.settings.clone(), navigation: nav, context, marker: desk.store.marker.clone() }
+}
+
+// One writer. A pending save captures the latest accepted state only when
+// the previous operation has finished, including any newly accepted marker.
+priv fn take_storage(mut desk: Desktop) -> Option<StoreJob> {
+    if desk.closing || desk.store.active.is_some() { return .None }
+    let request: StoreRequest = if desk.store.read.take() is .Some(.Read(copy)) {
+        if desk.revision != desk.store.read_revision { return .None }
+        .Read(copy.clone())
+    } else if desk.store.retain {
+        desk.store.retain = false
+        let context = desk.saved.clone() ?? return .None
+        .Retain(context, desk.store.marker.clone())
+    } else if desk.store.save {
+        desk.store.save = false
+        .Write(current_session(desk))
+    } else { return .None }
+    desk.sequence += 1
+    desk.store.active = .Some(StorageStamp { id: desk.sequence, epoch: desk.epoch,
+        revision: desk.revision, reading: request is .Read(_) })
+    .Some(StoreJob { id: desk.sequence, request })
+}
+
+priv fn restore_session(mut desk: Desktop, move restored: Restored) -> bool {
+    let Restored { session, loaded } = move restored
+    if loaded is .Some(graph) {
+        if !begin_open(mut desk, graph.descriptor.project) { return false }
+        let ticket = desk.ticket
+        if !adopt(mut desk, ticket, move graph) { return false }
+    } else {
+        if desk.loaded.is_some() { return false }
+        desk.store.unavailable = session.context.clone()
+    }
+    desk.settings = session.settings
+    desk.navigation = session.navigation
+    desk.store.marker = session.marker
+    desk.here = desk.navigation.location.clone()
+    desk.selection = desk.navigation.selection.clone()
+    desk.camera = desk.navigation.camera
+    desk.auto_fit = false
+    desk.past.clear()
+    desk.future.clear()
+    true
+}
+
+priv fn accept_storage(mut desk: Desktop, move reply: StoreReply) -> bool {
+    let .Some(active) = desk.store.active else { return false }
+    if reply.id != active.id { return false }
+    let stale = desk.closing || active.epoch != desk.epoch || (active.reading && active.revision != desk.revision)
+    desk.store.active = .None
+    if stale { return false }
+    match reply.result {
+        .Err(reason) => desk.store.error = .Some(reason.clone()),
+        .Ok(.Written) => {},
+        .Ok(.Opened(restored)) => {
+            if !restore_session(mut desk, move restored) { return false }
+        },
+        .Ok(.Retained(marker)) => {
+            let .Some(current) = desk.saved else { return false }
+            if !cache_matches(current, .Some(marker.clone()), .Some(marker.cache_generation.clone())) { return false }
+            desk.store.marker = .Some(move marker)
+            desk.store.save = true
+        },
+    }
+    desk.revision += 1
+    true
+}

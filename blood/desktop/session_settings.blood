@@ -1,0 +1,200 @@
+namespace ccn_desktop
+
+@derive(std.Json, Eq)
+pub struct BuildChoice { path: str, kind: str }
+@derive(std.Json, Eq)
+pub struct CargoSettings {
+    features: Vec<str> = []
+    no_default_features: bool = false
+    target_triple: Option<str> = .None
+}
+
+pub struct ProjectSettings {
+    root: str = ""
+    active_folder: Option<str> = .None
+    recent_projects: Vec<str> = []
+    linked_roots: Map<str,Vec<RootPath>> = Map.new()
+    selected_builds: Vec<str> = []
+    selected_targets: Option<Vec<BuildChoice>> = .None
+    cargo_options: Option<CargoSettings> = .None
+    sidebar_width: f64 = 280.0
+    sidebar_open: bool = true
+    inspector_width: f64 = 300.0
+    inspector_open: bool = true
+    drawer: str = "repository"
+}
+
+priv fn default_settings() -> ProjectSettings { ProjectSettings {} }
+
+// This key is only for history and settings lookup. Actual CLI paths retain
+// their spelling, including aliases. Never resolve a symlink during restore.
+priv fn project_identity(path: str) -> str {
+    let value = path.trim()
+    if value.is_empty() || value.contains("\0") { return "" }
+    std.path.normalize(value)
+}
+
+priv fn project_roots(settings: ProjectSettings, project: str) -> Vec<RootPath> {
+    settings.linked_roots.lookup(project_identity(project)) ?? []
+}
+
+priv fn remember_project(mut settings: ProjectSettings, project: str) {
+    let key = project_identity(project)
+    if key.is_empty() { return }
+    let history = Vec.new<str>()
+    history.push(key.clone())
+    for item in settings.recent_projects {
+        if item != key { history.push(item.clone()) }
+        if history.len() == 8 { break }
+    }
+    settings.recent_projects = move history
+}
+
+priv fn settings_linked(project: str, pairs: std.json.DocNode) -> Vec<RootPath> fails { ClientError } {
+    if !pairs.is_array() { fail protocol("Expected linked root pairs") }
+    let roots = Vec.new<RootPath>()
+    let rows = pairs.elems()
+    while rows.next(pairs) is .Some(row) {
+        if !row.is_array() || row.len() != 2 { fail protocol("Invalid linked root pair") }
+        let name = row.at(0) ?? fail protocol("Missing linked name")
+        let path = row.at(1) ?? fail protocol("Missing linked path")
+        roots.push(RootPath { name: name.as_str() ?? fail protocol("Invalid linked name"),
+            path: path.as_str() ?? fail protocol("Invalid linked path") })
+    }
+    let address = descriptor_for(project, roots, .None)?
+    address.roots
+}
+
+priv fn settings_projects(mut settings: ProjectSettings, root: std.json.DocNode, context: Option<Descriptor>) {
+    if root.get("recent_projects") is .Some(items) && items.is_array() {
+        let i = items.len()
+        while i > 0 {
+            i -= 1
+            if items.at(i) is .Some(item) && item.as_str() is .Some(path) { remember_project(mut settings, path) }
+        }
+    }
+    if root.get("linked_roots") is .Some(links) && links.is_object() {
+        let entries = links.fields()
+        while entries.next(links) is .Some(pair) {
+            let key = project_identity(pair.key_str())
+            let paths = settings_linked(key, pair.value) ?? continue
+            settings.linked_roots.insert(key, move paths)
+        }
+    }
+    if settings.active_folder is .Some(folder) {
+        let active = folder.clone()
+        remember_project(mut settings, active)
+        if context is .Some(saved) && !saved.roots.is_empty() {
+            settings.linked_roots.insert(project_identity(active), saved.roots.clone())
+        }
+    }
+}
+
+priv fn settings_cargo(n: std.json.DocNode) -> Option<CargoSettings> {
+    if !n.is_object() { return .None }
+    let fields = n.fields()
+    while fields.next(n) is .Some(pair) {
+        match pair.key_str() {
+            "features" | "no_default_features" | "target_triple" => {},
+            _ => return .None,
+        }
+    }
+    let options = ccn_core.CargoOptions {}
+    if n.get("features").is_some() { options.features = string_rows(n, "features") ?? return .None }
+    if n.get("no_default_features") is .Some(disabled) { options.no_default_features = disabled.as_bool() ?? return .None }
+    if n.get("target_triple") is .Some(triple) && !triple.is_null() {
+        options.target_triple = .Some(triple.as_str() ?? return .None)
+    }
+    if (try ccn_core.normalize_cargo(mut options)).is_err() { return .None }
+    .Some(CargoSettings { features: move options.features, no_default_features: options.no_default_features,
+        target_triple: move options.target_triple })
+}
+
+priv fn settings_width(n: std.json.DocNode, key: str, fallback: f64, minimum: f64, maximum: f64) -> f64 {
+    let field = n.get(key) ?? return fallback
+    let value = field.as_f64() ?? return fallback
+    if !value.is_finite() { return fallback }
+    if value < minimum { return minimum }
+    if value > maximum { return maximum }
+    value
+}
+
+priv fn restore_settings(root: std.json.DocNode, context: Option<Descriptor>) -> ProjectSettings {
+    let settings = default_settings()
+    settings.root = string_value(root, "root") ?? ""
+    let explicit = string_value(root, "active_folder") ?? ""
+    let active = if !explicit.trim().is_empty() { explicit.trim().clone() }
+        else if context is .Some(saved) { saved.project.clone() } else { settings.root.trim().clone() }
+    if !active.is_empty() && !active.contains("\0") { settings.active_folder = .Some(active.clone()) }
+    settings_projects(mut settings, root, context)
+    // Legacy sessions could contain an uncommitted draft in root. Never
+    // apply that draft's targets to the loaded project.
+    if !explicit.trim().is_empty() || project_identity(settings.root) == project_identity(active) {
+        settings.selected_builds = string_rows(root, "selected_builds") ?? []
+        if root.get("selected_targets") is .Some(rows) && !rows.is_null() {
+            if (try std.json.decode_bytes<Vec<BuildChoice>>(rows.raw_bytes())) is .Ok(targets) {
+                settings.selected_targets = .Some(move targets)
+            }
+        }
+        if root.get("cargo_options") is .Some(cargo) { settings.cargo_options = settings_cargo(cargo) }
+    }
+    if root.get("presentation") is .Some(prefs) && prefs.is_object() {
+        settings.sidebar_width = settings_width(prefs, "sidebar_width", 280.0, 240.0, 400.0)
+        settings.inspector_width = settings_width(prefs, "inspector_width", 300.0, 260.0, 420.0)
+        if prefs.get("sidebar_open") is .Some(value) { settings.sidebar_open = value.as_bool() ?? true }
+        if prefs.get("inspector_open") is .Some(value) { settings.inspector_open = value.as_bool() ?? true }
+    }
+    settings
+}
+
+priv fn settings_links(settings: ProjectSettings) -> str {
+    let keys = settings.linked_roots.keys()
+    keys.sort()
+    let out = "{"
+    for key in keys {
+        let roots = settings.linked_roots.get_view(key) ?? continue
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":[")
+        for i in 0..roots.len() {
+            if i != 0 { out.push(",") }
+            out.push("[")
+            out.push(std.json.encode(roots[i].name))
+            out.push(",")
+            out.push(std.json.encode(roots[i].path))
+            out.push("]")
+        }
+        out.push("]")
+    }
+    out.push("}")
+    out
+}
+
+priv fn settings_fields(settings: ProjectSettings) -> str {
+    let out = "\"root\":"
+    out.push(std.json.encode(settings.root))
+    out.push(",\"active_folder\":")
+    out.push(std.json.encode(settings.active_folder))
+    out.push(",\"recent_projects\":")
+    out.push(std.json.encode(settings.recent_projects))
+    out.push(",\"linked_roots\":")
+    out.push(settings_links(settings))
+    out.push(",\"selected_builds\":")
+    out.push(std.json.encode(settings.selected_builds))
+    out.push(",\"selected_targets\":")
+    out.push(std.json.encode(settings.selected_targets))
+    if settings.cargo_options is .Some(options) {
+        out.push(",\"cargo_options\":")
+        out.push(std.json.encode(options))
+    }
+    out.push(",\"presentation\":{\"sidebar_width\":")
+    out.push(std.json.encode(settings.sidebar_width))
+    out.push(",\"sidebar_open\":")
+    out.push(std.json.encode(settings.sidebar_open))
+    out.push(",\"inspector_width\":")
+    out.push(std.json.encode(settings.inspector_width))
+    out.push(",\"inspector_open\":")
+    out.push(std.json.encode(settings.inspector_open))
+    out.push(",\"drawer\":\"repository\"}")
+    out
+}

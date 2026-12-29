@@ -1,0 +1,55 @@
+namespace ccn_desktop
+
+test "draft folders never take over legacy build selections or linked root ownership" {
+    let source = client_document(r#"{"root":"/draft","recent_projects":["/one","/work/../one","/two"],"selected_builds":["/draft/Cargo.toml"],"selected_targets":[{"kind":"cargo","path":"/draft/Cargo.toml"}],"cargo_options":{"features":["other"]},"linked_roots":{"/active":[["outdated","/old"]],"/two":[["common","/shared"]]}}"#)?
+    let graph = descriptor_for("/active", [RootPath { name: "shared", path: "/alias" }], .None)?
+    let restored = restore_settings(source.root(), .Some(graph))
+    assert restored.root == "/draft" && restored.active_folder == .Some("/active")
+    assert restored.recent_projects == ["/active", "/one", "/two"]
+    assert restored.selected_builds.is_empty() && restored.selected_targets.is_none() && restored.cargo_options.is_none()
+    assert project_roots(restored, "/active/.") == [RootPath { name: "shared", path: "/alias" }]
+    assert project_roots(restored, "/two") == [RootPath { name: "common", path: "/shared" }]
+}
+
+test "selection distinguishes empty targets from legacy paths and preserves Cargo options through save" {
+    let source = client_document(r#"{"root":"/editing","active_folder":" /app ","selected_builds":["/app/Cargo.toml"],"selected_targets":[],"cargo_options":{"features":["plain"],"no_default_features":true,"target_triple":"aarch64-apple-darwin"},"presentation":{"sidebar_width":337.5,"sidebar_open":false,"inspector_open":false,"drawer":"legacy"},"linked_roots":{"/app":[["lib","/strange\"dir"]]}}"#)?
+    let first = restore_settings(source.root(), .None)
+    let fields = settings_fields(first)
+    let saved = client_document("{$fields}")?
+    let restored = restore_settings(saved.root(), .None)
+    assert restored.root == "/editing" && restored.active_folder == .Some("/app")
+    assert restored.selected_builds == ["/app/Cargo.toml"]
+    assert restored.selected_targets is .Some(targets) && targets.is_empty()
+    assert restored.cargo_options is .Some(options) && options.features == ["plain"] &&
+        options.no_default_features && options.target_triple == .Some("aarch64-apple-darwin")
+    assert restored.sidebar_width == 337.5 && restored.inspector_width == 300.0
+    assert !restored.sidebar_open && !restored.inspector_open && restored.drawer == "repository"
+    assert project_roots(restored, "/app") == [RootPath { name: "lib", path: "/strange\"dir" }]
+    assert saved.root().get("graph_context").is_none() && saved.root().get("navigation").is_none()
+}
+
+test "corrupt workspace sections cannot erase independently valid choices" {
+    let source = client_document(r#"{"root":"/app","navigation":"corrupt","linked_roots":{"/app":[["a","/ok"],["a","/repeat"]],"/two":[["lib","/ok"]]},"selected_builds":[42],"selected_targets":[{"kind":"gradle","path":"/app"},{"kind":"maven","path":"/app"}],"cargo_options":{"features":["--flag"]},"presentation":{"sidebar_width":3,"inspector_width":999,"sidebar_open":"broken","inspector_open":false}}"#)?
+    let restored = restore_settings(source.root(), .None)
+    assert restored.selected_builds.is_empty() && restored.cargo_options.is_none()
+    assert restored.selected_targets is .Some(choices) && choices.len() == 2 && choices[1].kind == "maven"
+    assert restored.sidebar_width == 240.0 && restored.inspector_width == 420.0
+    assert restored.sidebar_open && !restored.inspector_open
+    assert project_roots(restored, "/app").is_empty() && project_roots(restored, "/two").len() == 1
+}
+
+test "recent projects are bounded lexical paths and legacy path-only selections stay unambiguous" {
+    let input = client_document(r#"{"root":"/apps/0","selected_builds":["/apps/0/pom.xml"]}"#)?
+    let settings = restore_settings(input.root(), .None)
+    assert settings.selected_targets.is_none() && settings.selected_builds == ["/apps/0/pom.xml"]
+    for i in 1..13 { remember_project(mut settings, "/apps/$i") }
+    remember_project(mut settings, " /apps/11/../10 ")
+    remember_project(mut settings, "   ")
+    assert settings.recent_projects.len() == 8
+    assert settings.recent_projects[0] == "/apps/10" && settings.recent_projects[1] == "/apps/12"
+    assert settings.recent_projects[3] == "/apps/9" && settings.recent_projects[7] == "/apps/5"
+    assert settings.root == "/apps/0" && settings.active_folder == .Some("/apps/0")
+    let fields = settings_fields(settings)
+    let saved = client_document("{$fields}")?
+    assert saved.root().get("cargo_options").is_none()
+}

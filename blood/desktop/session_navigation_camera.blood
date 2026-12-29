@@ -1,0 +1,70 @@
+namespace ccn_desktop
+
+priv fn saved_point(value: Option<std.json.DocNode>) -> Option<Point> {
+    let n = value ?? return .None
+    if !n.is_array() || n.len() != 2 { return .None }
+    let a = n.at(0) ?? return .None
+    let b = n.at(1) ?? return .None
+    let x = a.as_f64() ?? return .None
+    let y = b.as_f64() ?? return .None
+    if !x.to_f32().is_finite() || !y.to_f32().is_finite() { return .None }
+    .Some(Point { x, y })
+}
+
+priv fn saved_camera(value: Option<std.json.DocNode>) -> Option<Camera> {
+    let n = value ?? return .None
+    let pan = saved_point(n.get("pan")) ?? return .None
+    let zoom = saved_value<f64>(n, "zoom") ?? return .None
+    .Some(Camera { x: pan.x, y: pan.y, zoom })
+}
+
+priv fn saved_connection(n: std.json.DocNode, index: u64) -> ConnectionView {
+    let state = ConnectionView {}
+    if n.get("connection_modes") is .Some(modes) && modes.len() == 2 && modes.at(index) is .Some(mode) { state.listing = mode.as_str() == .Some("Listing") }
+    if n.get("overview_depths") is .Some(depths) && depths.len() == 2 && depths.at(index) is .Some(row) {
+        if row.as_u64() is .Some(depth) && depth <= std.u32.MAX.to_u64() { state.depth = .Some(depth) }
+    }
+    // Boundary overview layout 4 changed world coordinates. Older cameras
+    // cannot frame that canvas, but the entry overview camera is independent.
+    if index == 0 || saved_value<u32>(n, "boundary_overview_camera_layout") == .Some(4u32) {
+        if n.get("overview_cameras") is .Some(cameras) && cameras.len() == 2 {
+            state.camera = saved_camera(cameras.at(index))
+        }
+    }
+    if n.get("listing_offsets") is .Some(offsets) && offsets.len() == 2 {
+        state.offset = saved_point(offsets.at(index))
+    }
+    state
+}
+
+priv fn checked_camera(camera: Camera, overview: bool) -> Camera {
+    let frame = camera
+    if !frame.x.to_f32().is_finite() || !frame.y.to_f32().is_finite() {
+        frame.x = 24.0
+        frame.y = 24.0
+    }
+    let minimum = if overview { 0.00000001 } else { 0.08 }
+    if !frame.zoom.to_f32().is_finite() { frame.zoom = 1.0 }
+    if frame.zoom < minimum { frame.zoom = minimum }
+    if frame.zoom > 3.0 { frame.zoom = 3.0 }
+    frame
+}
+
+priv fn sanitize_connection(mut state: ConnectionView) {
+    if state.depth is .Some(depth) { state.depth = .Some(std.num.clamp(depth, 1u64, 64u64)) }
+    if state.camera is .Some(camera) { state.camera = .Some(checked_camera(camera, true)) }
+}
+
+priv fn sanitize_navigation(mut nav: SavedNavigation) {
+    let overview = match nav.location.mode {
+        .Project => false,
+        .EntryPoints => nav.entry_point.is_none() && !nav.entries.listing,
+        .Boundaries => nav.boundary_gateway.is_none() && nav.architecture_group.is_none() && !nav.boundaries.listing,
+    }
+    nav.camera = checked_camera(nav.camera, overview)
+    nav.depth = std.num.clamp(nav.depth, 1u64, 64u64)
+    sanitize_connection(mut nav.entries)
+    sanitize_connection(mut nav.boundaries)
+    if nav.entry_point.is_none() || nav.entry_witness.len() > 65 { nav.entry_witness.clear() }
+    if nav.path_from.is_none() || nav.path_to.is_none() { nav.show_path = false }
+}

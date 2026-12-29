@@ -24963,6 +24963,48 @@
       "purpose": "Only a running compiler and its engine can prove shutdown reaps descendants and preserves the readable generation."
     },
     {
+      "id": "tests/test_blood_desktop_session.py::DesktopSession.test_import_queue_restart_and_cache_recovery",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_session.py",
+      "test_name": "test_blood_desktop_session.DesktopSession.test_import_queue_restart_and_cache_recovery",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only real CLI and copied SQLite sessions verify opt-in import, latest pending writes, restart and derived-cache recovery without modifying the original."
+    },
+    {
+      "id": "tests/test_blood_desktop_session.py::DesktopSession.test_reject_foreign_formats_and_failed_save",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_session.py",
+      "test_name": "test_blood_desktop_session.DesktopSession.test_reject_foreign_formats_and_failed_save",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Exercise immutable foreign catalog rejection and a real SQLite journal failure while preserving the previous committed workspace."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

@@ -1,0 +1,156 @@
+namespace ccn_desktop
+
+priv shareable extern service SessionDb {
+    fn open(path: [u8], mode: u64, mut error: [u8]) -> u64 = "ccn_sql_open"
+    fn close(db: u64, mut error: [u8]) -> u64 = "ccn_sql_close"
+    fn run(db: u64, mode: u64, sql: [u8], params: [u8], mut error: [u8]) -> u64 = "ccn_sql_run"
+    fn read(db: u64, mut out: [u8]) -> u64 = "ccn_sql_read"
+    fn free(db: u64) -> u64 = "ccn_sql_free"
+}
+
+// This format is independent of Rust's unversioned catalog. The desktop
+// has one saved workspace and one replaceable, noncanonical presentation.
+priv const WORKSPACE_TABLE: str = "CREATE TABLE workspace(slot INTEGER PRIMARY KEY CHECK(slot=1), session TEXT NOT NULL)"
+priv const PRESENTATION_TABLE: str = "CREATE TABLE presentation(slot INTEGER PRIMARY KEY CHECK(slot=1), marker TEXT NOT NULL, snapshot TEXT NOT NULL)"
+
+priv fn session_error(operation: str, error: [u8]) -> ClientError {
+    let n = 0u64
+    while n < error.len() && error[n] != 0 { n += 1 }
+    let detail = std.bytes.to_str(error[..n]) ?? "Unknown SQLite error"
+    ClientError { kind: .Transport, code: "session_storage", message: "Workspace $operation failed: $detail" }
+}
+
+priv fn session_open(path: str, mode: u64) -> u64 needs { SessionDb } fails { ClientError } {
+    let suffix = if mode == 3 { "/catalog.sqlite3" } else { "/ccn-blood-v1.sqlite3" }
+    if !path.starts_with("/") || !path.ends_with(suffix) || path.contains("\0") ||
+        path.contains("/../") || path.contains("/./") || path.contains("//") {
+        fail protocol("Expected an absolute workspace path ending in $suffix")
+    }
+    let error = Vec.filled<u8>(512, 0)
+    let db = SessionDb.open(path, mode, mut error)
+    if db == 0 { fail session_error("open", error) }
+    db
+}
+
+// Closing an uncommitted connection rolls the transaction back, including DDL.
+priv fn session_close(db: u64) needs { SessionDb } fails { ClientError } {
+    let error = Vec.filled<u8>(512, 0)
+    if SessionDb.close(db, mut error) == 0 { fail session_error("close", error) }
+}
+
+priv fn session_statement(db: u64, mode: u64, sql: str, params: [str]) -> u64 needs { SessionDb } fails { ClientError } {
+    let encoded = Vec.new<u8>()
+    for value in params {
+        encoded.push(2)
+        encoded.push_u64_le(value.len())
+        encoded.push_str(value)
+    }
+    let error = Vec.filled<u8>(512, 0)
+    let status = SessionDb.run(db, mode, sql, encoded, mut error)
+    if status == 0 { fail session_error("statement", error) }
+    status - 1
+}
+
+// All queries return at most one text cell. Reject wrong types, duplicates
+// and malformed lengths instead of coercing corrupt settings to defaults.
+priv fn session_text(db: u64, sql: str, params: [str]) -> Option<str> needs { SessionDb } fails { ClientError } {
+    let size = session_statement(db, 1, sql, params)?
+    if size == 0 { return .None }
+    let bytes = Vec.filled<u8>(size, 0)
+    let copied = SessionDb.read(db, mut bytes)
+    let freed = SessionDb.free(db)
+    if copied == 0 || freed == 0 { fail protocol("Workspace result transfer failed") }
+    let reader = std.bytes.Reader.new(bytes)
+    let invalid = protocol("Invalid workspace text cell")
+    if (reader.u64_le() ?? 0) != 1 || (reader.u8() ?? 0) != 2 { fail invalid }
+    let length = reader.u64_le() ?? fail invalid
+    if length != reader.remaining() { fail invalid }
+    let text = std.bytes.to_str(reader.take(length) ?? fail invalid) ?? fail invalid
+    .Some(text)
+}
+
+// Only a checkpointed copy is supported. Immutable mode cannot recover a WAL
+// or create sidecars. Do not follow the Rust catalog's active graph pointer.
+priv fn import_copy(path: str) -> str needs { SessionDb } fails { ClientError } {
+    let db = session_open(path, 3)?
+    defer session_close(db)?
+    let known = session_text(db, """
+        SELECT 'rust' WHERE (SELECT application_id FROM pragma_application_id)=0
+          AND (SELECT user_version FROM pragma_user_version)=0
+          AND (SELECT count(*) FROM sqlite_schema)=2
+          AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='index' AND name='sqlite_autoindex_catalog_1')
+          AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='catalog'
+            AND lower(replace(sql,' ',''))='createtablecatalog(keytextprimarykey,valuetextnotnull)')
+    """, [])?
+    if known.is_none() { fail protocol("Unsupported Rust workspace catalog") }
+    session_text(db, "SELECT value FROM catalog WHERE key='session'", [])? ??
+        fail protocol("Copied Rust catalog contains no session")
+}
+
+priv fn workspace_begin(db: u64, writing: bool) needs { SessionDb } fails { ClientError } {
+    let _ = session_statement(db, 2, if writing { "BEGIN IMMEDIATE" } else { "BEGIN" }, [])?
+    let schema = session_text(db, """
+        SELECT CASE
+          WHEN application_id=0 AND user_version=0 AND NOT EXISTS (SELECT 1 FROM sqlite_schema)
+            THEN 'empty'
+          WHEN application_id=0x43434E42 AND user_version=1 AND (SELECT count(*) FROM sqlite_schema)=2
+            AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace' AND sql=?1)
+            AND EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='presentation' AND sql=?2)
+            THEN 'blood'
+          ELSE 'unknown' END
+        FROM pragma_application_id, pragma_user_version
+    """, [WORKSPACE_TABLE, PRESENTATION_TABLE])?
+    if schema == .Some("blood") {
+        // Check the document in the same transaction. A newer writer may
+        // change its format without changing the SQLite table layout.
+        let supported = session_text(db, """
+            SELECT 'v1' WHERE NOT EXISTS (SELECT 1 FROM workspace)
+              OR EXISTS (SELECT 1 FROM workspace WHERE CASE WHEN json_valid(session)
+                THEN json_type(session,'$$.blood_workspace')='integer'
+                 AND json_extract(session,'$$.blood_workspace')=1 ELSE 0 END)
+        """, [])?
+        if supported.is_none() { fail protocol("Unsupported Blood session version") }
+        return
+    }
+    if !writing || schema != .Some("empty") { fail protocol("Unsupported Blood workspace database") }
+    let _ = session_statement(db, 2, WORKSPACE_TABLE, [])?
+    let _ = session_statement(db, 2, PRESENTATION_TABLE, [])?
+    let _ = session_statement(db, 2, "PRAGMA application_id=0x43434E42; PRAGMA user_version=1", [])?
+}
+
+priv fn workspace_read(path: str, sql: str) -> Option<str> needs { SessionDb } fails { ClientError } {
+    let db = session_open(path, 1)?
+    defer session_close(db)?
+    workspace_begin(db, false)?
+    session_text(db, sql, [])?
+}
+
+priv fn workspace_replace(path: str, sql: str, params: [str]) needs { SessionDb } fails { ClientError } {
+    let db = session_open(path, 0)?
+    defer session_close(db)?
+    workspace_begin(db, true)?
+    if session_statement(db, 0, sql, params)? != 1 { fail protocol("Workspace write did not replace one row") }
+    let _ = session_statement(db, 2, "COMMIT", [])?
+}
+
+priv fn read_workspace(path: str) -> Option<str> needs { SessionDb } fails { ClientError } {
+    let db = session_open(path, 0)?
+    defer session_close(db)?
+    workspace_begin(db, true)?
+    let saved = session_text(db, "SELECT session FROM workspace WHERE slot=1", [])?
+    let _ = session_statement(db, 2, "COMMIT", [])?
+    saved
+}
+
+priv fn write_workspace(path: str, text: str) needs { SessionDb } fails { ClientError } {
+    workspace_replace(path, "INSERT OR REPLACE INTO workspace VALUES(1,?1)", [text.clone()])?
+}
+
+priv fn retain_snapshot(path: str, key: str, snapshot: str) needs { SessionDb } fails { ClientError } {
+    if key.is_empty() || snapshot.is_empty() { fail protocol("Empty presentation cache entry") }
+    workspace_replace(path, "INSERT OR REPLACE INTO presentation VALUES(1,?1,?2)", [key.clone(), snapshot.clone()])?
+}
+
+priv fn active_snapshot(path: str) -> Option<str> needs { SessionDb } fails { ClientError } {
+    workspace_read(path, "SELECT marker FROM presentation WHERE slot=1 AND length(snapshot)>0 AND json_valid(snapshot)")?
+}

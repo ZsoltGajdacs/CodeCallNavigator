@@ -1,0 +1,120 @@
+namespace ccn_desktop
+
+priv struct StoreTarget { engine: str, path: str }
+priv struct CapturedSnapshot { loaded: Loaded, wire: str }
+
+// A cache is a disposable copy for profiling. Always open through the CLI.
+// Only retention pins the saved generation. Startup follows Rust and requests
+// the latest generation at the saved project and root mapping.
+priv fn workspace_snapshot(target: StoreTarget, context: Descriptor, stopped: () -> bool)
+    -> CapturedSnapshot needs { Processes } fails { ClientError } {
+    let client = QueryClient { descriptor: context.clone(), pipe: Transport { engine: target.engine.clone() } }
+    let outcome = try query_cli(mut client, .Snapshot, "{}", stopped)
+    disconnect(mut client.pipe)
+    if client.pipe.cleanup_failed { fail cleanup_error("Workspace CLI did not exit") }
+    let reply = match outcome { .Ok(value) => value, .Err(e) => fail e }
+    let graph = client.graph.take() ?? fail protocol("Missing workspace index")
+    let loaded = Loaded { descriptor: client.descriptor, graph }
+    CapturedSnapshot { loaded, wire: move reply.wire }
+}
+
+priv fn open_workspace(target: StoreTarget, copy: Option<str>, stopped: () -> bool)
+    -> Restored needs { Processes, SessionDb } fails { ClientError } {
+    let text = match copy {
+        .Some(path) => import_copy(path)?,
+        .None => read_workspace(target.path)? ?? "{}",
+    }
+    let session = decode_workspace(text)?
+    if copy.is_some() { session.marker = .None }
+    let .Some(previous) = session.context.clone() else {
+        session.marker = .None
+        return Restored { session, loaded: .None }
+    }
+    let address = previous.clone()
+    address.generation = .None
+    let snapshot = match try workspace_snapshot(target, address, stopped) {
+        .Ok(value) => value,
+        .Err(reason) => {
+            if reason.kind == .Engine && reason.code == "graph_missing" {
+                session.marker = .None
+                let defaults = default_navigation()
+                defaults.filter = session.navigation.filter.clone()
+                defaults.location.mode = session.navigation.location.mode
+                session.navigation = move defaults
+                return Restored { session, loaded: .None }
+            }
+            fail reason
+        },
+    }
+    let loaded = move snapshot.loaded
+    reconcile_navigation(mut session.navigation, loaded.graph)
+    if session.marker.is_some() && !cache_matches(loaded.descriptor, session.marker, active_snapshot(target.path)?) {
+        session.marker = .None
+    }
+    session.context = .Some(loaded.descriptor.clone())
+    Restored { session, loaded: .Some(move loaded) }
+}
+
+priv fn storage_effect(target: StoreTarget, request: StoreRequest, stopped: () -> bool)
+    -> Stored needs { Processes, SessionDb } fails { ClientError } {
+    if stopped() { fail job_stopped() }
+    match request {
+        .Read(copy) => .Opened(open_workspace(target, copy, stopped)?),
+        .Write(saved) => {
+            write_workspace(target.path, encode_workspace(saved))?
+            .Written
+        },
+        .Retain(context, existing) => {
+            let marker = marker_for(context)?
+            if existing.is_none() || !cache_matches(context, existing, active_snapshot(target.path)?) {
+                let snapshot = workspace_snapshot(target, context, stopped)?
+                if stopped() { fail job_stopped() }
+                retain_snapshot(target.path, marker.cache_generation, snapshot.wire)?
+            }
+            .Retained(move marker)
+        },
+    }
+}
+
+priv struct StoreLane {
+    incoming: std.sync.Channel<StoreJob>
+    completed: std.sync.Channel<StoreReply>
+}
+
+priv fn storage_loop(target: StoreTarget, lane: StoreLane) -> bool needs { Processes, SessionDb } {
+    let clean = true
+    loop {
+        let job = lane.incoming.recv() ?? break
+        let result = try storage_effect(target, job.request, { => lane.incoming.is_closed() })
+        if result is .Err(reason) && reason.code == "worker_cleanup_failed" { clean = false }
+        let reply = StoreReply { id: job.id, result }
+        if lane.completed.try_send(move reply).is_err() { break }
+    }
+    clean
+}
+
+priv fn with_storage(target: StoreTarget, body: StoreLane -> u8 from { body })
+    -> u8 needs { Processes, SessionDb, std.tasks.Tasks } {
+    let lane = StoreLane { incoming: std.sync.Channel.new<StoreJob>(1), completed: std.sync.Channel.new<StoreReply>(1) }
+    let status = scope(max_concurrency = 1) {
+        let worker = fork { storage_loop(target, lane) }
+        let outcome = body(lane)
+        lane.incoming.close()
+        lane.completed.close()
+        if std.tasks.Task.join_ok(move worker) { outcome } else { 2u8 }
+    }
+    let StoreLane { incoming, completed } = move lane
+    std.sync.Channel.release(move incoming)
+    std.sync.Channel.release(move completed)
+    status
+}
+
+priv fn pump_storage(mut desk: Desktop, lane: StoreLane) {
+    if lane.completed.try_recv() is .Ok(done) { let _ = accept_storage(mut desk, move done) }
+    if take_storage(mut desk) is .Some(job) {
+        let id = job.id
+        if lane.incoming.try_send(move job).is_err() {
+            let _ = accept_storage(mut desk, StoreReply { id, result: .Err(transport_error("Workspace writer stopped")) })
+        }
+    }
+}

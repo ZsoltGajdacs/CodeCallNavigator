@@ -1,0 +1,76 @@
+namespace ccn_desktop
+
+test "restore preserves addressing independently from malformed navigation and a draft path" {
+    let digest = ccn_core.graph_digest("saved")
+    let text = "{\"graph_context\":{\"project\":\"/active\",\"roots\":[[\"lib\",\"/linked\"]],\"generation\":\"$digest\"},\"root\":\"/draft\",\"navigation\":42}"
+    let saved = decode_workspace(text)?
+    let context = saved.context ?? fail protocol("Lost context")
+    assert context.project == "/active" && context.generation == .Some(digest.clone())
+    assert context.roots == [RootPath { name: "lib", path: "/linked" }]
+    assert saved.settings.root == "/draft" && saved.settings.active_folder == .Some("/active")
+    assert saved.navigation.depth == 1
+    let restored = decode_workspace(encode_workspace(saved))?
+    assert restored.context == saved.context
+    assert (try decode_workspace(r#"{"blood_workspace":7}"#)).is_err()
+    assert (try decode_workspace(r#"{"graph_context":{"project":"/bad","generation":"bad"}}"#)).is_err()
+}
+
+test "derived marker requires the same project roots generation and active slot" {
+    let a = job_context("/first", "one")?
+    let b = job_context("/second", "one")?
+    let key = cache_key(a)
+    let marker = marker_for(a)?
+    assert cache_matches(a, .Some(marker.clone()), .Some(key.clone()))
+    assert !cache_matches(a, .Some(marker.clone()), .None)
+    assert !cache_matches(b, .Some(marker.clone()), .Some(key.clone()))
+    assert !cache_matches(job_context("/first", "two")?, .Some(marker.clone()), .Some(key.clone()))
+    let mapped = descriptor_for("/first", [RootPath { name: "lib", path: "/linked" }], a.generation)?
+    assert !cache_matches(mapped, .Some(marker.clone()), .Some(key.clone()))
+}
+
+test "retention serializes saves and coalesces only the pending edit" {
+    let desk = desktop()
+    let a = job_context("/a", "initial")?
+    install_example(mut desk, a)?
+    assert dispatch(mut desk, .Retain)
+    let first = take_storage(mut desk) ?? fail protocol("Missing retention")
+    for path in ["/draft", "/latest"] {
+        assert dispatch(mut desk, .EditRoot(path.clone()))
+        assert dispatch(mut desk, .Save)
+        assert take_storage(mut desk).is_none()
+    }
+    assert accept_storage(mut desk, StoreReply { id: first.id, result: .Ok(.Retained(marker_for(a)?)) })
+    let last = take_storage(mut desk) ?? fail protocol("Missing pending save")
+    let .Write(session) = last.request else { fail protocol("Wrong pending action") }
+    assert session.settings.root == "/latest" && session.context == .Some(a.clone()) && session.marker.is_some()
+    assert accept_storage(mut desk, StoreReply { id: last.id, result: .Err(protocol("disk full")) })
+    assert desk.store.error is .Some(e) && e.message == "disk full" && desk.saved == .Some(a.clone())
+    assert dispatch(mut desk, .Retain)
+    let old = take_storage(mut desk) ?? fail protocol("Missing retention")
+    install_example(mut desk, job_context("/b", "next")?)?
+    assert !accept_storage(mut desk, StoreReply { id: old.id, result: .Ok(.Retained(marker_for(a)?)) })
+    assert desk.store.marker.is_none() && desk.project == "/b"
+}
+
+test "cancelled storage never opens the workspace" {
+    let target = StoreTarget { engine: "", path: "" }
+    let outcome = provide { SessionDb, Processes } {
+        try storage_effect(target, .Read(.None), { => true })
+    }
+    assert outcome is .Err(reason) && reason.kind == .Cancelled
+}
+
+test "a restore cannot overwrite a subsequent edit or queue a save of the empty state" {
+    let desk = desktop()
+    assert dispatch(mut desk, .Restore)
+    assert !dispatch(mut desk, .Save)
+    assert dispatch(mut desk, .EditRoot("/newer"))
+    assert take_storage(mut desk).is_none() && !storage_busy(desk.store)
+    assert dispatch(mut desk, .Restore)
+    let request = take_storage(mut desk) ?? fail protocol("Missing read")
+    assert !dispatch(mut desk, .Save)
+    assert dispatch(mut desk, .Open("/elsewhere"))
+    assert !accept_storage(mut desk, StoreReply { id: request.id, result: .Err(protocol("old")) })
+    assert desk.store.error.is_none() && !storage_busy(desk.store)
+    assert desk.settings.root == "/newer" && desk.progress.is_some()
+}

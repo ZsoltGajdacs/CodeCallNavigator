@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T21:44:51Z'
+updated_date: '2026-12-29T22:00:31Z'
 ---
 ## TASK-150 reference and restore
 
@@ -574,3 +574,13 @@ Reference cases in src/jobs, src/background_work.rs, src/workspace.rs, src/graph
 On macOS arm64 Blood 0.0.26, the development selector passed 39 desktop cases. Focused final changes-_2npsr2u passed 16 stages against the local tooling checkpoint. Setup 11.47 s, compilation 175.87 s, tests 71.49 s, cleanup 2.57 s and other 0.13 s. DesktopJobs ran project round trips, concurrent TypeScript analysis, live source and Graphviz, late delivery during a held view and shutdown with an observed Node descendant against Rust and Blood. Rust read back the retained or refreshed digest. Full-base tooling and native verification remain at phase end.
 
 The private process bridge and latest-pending worker policy can be replaced when standard APIs pass the same cancellation, retirement, descendant cleanup and stale completion tests. This slice uses explicit analysis roots and publishes stage labels and preview identity. TASK-187 owns initial root inference and detailed progress, later projection and source tasks own presentation content. Layout currently reports measured bounds. No native framework is involved.
+
+## TASK-186 projects, session recovery and derived state
+
+Reference src/workspace.rs, src/navigation.rs, src/project_open.rs, src/recent_projects.rs, src/cache_retention.rs and src/presentation_cache.rs. Restore and explicit import of a checkpointed Rust catalog copy keep draft and active folder, descriptor, linked roots, target variants, Cargo options, filter migration, cameras and pane settings independent. As in Rust, startup requests the latest CLI graph at the saved address. Retention pins its digest. Only accepted state can save a matching marker. UI receives prepared settings and commands, with no store access.
+
+Blood uses a separate ccn-blood-v1.sqlite3 file in the supplied directory, a versioned document and one replaceable profiling snapshot rather than Rust generation files. The shared private SQLite adapter has no graph policy. A single worker serializes requests, coalesces pending edits and checks schema and document version in transaction. The profiling copy is never a query source. Return to Rust by reopening the unchanged original. The immutable importer requires a standalone checkpointed copy and ignores Rust cache pointers. The data directory must already exist.
+
+macOS arm64 Blood 0.0.26 focused final changes-9bp0phrq passed all 16 stages after development, including 51 desktop units and 21 integration checks. Setup 11.47 s, compilation 178.23 s, tests 78.66 s, cleanup 2.76 s, other 0.15 s. DesktopSession tested both CLI implementations, new store, alias, draft, malformed navigation, restart, marker loss and replacement, foreign format refusal, rollback journal failure and byte-identical originals. Full-base native and tooling checks remain for phase end.
+
+pkg/cache offers memory eviction and weighted entries. It lacks durable SQLite restart and atomic session marker semantics. Replace this adapter when a standard storage layer passes the same immutable import, failed-write, invalidation and restart tests. In-memory eviction alone cannot replace the durable single-entry cache.

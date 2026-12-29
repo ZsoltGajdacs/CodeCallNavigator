@@ -32,8 +32,9 @@ def _package_spec(member):
     if member == 'desktop':
         fields += ''' ffi: Ffi {
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
-                      "ccn_proc_close", "ccn_proc_pause"]
-            common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+                      "ccn_proc_close", "ccn_proc_pause", "ccn_sql_open", "ccn_sql_close",
+            "ccn_sql_run", "ccn_sql_read", "ccn_sql_free"]
+            common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite"] }
         }'''
     if member == 'ui':
         dep = 'Dep { name: "ccn_desktop", allow_ffi: true }'
@@ -107,13 +108,13 @@ def _local_sources(root):
     _require_local(root)
     for path in root.rglob('*'):
         _require_local(path)
-        if path.parent == root / 'engine' and path.name in {'codec.c', 'database.c', 'storage.c'}:
+        if path.parent == root / 'engine' and path.name in {'codec.c', 'storage.c'}:
             continue
-        if path == root / 'native/process.c':
+        if path in {root / 'native/process.c', root / 'native/database.c'}:
             for line in _read(path).splitlines():
                 if re.match(r'\s*#\s*include\b', line) and not re.fullmatch(
                         r'\s*#\s*include\s*<(?:sys/)?\w+\.h>\s*', line):
-                    raise ValueError(f'Only system headers allowed in shared process library: {line}')
+                    raise ValueError(f'Only system headers allowed in shared native library: {line}')
             continue
         if path.suffix.lower() in {'.c', '.m', '.mm', '.cpp', '.h', '.metal', '.swift', '.a', '.dylib', '.so'}:
             raise ValueError(f'Unreviewed native binding inside Blood workspace: {path}')

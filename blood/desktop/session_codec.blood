@@ -1,0 +1,80 @@
+namespace ccn_desktop
+
+@derive(std.Json, Eq)
+priv struct CacheMarker { source_generation: str, cache_generation: str }
+priv struct WorkspaceSession {
+    settings: ProjectSettings
+    navigation: SavedNavigation
+    context: Option<Descriptor>
+    marker: Option<CacheMarker> = .None
+}
+
+priv fn saved_address(row: std.json.DocNode) -> Descriptor fails { ClientError } {
+    let project = string_value(row, "project")?
+    let roots = Vec.new<RootPath>()
+    if row.get("roots") is .Some(entries) {
+        if !entries.is_array() { fail protocol("Invalid workspace roots") }
+        let it = entries.elems()
+        while it.next(entries) is .Some(pair) {
+            if !pair.is_array() || pair.len() != 2 { fail protocol("Invalid workspace root") }
+            let name = pair.at(0) ?? fail protocol("Missing root name")
+            let path = pair.at(1) ?? fail protocol("Missing root path")
+            let key = name.as_str() ?? fail protocol("Invalid root name")
+            let folder = path.as_str() ?? fail protocol("Invalid root path")
+            if key == "repo" && folder != project { fail protocol("Contradictory workspace root") }
+            roots.push(RootPath { name: key, path: folder })
+        }
+    }
+    let generation: Option<str> = .None
+    if row.get("generation") is .Some(value) && !value.is_null() {
+        generation = .Some(value.as_str() ?? fail protocol("Invalid workspace generation"))
+    }
+    descriptor_for(project, roots, generation)?
+}
+
+priv fn address_json(context: Descriptor) -> str {
+    let roots = Vec.new<str>()
+    for root in context.roots { roots.push("[${std.json.encode(root.name)},${std.json.encode(root.path)}]") }
+    "{\"project\":${std.json.encode(context.project)},\"roots\":[${std.text.join(roots, ",")}],\"generation\":${std.json.encode(context.generation)}}"
+}
+
+priv fn cache_key(context: Descriptor) -> str { ccn_core.graph_digest(address_json(context)) }
+
+priv fn marker_for(context: Descriptor) -> CacheMarker fails { ClientError } {
+    let digest = context.generation.clone() ?? fail protocol("No graph to retain")
+    CacheMarker { source_generation: digest, cache_generation: cache_key(context) }
+}
+
+priv fn cache_matches(context: Descriptor, marker: Option<CacheMarker>, active: Option<str>) -> bool {
+    let .Some(m) = marker else { return false }
+    context.generation == .Some(m.source_generation.clone()) && m.cache_generation == cache_key(context) &&
+        active == .Some(m.cache_generation.clone())
+}
+
+priv fn encode_workspace(saved: WorkspaceSession) -> str {
+    let address = match saved.context { .Some(c) => address_json(c), .None => "null" }
+    let fields = settings_fields(saved.settings)
+    let nav = navigation_json(saved.navigation)
+    let marker = std.json.encode(saved.marker)
+    "{\"blood_workspace\":1,$fields,\"graph_context\":$address,\"navigation\":$nav,\"presentation_cache\":$marker}"
+}
+
+priv fn decode_workspace(text: str) -> WorkspaceSession fails { ClientError } {
+    let doc = client_document(text)?
+    let root = doc.root()
+    if !root.is_object() { fail protocol("Invalid workspace") }
+    if root.get("blood_workspace") is .Some(version) && version.as_u64() != .Some(1u64) {
+        fail protocol("Unknown workspace format")
+    }
+    let context: Option<Descriptor> = .None
+    if root.get("graph_context") is .Some(row) && !row.is_null() { context = .Some(saved_address(row)?) }
+    let settings = restore_settings(root, context)
+    if context.is_none() && settings.active_folder is .Some(folder) && folder.starts_with("/") {
+        context = .Some(descriptor_for(folder, project_roots(settings, folder), .None)?)
+    }
+    let marker: Option<CacheMarker> = .None
+    if root.get("presentation_cache") is .Some(row) && root.get("blood_workspace").is_some() {
+        marker = (try std.json.decode<CacheMarker>(row.encode())).ok()
+    }
+    WorkspaceSession { settings, navigation: restore_navigation(root), context, marker }
+}

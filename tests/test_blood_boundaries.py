@@ -14,8 +14,9 @@ def manifest(member, dependency='', extra=''):
     if member == 'desktop':
         native = '''ffi: Ffi {
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
-                      "ccn_proc_close", "ccn_proc_pause"]
-            common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+                      "ccn_proc_close", "ccn_proc_pause", "ccn_sql_open", "ccn_sql_close",
+            "ccn_sql_run", "ccn_sql_read", "ccn_sql_free"]
+            common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite"] }
         }'''
     if member == 'ui':
         dep = f'Dep {{ name: "ccn_{dependency}", allow_ffi: true }}'

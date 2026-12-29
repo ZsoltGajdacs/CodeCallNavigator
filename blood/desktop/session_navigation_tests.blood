@@ -1,0 +1,49 @@
+namespace ccn_desktop
+
+priv fn read_navigation(text: str) -> SavedNavigation fails { ClientError } {
+    let doc = client_document("{\"navigation\":$text}")?
+    restore_navigation(doc.root())
+}
+
+test "legacy filter switches reset once while explicit empty v2 choices survive restart" {
+    let legacy = read_navigation(r#"{"filter":{"include_tests":true,"include_generated":false,"include_unavailable":true,"include_uncertain":false,"include_references":false,"include_virtual_calls":false},"direction":"Incoming"}"#)?
+    assert legacy.direction == .Callers && legacy.filter.include_tests && legacy.filter.include_unavailable
+    assert !legacy.filter.include_generated && legacy.filter.relationship_kinds.len() == 5
+    assert legacy.filter.target_resolutions.len() == 4
+    legacy.filter.relationship_kinds.clear()
+    legacy.filter.target_resolutions.clear()
+    let persisted = navigation_json(legacy)
+    let restored = read_navigation(persisted)?
+    assert restored.filter.relationship_kinds.is_empty() && restored.filter.target_resolutions.is_empty()
+    assert navigation_json(restored) == persisted
+    let broken = read_navigation(r#"{"view":"EntryPoints","selected":"ok","filter":{"version":9,"include_tests":true},"camera":{"pan":"bad","zoom":3},"depth":1234}"#)?
+    assert broken.location.mode == .EntryPoints && broken.selection == .Some("ok")
+    assert broken.depth == 64 && broken.camera.x == 24.0 && !broken.filter.include_tests
+}
+
+test "connection modes round trip independently with versioned boundary framing" {
+    let base = r#"{"view":"Boundaries","connection_modes":["Listing","Overview"],"overview_depths":[0,70],"overview_cameras":[{"pan":[1,2],"zoom":0.001},{"pan":[4,5],"zoom":0.01}],"listing_offsets":[[23,-14],null],"boundary_overview_template":"call_map","boundary_style":{"kind":"explicit","style":"vertical_slice"},"camera":{"pan":[3,4],"zoom":0.00001},"boundary_overview_camera_layout":4}"#
+    let nav = read_navigation(base)?
+    let restored = read_navigation(navigation_json(nav))?
+    assert restored.entries.listing && !restored.boundaries.listing
+    assert restored.entries.depth == .Some(1u64) && restored.boundaries.depth == .Some(64u64)
+    assert restored.camera.zoom == 0.00001 && restored.boundary_style == .VerticalSlice
+    let offset = restored.entries.offset ?? fail protocol("Missing offset")
+    assert offset.y == -14.0
+    let frame = restored.boundaries.camera ?? fail protocol("Missing camera")
+    assert frame.x == 4.0 && frame.zoom == 0.01
+    let stale = read_navigation(base.replace("layout\":4", "layout\":3"))?
+    assert stale.boundaries.camera.is_none() && stale.entries.camera.is_some()
+}
+
+test "reconciliation drops unresolved selection, witness, group and path while retaining valid addresses" {
+    let graph = navigation_graph()?
+    let nav = read_navigation(r#"{"view":"EntryPoints","entry_point":"a","entry_witness":["a","gone"],"depth":0,"focus":"a","focus_target":{"Method":"gone"},"selected":"gone","show_path":true,"path_from":"z","path_to":"gone","page":5}"#)?
+    let key = saved_group_key(["class", "", "", ""])
+    nav.expanded = ["gone", key.clone()]
+    reconcile_navigation(mut nav, graph)
+    assert nav.entry_point == .Some("a") && nav.entry_witness.is_empty()
+    assert nav.location.focus == .Some("a") && nav.focus_target.is_none() && nav.selection.is_none()
+    assert !nav.show_path && nav.path_to.is_none() && nav.path_from == .Some("z")
+    assert nav.page == 0 && nav.depth == 1 && nav.expanded == [key]
+}

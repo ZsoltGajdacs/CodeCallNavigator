@@ -5,6 +5,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -27,10 +28,10 @@ def _amalgamation(directory: Path) -> None:
                 (directory / name).write_bytes(source.read())
 
 
-def stage_sqlite(engine: Path) -> None:
+def stage_sqlite(package: Path, *, optimize=True) -> None:
     """Compile the pinned SQLite core and adapter in the isolated build copy."""
-    engine = engine.resolve()
-    native = engine / "native"
+    adapter = Path(__file__).resolve().parents[2] / "blood/native/database.c"
+    native = package.resolve() / "native"
     native.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=native) as work:
         directory = Path(work)
@@ -43,11 +44,14 @@ def stage_sqlite(engine: Path) -> None:
             "ENABLE_JSON1", "ENABLE_RTREE", "ENABLE_STAT4", "SOUNDEX", "THREADSAFE=1",
             "OMIT_LOAD_EXTENSION",
         )
+        env = os.environ.copy()
+        if sys.platform == "darwin":
+            env["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
         subprocess.run(
-            ["cc", "-O2", "-fPIC", "-fvisibility=hidden", "-I.", "-DHAVE_USLEEP=1",
+            ["cc", "-O2" if optimize else "-O0", "-fPIC", "-fvisibility=hidden", "-I.", "-DHAVE_USLEEP=1",
              "-DHAVE_ISNAN", "-D_POSIX_THREAD_SAFE_FUNCTIONS",
-             *(f"-DSQLITE_{name}" for name in features), "-c", "sqlite3.c", engine / "database.c"],
-            cwd=directory, check=True,
+             *(f"-DSQLITE_{name}" for name in features), "-c", "sqlite3.c", adapter],
+            cwd=directory, env=env, check=True,
         )
         library = directory / "libccn_sqlite.a"
         subprocess.run(["ar", "rcs", library, directory / "sqlite3.o", directory / "database.o"], check=True)

@@ -1,0 +1,109 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum FlowDirection { Callers, Callees }
+@derive(Copy, Eq)
+pub enum BoundaryTemplate { Adaptive, VerticalSlice, FunctionalCoreImperativeShell, CallMap }
+@derive(Copy, Eq)
+pub enum SavedStyle {
+    Auto, Calls, Hexagonal, CleanOnion, Layered, VerticalSlice, BoundedContext,
+    ModularMonolith, BuildModules, FunctionalCoreImperativeShell
+}
+@derive(Eq)
+pub enum SavedFocus { FileClasses(str), Method(str), Group(str), ClassMethods(str), GroupChildren(str) }
+@derive(std.Json, Eq)
+pub struct SavedClass { build: str, project: str, container: str }
+
+pub struct ConnectionView {
+    listing: bool = false
+    depth: Option<u64> = .None
+    camera: Option<Camera> = .None
+    offset: Option<Point> = .None
+}
+
+pub struct SavedNavigation {
+    location: Location = Location {}
+    selection: Option<str> = .None
+    camera: Camera = Camera {}
+    depth: u64 = 1
+    direction: FlowDirection = .Callees
+    filter: SavedFilter = SavedFilter {}
+    entries: ConnectionView = ConnectionView {}
+    boundaries: ConnectionView = ConnectionView {}
+    boundary_overview_template: BoundaryTemplate = .Adaptive
+    entry_point: Option<str> = .None
+    entry_witness: Vec<str> = []
+    boundary_gateway: Option<SavedClass> = .None
+    architecture_group: Option<str> = .None
+    build_module_focus_all: bool = false
+    boundary_style: SavedStyle = .Auto
+    expanded: Vec<str> = []
+    focus_target: Option<SavedFocus> = .None
+    path_from: Option<str> = .None
+    path_to: Option<str> = .None
+    show_path: bool = false
+    page: u64 = 0
+}
+
+priv fn default_navigation() -> SavedNavigation { SavedNavigation {} }
+
+// A malformed subsection must not discard the other settings or graph address.
+priv fn saved_value<T: std.Json>(row: std.json.DocNode, key: str) -> Option<T> {
+    let n = row.get(key) ?? return .None
+    (try std.json.decode_bytes<T>(n.raw_bytes())).ok()
+}
+
+priv fn saved_focus(row: std.json.DocNode) -> Option<SavedFocus> {
+    let item = row.get("focus_target") ?? return .None
+    if !item.is_object() || item.len() != 1 { return .None }
+    if saved_value<str>(item, "Method") is .Some(id) { return .Some(.Method(id)) }
+    if saved_value<str>(item, "FileClasses") is .Some(id) { return .Some(.FileClasses(id)) }
+    if saved_value<str>(item, "Group") is .Some(id) { return .Some(.Group(id)) }
+    if saved_value<str>(item, "GroupChildren") is .Some(id) { return .Some(.GroupChildren(id)) }
+    if saved_value<str>(item, "ClassMethods") is .Some(id) { return .Some(.ClassMethods(id)) }
+    .None
+}
+
+priv fn saved_style(row: std.json.DocNode) -> SavedStyle {
+    let value = row.get("boundary_style") ?? return .Auto
+    let kind = saved_value<str>(value, "kind") ?? return .Auto
+    if kind == "calls" { return .Calls }
+    if kind != "explicit" { return .Auto }
+    match saved_value<str>(value, "style") ?? "" {
+        "hexagonal" => .Hexagonal, "clean_onion" => .CleanOnion, "layered" => .Layered,
+        "vertical_slice" => .VerticalSlice, "bounded_context" => .BoundedContext,
+        "modular_monolith" => .ModularMonolith, "build_modules" => .BuildModules,
+        "functional_core_imperative_shell" => .FunctionalCoreImperativeShell, _ => .Auto,
+    }
+}
+
+priv fn restore_navigation(root: std.json.DocNode) -> SavedNavigation {
+    let n = root.get("navigation") ?? return default_navigation()
+    let mode: Mode = match saved_value<str>(n, "view") ?? "" {
+        "EntryPoints" => .EntryPoints, "Boundaries" => .Boundaries, _ => .Project,
+    }
+    let direction: FlowDirection = match saved_value<str>(n, "direction") ?? "" {
+        "Callers" | "Incoming" => .Callers, _ => .Callees,
+    }
+    let template: BoundaryTemplate = match saved_value<str>(n, "boundary_overview_template") ?? "" {
+        "vertical_slice" => .VerticalSlice, "call_map" => .CallMap,
+        "functional_core_imperative_shell" => .FunctionalCoreImperativeShell, _ => .Adaptive,
+    }
+    let nav = SavedNavigation {
+        location: Location { mode, focus: saved_value<str>(n, "focus") },
+        selection: saved_value<str>(n, "selected"), camera: saved_camera(n.get("camera")) ?? Camera {},
+        direction, depth: (saved_value<u32>(n, "depth") ?? 1).to_u64(), filter: saved_filter(n),
+        entries: saved_connection(n, 0), boundaries: saved_connection(n, 1), boundary_overview_template: template,
+        entry_point: saved_value<str>(n, "entry_point"), entry_witness: saved_value<Vec<str>>(n, "entry_witness") ?? [],
+        boundary_gateway: saved_value<SavedClass>(n, "boundary_gateway"),
+        architecture_group: saved_value<str>(n, "architecture_group"),
+        build_module_focus_all: saved_value<bool>(n, "build_module_focus_all") ?? false,
+        boundary_style: saved_style(n), expanded: saved_value<Vec<str>>(n, "expanded") ?? [],
+        focus_target: saved_focus(n), path_from: saved_value<str>(n, "path_from"), path_to: saved_value<str>(n, "path_to"),
+        show_path: saved_value<bool>(n, "show_path") ?? false, page: saved_value<u64>(n, "page") ?? 0,
+    }
+    nav.expanded.sort()
+    nav.expanded.dedup()
+    sanitize_navigation(mut nav)
+    nav
+}

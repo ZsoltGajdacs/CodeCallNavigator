@@ -1,0 +1,56 @@
+namespace ccn_desktop
+
+priv fn saved_group_key(parts: [str]) -> str { std.json.encode(parts.to_vec()) }
+
+// Rust persists project and class groups as compact JSON string arrays.
+// Resolve them once on adoption, only when there are saved group addresses.
+priv fn reconcile_groups(mut nav: SavedNavigation, graph: ccn_core.GraphIndex) {
+    let groups = Set.new<str>()
+    let group_focus = match nav.focus_target {
+        .Some(.Group(_)) | .Some(.GroupChildren(_)) | .Some(.ClassMethods(_)) => true,
+        _ => false,
+    }
+    if group_focus || !nav.expanded.is_empty() {
+        for node in graph.data.nodes {
+            groups.insert(saved_group_key(["project", node.build.clone(), node.project.clone()]))
+            groups.insert(saved_group_key(["class", node.build.clone(), node.project.clone(), node.container.clone()]))
+        }
+        nav.expanded.retain { key => groups.contains(key) }
+    }
+    let .Some(target) = nav.focus_target else { return }
+    let known = match target {
+        .Method(id) => ccn_core.node_index(graph, id).is_some(),
+        .FileClasses(path) => {
+            // Snapshot paths are already absolute. Keep symlink aliases distinct.
+            let found = false
+            for node in graph.data.nodes {
+                if std.path.normalize(node.file) == path {
+                    found = true
+                    break
+                }
+            }
+            found
+        },
+        .Group(id) | .GroupChildren(id) | .ClassMethods(id) => groups.contains(id),
+    }
+    if !known { nav.focus_target = .None }
+}
+
+priv fn reconcile_navigation(mut nav: SavedNavigation, graph: ccn_core.GraphIndex) {
+    reconcile_groups(mut nav, graph)
+    if !survives(graph, nav.location.focus) { nav.location.focus = .None }
+    if !survives(graph, nav.entry_point) { nav.entry_point = .None }
+    if !survives(graph, nav.selection) { nav.selection = .None }
+    if !survives(graph, nav.path_from) { nav.path_from = .None }
+    if !survives(graph, nav.path_to) { nav.path_to = .None }
+    if nav.location.mode != .Project { nav.page = 0 }
+    sanitize_navigation(mut nav)
+    let broken = false
+    for symbol in nav.entry_witness {
+        if ccn_core.node_index(graph, symbol).is_none() {
+            broken = true
+            break
+        }
+    }
+    if broken { nav.entry_witness.clear() }
+}
