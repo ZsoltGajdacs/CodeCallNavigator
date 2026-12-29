@@ -58,7 +58,7 @@ _HOST_TYPE = re.compile(r'\b(?:ccn_core|std\.(?:os|ReadMap|sys\.(?:Child|Process
 
 
 def _check_exports(source):
-    # Blood 0.0.25 exports bare declarations too. Check function signatures
+    # Blood exports bare declarations too. Check function signatures
     # (including failure and service types), leaving implementation calls free.
     declarations = list(_DECLARATION.finditer(source))
     for index, declaration in enumerate(declarations):

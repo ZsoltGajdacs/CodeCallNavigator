@@ -23,4 +23,4 @@ RUN cd /tmp/reference && mkdir -p crates/codecallnavigator-core/src crates/codec
 
 # Populate the verified package cache before running with --network none.
 COPY blood/ /tmp/blood-deps/
-RUN cd /tmp/blood-deps && blood pkg fetch && blood pkg fetch --frozen
+RUN cd /tmp/blood-deps && cp package.lock expected.lock && blood pkg fetch && cmp expected.lock package.lock && blood pkg fetch --frozen

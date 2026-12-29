@@ -3,7 +3,7 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-28T15:14:04Z'
+updated_date: '2026-12-29T10:19:17Z'
 ---
 ## Start from develop
 
@@ -18,22 +18,22 @@ On a disposable Linux checkout, build once with network access from the root.
 
 ```sh
 docker build -t ccn-blood -f tools/cloud/Dockerfile .
-docker run --rm -it --network none -v "$PWD:/workspace" ccn-blood bash
+docker run --rm --init -it --network none -v "$PWD:/workspace" ccn-blood bash
 git config --global --add safe.directory /workspace
 base=$(git rev-parse HEAD)
 ./verify-changes.sh --phase cloud-unit --run
 ./verify-changes.sh --phase cloud --base "$base" --run
 ```
 
-The bind mount is writable. Use a disposable clone, without credentials or
-private data. The image includes tools, the reference dependency cache and the frozen Blood regex and yaml packages. For a hosted shell without Docker,
+Use --init so the container reaps orphaned compiler descendants during process cleanup checks. The headless bootstrap validates the selected compiler adapters without downloading Rune. The bind mount is writable. Use a disposable clone, without credentials or
+private data. The image includes tools, the reference dependency cache and the frozen Blood regex, XML and YAML packages. For a hosted shell without Docker,
 use the packages in tools/cloud/Dockerfile, Python 3.13 and a virtual environment.
 Run `python -m pip install --require-hashes -r requirements-verification.txt`,
 then `bash tools/setup-blood-environment.sh` and apply its printed PATH export.
 Before going offline, run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)`.
 Keep BLOOD_PKG_CACHE outside the checkout and set it explicitly if using a nondefault package cache.
-Rebuild the container after manifest or lock changes.
-The installer verifies Linux arm64 or x86_64 Blood 0.0.25 and Backlog 1.55.3
+Rebuild the container after SDK, manifest or lock changes. A compiler database belongs to one workspace. Keep only the package cache shared between independent workspaces.
+The installer verifies Linux arm64 or x86_64 Blood 0.0.26 and Backlog 1.55.3
 downloads. Keep the SDK and std-store together. Use a fresh BLOOD_INSTALL_DIR
 to reinstall. Network is needed for setup and Git synchronization.
 

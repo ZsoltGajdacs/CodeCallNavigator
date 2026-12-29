@@ -4,7 +4,7 @@ title: Match Files, complete search and relationship inspection
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:22Z'
-updated_date: '2026-12-27T19:22:49Z'
+updated_date: '2026-12-29T10:03:52Z'
 labels:
   - blood
   - 05-ui
@@ -37,3 +37,11 @@ Replace prototype dialog and truncated inspection with the full graph and keyboa
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Evaluate Scene.scroll_range_of and shift_list for long virtualized result lists. Check selection and viewport stability during filtering, keyboard movement, resizing and incremental refresh.
+<!-- SECTION:NOTES:END -->

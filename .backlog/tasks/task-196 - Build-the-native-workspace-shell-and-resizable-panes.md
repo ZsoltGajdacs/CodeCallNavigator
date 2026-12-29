@@ -4,7 +4,7 @@ title: Build the native workspace shell and resizable panes
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:12Z'
-updated_date: '2026-12-27T19:23:28Z'
+updated_date: '2026-12-29T10:03:52Z'
 labels:
   - blood
   - 05-ui
@@ -37,3 +37,11 @@ Preserve the reference workspace footprint and muscle memory before filling each
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Prefer ui.app and ui.desktop for native windows, menus and platform handoff. Verify window placement, resize, focus and keyboard routing on the target host before retaining custom bridges.
+<!-- SECTION:NOTES:END -->

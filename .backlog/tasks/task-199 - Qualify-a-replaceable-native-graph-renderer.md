@@ -4,7 +4,7 @@ title: Qualify a replaceable native graph renderer
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:17Z'
-updated_date: '2026-12-27T19:23:28Z'
+updated_date: '2026-12-29T10:03:52Z'
 labels:
   - blood
   - 05-ui
@@ -38,3 +38,11 @@ Match current rendering quality first. Use the prior Metal prototype only to inf
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Compare standard ui and gpu drawing against the existing Metal post-pass. Evaluate objc for remaining platform glue and shader tools for shader preparation. Keep the renderer replaceable and use identical prepared geometry for the 300-card, 6000-edge scene.
+<!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:27Z'
-updated_date: '2026-12-28T12:33:12Z'
+updated_date: '2026-12-29T10:03:50Z'
 labels:
   - blood
   - 01-core
@@ -50,6 +50,10 @@ Independent dependency TASK-153 is complete. Prepare in an isolated copy during 
 
 <!-- SECTION:NOTES:BEGIN -->
 From 697944d. Replaced an interrupted run after review found two missing fingerprint cases. All interrupted-run cleanup passed. Final development passed, Mac full headless setup 8.7s, compilation 579.8s, tests 826.4s, cleanup 49.7s, other 484.9s. Offline Linux setup 6.3s, compilation 31.7s, tests 73.4s and cleanup 0.4s. Pending live checks belong to TASK-151 and TASK-216.
+
+Blood 0.0.26 substitution review (TASK-221)
+
+Compare pkg/walk with the discovery snapshot on nested ignores, explicit targets, symlinks, non-UTF-8 names and denied directories. Preserve lexical bindings and visible failures. Use the walker only at the engine filesystem boundary.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:29Z'
-updated_date: '2026-12-28T13:52:53Z'
+updated_date: '2026-12-29T10:03:50Z'
 labels:
   - blood
   - 01-core
@@ -51,6 +51,10 @@ Prepare an isolated implementation on the verified TASK-161 snapshot. Keep catal
 
 <!-- SECTION:NOTES:BEGIN -->
 From 929a232. Development passed. Mac full headless setup 8.4s, compilation 559.7s, tests 815s, cleanup 49.8s, other 467.3s. Linux setup 6s, compilation 50.7s, tests 68.3s and cleanup 0.3s. Three desktop checks deferred to TASK-151 and TASK-216. Match native compilation deployment target to the Blood linker during TASK-164.
+
+Blood 0.0.26 substitution review (TASK-221)
+
+Evaluate the pinned first-party bsqlite and sql.sqlite against native SQLite using disposable copies. Verify schema compatibility, foreign keys, busy locks, concurrent WAL readers, crash recovery, interruption and disk usage. Retain the current adapter until StorageParity and Rust interoperability pass.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

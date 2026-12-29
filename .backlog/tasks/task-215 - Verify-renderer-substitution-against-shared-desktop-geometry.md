@@ -4,6 +4,7 @@ title: Verify renderer substitution against shared desktop geometry
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:22:55Z'
+updated_date: '2026-12-29T10:03:53Z'
 labels:
   - blood
   - 05-ui
@@ -35,3 +36,11 @@ Exercise the same prepared scene through the selected renderer and an independen
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Compare ui, gpu and the Metal bridge with shared geometry, identical 300-card and 6000-edge input, paired captures, frame-time distributions, memory and real projects. Retain Metal until the candidate meets visual, input and performance requirements.
+<!-- SECTION:NOTES:END -->

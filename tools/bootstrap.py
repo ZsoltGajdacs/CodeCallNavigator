@@ -218,10 +218,11 @@ def check_typescript_adapter():
             subprocess.run([node, "--check", source], check=True)
 
 
-def bootstrap_selected(lock, languages):
-    """Prepare only requested compiler adapters, plus the shared desktop library."""
-    fetch_repository('rune', lock['rune'])
-    apply_patch(lock['rune'], 'rune')
+def bootstrap_selected(lock, languages, *, desktop=True):
+    """Headless adapter checks can run without the Rust desktop checkout."""
+    if desktop:
+        fetch_repository('rune', lock['rune'])
+        apply_patch(lock['rune'], 'rune')
     if 'csharp' in languages:
         fetch_repository('callatlas', lock['callatlas'])
         apply_patch(lock['callatlas'])
@@ -240,13 +241,14 @@ def main():
     parser.add_argument("--jdt-investigation", action="store_true", help="Also fetch the rejected JDT/Lombok setup for reproducing its acceptance failure")
     parser.add_argument('--language', action='append', choices=('csharp', 'java', 'typescript'),
                         help='Prepare selected adapters only; repeat to combine (default: all)')
+    parser.add_argument('--adapters-only', action='store_true', help='Prepare compiler adapters without Rune')
     args = parser.parse_args()
     lock = json.loads((ROOT / "analyzers.lock.json").read_text())
     (ROOT / "vendor").mkdir(exist_ok=True)
     if args.jdt_investigation:
         fetch_jdt(lock["jdtls"])
         fetch_lombok(lock["lombok"])
-    bootstrap_selected(lock, set(args.language or ('csharp', 'java', 'typescript')))
+    bootstrap_selected(lock, set(args.language or ('csharp', 'java', 'typescript')), desktop=not args.adapters_only)
 
 
 if __name__ == "__main__":

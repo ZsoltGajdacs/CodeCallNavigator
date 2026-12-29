@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:28Z'
-updated_date: '2026-12-28T17:55:35Z'
+updated_date: '2026-12-29T10:03:51Z'
 labels:
   - blood
   - 02-engine
@@ -52,6 +52,10 @@ Pinned Blood 0.0.25 provides std.sys.spawn_io and linear IoChild with timed read
 First full Mac selector from 5485bb4 passed the five new integration cases and stopped in Rust flow comparison desktop acceptance at the fresh post-cancellation lookup. Rune Latest.is_pending becomes false when an answer settles, before Workspace.poll publishes it. The driver now waits for the Loading phase to end as well as an idle worker and then checks exactly the same committed binding, endpoints and digests. The driver retains its overall timeout and reports terminal phase on failure. No runtime change to the Rust app.
 
 Final Apple Silicon verification from 5485bb4 passed 7/7 development stages and 66/66 final stages including both comparison themes, all five new cases, native acceptance, performance and cleanup. cleanup 10.3s, compilation 561.6s, other 232.3s, setup 14.1s, tests 1276.3s. Linux process behavior was not run on this Mac.
+
+Blood 0.0.26 substitution review (TASK-221)
+
+Keep process supervision until the standard process API can demonstrate cancellation, process-group cleanup, descendant tracking and bounded pipe drainage under the existing failure probes.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

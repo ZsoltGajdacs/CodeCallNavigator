@@ -1,4 +1,5 @@
 Package {
+ toolchain: "0.0.26"
  name: "prototype"
  version: "0.1.0"
  ffi: Ffi { symbols: ["scene", "pan"] }

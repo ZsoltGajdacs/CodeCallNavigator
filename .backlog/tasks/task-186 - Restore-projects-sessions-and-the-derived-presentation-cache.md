@@ -4,7 +4,7 @@ title: Restore projects, sessions and the derived presentation cache
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:05:05Z'
-updated_date: '2026-12-27T19:23:26Z'
+updated_date: '2026-12-29T10:03:51Z'
 labels:
   - blood
   - 04-desktop
@@ -38,3 +38,11 @@ Separate editable project selection from the loaded graph and keep canonical sta
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Compare pkg/cache with the existing generation-aware presentation cache for byte limits, eviction, stale-result rejection and project isolation. Keep all generation and invalidation policy in desktop.
+<!-- SECTION:NOTES:END -->

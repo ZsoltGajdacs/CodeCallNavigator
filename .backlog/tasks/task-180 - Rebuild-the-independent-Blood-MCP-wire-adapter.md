@@ -4,7 +4,7 @@ title: Rebuild the independent Blood MCP wire adapter
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:04:54Z'
-updated_date: '2026-12-27T19:22:46Z'
+updated_date: '2026-12-29T10:03:51Z'
 labels:
   - blood
   - 03-mcp
@@ -36,3 +36,11 @@ Preserve the installed CLI as the sole source of graph data. Keep wire validatio
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Try mcp, mcp.stdio and jsonrpc for the public protocol before implementing custom framing. Verify initialization, capabilities, IDs, invalid payloads, limits and byte-compatible responses against installed clients. Preserve CLI-only graph access.
+<!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: Restore local Git snapshots, preparation and retention
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:04:48Z'
-updated_date: '2026-12-27T19:22:45Z'
+updated_date: '2026-12-29T10:03:51Z'
 labels:
   - blood
   - 02-engine
@@ -36,3 +36,11 @@ Keep revision analysis separate from read-only comparison and protect the user's
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Evaluate pkg/git for local refs, objects, history and status alongside the Git CLI. Compare packed objects, dirty and linked worktrees, detached heads and missing commits. Keep unsupported checkout operations with Git and preserve repository ownership.
+<!-- SECTION:NOTES:END -->

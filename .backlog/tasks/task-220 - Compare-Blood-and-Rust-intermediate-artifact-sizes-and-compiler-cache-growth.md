@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-28T15:29:12Z'
-updated_date: '2026-12-28T15:40:30Z'
+updated_date: '2026-12-29T10:10:21Z'
 labels:
   - blood
   - 02-engine
@@ -271,6 +271,35 @@ print('removed', not base.exists())
 ```
 
 </details>
+
+### TASK-221 repeat on Blood 0.0.26
+
+Reused the recipe above on macOS 27.2.1 arm64 from develop 3a495ad plus the paused TASK-169 working changes and TASK-221 pins. Blood 0.0.26 (store 33f2e756, packages 5e39bf1df33b) and Rust 1.100.0, frozen builds, 69 Cargo package records. The engine probe now includes process supervision and analysis work. Compare workflows on this revision. Differences from the earlier run cannot be attributed solely to the compiler.
+
+| Wall time | Blood | Rust |
+|---|---:|---:|
+| Clean | 17.729 s | 14.763 s |
+| First unchanged | 0.675 s | 0.090 s |
+| Local median | 0.705 s | 2.059 s |
+| Shared API median | 1.526 s | 2.235 s |
+| All edits median | 0.710 s | 2.069 s |
+| 100 edits total | 89.086 s | 209.673 s |
+| Final unchanged | 0.405 s | 0.057 s |
+
+Blood clean time includes 13.380 s of preparation. Each tool reused its isolated outputs across 80 local and 20 API edits. Allocated MiB include the executable. Cache uses the original table definitions.
+
+| Checkpoint | Blood | Rust | Blood cache | Rust incremental |
+|---|---:|---:|---:|---:|
+| Clean | 84.176 | 848.180 | 76.598 | 207.055 |
+| Unchanged | 84.180 | 848.180 | 76.602 | 207.055 |
+| 10 | 107.816 | 839.512 | 100.238 | 194.000 |
+| 25 | 133.629 | 841.953 | 126.051 | 193.242 |
+| 50 | 185.031 | 847.785 | 177.453 | 193.742 |
+| 75 | 192.113 | 852.805 | 184.535 | 193.430 |
+| 100 and final unchanged | 164.480 | 860.250 | 156.902 | 194.254 |
+| Peak sampled during build | 211.730 | 874.859 | | |
+
+Growth after warm-up was 80.301 MiB for Blood and 12.070 MiB for Rust, averaging 0.803 and 0.121 MiB per edit. Blood shrank after edit 75. Neither series establishes steady state. Blood retained 159.527 MiB excluding the 4.953 MiB binary, including 2.625 MiB native. Rust retained 821.477 MiB excluding the 38.773 MiB binary, including 15.762 MiB native. Shared inputs stayed unchanged. All 206 builds succeeded. After checking ownership and inactivity, cleanup removed 172,470,272 and 902,037,504 allocated bytes respectively. Raw JSONL and output stay under ignored target/verification/t221/.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

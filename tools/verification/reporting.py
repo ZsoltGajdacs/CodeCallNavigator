@@ -90,7 +90,11 @@ def tool_version(command, path=None):
     if executable is None:
         return dict(status='unavailable')
     try:
-        result = subprocess.run([executable, *command[1:]], capture_output=True, text=True, timeout=5)
+        options = {}
+        if command[0] == 'blood':
+            from verification.blood_build import WORKSPACE, pinned_environment
+            options = dict(cwd=WORKSPACE, env=pinned_environment())
+        result = subprocess.run([executable, *command[1:]], capture_output=True, text=True, timeout=5, **options)
         lines = (result.stdout + result.stderr).strip().splitlines()
         return dict(status='available' if result.returncode == 0 else 'failed',
                     executable=executable, version=lines[:2], exit_code=result.returncode)

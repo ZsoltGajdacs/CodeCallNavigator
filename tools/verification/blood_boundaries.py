@@ -4,6 +4,7 @@ import re
 
 from verification.blood_views import check_view_source, code_only
 
+BLOOD_VERSION = '0.0.26'
 DEPENDENCY = {'core': None, 'engine': 'core', 'mcp': None, 'desktop': 'core', 'ui': 'desktop'}
 
 
@@ -15,7 +16,7 @@ def _tokens(text):
 
 def check_workspace_manifest(text):
     members = ', '.join(f'"{name}"' for name in DEPENDENCY)
-    expected = f'Workspace {{ toolchain: "0.0.25" members: [{members}] }}'
+    expected = f'Workspace {{ toolchain: "{BLOOD_VERSION}" members: [{members}] }}'
     if _tokens(text) != _tokens(expected):
         raise ValueError(f'Expected pinned Blood workspace: {expected}')
 

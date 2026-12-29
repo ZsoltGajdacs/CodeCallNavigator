@@ -4,7 +4,7 @@ title: Restore continuous observation, verification and automatic refresh
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:04:46Z'
-updated_date: '2026-12-27T19:22:45Z'
+updated_date: '2026-12-29T10:03:38Z'
 labels:
   - blood
   - 02-engine
@@ -36,3 +36,11 @@ One engine state machine must distinguish saved-input validity from active work.
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Evaluate pkg/watch for native change notifications with FSEvents and inotify. Coalesce bursts, handle overflow, replacement and missed events, and retain fingerprint verification and polling recovery. Compare idle CPU and refresh latency before adoption.
+<!-- SECTION:NOTES:END -->

@@ -5,19 +5,17 @@ import subprocess
 import unittest
 
 from verification.blood_boundaries import check_workspace
+from verification.blood_build import WORKSPACE, pinned_environment
 from verification.blood_linkage import inspect_binary
-
-
-WORKSPACE = Path(__file__).resolve().parents[1] / 'blood'
 
 
 class BloodBuild(unittest.TestCase):
     def build(self, member):
         check_workspace(WORKSPACE)
         self.assertTrue((WORKSPACE / "package.lock").is_file())
-        version = subprocess.check_output(['blood', '--version'], cwd=WORKSPACE, text=True)
+        version = subprocess.check_output(['blood', '--version'], cwd=WORKSPACE, env=pinned_environment(), text=True)
         self.assertRegex(version.strip(),
-                         r'^blood 0\.0\.25 \((?:#[0-9a-f]{8}, )?store vintage #e480e909\)$')
+                         r'^blood 0\.0\.26 \((?:#[0-9a-f]{8}, )?store vintage #33f2e756\)$')
         for mode in ('cold', 'warm'):
             binary = Path(os.environ['CARGO_TARGET_DIR']) / mode / member
             self.assertTrue(binary.is_file() and os.access(binary, os.X_OK), binary)

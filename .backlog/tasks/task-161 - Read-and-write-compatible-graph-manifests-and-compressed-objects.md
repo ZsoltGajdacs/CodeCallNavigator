@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:28Z'
-updated_date: '2026-12-28T13:08:19Z'
+updated_date: '2026-12-29T10:03:50Z'
 labels:
   - blood
   - 01-core
@@ -53,6 +53,10 @@ Use the isolated TASK-158 and TASK-160 implementations after Linux parity. Keep 
 
 <!-- SECTION:NOTES:BEGIN -->
 From 5b4fdab, development passed. Mac full headless setup 8.4s, compilation 547.6s, tests 813.4s, cleanup 49.8s, other 465.2s. Offline Linux setup 6.1s, compilation 33.8s, tests 72s and cleanup 0.3s. Three desktop checks deferred to TASK-151 and TASK-216.
+
+Blood 0.0.26 substitution review (TASK-221)
+
+Keep the native encoder until the standard Zstandard encoder exposes the required compression level and streaming frame settings and reproduces canonical bytes, bounds and digests in both directions.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

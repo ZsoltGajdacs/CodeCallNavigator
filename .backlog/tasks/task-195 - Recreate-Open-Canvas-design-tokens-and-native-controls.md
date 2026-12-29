@@ -4,7 +4,7 @@ title: Recreate Open Canvas design tokens and native controls
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:10Z'
-updated_date: '2026-12-27T19:23:28Z'
+updated_date: '2026-12-29T10:03:52Z'
 labels:
   - blood
   - 05-ui
@@ -36,3 +36,11 @@ Use the actual Rune views as the design target. The Blood experiments used simpl
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Evaluate standard UI fields, selection, describe_label, focus and secondary actions against the Rust controls in both themes. Check keyboard navigation, accessibility and IME behavior before adding platform glue.
+<!-- SECTION:NOTES:END -->

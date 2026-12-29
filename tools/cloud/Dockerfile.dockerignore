@@ -8,6 +8,8 @@
 !crates/
 !crates/codecallnavigator-core/
 !crates/codecallnavigator-core/Cargo.toml
+!crates/codecallnavigator-engine/
+!crates/codecallnavigator-engine/Cargo.toml
 !blood/
 blood/**
 !blood/workspace.blood

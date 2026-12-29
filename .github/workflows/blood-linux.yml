@@ -21,6 +21,6 @@ jobs:
       - run: docker build -t ccn-blood -f tools/cloud/Dockerfile .
       - name: Verify the Blood workspace offline
         run: |
-          docker run --rm --network none -v "$GITHUB_WORKSPACE:/workspace" ccn-blood \
+          docker run --rm --init --network none -v "$GITHUB_WORKSPACE:/workspace" ccn-blood \
             bash -ec 'git config --global --add safe.directory /workspace
             ./verify-changes.sh --phase cloud --base HEAD^ --run'

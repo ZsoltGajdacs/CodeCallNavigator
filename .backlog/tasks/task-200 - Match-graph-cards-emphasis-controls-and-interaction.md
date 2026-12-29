@@ -4,7 +4,7 @@ title: Match graph cards, emphasis, controls and interaction
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:18Z'
-updated_date: '2026-12-27T19:23:28Z'
+updated_date: '2026-12-29T10:03:52Z'
 labels:
   - blood
   - 05-ui
@@ -39,3 +39,11 @@ The graph must look and respond like Rune at Fit, reading zoom and during moveme
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Try View.on_right_click, View.on_input_masked and InputMask for canvas input. Verify overlapping controls, secondary clicks, trackpad zoom, wheel routing, pointer capture and cancelled drags without duplicating desktop hit-test decisions.
+<!-- SECTION:NOTES:END -->

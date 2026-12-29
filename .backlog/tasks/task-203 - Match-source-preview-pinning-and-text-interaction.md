@@ -4,7 +4,7 @@ title: Match source preview, pinning and text interaction
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:24Z'
-updated_date: '2026-12-27T19:22:50Z'
+updated_date: '2026-12-29T10:03:52Z'
 labels:
   - blood
   - 05-ui
@@ -36,3 +36,11 @@ Preserve the distinct live preview experience and source fidelity.
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Evaluate tree_sitter for incremental source highlighting only. Compare UTF-8 byte ranges, stale edits, grammar availability and licensing. Compiler-backed symbol and call evidence remain authoritative.
+<!-- SECTION:NOTES:END -->

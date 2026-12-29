@@ -1,9 +1,11 @@
 """The cloud lane must never claim native parity or drop the clean-checkout smoke build."""
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
 from verification.change_plan import cloud_decision
 from verification.change_policy import Decision
+from verification.suites import SuiteSelection, bootstrap_step
 
 
 class CloudSelection(unittest.TestCase):
@@ -25,3 +27,10 @@ class CloudSelection(unittest.TestCase):
         expected = {('integration', 'blood-' + name)
                     for name in ('core', 'desktop', 'engine', 'mcp', 'ui')}
         self.assertEqual(set(self.selection('cloud')), expected | {('unit', 'blood-boundaries')})
+        # The offline image ships the TypeScript compiler but has no Rune checkout.
+        members = tuple(owner for _, owner in sorted(expected))
+        for components, headless in [(members, True), (members + ('ui',), False), (None, False)]:
+            context = SimpleNamespace(root=Path('.'), selection=SuiteSelection('integration', components))
+            command = bootstrap_step(context, {'typescript'}).command
+            self.assertEqual(command[-2:], ['--language', 'typescript'])
+            self.assertEqual('--adapters-only' in command, headless)

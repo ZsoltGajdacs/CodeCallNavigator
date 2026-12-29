@@ -38,7 +38,7 @@ class EngineCli(unittest.TestCase):
         return result.stdout
 
     def test_parse_choices(self):
-        workspace = Path(os.environ["TMPDIR"]) / "probe-workspace"
+        workspace = Path(os.environ["TMPDIR"]) / "engine-workspace"
         subprocess.run(["blood", "test", "ccn_engine", "--frozen"], cwd=workspace,
                        env=blood_environment(self.root / "compiler-cache"), check=True, timeout=90)
 

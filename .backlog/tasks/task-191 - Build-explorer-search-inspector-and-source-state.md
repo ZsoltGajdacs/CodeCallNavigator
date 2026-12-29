@@ -4,7 +4,7 @@ title: Build explorer, search, inspector and source state
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:05:14Z'
-updated_date: '2026-12-27T19:23:27Z'
+updated_date: '2026-12-29T10:03:52Z'
 labels:
   - blood
   - 04-desktop
@@ -38,3 +38,11 @@ Maintain one source and symbol context across live browsing and immutable histor
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Compare pkg/fuzzy against Rust symbol and project search using Unicode, ties, exact matches and large result sets. Require the same stable ranking and measure latency. Keep ranking decisions in desktop.
+<!-- SECTION:NOTES:END -->

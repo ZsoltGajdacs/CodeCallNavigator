@@ -3,7 +3,7 @@
 These are three standalone macOS prototypes from TASK-147 through TASK-149.
 The five-package implementation lives in [blood](../../blood/). Linux
 developers can inspect the code here. Native runs require Apple Silicon
-macOS, a logged-in desktop, Metal, Apple command line tools, Blood 0.0.25
+macOS, a logged-in desktop, Metal, Apple command line tools, Blood 0.0.26
 and Python 3. The desktop builds fetch the Blood UI packages in their lockfiles.
 
 From the repository root, run a scratch copy so executable files, screenshots
@@ -11,6 +11,7 @@ and CSV results stay under the ignored verification directory. Keep each
 shader beside its executable.
 
 ```sh
+unset BLOOD_TOOLCHAIN BLOOD_STD_STORE BLOOD_DB
 mkdir -p target/verification
 work=$(mktemp -d "$PWD/target/verification/blood-experiments.XXXXXXXX")
 cp -R experiments/blood/. "$work/"

@@ -4,7 +4,7 @@ title: Expose complete revision, class and flow comparison queries
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:04:50Z'
-updated_date: '2026-12-27T19:22:46Z'
+updated_date: '2026-12-29T10:03:51Z'
 labels:
   - blood
   - 02-engine
@@ -37,3 +37,11 @@ Use core comparisons across the terminal, desktop and MCP consumers.
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Compare pkg/diff and pkg/git against Rust for staged, unstaged, untracked, renamed and missing files, CRLF, missing final newlines and ambiguous hunks. Check source spans, deterministic order and read-only behavior. Keep class and flow matching in core.
+<!-- SECTION:NOTES:END -->

@@ -9,7 +9,7 @@ import sys
 import tempfile
 import tomllib
 
-from verification.blood_boundaries import check_workspace
+from verification.blood_boundaries import BLOOD_VERSION, check_workspace
 from verification.blood_native import stage_native
 from verification.blood_sqlite import stage_sqlite
 from verification.blood_storage import stage_storage
@@ -126,19 +126,27 @@ def probe_workspace(build):
     for source in sorted((ROOT / 'tools/verification/probes').glob('*.blood')):
         shutil.copyfile(source, package / source.name)
     (workspace / 'workspace.blood').write_text(
-        'Workspace { toolchain: "0.0.25", members: ["core", "engine", "differential"] }\n')
+        f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine", "differential"] }}\n')
     (package / 'package.blood').write_text(
         'Package { name: "differential", entry: "differential.main", caps: [.Stdio, .Env, .Process, .Fs], '
         'deps: [Dep { name: "ccn_core" }, Dep { name: "ccn_engine", caps: [.Stdio, .Env, .Process, .Fs], allow_ffi: true }] }\n')
     return workspace
 
 
+def pinned_environment():
+    # Version checks and builds must use the same workspace pin and bundled std.
+    env = os.environ.copy()
+    env.pop('BLOOD_TOOLCHAIN', None)
+    env.pop('BLOOD_STD_STORE', None)
+    return env
+
+
 def blood_environment(cache):
-    # Isolate compiler stores and verdicts while retaining frozen package inputs.
-    env = dict(os.environ, XDG_CACHE_HOME=str(cache), BLOOD_DB=str(cache / 'store'),
+    # Only cold and warm runs of the same workspace can share a compiler database.
+    env = pinned_environment()
+    env.update(XDG_CACHE_HOME=str(cache), BLOOD_DB=str(cache / 'store'),
                BLOOD_NO_VERDICT_CACHE='1')
     env.setdefault('BLOOD_PKG_CACHE', str(Path.home() / '.cache/blood/v1/pkgs'))
-    env.pop('BLOOD_DAEMON', None)
     return env
 
 
@@ -154,11 +162,19 @@ def compile_blood(build, mode, members):
     output = build / mode
     output.mkdir(parents=True)
     workspace = scratch / 'probe-workspace'
+    engine = scratch / 'engine-workspace'
     probe = 'core' in members or 'engine' in members
     if mode == 'cold' and probe:
         probe_workspace(scratch)
+        if 'engine' in members:
+            # Since 0.0.26 a main with services must be a root. The probe
+            # imports the engine, so build its CLI from the same staged inputs
+            # without the differential package. Reuse the native archives.
+            shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential'))
+            (engine / 'workspace.blood').write_text(
+                f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
     for member in members:
-        build_entry(workspace if member == 'engine' else WORKSPACE, f'ccn_{member}.main', output / member, scratch / 'stores' / member)
+        build_entry(engine if member == 'engine' else WORKSPACE, f'ccn_{member}.main', output / member, scratch / 'stores' / member)
     if probe:
         build_entry(workspace, 'differential.main', output / 'probe', scratch / 'stores/probe')
 

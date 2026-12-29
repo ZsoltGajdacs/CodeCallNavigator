@@ -4,7 +4,7 @@ title: Verify the complete headless Blood distribution
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:04:59Z'
-updated_date: '2026-12-27T19:22:46Z'
+updated_date: '2026-12-29T10:03:51Z'
 labels:
   - blood
   - 03-mcp
@@ -36,3 +36,11 @@ Freeze the nonvisual contracts before depending on them in a desktop client.
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.26 substitution review (TASK-221)
+
+Recheck the native SQLite, Zstandard and process adapters against doc-38 with the shipping SDK. Record which candidates passed compatibility, recovery and resource budgets, and keep fallback criteria for each retained bridge.
+<!-- SECTION:NOTES:END -->

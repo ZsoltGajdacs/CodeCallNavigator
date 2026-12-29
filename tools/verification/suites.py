@@ -114,6 +114,8 @@ def prerequisite_step(context, args):
 
 def bootstrap_step(context, requirements):
     command = [sys.executable, str(context.root / 'tools/bootstrap.py')]
+    if all(name.startswith('blood-') for name in component_names(context.selection.component)):
+        command.append('--adapters-only')
     languages = requirements & {'java', 'typescript'}
     if 'dotnet' in requirements:
         languages = languages | {'csharp'}
