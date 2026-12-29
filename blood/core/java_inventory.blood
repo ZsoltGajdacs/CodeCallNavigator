@@ -1,0 +1,94 @@
+namespace ccn_core
+
+pub struct JavaInventory {
+    declarations: Set<str> = Set.new()
+    architecture: Vec<FileFacts> = []
+    lambdas: Map<str, Vec<JavaLambda>> = Map.new()
+    flows: Vec<JavaFlow> = []
+    http_routes: Vec<str> = []
+    http_diagnostics: Vec<str> = []
+    framework: Vec<str> = []
+    framework_diagnostics: Vec<str> = []
+    framework_listeners: Vec<str> = []
+    bindings: Map<str, Vec<u64>> = Map.new()
+    correlations: Map<str, str> = Map.new()
+    diagnostics: Vec<str> = []
+}
+
+pub struct JavaFlow {
+    function: FunctionFlowIR
+    lambda_owner: str = ""
+    lambda_start_line: u32 = 0
+    lambda_end_line: u32 = 0
+    export_identity: str = ""
+}
+
+priv fn java_inventory_header(tsv: str) -> u64 fails { ArtifactError } {
+    let cursor = 0u64
+    let row = java_next_row(tsv, mut cursor) ?? fail invalid_field("Java source inventory header")
+    if row != "kind_v13\tsignature\treturn_type\tstart_line\tend_line\tstart_column\tend_column\tcontext\tassigned_name" {
+        fail ArtifactError { message: "Unsupported Java source inventory format. Rebuild the Java adapter" }
+    }
+    cursor
+}
+
+// Only the effectful adapter reads source files. Decode all other fields once
+// the adapter has checked ownership and supplied the compiler snapshots.
+pub fn java_inventory_paths(tsv: str) -> Vec<str> fails { ArtifactError } {
+    let cursor = java_inventory_header(tsv)?
+    let seen = Set.new<str>()
+    let paths = Vec.new<str>()
+    while java_next_row(tsv, mut cursor) is .Some(row) {
+        if !row.starts_with("architecture\t") && !row.starts_with("architecture-package\t") { continue }
+        let fields = row.split("\t")
+        if fields.len() != 9 { fail invalid_field("Java architecture row") }
+        let path = java_unescape(fields[1])
+        if !path.starts_with("/") { fail invalid_field("Java architecture source path") }
+        if seen.insert(path.clone()) { paths.push(move path) }
+    }
+    paths
+}
+
+priv fn java_flow_row(text: str) -> JavaFlow fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let n = doc.root()
+    let function = read_function(n) ?? fail invalid_field("Java source flow")
+    let flow = JavaFlow { function: move function, lambda_owner: default_text(n, "lambda_owner")?,
+        export_identity: default_text(n, "export_identity")? }
+    if n.get("lambda_start_line").is_some() { flow.lambda_start_line = saved_u32(n, "lambda_start_line")? }
+    if n.get("lambda_end_line").is_some() { flow.lambda_end_line = saved_u32(n, "lambda_end_line")? }
+    flow
+}
+
+pub fn java_inventory(tsv: str, files: Map<str, str>) -> JavaInventory fails { ArtifactError } {
+    let cursor = java_inventory_header(tsv)?
+    let inventory = JavaInventory {}
+    let facts = JavaDeclarations {}
+    let bindings = Vec.new<str>()
+    while java_next_row(tsv, mut cursor) is .Some(row) {
+        let f = java_columns(row, 9)?
+        match f[0] {
+            "method" => { let _ = inventory.declarations.insert(java_method_key(f[1], f[2])) },
+            "flow" => { inventory.flows.push(java_flow_row(f[3])?) },
+            "lambda-binding" => { bindings.push(f[3].clone()) },
+            "lambda-correlation" => { java_correlation(mut inventory, f[3])? },
+            "lambda" => { inventory.lambdas.push_entry(f[1].clone(), java_source_lambda(f)?) },
+            "http-route" => { inventory.http_routes.push(f[3].clone()) },
+            "http-diagnostic" => {
+                let doc = artifact_document(f[3])?
+                inventory.http_diagnostics.push(doc.root().as_str() ?? fail invalid_field("Java HTTP diagnostic"))
+            },
+            "framework" => { inventory.framework.push(f[3].clone()) },
+            "framework-listener" => { inventory.framework_listeners.push(f[3].clone()) },
+            "framework-diagnostic" => { inventory.framework_diagnostics.push(f[3].clone()) },
+            "architecture" => { facts.by_file.insert(f[1].clone(), java_file_facts(f, files)?) },
+            "architecture-package" => { facts.packages.push(java_file_facts(f, files)?) },
+            "architecture-type" => { java_type_row(mut facts, f)? },
+            "architecture-method" => { java_method_row(mut facts, f)? },
+            _ => fail invalid_field("Java source inventory kind"),
+        }
+    }
+    inventory.architecture = java_attach_types(move facts)?
+    java_validate_bindings(mut inventory, bindings)?
+    inventory
+}

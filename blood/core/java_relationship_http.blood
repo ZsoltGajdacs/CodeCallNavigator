@@ -1,0 +1,47 @@
+namespace ccn_core
+
+priv fn java_route(n: std.json.DocNode, ids: Map<str, u32>, prefix: str, build: BuildTarget, source: JavaSourceSet) -> RouteFact fails { ArtifactError } {
+    let framework = saved_text(n, "framework")?
+    if framework != "spring" && framework != "jax_rs" { fail invalid_field("framework") }
+    let route = RouteFact {
+        build: build.path.clone(), application: source.application.clone() ?? source.project.clone(),
+        kind: "http", path: nullable_text(n, "path")?, methods: saved_texts(n, "methods", true)?,
+        site: saved_site(saved_field(n, "site")?, .Runtime)?, restrictions: saved_texts(n, "restrictions", true)?,
+        order: if framework == "spring" { .Some(0) } else { .None }, framework: framework.clone()
+    }
+    if nullable_text(n, "symbol")? is .Some(key) {
+        let symbol = "$prefix$key"
+        if ids.contains(symbol) { route.symbol = .Some(symbol) }
+    }
+    if route.symbol.is_none() { route.restrictions.push("$framework.handler_identity_unavailable") }
+    route
+}
+
+priv fn java_http(mut graph: GraphData, inventory: JavaInventory, prefix: str, build: BuildTarget, source: JavaSourceSet) fails { ArtifactError } {
+    graph.diagnostics.append_move(inventory.http_diagnostics.clone())
+    if inventory.http_routes.is_empty() { return }
+    let ids = java_relationship_ids(graph.nodes)?
+    let incoming = BoundaryInventory {}
+    let entries = graph.entry_points.take() ?? EntryPoints {}
+    let spring = false
+    let jax = false
+    for encoded in inventory.http_routes {
+        let doc = artifact_document(encoded)?
+        let route = java_route(doc.root(), ids, prefix, build, source)?
+        if route.framework == "spring" { spring = true } else { jax = true }
+        if route.symbol is .Some(symbol) { entries.framework_entries.push(symbol.clone()) }
+        incoming.routes.push(route)
+    }
+    if spring {
+        graph.diagnostics.push("Spring HTTP routes describe compiler-qualified controller mappings; deployment context paths, global MVC prefixes, bean registration and custom runtime routing are not proven. Unsupported constraints and inherited/composed mappings remain ambiguity blockers.")
+    }
+    if jax {
+        graph.diagnostics.push("JAX-RS HTTP routes describe declared resource paths. Runtime registration and deployment prefixes are outside static discovery.")
+    }
+    unique_labels(mut entries.framework_entries)
+    graph.entry_points = .Some(entries)
+    let state = GraphComposition {}
+    if graph.boundaries.take() is .Some(prior) { append_boundaries(mut state, move prior) }
+    append_boundaries(mut state, move incoming)
+    graph.boundaries = .Some(composed_boundaries(move state.routes, move state.uses))
+}

@@ -65,12 +65,21 @@ priv fn ts_dependencies(mut entries: Vec<ccn_core.DependencyInput>, job: TsPrepa
     }
 }
 
-priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [PreparedTarget], owners: ccn_core.Roots) -> str fails { AnalysisError } {
+priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [PreparedTarget], owners: ccn_core.Roots) -> str needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
     let analyzers = Vec.new<AnalyzerChoice>()
     let entries = Vec.new<ccn_core.DependencyInput>()
     for prepared in jobs {
         let target = prepared.target
         let path = ccn_core.portable(owners, target.path) ?? target.path.clone()
+        if prepared.data is .Java { job } {
+            let bad = AnalysisError { message: "Invalid Java analyzer version" }
+            let doc = std.json.Doc.parse(analysis.engine_versions) ?? fail bad.clone()
+            let spec = doc.root().get("java-callgraph2") ?? fail bad.clone()
+            analyzers.push(AnalyzerChoice { path, kind: target.kind.clone(), language: target.language.clone(),
+                backend: "Java CallGraph2", mode: "compiled bytecode and Java source", version: query_string(spec, "version") ?? fail bad })
+            java_dependencies(mut entries, target.kind, job)?
+            continue
+        }
         if prepared.data is .CSharp { job } {
             analyzers.push(AnalyzerChoice { path, kind: target.kind.clone(), language: target.language.clone(),
                 backend: "CallAtlas", mode: "Roslyn", version: job.version.clone() })

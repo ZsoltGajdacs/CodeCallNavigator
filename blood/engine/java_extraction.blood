@@ -1,0 +1,127 @@
+namespace ccn_engine
+
+priv fn java_inventory_for(runtime: JavaRuntime, source: ccn_core.JavaSourceSet, index: u64, folder: str, cancelled: () -> bool)
+    -> ccn_core.JavaInventory needs { Storage, Processes, std.sys.Fs } fails { AnalysisError } {
+    let path = "${runtime.scratch}/inventory-$index.tsv"
+    let paths = source.class_dirs.clone()
+    paths.append_move(source.compile_classpath.clone())
+    for entry in paths {
+        if entry.contains(":") { fail AnalysisError { message: "Invalid Java classpath separator in $entry" } }
+    }
+    let args: Vec<str> = [path.clone(), std.text.join(paths, ":"), std.text.join(source.class_dirs, ":")]
+    args.append_move(source.source_roots.clone())
+    args.append_move(source.generated_roots.clone())
+    java_launch(runtime, folder, "SourceInventory", move args, cancelled)?
+    let tsv = java_read(path)?
+    let files = Map.new<str, str>()
+    let sources = match try ccn_core.java_inventory_paths(tsv) {
+        .Ok(value) => value,
+        .Err(reason) => fail AnalysisError { message: reason.message },
+    }
+    for file in sources {
+        check_attempt(cancelled)?
+        let bytes = std.sys.Fs.read(file) ?? fail AnalysisError { message: "Cannot read Java source $file" }
+        files.insert(file.clone(), std.bytes.to_str(bytes) ?? fail AnalysisError { message: "Invalid Java source encoding: $file" })
+    }
+    match try ccn_core.java_inventory(tsv, files) {
+        .Ok(value) => value,
+        .Err(reason) => fail AnalysisError { message: "Invalid javac inventory for ${source.project}: ${reason.message}" },
+    }
+}
+
+priv fn java_raw_output(output: str) -> str needs { Storage } fails { AnalysisError } {
+    let status = java_status("$output/analysis-status.properties")?
+    if (status.lookup("analysisComplete") ?? "") != "true" || (status.lookup("frameSnapshotLimitMethods") ?? "") != "0" {
+        fail AnalysisError { message: "Bytecode analyzer reported incomplete output or exceeded its frame limit" }
+    }
+    let path = status.lookup("outputDirectory") ?? fail AnalysisError { message: "Missing bytecode output directory" }
+    let real = store_realpath(path) ?? fail AnalysisError { message: "Cannot resolve bytecode output $path" }
+    if !real.starts_with("$output/") { fail AnalysisError { message: "Invalid bytecode output directory" } }
+    real
+}
+
+priv fn java_analyze_context(runtime: JavaRuntime, build: ccn_core.BuildTarget, job: CompiledJava, context: JavaContext,
+    folder: str, mut cache: Map<u64, ccn_core.JavaInventory>, cancelled: () -> bool) -> ccn_core.GraphData
+    needs { Storage, Processes, std.sys.Fs } fails { AnalysisError } {
+    let staged = java_stage(runtime, context, job.metadata.source_sets[context.source], folder, cancelled)?
+    let output = "$folder/bytecode"
+    let args: Vec<str> = [output.clone(), "25", "--project-inputs", std.text.join(staged.selected, ",")]
+    args.append_move(staged.paths.clone())
+    java_launch(runtime, folder, "Analyzer", move args, cancelled)?
+    let raw = java_raw_output(output)?
+    // The verified adapter, source sets and classpath are immutable within
+    // this attempt. Translate staged ordinals to stable metadata indices.
+    for i in 0..staged.sources.len() {
+        let .Some(index) = staged.sources[i] else { continue }
+        if cache.get_view(index).is_none() {
+            let item = java_inventory_for(runtime, job.metadata.source_sets[index], index, output, cancelled)?
+            cache.insert(index, move item)
+        }
+    }
+    let files = Set.new<str>()
+    for input in job.inputs {
+        if input.kind == .File && input.path.ends_with(".java") { let _ = files.insert(input.path.clone()) }
+    }
+    let tables = ccn_core.JavaTables {
+        class_metadata: java_read("$output/class_metadata.tsv")?, method_metadata: java_read("$output/method_metadata.tsv")?,
+        method_info: java_read("$raw/method_info.txt")?, method_call: java_read("$raw/method_call.txt")?,
+        source_files: files, diagnostics: move staged.diagnostics
+    }
+    match try ccn_core.java_context(build, job.metadata, context.source, staged.sources, cache, tables) {
+        .Ok(value) => value,
+        .Err(reason) => fail AnalysisError { message: "Java context ${context.source}: ${reason.message}" },
+    }
+}
+
+priv fn java_versions(job: CompiledJava) -> str {
+    let rows = Vec.new<str>()
+    for context in job.contexts {
+        let source = job.metadata.source_sets[context.source]
+        rows.push("{\"classpath\":${std.json.encode(context.classpath)},\"project\":${std.json.encode(source.project_dir)},\"sourceSet\":${std.json.encode(source.source_set)}}")
+    }
+    let visibility = "[${std.text.join(rows, ",")}]"
+    let hash = ccn_core.graph_digest(visibility)
+    "{\"classpath_order_hash\":\"$hash\",\"compile_contexts\":$visibility,\"java_context_protocol\":1,\"java_source_inventory\":13}"
+}
+
+priv fn java_graph(mut run: AnalysisRun, runtime: JavaRuntime, build: ccn_core.BuildTarget, job: CompiledJava, cancelled: () -> bool) -> ccn_core.GraphData
+    needs { Storage, Processes, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    let state = ccn_core.java_composition()
+    let cache = Map.new<u64, ccn_core.JavaInventory>()
+    for i in 0..job.contexts.len() {
+        check_attempt(cancelled)?
+        let context = job.contexts[i]
+        let source = job.metadata.source_sets[context.source]
+        progress(mut run, "Reading Java context ${source.project} / ${source.source_set} (${i+1}/${job.contexts.len()})…")?
+        let folder = "${runtime.scratch}/context-$i"
+        let part = java_analyze_context(runtime, build, job, context, folder, mut cache, cancelled)?
+        if (try ccn_core.java_append(mut state, move part)) is .Err(reason) { fail AnalysisError { message: reason.message } }
+        std.sys.Fs.remove_tree(folder) ?? fail AnalysisError { message: "Cannot remove Java context" }
+    }
+    java_verify(job)?
+    match try ccn_core.java_finish(move state, build, job.metadata, java_versions(job)) {
+        .Ok(value) => value,
+        .Err(reason) => fail AnalysisError { message: reason.message },
+    }
+}
+
+priv fn extract_java(mut run: AnalysisRun, build: ccn_core.BuildTarget, job: CompiledJava, cancelled: () -> bool) -> ccn_core.TargetResult
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    java_verify(job)?
+    let owners = java_owners(job.metadata)?
+    let resources = discover_resources(engine_build()) ?? fail AnalysisError { message: "Cannot resolve Java analyzer resources" }
+    let versions = compiler_versions(resources) ?? fail AnalysisError { message: "Invalid analyzer versions" }
+    let libs = analyzer_path(resources, .JavaBytecode) ?? fail AnalysisError { message: "Missing or incompatible Java bytecode adapter" }
+    let java = "${java_home(cancelled)?}/bin/java"
+    let root = store_realpath(std.sys.Env.var("TMPDIR") ?? "/tmp") ?? fail AnalysisError { message: "Missing temporary directory" }
+    let scratch = "$root/ccn-bytecode-${std.perf.now_ns()}"
+    std.sys.Fs.create_dir_mode(scratch, 448u32) ?? fail AnalysisError { message: "Cannot reserve Java extraction directory" }
+    let runtime = JavaRuntime { java, libs, owners, scratch }
+    let result = try java_graph(mut run, runtime, build, job, cancelled)
+    std.sys.Fs.remove_tree(runtime.scratch) ?? fail AnalysisError { message: "Java extraction cleanup unverified" }
+    let graph = match result { .Ok(value) => value, .Err(reason) => fail reason }
+    let inputs = job.inputs.clone()
+    inputs.append_move(job.outputs.clone())
+    inputs.append_move(job.watches.clone())
+    ccn_core.TargetResult { target: build.clone(), graph, inputs, shared_versions: versions.versions }
+}

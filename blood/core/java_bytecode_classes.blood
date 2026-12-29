@@ -1,0 +1,97 @@
+namespace ccn_core
+
+// Class selection and source ownership are fixed for a compile context.
+// Empty prefix means the class belongs to an external artifact.
+priv struct JavaBinary {
+    input: u64
+    inventory: u64 = 0
+    name: str
+    annotations: str
+    visibility: Option<Visibility>
+    prefix: str = ""
+    owns_caller: bool = false
+    project: str = ""
+    is_test: bool = false
+    package_name: str = ""
+    file: str = ""
+    generated: bool = false
+}
+
+pub fn java_prefix(build: BuildTarget, source: JavaSourceSet) -> str {
+    let parts: Vec<str> = [build.path.clone(), source.project_dir.clone(), source.source_set.clone()]
+    "${std.json.encode(parts)}|"
+}
+
+pub fn java_method_key(signature: str, returns: str) -> str {
+    "$signature|$returns"
+}
+
+priv fn java_location(source: JavaSourceSet, package_name: str, name: str, files: Set<str>) -> str {
+    if name.is_empty() || name == "<Unknown>" { return "" }
+    let folder = package_name.replace(".", "/")
+    let relative = if folder.is_empty() { name.clone() } else { std.path.join(folder, name) }
+    for root in source.source_roots {
+        let path = std.path.join(root, relative)
+        if files.contains(path) { return path }
+    }
+    for root in source.generated_roots {
+        let path = std.path.join(root, relative)
+        if files.contains(path) { return path }
+    }
+    ""
+}
+
+priv fn java_classes(build: BuildTarget, metadata: JavaBuildMetadata, owner: u64,
+                     staged: [Option<u64>], tables: JavaTables) -> Map<str, JavaBinary> fails { ArtifactError } {
+    let result = Map.new<str, JavaBinary>()
+    let header = "input_index\tinput_path\tclass_entry\tclass_name\tsource_file\tflags\tannotations\tvisibility"
+    let pos = java_header(tables.class_metadata, header)?
+    while java_next_row(tables.class_metadata, mut pos) is .Some(line) {
+        let fields = java_columns(line, 8)?
+        let input = java_decimal(fields[0])?.to_u64()
+        if input == 0 || input > staged.len() { fail ArtifactError { message: "Invalid Java analyzer input index: $input" } }
+        if fields[3].is_empty() || result.contains(fields[3]) {
+            fail ArtifactError { message: "Missing or duplicate selected class identity: ${fields[3]}" }
+        }
+        let _ = java_decimal(fields[5])?
+        let binary = JavaBinary { input, name: fields[3].clone(), annotations: fields[6].clone(),
+            visibility: java_class_visibility(fields[7])? }
+        if staged[input - 1] is .Some(index) {
+            if index >= metadata.source_sets.len() { fail ArtifactError { message: "Java source-set owner is missing" } }
+            let source = metadata.source_sets[index]
+            binary.inventory = index
+            binary.prefix = java_prefix(build, source)
+            binary.owns_caller = index == owner
+            binary.project = source.project.clone()
+            binary.is_test = source.is_test
+            if std.bytes.rfind_byte(binary.name, '.') is .Some(i) {
+                binary.package_name = binary.name[..i].clone()
+            }
+            binary.file = java_location(source, binary.package_name, fields[4], tables.source_files)
+            for root in source.generated_roots {
+                if java_under(binary.file, root) { binary.generated = true }
+            }
+        }
+        result.insert(fields[3].clone(), move binary)
+    }
+    result
+}
+
+priv fn java_excluded_name(name: str) -> bool {
+    if name.starts_with("<") { return true }
+    match name {
+        "toString()" | "hashCode()" | "equals(java.lang.Object)" | "getClass()" |
+        "clone()" | "finalize()" | "notify()" | "notifyAll()" | "wait()" | "wait(long)" | "wait(long,int)" => true,
+        _ => false,
+    }
+}
+
+priv fn java_method_visibility(flags: u32, lambda: bool) -> Option<Visibility> {
+    if lambda { return .None }
+    match flags & 7 {
+        1 => .Some(.Public),
+        2 => .Some(.Private),
+        4 => .Some(.Protected),
+        _ => .Some(.Package),
+    }
+}

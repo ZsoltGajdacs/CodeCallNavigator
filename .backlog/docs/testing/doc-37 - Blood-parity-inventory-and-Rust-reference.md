@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T13:47:38Z'
+updated_date: '2026-12-29T14:34:10Z'
 ---
 ## TASK-150 reference and restore
 
@@ -458,3 +458,9 @@ Linux ARM64 passed 13/13 stages and 97 integration tests. macOS ARM64 from 64323
 JavaPreparation compares the Blood preparation pass with Rust analyzers/java/build.rs, gradle.rs and maven on real composite and reactor builds. It checks generated roots, resources, profiles, test compilation, dependencies, warm reuse, preserved timestamps, mid-build edits and preflight failure before compilation. Gradle observation stays with each participating build to respect composite project locks. Retain the observation journals until native build APIs expose equivalent ordered source-set ownership, classpaths and before/after hashes. Maven failures carry bounded process diagnostics. Rust log grouping is not reproduced.
 
 Linux ARM64 passed 13/13 stages including 100 integrations. macOS ARM64 from 643232f passed 84/87 stages including all 381 Python integrations, packaging, performance and cleanup. Locked desktop checks for C#, flow comparison and expansion remain open.
+
+## TASK-172 Java compiler and bytecode attribution
+
+JavaGraph compares seven real projects with Rust Java analysis, including snapshot fields, selected flows, class hashes, ownership, BCEL bridges, compiler attribution, lambda and Reactor relationships. Keep the pinned helper until equivalent javac and bytecode evidence matches this corpus. Automatic output refresh belongs to TASK-176.
+
+Linux ARM64 passed 13/13 stages including 106 integrations. macOS ARM64 from 643232f passed 85/88 stages including 387 Python integrations. C#, flow comparison and flow expansion desktop checks remain pending on a locked desktop.

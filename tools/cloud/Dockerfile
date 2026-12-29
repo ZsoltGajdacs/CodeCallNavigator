@@ -64,3 +64,12 @@ COPY fixtures/maven/ /opt/ccn/fixtures/maven/
 RUN cd /opt/ccn && MAVEN_USER_HOME=/opt/maven-cache mvn -B -s settings.xml -f fixtures/maven/reactor/pom.xml test-compile && \
     rm -rf /opt/ccn/fixtures
 ENV CODECALLNAVIGATOR_MAVEN_SEED=/opt/maven-cache/repository
+
+# Resolve the Java parity corpus while network access is still available.
+COPY fixtures/java-duplicates/ /opt/ccn/fixtures/java-duplicates/
+COPY fixtures/reactive-inventory/ /opt/ccn/fixtures/reactive-inventory/
+COPY fixtures/spring-events/ /opt/ccn/fixtures/spring-events/
+COPY fixtures/jax-rs/ /opt/ccn/fixtures/jax-rs/
+RUN set -e; cd /opt/ccn; for project in java-duplicates reactive-inventory spring-events jax-rs; do \
+    MAVEN_USER_HOME=/opt/maven-cache mvn -B -s settings.xml -f "fixtures/$project/pom.xml" test-compile; \
+    done; rm -rf /opt/ccn/fixtures

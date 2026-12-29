@@ -1,0 +1,153 @@
+namespace ccn_core
+
+priv struct JavaFlowStats {
+    ambiguous_callbacks: u64 = 0
+    shared_callbacks: u64 = 0
+    unstable_identities: Vec<str> = []
+    correlation_diagnostics: Vec<str> = []
+}
+
+priv struct JavaBindingIndex {
+    declarations: Map<str, u64> = Map.new()
+    targets: Map<str, str> = Map.new()
+    lambdas: Map<str, Vec<u64>> = Map.new()
+    peers: Map<str, Vec<u64>> = Map.new()
+    resolved: Map<u64, u64> = Map.new()
+}
+
+priv fn java_binding_index(nodes: [Node], flows: [JavaFlow], prefix: str) -> JavaBindingIndex {
+    let index = JavaBindingIndex {}
+    for i in 0..nodes.len() {
+        let node = nodes[i]
+        if std.bytes.rfind(node.signature, " -> ") is .Some(pos) {
+            index.targets.insert(java_method_key(node.signature[..pos], node.signature[pos + 4..]), node.id.clone())
+        }
+        if !node.id.starts_with(prefix) { continue }
+        index.declarations.insert(node.id.clone(), i)
+        if node.visibility.is_some() { continue }
+        let split = std.bytes.find_byte(node.signature, 0, node.signature.len(), ':')
+        if split < node.signature.len() && node.signature[split + 1..].starts_with(r#"lambda$"#) {
+            index.lambdas.push_entry(file_key(node.signature[..split], node.file, ""), i)
+        }
+    }
+    for i in 0..flows.len() {
+        if !flows[i].lambda_owner.is_empty() {
+            index.peers.push_entry(file_key(flows[i].lambda_owner, flows[i].function.file, ""), i)
+        }
+    }
+    index
+}
+
+priv fn java_matches_line(source: JavaFlow, line: u32) -> bool {
+    line > 0 && line >= source.lambda_start_line && line <= source.lambda_end_line
+}
+
+// Only the "unavailable" proof permits line matching. Both directions must
+// have one candidate, even if a different peer has already been resolved.
+priv fn java_line_candidate(index: JavaBindingIndex, nodes: [Node], flows: [JavaFlow], i: u64) -> Option<u64> {
+    let key = file_key(flows[i].lambda_owner, flows[i].function.file, "")
+    let .Some(candidates) = index.lambdas.get_view(key) else { return .None }
+    let found: Option<u64> = .None
+    for j in candidates {
+        if java_matches_line(flows[i], nodes[j].line) {
+            if found.is_some() { return .None }
+            found = .Some(j)
+        }
+    }
+    if found is .Some(j) && index.peers.get_view(key) is .Some(peers) {
+        for other in peers {
+            if i != other && java_matches_line(flows[other], nodes[j].line) { return .None }
+        }
+    }
+    found
+}
+
+priv fn java_group_identity(flows: [JavaFlow], members: [u64]) -> Option<str> {
+    let keys = Vec.new<str>()
+    for i in members {
+        if flows[i].export_identity.is_empty() { return .None }
+        keys.push(flows[i].export_identity.clone())
+    }
+    if keys.len() == 1 { return .Some(keys[0].clone()) }
+    keys.sort()
+    .Some("{\"source_lambda_group\":${std.json.encode(keys)}}")
+}
+
+priv fn java_verified_groups(mut graph: GraphData, mut index: JavaBindingIndex, mut stats: JavaFlowStats,
+                             inventory: JavaInventory, prefix: str) fails { ArtifactError } {
+    for implementation in inventory.bindings.keys_view() {
+        let .Some(members) = inventory.bindings.lookup(implementation) else { fail invalid_field("Java lambda binding") }
+        let id = "$prefix$implementation"
+        let .Some(node) = index.declarations.lookup(id) else {
+            stats.ambiguous_callbacks += members.len()
+            continue
+        }
+        // Correlation validation has already proven one file per owner.
+        if !graph.nodes[node].file.is_empty() && graph.nodes[node].file != inventory.flows[members[0]].function.file {
+            stats.ambiguous_callbacks += members.len()
+            continue
+        }
+        if java_group_identity(inventory.flows, members) is .Some(key) {
+            graph.export_identities.insert(id.clone(), "$prefix$key")
+        }
+        if members.len() == 1 {
+            index.resolved.insert(members[0], node)
+        } else {
+            stats.shared_callbacks += members.len()
+        }
+    }
+}
+
+priv fn java_bound_function(source: JavaFlow, node: Node, targets: Map<str, str>) -> FunctionFlowIR {
+    let function = source.function.clone()
+    function.symbol = node.id.clone()
+    function.build = node.build.clone()
+    function.project = node.project.clone()
+    visit_flow_calls(mut function) { call =>
+        let count = call.targets.len()
+        call.targets.retain { target => targets.contains(target.symbol) }
+        if count != call.targets.len() {
+            call.diagnostic = .Some("Compiler target is external, excluded or ambiguous in this compile context")
+        }
+        for target in mut call.targets {
+            if targets.lookup(target.symbol) is .Some(id) { target.symbol = id.clone() }
+        }
+    }
+    function
+}
+
+priv fn java_bind_flows(mut graph: GraphData, inventory: JavaInventory, prefix: str) -> JavaFlowStats fails { ArtifactError } {
+    let index = java_binding_index(graph.nodes, inventory.flows, prefix)
+    let stats = JavaFlowStats { correlation_diagnostics: inventory.diagnostics.clone() }
+    java_verified_groups(mut graph, mut index, mut stats, inventory, prefix)?
+    let saved = FlowInventory {}
+    for i in 0..inventory.flows.len() {
+        let source = inventory.flows[i]
+        let bound: Option<u64> = .None
+        if source.lambda_owner.is_empty() {
+            bound = index.declarations.lookup("$prefix${source.function.symbol}")
+        } else if inventory.correlations.lookup(source.lambda_owner) == .Some("verified") {
+            bound = index.resolved.lookup(i)
+        } else {
+            if inventory.correlations.lookup(source.lambda_owner) == .Some("unavailable") {
+                bound = java_line_candidate(index, graph.nodes, inventory.flows, i)
+            }
+            if bound is .Some(j) {
+                if !source.export_identity.is_empty() {
+                    graph.export_identities.insert(graph.nodes[j].id.clone(), "$prefix${source.export_identity}")
+                }
+            } else {
+                stats.ambiguous_callbacks += 1
+            }
+        }
+        if bound is .Some(j) { saved.functions.push(java_bound_function(source, graph.nodes[j], index.targets)) }
+    }
+    saved.functions.sort_by { a, b => a.symbol.cmp(b.symbol) }
+    graph.flow_inventory = .Some(move saved)
+    for node in graph.nodes {
+        if node.visibility.is_none() && node.signature.contains(r#":lambda$"#) && !graph.export_identities.contains(node.id) {
+            stats.unstable_identities.push("Java anonymous portable identity remains compiler-native because source attribution is ambiguous, unlocated or has an anonymous/local type owner: ${node.id}")
+        }
+    }
+    stats
+}

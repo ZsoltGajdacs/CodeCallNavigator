@@ -2,7 +2,7 @@ namespace ccn_core
 
 /// Each compiler result must carry its own preparation observations. A
 /// fingerprint from another selected target cannot cover a missing manifest.
-pub struct TargetResult { target: BuildTarget, graph: GraphData, inputs: Vec<FileFingerprint> }
+pub struct TargetResult { shared_versions: str = "", target: BuildTarget, graph: GraphData, inputs: Vec<FileFingerprint> }
 
 pub struct Composition { graph: GraphData, inputs: Vec<FileFingerprint>, analysis: Analysis }
 
@@ -91,20 +91,20 @@ priv fn project_versions(results: [TargetResult]) -> str fails { InputError } {
     let shared = ""
     for result in results {
         let text = result.graph.engine_versions
-        if text.is_empty() { continue }
-        let doc = artifact_document(text) ?? fail InputError { message: "Invalid compiler versions for ${result.target.path}" }
-        // The pinned CallAtlas identity describes the engine, whereas
-        // project-local compilers can differ between selected targets.
-        if result.target.language == "csharp" {
-            if !shared.is_empty() && shared != text {
-                fail InputError { message: "Conflicting CallAtlas versions" }
+        let common = if result.target.language == "csharp" { text.clone() } else { result.shared_versions.clone() }
+        if !common.is_empty() {
+            if !shared.is_empty() && shared != common {
+                fail InputError { message: "Conflicting shared compiler versions" }
             }
-            shared = text.clone()
-        } else { versions.insert(result.target.path.clone(), doc.root().encode()) }
+            shared = move common
+        }
+        if text.is_empty() || result.target.language == "csharp" { continue }
+        let doc = artifact_document(text) ?? fail InputError { message: "Invalid compiler versions for ${result.target.path}" }
+        versions.insert(result.target.path.clone(), doc.root().encode())
     }
     let report = "{\"input_observation_policy\":\"scoped_v1\""
     if !shared.is_empty() {
-        let doc = artifact_document(shared) ?? fail InputError { message: "Invalid CallAtlas version" }
+        let doc = artifact_document(shared) ?? fail InputError { message: "Invalid shared compiler versions" }
         let fields = doc.root().fields()
         while fields.next(doc.root()) is .Some(field) {
             report.push(",${std.json.encode(field.key_str())}:${field.value.encode()}")

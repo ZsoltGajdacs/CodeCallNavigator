@@ -31,3 +31,10 @@ tools/**/.gradle/
 fixtures/maven/**/target/
 fixtures/gradle/**/build/
 fixtures/gradle/.gradle/
+!fixtures/java-duplicates/
+!fixtures/reactive-inventory/
+!fixtures/spring-events/
+!fixtures/jax-rs/
+fixtures/**/target/
+fixtures/**/build/
+fixtures/**/.gradle/

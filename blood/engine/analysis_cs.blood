@@ -8,25 +8,11 @@ priv struct CsPreparation {
     versions: str
 }
 
-priv struct CsCompiler { path: str, version: str, versions: str }
-
-priv fn cs_compiler() -> CsCompiler needs { Storage, std.sys.Env, std.sys.Process } fails { StoreError } {
-    let resources = discover_resources(engine_build())?
-    let path = analyzer_path(resources, .CallAtlas)?
-    let name = "analyzers.lock.json"
-    let bytes = checked_resource("${resources.root}/$name", resource_pin(resources.checksums, name)?)?
-    let bad = StoreError { message: "Invalid CallAtlas version" }
-    let doc = std.json.Doc.parse(resource_text(bytes)?) ?? fail bad.clone()
-    let spec = doc.root().get("callatlas") ?? fail bad.clone()
-    let version = query_string(spec, "revision") ?? fail bad.clone()
-    let java = doc.root().get("java-callgraph2") ?? fail bad.clone()
-    let versions = "{\"java_compile_observation\":1,\"java-callgraph2\":${java.encode()},\"callatlas\":${spec.encode()},\"callatlas_protocol\":\"callatlas.ir.v3\",\"callatlas_framework_facts\":\"1\",\"callatlas_http_facts\":\"1\",\"csharp_input_policy\":\"msbuild-preprocess.v2\"}"
-    CsCompiler { path, version, versions }
-}
-
 priv fn cs_prepare_map(mut run: AnalysisRun, context: CsContext, target: ccn_core.BuildTarget, cancelled: () -> bool) -> CsPreparation
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
-    let compiler = match try cs_compiler() {
+    let resources = discover_resources(engine_build()) ?? fail AnalysisError { message: "Invalid analyzer resources" }
+    let path = analyzer_path(resources, .CallAtlas) ?? fail AnalysisError { message: "Missing or incompatible CallAtlas" }
+    let compiler = match try compiler_versions(resources) {
         .Ok(result) => result,
         .Err(error) => fail AnalysisError { message: error.message },
     }
@@ -35,7 +21,7 @@ priv fn cs_prepare_map(mut run: AnalysisRun, context: CsContext, target: ccn_cor
     let observed = cs_inputs(context, target, cancelled)?
     let output = "${context.scratch}/callatlas.json"
     progress(mut run, "Reading compiler call graph for ${target.label}…")?
-    let _ = cs_command(context, [compiler.path.clone(), "map", target.path.clone(), "-o", output.clone()], cancelled)?
+    let _ = cs_command(context, [path.clone(), "map", target.path.clone(), "-o", output.clone()], cancelled)?
     check_attempt(cancelled)?
     verify_inputs(observed.inputs)?
     let text = match try compiler_output(output) {
@@ -43,7 +29,7 @@ priv fn cs_prepare_map(mut run: AnalysisRun, context: CsContext, target: ccn_cor
         .Err(error) => fail AnalysisError { message: "Reading CallAtlas graph: ${error.message}" },
     }
     cs_evidence(mut observed, context, text)?
-    CsPreparation { dotnet: context.dotnet.clone(), observed, text, version: compiler.version, versions: compiler.versions }
+    CsPreparation { dotnet: context.dotnet.clone(), observed, text, version: compiler.callatlas, versions: compiler.versions }
 }
 
 priv fn prepare_cs(mut run: AnalysisRun, target: ccn_core.BuildTarget, cancelled: () -> bool) -> CsPreparation

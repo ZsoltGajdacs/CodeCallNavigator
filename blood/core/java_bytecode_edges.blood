@@ -1,0 +1,70 @@
+namespace ccn_core
+
+// Certainty is fixed by the native call kind, so it need not distinguish
+// otherwise equal keys during aggregation.
+@derive(Eq, Hash)
+priv struct JavaBytecodeLink {
+    source: u32
+    target: u32
+    kind: str
+}
+
+priv fn java_certainty(kind: str) -> Certainty {
+    match kind {
+        "STA" | "SPE" => .Direct,
+        "VIR" | "INT" => .VirtualDispatch,
+        "_LM" => .Other { raw: "reference" },
+        _ => .Other { raw: "analyzer-reported" },
+    }
+}
+
+// An undeclared method on a known class is a bodyless inherited reference.
+// Preserve its native identity during source binding and prune it afterwards.
+priv fn java_endpoint(mut state: JavaCollector, build: BuildTarget, classes: Map<str, JavaBinary>,
+                      inventories: Map<u64, JavaInventory>, signature: str, returns: str) -> Option<u32> fails { ArtifactError } {
+    let key = java_method_key(signature, returns)
+    if state.indices.lookup(key) is .Some(index) { return .Some(index) }
+    let .Some(binary) = classes.get_view(java_class_name(signature)?) else { return .None }
+    if binary.prefix.is_empty() { return .None }
+    let inventory = inventories.get_view(binary.inventory) ?? fail ArtifactError { message: "Java source declaration inventory is missing" }
+    let method = JavaMethod { signature: signature.clone(), returns: returns.clone(), annotations: binary.annotations.clone() }
+    state.placeholders += 1
+    .Some(java_add_method(mut state, build, binary, method, inventory, true)?)
+}
+
+priv fn java_call(mut state: JavaCollector, build: BuildTarget, classes: Map<str, JavaBinary>,
+                  inventories: Map<u64, JavaInventory>, row: [str]) -> Option<JavaBytecodeLink> fails { ArtifactError } {
+    if row.len() < 12 { fail ArtifactError { message: "Malformed method_call output" } }
+    if row[1] != "1" { return .None }
+    let split = row[3].find(")") ?? fail ArtifactError { message: "Malformed analyzer call type" }
+    if !row[3].starts_with("(") { fail ArtifactError { message: "Malformed analyzer call type" } }
+    let .Some(caller) = classes.get_view(java_class_name(row[2])?) else { return .None }
+    if !caller.owns_caller { return .None }
+    let from = java_endpoint(mut state, build, classes, inventories, row[2], row[5])?
+    let to = java_endpoint(mut state, build, classes, inventories, row[3][split + 1..], row[8])?
+    if from is .Some(source) && to is .Some(target) {
+        return .Some(JavaBytecodeLink { source, target, kind: row[3][1..split].clone() })
+    }
+    state.external += 1
+    .None
+}
+
+priv fn java_edges(mut state: JavaCollector, build: BuildTarget, classes: Map<str, JavaBinary>,
+                   inventories: Map<u64, JavaInventory>, text: str) fails { ArtifactError } {
+    let counts = Map.new<JavaBytecodeLink, u32>()
+    let pos = 0u64
+    while java_next_row(text, mut pos) is .Some(line) {
+        let link = java_call(mut state, build, classes, inventories, line.split("\t"))?
+        if link is .Some(key) {
+            let count = counts.lookup(key) ?? 0
+            if count == std.u32.MAX { fail ArtifactError { message: "Too many repeated Java call sites" } }
+            counts.insert(key, count + 1)
+        }
+    }
+    let keys = counts.keys()
+    keys.sort_by { a, b => a.source.cmp(b.source).then(a.target.cmp(b.target)).then(a.kind.cmp(b.kind)) }
+    for key in move keys {
+        let count = counts.lookup(key) ?? fail invalid_field("Java call count")
+        state.graph.edges.push(Edge { source: key.source, target: key.target, count, certainty: java_certainty(key.kind), kind: move key.kind })
+    }
+}

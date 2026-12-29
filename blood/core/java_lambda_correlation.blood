@@ -1,0 +1,81 @@
+namespace ccn_core
+
+priv fn java_correlation(mut inventory: JavaInventory, text: str) fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let n = doc.root()
+    closed_record(n, ["owner", "status", "reason"])?
+    let owner = saved_text(n, "owner")?
+    let status = saved_text(n, "status")?
+    let reason = saved_text(n, "reason")?
+    if owner.is_empty() || inventory.correlations.contains(owner) { fail invalid_field("Java lambda correlation owner") }
+    if status != "verified" {
+        if status != "unavailable" && status != "rejected" { fail invalid_field("Java lambda correlation status") }
+        inventory.diagnostics.push("Java lambda compiled/source correlation unavailable for $owner: $reason")
+    }
+    inventory.correlations.insert(move owner, move status)
+}
+
+priv fn java_lambda_sources(flows: [JavaFlow]) -> Map<str, u64> fails { ArtifactError } {
+    let sources = Map.new<str, u64>()
+    let files = Map.new<str, str>()
+    for i in 0..flows.len() {
+        let source = flows[i]
+        if source.lambda_owner.is_empty() { continue }
+        let file = source.function.file
+        if !file.starts_with("/") || (files.lookup(source.lambda_owner) ?? file.clone()) != file {
+            fail invalid_field("Java lambda source file ownership")
+        }
+        files.insert(source.lambda_owner.clone(), file.clone())
+        let prefix = "@lambda:${source.lambda_owner}:"
+        let symbol = source.function.symbol
+        if !symbol.starts_with(prefix) || sources.contains(symbol) { fail invalid_field("Java lambda source symbol") }
+        let _offset = std.num.parse_u64(symbol[prefix.len()..]) ?? fail invalid_field("Java lambda source offset")
+        sources.insert(symbol.clone(), i)
+    }
+    sources
+}
+
+priv fn java_implementation_owner(key: str) -> str fails { ArtifactError } {
+    let bar = std.bytes.rfind_byte(key, '|') ?? fail invalid_field("Java lambda return type")
+    let colon = key.find(":") ?? fail invalid_field("Java lambda owner")
+    if colon == 0 || colon >= bar || bar + 1 == key.len() { fail invalid_field("Java lambda implementation descriptor") }
+    let method = key[colon + 1..bar].clone()
+    if !method.starts_with(r#"lambda$"#) || !method.contains("(") || !method.ends_with(")") {
+        fail invalid_field("Java lambda implementation method")
+    }
+    key[..colon].clone()
+}
+
+// Resolve after reading every flow. The helper is free to emit proofs before
+// their sources, but each verified source must be claimed exactly once.
+priv fn java_validate_bindings(mut inventory: JavaInventory, bindings: [str]) fails { ArtifactError } {
+    let sources = java_lambda_sources(inventory.flows)?
+    let claimed = Set.new<u64>()
+    for text in bindings {
+        let doc = artifact_document(text)?
+        let n = doc.root()
+        closed_record(n, ["implementation", "sources"])?
+        let key = saved_text(n, "implementation")?
+        let owner = java_implementation_owner(key)?
+        if inventory.bindings.contains(key) || inventory.correlations.lookup(owner) != .Some("verified") {
+            fail invalid_field("Java lambda implementation correlation")
+        }
+        let members = Vec.new<u64>()
+        for symbol in saved_texts(n, "sources", true)? {
+            let i = sources.lookup(symbol) ?? fail invalid_field("Java lambda correlation source")
+            if inventory.flows[i].lambda_owner != owner || !claimed.insert(i) {
+                fail invalid_field("Java lambda source correlation ownership")
+            }
+            members.push(i)
+        }
+        if members.is_empty() { fail invalid_field("Java lambda correlation group") }
+        inventory.bindings.insert(move key, move members)
+    }
+    for i in 0..inventory.flows.len() {
+        let owner = inventory.flows[i].lambda_owner
+        if owner.is_empty() { continue }
+        let status = inventory.correlations.lookup(owner) ?? fail invalid_field("Java lambda owner correlation status")
+        if status == "verified" && !claimed.contains(i) { fail invalid_field("Incomplete verified Java lambda correlation group") }
+    }
+    inventory.diagnostics.sort()
+}

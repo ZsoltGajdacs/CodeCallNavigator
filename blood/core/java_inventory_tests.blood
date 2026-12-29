@@ -1,0 +1,114 @@
+namespace ccn_core
+
+priv fn java_inventory_fixture() -> str {
+    "kind_v13\tsignature\treturn_type\tstart_line\tend_line\tstart_column\tend_column\tcontext\tassigned_name\n"
+}
+
+test "Java source inventory joins sorted declarations, package evidence and actual source by path" {
+    let tsv = java_inventory_fixture()
+    tsv.push("architecture-package\t/p/F.java\tp\tApplicationModule\tfalse\t\t\t\t\n")
+    tsv.push("architecture-type\t/p/F.java\tp.F\tI\tP,Q\tclass\tpublic\t\t\n")
+    tsv.push("architecture-method\t/p/F.java\tp.F\t{\"name\":\"work\",\"parameter_types\":[\"P\"]}\t\t\t\t\t\n")
+    tsv.push("architecture-type\t/p/F.java\tp.A\t\t\tinterface\tpackage\t\t\n")
+    tsv.push("architecture\t/p/F.java\tp\tF,A\tclass,interface\tX\tY\tZ\tI\n")
+    tsv.push("method\tp.F:work(P)\tvoid\t\t\t\t\t\t\n")
+    let files = Map.new<str, str>()
+    files.insert("/p/F.java", "package p; class F {}")
+    assert java_inventory_paths(tsv)? == ["/p/F.java"]
+    let inventory = java_inventory(tsv, files)?
+    assert inventory.declarations.contains("p.F:work(P)|void")
+    assert inventory.architecture.len() == 1
+    let file = inventory.architecture[0]
+    assert file.content == "package p; class F {}" && file.is_interface
+    assert file.application_module_open == .Some(false) && file.package_annotations == ["ApplicationModule"]
+    assert file.type_declarations[0].name == "p.A" && file.type_declarations[1].visibility == .Some(.Public)
+    assert file.type_declarations[1].methods[0].parameter_types == ["P"]
+    assert (try java_inventory(tsv.replace("kind_v13", "kind_v12"), files)).is_err()
+    assert (try java_inventory(tsv.replace("\tp\tApplication", "\tq\tApplication"), files)).is_err()
+    assert (try java_inventory(tsv.replace("\tp.A\t", "\tp.F\t"), files)).is_err()
+    assert (try java_inventory(tsv.replace("architecture-method\t/p/F.java\tp.F", "architecture-method\t/p/F.java\tp.A"), files)).is_err()
+    assert (try java_inventory(tsv, Map.new<str, str>())).is_err()
+}
+
+test "Java lambda labels require an unambiguous source range and preserve non-synthetic methods" {
+    let tsv = java_inventory_fixture()
+    tsv.push("lambda\tC\t\t10\t12\t3\t7\tcheck\t\n")
+    tsv.push("lambda\tC\t\t10\t10\t8\t15\tcheck\tshort\n")
+    tsv.push("lambda\tC\t\t18\t18\t1\t3\t\tassigned\n")
+    let inventory = java_inventory(tsv, Map.new<str, str>())?
+    let signature = r#"C:lambda$static$2()"#
+    assert java_has_lambda(inventory, "C", 0) && !java_has_lambda(inventory, "C", 17)
+    assert java_lambda_label(inventory, "C", signature, 0, 10, 10) == r#"lambda$static$2"#
+    assert java_lambda_label(inventory, "C", signature, 4096, 10, 10) == "Static initializer · lambda #2"
+    assert java_lambda_label(inventory, "C", signature, 4096, 11, 12) == "check · lambda at L10:C3"
+    assert java_lambda_label(inventory, "C", signature, 4096, 18, 18) == "assigned"
+    assert (try java_inventory(tsv.replace("\t8\t15", "\t8\t1"), Map.new<str, str>())).is_err()
+}
+
+priv fn java_proof_fixture(status: str) -> str {
+    let tsv = java_inventory_fixture()
+    tsv.push("lambda-correlation\t\t\t{\"owner\":\"C\",\"status\":\"$status\",\"reason\":\"test\"}\t\t\t\t\t\n")
+    tsv.push("flow\t\t\t{\"symbol\":\"@lambda:C:1\",\"file\":\"/C.java\",\"lambda_owner\":\"C\",\"lambda_start_line\":2,\"lambda_end_line\":3,\"export_identity\":\"z\"}\t\t\t\t\t\n")
+    tsv
+}
+
+priv fn java_lambda_fixture() -> GraphData {
+    GraphData { nodes: [Node { id: r#"p|C:lambda$x$0()|void"#, signature: r#"C:lambda$x$0() -> void"#, file: "/C.java", line: 2 }] }
+}
+
+test "Java verified lambda groups preserve shared identity without selecting an arbitrary source flow" {
+    let tsv = java_proof_fixture("verified")
+    let files = Map.new<str, str>()
+    assert (try java_inventory(tsv, files)).is_err()
+    tsv.push("flow\t\t\t{\"symbol\":\"@lambda:C:2\",\"file\":\"/C.java\",\"lambda_owner\":\"C\",\"export_identity\":\"a\"}\t\t\t\t\t\n")
+    let group = r#"{"implementation":"C:lambda$x$0()|void","sources":["@lambda:C:1","@lambda:C:2"]}"#
+    tsv.push("lambda-binding\t\t\t$group\t\t\t\t\t\n")
+    let inventory = java_inventory(tsv, files)?
+    let graph = java_lambda_fixture()
+    let stats = java_bind_flows(mut graph, inventory, "p|")?
+    assert stats.shared_callbacks == 2 && stats.ambiguous_callbacks == 0 && stats.unstable_identities.is_empty()
+    assert graph.flow_inventory is .Some(saved) && saved.functions.is_empty()
+    assert graph.export_identities.lookup(graph.nodes[0].id) == .Some(r#"p|{"source_lambda_group":["a","z"]}"#)
+    assert (try java_inventory(tsv.replace("verified", "rejected"), files)).is_err()
+    assert (try java_inventory(tsv.replace("C:2", "C:1"), files)).is_err()
+    assert (try java_inventory(tsv.replace("C:lambda", "D:lambda"), files)).is_err()
+    assert (try java_inventory(tsv.replace("C:2\",\"file\":\"/C", "C:2\",\"file\":\"/D"), files)).is_err()
+}
+
+test "Java rejected proof blocks fallback while unavailable proof permits only one to one attribution" {
+    let files = Map.new<str, str>()
+    let rejected = java_inventory(java_proof_fixture("rejected"), files)?
+    let graph = java_lambda_fixture()
+    let stats = java_bind_flows(mut graph, rejected, "p|")?
+    assert stats.ambiguous_callbacks == 1 && stats.unstable_identities.len() == 1
+    assert stats.correlation_diagnostics == ["Java lambda compiled/source correlation unavailable for C: test"]
+    let inventory = java_inventory(java_proof_fixture("unavailable"), files)?
+    stats = java_bind_flows(mut graph, inventory, "p|")?
+    assert stats.ambiguous_callbacks == 0 && graph.export_identities.lookup(graph.nodes[0].id) == .Some("p|z")
+    assert graph.flow_inventory is .Some(saved) && saved.functions[0].symbol == graph.nodes[0].id
+    let other = inventory.flows[0].clone()
+    other.function.symbol = "@lambda:C:3"
+    inventory.flows.push(move other)
+    graph = java_lambda_fixture()
+    stats = java_bind_flows(mut graph, inventory, "p|")?
+    assert stats.ambiguous_callbacks == 2 && graph.export_identities.is_empty()
+}
+
+test "Java flow target filtering preserves dispatch and diagnoses missing compiler targets" {
+    let call = CallSite { invocation: InvocationFacts { dispatch: .Virtual, timing: .Synchronous, isolated_ordered: true },
+        targets: [CallTarget { symbol: "C:f()|int", certainty: .VirtualDispatch, provenance: "javac" },
+                  CallTarget { symbol: "D:f()|int", certainty: .VirtualDispatch, provenance: "javac" }] }
+    let body = Statement { kind: .Action { text: "f()", calls: [call] } }
+    let source = JavaFlow { function: FunctionFlowIR { symbol: "C:g()|void", body: [body] } }
+    let graph = GraphData { nodes: [Node { id: "p|C:g()|void", project: "app" }, Node { id: "q|C:f()|int", signature: "C:f() -> int" }] }
+    let inventory = JavaInventory { flows: [source] }
+    let _ = java_bind_flows(mut graph, inventory, "p|")?
+    assert graph.flow_inventory is .Some(saved) && saved.functions.len() == 1
+    if graph.flow_inventory is .Some(saved) {
+        let function = saved.functions[0]
+        assert function.project == "app" && function.symbol == "p|C:g()|void"
+        assert function.body[0].kind is .Action { text, calls } && text == "f()" && calls.len() == 1 &&
+            calls[0].targets.len() == 1 && calls[0].targets[0].symbol == "q|C:f()|int" &&
+            calls[0].diagnostic.is_some() && calls[0].invocation.dispatch == .Virtual
+    }
+}

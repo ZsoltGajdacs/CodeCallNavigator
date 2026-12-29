@@ -1,0 +1,82 @@
+namespace ccn_core
+
+priv const JAVA_REACTOR_RULE: str = "java.javac.reactor-method-reference"
+
+priv fn java_relationship_ids(nodes: [Node]) -> Map<str, u32> fails { ArtifactError } {
+    if nodes.len() > std.u32.MAX.to_u64() { fail invalid_field("nodes") }
+    let ids = Map.new<str, u32>()
+    for i in 0..nodes.len() { ids.insert(nodes[i].id.clone(), i.to_u32()) }
+    ids
+}
+
+@derive(Copy, Eq)
+priv struct JavaReference {
+    source: u32
+    target: u32
+    dispatch: u32
+    span: SourceSpan
+}
+
+priv fn java_collect_references(mut refs: Vec<JavaReference>, source: u32, call: CallSite, ids: Map<str, u32>) {
+    if call.invocation.timing != .Deferred { return }
+    let dispatch: u32 = match call.invocation.dispatch {
+        .Direct => 0,
+        .Virtual => 1,
+        _ => return,
+    }
+    for target in call.targets {
+        if certainty_tag(target.certainty) != "reference" { continue }
+        if ids.lookup(target.symbol) is .Some(to) {
+            refs.push(JavaReference { source, target: to, dispatch, span: call.span })
+        }
+    }
+}
+
+priv fn java_reference_site(mut edge: Edge, file: str, text: str, span: SourceSpan) {
+    if span.start > text.len() || !std.text.is_char_boundary(text, span.start) { return }
+    let line = row_line_number(text, span.start)
+    if line > std.u32.MAX.to_u64() { return }
+    edge.evidence.push(RelationshipEvidence {
+        rule: JAVA_REACTOR_RULE, version: 1, semantics: "deferred",
+        invocation: SourceSite { file: file.clone(), line: line.to_u32(), span: .Some(span) }
+    })
+}
+
+// Bytecode has no occurrence spans. Keep its references separate from javac sites.
+priv fn java_reactor(mut graph: GraphData) fails { ArtifactError } {
+    let .Some(flows) = graph.flow_inventory.take() else { return }
+    let ids = java_relationship_ids(graph.nodes)?
+    let refs = Vec.new<JavaReference>()
+    for i in 0..flows.functions.len() {
+        let .Some(source) = ids.lookup(flows.functions[i].symbol) else { continue }
+        visit_flow_calls(mut flows.functions[i]) { call => java_collect_references(mut refs, source, call, ids) }
+    }
+    graph.flow_inventory = .Some(flows)
+    if refs.is_empty() { return }
+    refs.sort_by { a, b =>
+        a.source.cmp(b.source).then(a.target.cmp(b.target)).then(a.dispatch.cmp(b.dispatch))
+            .then(a.span.start.cmp(b.span.start)).then(a.span.end.cmp(b.span.end))
+    }
+    refs.dedup()
+    let sources = Map.new<str, u64>()
+    if graph.architecture is .Some(facts) {
+        for i in 0..facts.files.len() { sources.insert(facts.files[i].file.clone(), i) }
+    }
+    let start = 0u64
+    while start < refs.len() {
+        let first = refs[start]
+        let end = start + 1
+        while end < refs.len() && refs[end].source == first.source && refs[end].target == first.target &&
+                refs[end].dispatch == first.dispatch { end += 1 }
+        if end - start > std.u32.MAX.to_u64() { fail invalid_field("reference count") }
+        let edge = Edge { source: first.source, target: first.target, count: (end - start).to_u32(),
+            kind: "reference", certainty: if first.dispatch == 0 { .Direct } else { .VirtualDispatch },
+            provenance: JAVA_REACTOR_RULE }
+        let file = graph.nodes[first.source.to_u64()].file
+        if sources.lookup(file) is .Some(index) && graph.architecture is .Some(facts) {
+            for j in start..end { java_reference_site(mut edge, file, facts.files[index].content, refs[j].span) }
+        }
+        graph.edges.push(edge)
+        start = end
+    }
+}

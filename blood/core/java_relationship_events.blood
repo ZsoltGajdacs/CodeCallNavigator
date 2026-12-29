@@ -1,0 +1,123 @@
+namespace ccn_core
+
+priv const JAVA_SPRING_RULE: str = "codecallnavigator.spring.event.v1"
+
+priv fn java_event_target(mut call: CallSite, handler: str) {
+    let found = false
+    for target in call.targets {
+        if target.symbol == handler && target.provenance == JAVA_SPRING_RULE { found = true }
+    }
+    if !found {
+        call.targets.push(CallTarget { symbol: handler.clone(), provenance: JAVA_SPRING_RULE, certainty: .Possible })
+        call.targets.sort_by { a, b => a.symbol.cmp(b.symbol).then(a.provenance.cmp(b.provenance)) }
+    }
+    call.diagnostic = .Some("Spring event listener is a possible framework target; conditions, DI, transaction and async boundaries may defer or prevent execution")
+}
+
+priv fn java_event_flow(mut flows: FlowInventory, caller: str, handler: str, site: SourceSite) -> bool {
+    for i in 0..flows.functions.len() {
+        if flows.functions[i].symbol != caller || flows.functions[i].file != site.file { continue }
+        let matched = false
+        visit_flow_calls(mut flows.functions[i]) { call =>
+            if site.span == .Some(call.span) {
+                java_event_target(mut call, handler)
+                matched = true
+            }
+        }
+        return matched
+    }
+    false
+}
+
+// Each pair fixes the rule, version and supporting symbols. Order the remaining
+// fields as in the artifact, comparing qualifiers as sorted key/value pairs.
+priv fn java_compare_events(a: RelationshipEvidence, b: RelationshipEvidence) -> Ordering {
+    let order = compare_site(a.invocation, b.invocation)
+    if order != .Equal { return order }
+    if a.registration is .Some(left) && b.registration is .Some(right) {
+        let registration = compare_site(left, right)
+        if registration != .Equal { return registration }
+    }
+    if a.channel is .Some(left) && b.channel is .Some(right) {
+        if left != right { return left.cmp(right) }
+    }
+    let left = a.qualifiers.keys()
+    let right = b.qualifiers.keys()
+    left.sort()
+    right.sort()
+    for i in 0..left.len() {
+        if i >= right.len() { break }
+        if left[i] != right[i] { return left[i].cmp(right[i]) }
+        let value = a.qualifiers.lookup(left[i]) ?? ""
+        let other = b.qualifiers.lookup(right[i]) ?? ""
+        if value != other { return value.cmp(other) }
+    }
+    left.len().cmp(right.len()).then(a.semantics.cmp(b.semantics))
+}
+
+priv fn java_event_edge(mut edges: Vec<Edge>, source: u32, target: u32, move fact: RelationshipEvidence) fails { ArtifactError } {
+    for i in 0..edges.len() {
+        if edges[i].source != source || edges[i].target != target || edges[i].provenance != JAVA_SPRING_RULE { continue }
+        for previous in edges[i].evidence {
+            if java_compare_events(previous, fact) == .Equal { return }
+        }
+        if edges[i].evidence.len() >= std.u32.MAX.to_u64() { fail invalid_field("Spring event count") }
+        edges[i].evidence.push(fact)
+        edges[i].evidence.sort_by { a, b => java_compare_events(a, b) }
+        edges[i].count = edges[i].evidence.len().to_u32()
+        return
+    }
+    edges.push(Edge { source, target, count: 1, certainty: .Possible, kind: "spring-event",
+        provenance: JAVA_SPRING_RULE, evidence: [fact] })
+}
+
+priv fn java_event_pair(mut graph: GraphData, ids: Map<str, u32>, prefix: str, pair: std.json.DocNode) fails { ArtifactError } {
+    let publisher = saved_text(pair, "caller")?
+    let caller = "$prefix$publisher"
+    let listener = saved_text(pair, "handler")?
+    let handler = "$prefix$listener"
+    let fact = RelationshipEvidence {
+        rule: "codecallnavigator.spring:event", version: 1,
+        invocation: saved_site(saved_field(pair, "invocation")?, .Runtime)?,
+        registration: .Some(saved_site(saved_field(pair, "registration")?, .Runtime)?),
+        supporting_symbols: [caller.clone(), handler.clone()],
+        channel: .Some(saved_text(pair, "event_type")?), semantics: saved_text(pair, "semantics")?,
+        qualifiers: ts_strings(pair, "qualifiers")?
+    }
+    let .Some(source) = ids.lookup(caller) else { return }
+    let .Some(target) = ids.lookup(handler) else { return }
+    let found = false
+    if graph.flow_inventory.take() is .Some(flows) {
+        found = java_event_flow(mut flows, caller, handler, fact.invocation)
+        graph.flow_inventory = .Some(flows)
+    }
+    if !found {
+        let file = fact.invocation.file
+        let line = fact.invocation.line
+        graph.diagnostics.push("Spring event inference deferred because its exact source flow site is unavailable: $file:$line")
+        return
+    }
+    java_event_edge(mut graph.edges, source, target, move fact)?
+}
+
+priv fn java_framework(mut graph: GraphData, inventory: JavaInventory, prefix: str) fails { ArtifactError } {
+    graph.diagnostics.append_move(inventory.framework_diagnostics.clone())
+    let ids = java_relationship_ids(graph.nodes)?
+    let entries = graph.entry_points.take() ?? EntryPoints {}
+    for key in inventory.framework_listeners {
+        let symbol = "$prefix$key"
+        if ids.contains(symbol) { entries.framework_entries.push(symbol) }
+    }
+    unique_labels(mut entries.framework_entries)
+    graph.entry_points = .Some(entries)
+    for encoded in inventory.framework {
+        let doc = artifact_document(encoded)?
+        java_event_pair(mut graph, ids, prefix, doc.root())?
+    }
+    for edge in graph.edges {
+        if edge.provenance == JAVA_SPRING_RULE {
+            graph.diagnostics.push("Spring event targets are static possibilities within one compiler source context. DI registration, event conditions, transaction state and async configuration are not proven. Cross-context and lambda publishers remain unresolved.")
+            break
+        }
+    }
+}

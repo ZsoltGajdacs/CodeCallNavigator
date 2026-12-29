@@ -1,0 +1,51 @@
+namespace ccn_engine
+
+priv fn java_dependencies(mut entries: Vec<ccn_core.DependencyInput>, kind: str, job: CompiledJava)
+    needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    let roots = Vec.new<str>()
+    roots.push(java_home({ => false })?)
+    if java_user_home("MAVEN_USER_HOME", ".m2") is .Some(home) {
+        roots.push("$home/repository")
+        if kind == "maven" {
+            for name in ["wrapper/dists", "settings.xml", "toolchains.xml"] { roots.push("$home/$name") }
+        }
+    }
+    if kind == "gradle" && java_user_home("GRADLE_USER_HOME", ".gradle") is .Some(home) {
+        for name in ["gradle.properties", "init.gradle", "init.gradle.kts", "caches", "wrapper/dists"] { roots.push("$home/$name") }
+    }
+    if kind == "maven" {
+        let home = std.sys.Env.var("MAVEN_HOME") ?? ""
+        if home.is_empty() && (try java_tool("/", "maven")) is .Ok(tool) && (try store_realpath(tool)) is .Ok(path) {
+            home = std.path.parent(std.path.parent(path) ?? "/") ?? ""
+        }
+        if !home.is_empty() {
+            for dir in ["conf", "libexec/conf"] {
+                for file in ["settings.xml", "toolchains.xml"] { roots.push("$home/$dir/$file") }
+            }
+        }
+    }
+    let count = roots.len()
+    for i in 0..count {
+        if (try store_realpath(roots[i])) is .Ok(real) { roots.push(real) }
+    }
+    let generated = Vec.new<str>()
+    let classes = Vec.new<str>()
+    for source in job.metadata.source_sets {
+        generated.append_move(source.generated_roots.clone())
+        classes.append_move(source.class_dirs.clone())
+    }
+    // Generated source and bytecode participate in dependency identity.
+    // Scheduling watches and directory-only extraction guards do not.
+    let evidence = job.inputs.clone()
+    for output in job.outputs {
+        if output.kind != .Directory { evidence.push(output.clone()) }
+    }
+    for input in evidence {
+        let product = input.kind == .File && (
+            (input.path.ends_with(".java") && journal_beneath(input.path, generated)) ||
+            (input.path.ends_with(".class") && journal_beneath(input.path, classes)))
+        if input.kind != .Missing && (product || journal_beneath(input.path, roots)) {
+            entries.push(ccn_core.DependencyInput { path: input.path.clone(), hash: input.hash.clone() })
+        }
+    }
+}

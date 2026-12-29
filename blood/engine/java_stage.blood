@@ -1,0 +1,123 @@
+namespace ccn_engine
+
+priv struct JavaRuntime {
+    java: str
+    libs: str
+    scratch: str
+    owners: Map<str, u64>
+}
+
+priv struct JavaStaged {
+    paths: Vec<str> = []
+    sources: Vec<Option<u64>> = []
+    selected: Vec<str> = []
+    diagnostics: Vec<str> = []
+}
+
+priv fn java_read(path: str) -> str needs { Storage } fails { AnalysisError } {
+    match try compiler_output(path) {
+        .Ok(value) => value,
+        .Err(reason) => fail AnalysisError { message: "Reading $path: ${reason.message}" },
+    }
+}
+
+priv fn java_status(path: str) -> Map<str, str> needs { Storage } fails { AnalysisError } {
+    let properties = Map.new<str, str>()
+    let text = java_read(path)?
+    for line in text.lines() {
+        if line.starts_with("#") { continue }
+        let offset = line.find("=") ?? continue
+        properties.insert(line[..offset].clone(), ccn_core.java_unescape(line[offset+1..].clone()))
+    }
+    properties
+}
+
+priv fn java_launch(runtime: JavaRuntime, folder: str, tool: str, move args: Vec<str>, cancelled: () -> bool)
+    needs { Processes } fails { AnalysisError } {
+    let argv: Vec<str> = [runtime.java.clone(), if tool == "Analyzer" { "-Xmx8g" } else { "-Xmx2g" }]
+    if tool == "SourceInventory" {
+        for name in ["code", "tree"] {
+            argv.push("--add-exports=jdk.compiler/com.sun.tools.javac.$name=ALL-UNNAMED")
+        }
+    }
+    argv.append_move(["-cp", "${runtime.libs}/*", "codecallnavigator.bytecode.$tool"])
+    argv.append_move(move args)
+    let job = CompilerJob { argv, cwd: folder.clone() }
+    if (try run_job(job, false, cancelled)) is .Err(reason) {
+        if reason.message == "Analysis cancelled" { fail cancelled_analysis() }
+        fail AnalysisError { message: "Java $tool failed: ${reason.message}" }
+    }
+    check_attempt(cancelled)?
+}
+
+priv fn java_owners(metadata: ccn_core.JavaBuildMetadata) -> Map<str, u64> needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let owners = Map.new<str, u64>()
+    for i in 0..metadata.source_sets.len() {
+        let source = metadata.source_sets[i]
+        let paths = source.class_dirs.clone()
+        paths.append_move(source.classpath_aliases.clone())
+        for path in paths {
+            if !java_file(path) && !java_directory(path) { continue }
+            let real = store_realpath(path) ?? fail AnalysisError { message: "Cannot resolve Java input $path" }
+            if owners.lookup(real) is .Some(previous) && previous != i {
+                fail AnalysisError { message: "Ambiguous Java artifact ownership: $real" }
+            }
+            owners.insert(real, i)
+        }
+    }
+    owners
+}
+
+priv fn java_artifact_stats(folder: str) needs { Storage } fails { AnalysisError } {
+    let stats = java_status("$folder/artifact-stats.properties")?
+    for key in ["artifact_reads", "artifact_hits", "classes_indexed", "artifact_bytes_read",
+                "artifact_retained_bytes", "artifact_index_bytes", "staged_bytes"] {
+        let value = stats.lookup(key) ?? ""
+        let number: Option<u64> = try std.num.parse_u64(value)
+        if number.is_none() {
+            fail AnalysisError { message: "Invalid Java artifact statistic $key" }
+        }
+    }
+}
+
+priv fn java_stage(runtime: JavaRuntime, context: JavaContext, owner: ccn_core.JavaSourceSet, folder: str, cancelled: () -> bool) -> JavaStaged
+    needs { Processes, Storage, std.sys.Fs } fails { AnalysisError } {
+    std.sys.Fs.create_dir_mode(folder, 448u32) ?? fail AnalysisError { message: "Cannot reserve Java staging directory" }
+    let existing = Vec.new<str>()
+    let projects = Vec.new<str>()
+    for path in context.classpath {
+        if !java_file(path) && !java_directory(path) { continue }
+        existing.push(path.clone())
+        if runtime.owners.lookup(path).is_some() { projects.push("${existing.len()}") }
+    }
+    let args: Vec<str> = [folder.clone(), "--project-inputs", std.text.join(projects, ","), "--artifact-cache", "${runtime.scratch}/artifacts"]
+    args.append_move(existing.clone())
+    java_launch(runtime, folder, "ContextStager", move args, cancelled)?
+    java_artifact_stats(folder)?
+    let staged = JavaStaged {}
+    let manifest = java_read("$folder/inputs.tsv")?.lines()
+    if manifest.is_empty() || manifest[0] != "original_path\tstaged_path" { fail AnalysisError { message: "Missing Java staging manifest" } }
+    for i in 1..manifest.len() {
+        let row = manifest[i].split("\t")
+        let invalid = AnalysisError { message: "Invalid Java staging entry $i" }
+        if row.len() != 2 { fail invalid.clone() }
+        let original = store_realpath(ccn_core.java_unescape(row[0])) ?? fail invalid.clone()
+        let path = store_realpath(ccn_core.java_unescape(row[1])) ?? fail invalid.clone()
+        if !existing.contains(original) || !path.starts_with("$folder/") || !java_directory(path) { fail invalid.clone() }
+        let index = runtime.owners.lookup(original) ?? fail invalid
+        staged.paths.push(path)
+        staged.sources.push(.Some(index))
+        if index == context.source { staged.selected.push("$i") }
+    }
+    let shadows = java_read("$folder/shadows.tsv")?.lines()
+    if shadows.is_empty() || shadows[0] != "class_name\tselected_path\tshadowed_path\tidentical" {
+        fail AnalysisError { message: "Missing Java shadow manifest" }
+    }
+    for i in 1..shadows.len() {
+        let row = shadows[i].split("\t")
+        if row.len() != 4 { fail AnalysisError { message: "Invalid Java shadow entry $i" } }
+        let detail = if row[3] == "true" { "identical bytes" } else { "differing bytes" }
+        staged.diagnostics.push("Java context ${owner.project} / ${owner.source_set}: ${ccn_core.java_unescape(row[0])} selects ${ccn_core.java_unescape(row[1])}; shadows ${ccn_core.java_unescape(row[2])} ($detail).")
+    }
+    staged
+}

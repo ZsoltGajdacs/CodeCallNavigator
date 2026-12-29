@@ -1,0 +1,96 @@
+namespace ccn_core
+
+priv struct JavaCollector {
+    graph: GraphData = GraphData {}
+    indices: Map<str, u32> = Map.new()
+    declared: Set<str> = Set.new()
+    excluded: Set<str> = Set.new()
+    starts: Vec<str> = []
+    placeholders: u64 = 0
+    external: u64 = 0
+}
+
+priv struct JavaMethod {
+    signature: str
+    returns: str
+    annotations: str
+    flags: u32 = 0
+    start: u32 = 0
+    end: u32 = 0
+}
+
+priv fn java_add_method(mut state: JavaCollector, build: BuildTarget, binary: JavaBinary, method: JavaMethod,
+                        inventory: JavaInventory, inherited: bool) -> u32 fails { ArtifactError } {
+    let key = java_method_key(method.signature, method.returns)
+    if state.indices.contains(key) { fail ArtifactError { message: "Duplicate normalized Java method identity: $key" } }
+    let split = method.signature.find(":") ?? fail ArtifactError { message: "Malformed Java method declaration" }
+    let name = method.signature[split + 1..].clone()
+    let lambda = (method.flags & 0x1000) != 0 && name.starts_with(r#"lambda$"#)
+    let node = Node {
+        id: "${binary.prefix}$key", project: binary.project.clone(), build: build.path.clone(), language: "java",
+        kind: if inherited { "inherited-reference" } else { "method" },
+        signature: "${method.signature} -> ${method.returns}",
+        label: java_lambda_label(inventory, binary.name, method.signature, method.flags, method.start, method.end),
+        r#namespace: binary.package_name.clone(), container: binary.name.clone(), file: binary.file.clone(),
+        line: method.start, is_test: binary.is_test, is_generated: binary.generated || method.annotations.contains("/Generated;"),
+        body_unavailable: inherited, container_visibility: binary.visibility,
+        visibility: if inherited { .None } else { java_method_visibility(method.flags, lambda) }
+    }
+    // A synthetic lambda can represent authored behavior. A bridge method
+    // remains excluded even when it shares its name with a declaration.
+    let declared = inventory.declarations.contains(key) || (lambda && java_has_lambda(inventory, binary.name, method.start))
+    if inherited || java_excluded_name(name) || (method.flags & 0x0040) != 0 || !declared {
+        let _ = state.excluded.insert(node.id.clone())
+    }
+    if !inherited {
+        if binary.owns_caller { let _ = state.declared.insert(key.clone()) }
+        if (method.flags & 9) == 9 && method.returns == "void" && name == "main(java.lang.String[])" {
+            state.starts.push(node.id.clone())
+        }
+    }
+    if state.graph.nodes.len() >= std.u32.MAX.to_u64() { fail ArtifactError { message: "Too many Java methods" } }
+    let index = state.graph.nodes.len().to_u32()
+    state.indices.insert(key, index)
+    state.graph.nodes.push(move node)
+    index
+}
+
+priv fn java_methods(mut state: JavaCollector, build: BuildTarget, classes: Map<str, JavaBinary>,
+                     inventories: Map<u64, JavaInventory>, text: str) fails { ArtifactError } {
+    let header = "input_index\tinput_path\tclass_entry\tclass_name\tsource_file\tmethod\treturn_type\tflags\tstart_line\tend_line\tannotations"
+    let pos = java_header(text, header)?
+    while java_next_row(text, mut pos) is .Some(line) {
+        let fields = java_columns(line, 11)?
+        let binary = classes.get_view(fields[3]) ?? fail ArtifactError { message: "Unknown Java method class: ${fields[3]}" }
+        if java_class_name(fields[5])? != binary.name || java_decimal(fields[0])?.to_u64() != binary.input {
+            fail ArtifactError { message: "Method class provenance mismatch: ${fields[5]}" }
+        }
+        let method = JavaMethod { signature: fields[5].clone(), returns: fields[6].clone(), flags: java_decimal(fields[7])?,
+            start: java_decimal(fields[8])?, end: java_decimal(fields[9])?, annotations: fields[10].clone() }
+        if binary.prefix.is_empty() { continue }
+        let inventory = inventories.get_view(binary.inventory) ?? fail ArtifactError { message: "Java source declaration inventory is missing" }
+        let _ = java_add_method(mut state, build, binary, method, inventory, false)?
+    }
+}
+
+priv fn java_validate_methods(declared: Set<str>, classes: Map<str, JavaBinary>, text: str) fails { ArtifactError } {
+    let reported = Set.new<str>()
+    let pos = 0u64
+    while java_next_row(text, mut pos) is .Some(line) {
+        let fields = line.split("\t")
+        if fields.len() < 8 { fail ArtifactError { message: "Malformed method_info output" } }
+        let name = java_class_name(fields[0])?
+        let binary = classes.get_view(name) ?? fail ArtifactError { message: "Engine declared unknown class $name" }
+        if !binary.owns_caller { continue }
+        let dimensions = java_decimal(fields[3])?
+        if dimensions > 255 { fail ArtifactError { message: "Invalid JVM array dimensions" } }
+        let returns = fields[2].clone()
+        returns.push(std.text.repeat("[]", dimensions.to_u64()))
+        let key = java_method_key(fields[0], returns)
+        if !declared.contains(key) { fail ArtifactError { message: "Analyzer method missing from compiler metadata: $key" } }
+        let _ = reported.insert(key)
+    }
+    if reported.len() != declared.len() {
+        fail ArtifactError { message: "Analyzer method declarations differ from compiled input metadata" }
+    }
+}

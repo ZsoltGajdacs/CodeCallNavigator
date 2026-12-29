@@ -1,0 +1,15 @@
+namespace ccn_engine
+
+priv struct CompilerVersions { callatlas: str, java: str, versions: str }
+
+priv fn compiler_versions(resources: AnalyzerResources) -> CompilerVersions needs { Storage } fails { StoreError } {
+    let name = "analyzers.lock.json"
+    let bytes = checked_resource("${resources.root}/$name", resource_pin(resources.checksums, name)?)?
+    let bad = StoreError { message: "Invalid analyzer lock" }
+    let doc = std.json.Doc.parse(resource_text(bytes)?) ?? fail bad.clone()
+    let spec = doc.root().get("callatlas") ?? fail bad.clone()
+    let version = query_string(spec, "revision") ?? fail bad.clone()
+    let java = doc.root().get("java-callgraph2") ?? fail bad.clone()
+    let versions = "{\"java_compile_observation\":1,\"java-callgraph2\":${java.encode()},\"callatlas\":${spec.encode()},\"callatlas_protocol\":\"callatlas.ir.v3\",\"callatlas_framework_facts\":\"1\",\"callatlas_http_facts\":\"1\",\"csharp_input_policy\":\"msbuild-preprocess.v2\"}"
+    CompilerVersions { callatlas: version, java: query_string(java, "version") ?? fail bad.clone(), versions }
+}

@@ -81,7 +81,8 @@ def stage_build_identity(engine):
     version = tomllib.loads(crate.read_text())['package']['version']
     pins = [ROOT / 'analyzers.lock.json', ROOT / 'tools/gradle-metadata.gradle',
             ROOT / 'tools/maven-metadata/build/libs/codecallnavigator-maven-metadata.jar']
-    for folder in ('tools/typescript', 'vendor/callatlas/src/CallAtlas.Cli/bin/Release/net11.0'):
+    for folder in ('tools/java-bytecode/build/install/codecallnavigator-bytecode/lib',
+                   'tools/typescript', 'vendor/callatlas/src/CallAtlas.Cli/bin/Release/net11.0'):
         pins.extend(sorted((ROOT / folder).rglob('*')))
     lines = ['namespace ccn_engine', '', 'priv fn engine_version() -> str { ' +
              json.dumps(os.environ.get('CODECALLNAVIGATOR_RELEASE_VERSION', version)).replace('$', '$$') + ' }',

@@ -1,0 +1,86 @@
+namespace ccn_core
+
+pub struct JavaTables {
+    class_metadata: str = ""
+    method_metadata: str = ""
+    method_info: str = ""
+    method_call: str = ""
+    diagnostics: Vec<str> = []
+    source_files: Set<str> = Set.new()
+}
+
+// TSV metadata is escaped by the adapter. The raw java-callgraph2 tables
+// use literal fields and must not go through this conversion.
+pub fn java_unescape(value: str) -> str {
+    if !value.contains("\\") { return value.clone() }
+    let out = ""
+    let escaped = false
+    for ch in value.chars() {
+        if escaped {
+            escaped = false
+            if ch == 't' { out.push("\t") }
+            else if ch == 'n' { out.push("\n") }
+            else if ch == 'r' { out.push("\r") }
+            else { std.text.push_char(mut out, ch) }
+        } else if ch == '\\' {
+            escaped = true
+        } else {
+            std.text.push_char(mut out, ch)
+        }
+    }
+    if escaped { out.push("\\") }
+    out
+}
+
+// Keep just the current row alive alongside the input buffer.
+priv fn java_next_row(text: str, mut cursor: u64) -> Option<str> {
+    while cursor < text.len() {
+        let start = cursor
+        let end = std.bytes.find_byte(text, start, text.len(), '\n')
+        cursor = end
+        if end < text.len() {
+            cursor += 1
+            if end > start && text.byte(end - 1) == '\r' { end -= 1 }
+        }
+        if end > start { return .Some(text[start..end].clone()) }
+    }
+    .None
+}
+
+priv fn java_header(text: str, expected: str) -> u64 fails { ArtifactError } {
+    let cursor = 0u64
+    let row = java_next_row(text, mut cursor) ?? fail ArtifactError { message: "Analyzer table header is missing" }
+    if row != expected { fail ArtifactError { message: "Unsupported Java analyzer table header: $row" } }
+    cursor
+}
+
+priv fn java_columns(line: str, width: u64) -> Vec<str> fails { ArtifactError } {
+    let fields = line.split("\t")
+    if fields.len() != width { fail ArtifactError { message: "Malformed Java metadata, expected $width fields" } }
+    for i in 0..fields.len() {
+        if fields[i].contains("\\") { fields[i] = java_unescape(fields[i]) }
+    }
+    fields
+}
+
+priv fn java_decimal(value: str) -> u32 fails { ArtifactError } {
+    let number = std.num.parse_u64(value) ?? fail ArtifactError { message: "Invalid Java metadata number: $value" }
+    if number > std.u32.MAX.to_u64() { fail ArtifactError { message: "Overflow in Java metadata: $value" } }
+    number.to_u32()
+}
+
+priv fn java_class_name(signature: str) -> str fails { ArtifactError } {
+    let colon = signature.find(":") ?? fail ArtifactError { message: "Malformed Java method signature: $signature" }
+    signature[..colon].clone()
+}
+
+priv fn java_class_visibility(name: str) -> Option<Visibility> fails { ArtifactError } {
+    match name {
+        "public" => .Some(.Public),
+        "private" => .Some(.Private),
+        "protected" => .Some(.Protected),
+        "package" => .Some(.Package),
+        "" => .None,
+        _ => fail ArtifactError { message: "Invalid Java class visibility: $name" },
+    }
+}

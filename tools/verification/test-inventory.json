@@ -25115,6 +25115,102 @@
       "purpose": "A broken selected wrapper must not fall through to a locally installed tool"
     },
     {
+      "id": "tests/test_blood_java_graph.py::JavaGraph.test_execution_and_exceptions",
+      "runner": "python",
+      "file": "tests/test_blood_java_graph.py",
+      "test_name": "test_blood_java_graph.JavaGraph.test_execution_and_exceptions",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Compare attributed bridges, overload dispatch, references and exceptional charts on real javac outputs"
+    },
+    {
+      "id": "tests/test_blood_java_graph.py::JavaGraph.test_reactor",
+      "runner": "python",
+      "file": "tests/test_blood_java_graph.py",
+      "test_name": "test_blood_java_graph.JavaGraph.test_reactor",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Match deferred Reactor operators and callback targets with the paired compiler pipeline"
+    },
+    {
+      "id": "tests/test_blood_java_graph.py::JavaGraph.test_lambda_names_and_starts",
+      "runner": "python",
+      "file": "tests/test_blood_java_graph.py",
+      "test_name": "test_blood_java_graph.JavaGraph.test_lambda_names_and_starts",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Correlate nested, same-line and field lambdas and starts using actual bytecode"
+    },
+    {
+      "id": "tests/test_blood_java_graph.py::JavaGraph.test_visibility",
+      "runner": "python",
+      "file": "tests/test_blood_java_graph.py",
+      "test_name": "test_blood_java_graph.JavaGraph.test_visibility",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Compare nested class ownership and visibility from BCEL with the Java reference"
+    },
+    {
+      "id": "tests/test_blood_java_graph.py::JavaGraph.test_classpath_shadowing",
+      "runner": "python",
+      "file": "tests/test_blood_java_graph.py",
+      "test_name": "test_blood_java_graph.JavaGraph.test_classpath_shadowing",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Verify real duplicate binary ownership with ordered Maven classpaths"
+    },
+    {
+      "id": "tests/test_blood_java_graph.py::JavaGraph.test_frameworks",
+      "runner": "python",
+      "file": "tests/test_blood_java_graph.py",
+      "test_name": "test_blood_java_graph.JavaGraph.test_frameworks",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Compare compiler-proven Spring events and JAX-RS facts from real multi-module sources"
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

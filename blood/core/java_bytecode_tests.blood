@@ -1,0 +1,97 @@
+namespace ccn_core
+
+priv fn java_bytecode_target() -> BuildTarget {
+    BuildTarget { path: "/p", kind: "gradle", language: "java" }
+}
+
+priv fn java_bytecode_fixture() -> JavaBuildMetadata {
+    let source = JavaSourceSet { project: "app", project_dir: "/p/app", input_policy: "scoped_v1",
+        source_set: "main", is_test: false, class_dirs: ["/p/bin"], compile_classpath: [],
+        source_roots: ["/p/src"], generated_roots: ["/p/generated"] }
+    let dependency = source.clone()
+    dependency.project_dir = "/p/lib"
+    dependency.project = "lib"
+    dependency.class_dirs = ["/p/lib/bin"]
+    JavaBuildMetadata { compile_observation_version: 1, modules: ["/p/app", "/p/lib"],
+        configuration_inputs: [], build_inputs: [], source_sets: [source, dependency], output_roots: [] }
+}
+
+priv fn java_bytecode_tables() -> JavaTables {
+    let tables = JavaTables {}
+    tables.class_metadata = "input_index\tinput_path\tclass_entry\tclass_name\tsource_file\tflags\tannotations\tvisibility\n"
+    tables.method_metadata = "input_index\tinput_path\tclass_entry\tclass_name\tsource_file\tmethod\treturn_type\tflags\tstart_line\tend_line\tannotations\n"
+    tables.class_metadata.push("1\tp\ta\tf.App\tApp.java\t1\t\tpublic\n2\tp\tb\tf.Lib\tLib.java\t1\t\tpackage\n3\tp\tc\tf.Ext\tExt.java\t1\t\t\n")
+    tables.method_metadata.push("1\tp\ta\tf.App\tApp.java\tf.App:main(java.lang.String[])\tvoid\t9\t1\t8\t\n")
+    tables.method_metadata.push("1\tp\ta\tf.App\tApp.java\tf.App:get()\tjava.lang.String[]\t2\t9\t9\t\n")
+    tables.method_metadata.push("1\tp\ta\tf.App\tApp.java\tf.App:get()\tjava.lang.Object\t65\t9\t9\t\n")
+    tables.method_metadata.push("2\tp\tb\tf.Lib\tLib.java\tf.Lib:work()\tvoid\t4\t2\t3\t\n")
+    tables.method_info = "f.App:main(java.lang.String[])\tx\tvoid\t0\ta\tb\tc\td\nf.App:get()\tx\tjava.lang.String\t1\ta\tb\tc\td\nf.App:get()\tx\tjava.lang.Object\t0\ta\tb\tc\td\n"
+    for target in ["(VIR)f.Lib:work()", "(STA)f.Lib:work()", "(STA)f.Lib:work()", "(_LM)f.Lib:work()", "(INT)f.Lib:missing()", "(STA)f.Ext:work()"] {
+        tables.method_call.push("1\t1\tf.App:main(java.lang.String[])\t$target\tx\tvoid\t0\tx\tvoid\tx\tx\tx\n")
+    }
+    tables.method_call.push("1\t1\tf.Lib:work()\t(STA)f.App:main(java.lang.String[])\tx\tvoid\t0\tx\tvoid\tx\tx\tx\n")
+    let _ = tables.source_files.insert("/p/src/f/App.java")
+    let _ = tables.source_files.insert("/p/generated/f/Lib.java")
+    tables
+}
+
+priv fn java_bytecode_example(tables: JavaTables) -> GraphData fails { ArtifactError } {
+    let inventories = Map.new<u64, JavaInventory>()
+    let app = JavaInventory {}
+    let _ = app.declarations.insert("f.App:main(java.lang.String[])|void")
+    let _ = app.declarations.insert("f.App:get()|java.lang.String[]")
+    let _ = app.declarations.insert("f.App:get()|java.lang.Object")
+    let lib = JavaInventory {}
+    let _ = lib.declarations.insert("f.Lib:work()|void")
+    inventories.insert(0, app)
+    inventories.insert(1, lib)
+    java_context(java_bytecode_target(), java_bytecode_fixture(), 0, [.Some(0), .Some(1), .None], inventories, tables)?
+}
+
+test "Java bytecode uses owner calls, typed return keys, visibility and deterministic certainty groups" {
+    let part = java_bytecode_example(java_bytecode_tables())?
+    assert part.nodes.len() == 3 && part.edges.len() == 3
+    assert part.nodes[0].id == r#"["/p","/p/app","main"]|f.App:main(java.lang.String[])|void"#
+    assert part.nodes[0].file == "/p/src/f/App.java" && part.nodes[0].container_visibility == .Some(.Public)
+    assert part.nodes[1].visibility == .Some(.Private) && part.nodes[1].signature == "f.App:get() -> java.lang.String[]"
+    assert part.nodes[2].is_generated && part.nodes[2].project == "lib" && part.nodes[2].visibility == .Some(.Protected)
+    assert part.entry_points is .Some(entries) && entries.application_starts == [part.nodes[0].id.clone()]
+    for edge in part.edges { assert edge.source == 0 && edge.target == 2 }
+    assert part.edges[0].count == 2 && part.edges[0].certainty == .Direct
+    assert part.edges[1].certainty == .VirtualDispatch && certainty_tag(part.edges[2].certainty) == "reference"
+    assert part.diagnostics.contains("Java: 1 inherited/reference symbols without declared bodies excluded; 1 external relationships excluded. These references are engine-reported, not resolved by name.")
+}
+
+test "Java bytecode rejects corrupt rows and mismatched engine declarations" {
+    assert java_unescape(r#"a\tb\\c\nΣ"#) == "a\tb\\c\nΣ"
+    let tables = java_bytecode_tables()
+    tables.method_info = tables.method_info.replace("String\t1", "String\t2")
+    assert (try java_bytecode_example(tables)).is_err()
+    tables = java_bytecode_tables()
+    tables.class_metadata = tables.class_metadata.replace("class_name", "name")
+    assert (try java_bytecode_example(tables)).is_err()
+    tables = java_bytecode_tables()
+    tables.method_call.push("1\t1\n")
+    assert (try java_bytecode_example(tables)).is_err()
+    tables = java_bytecode_tables()
+    tables.class_metadata.push("0\tp\td\tf.Bad\tBad.java\t1\t\t\n")
+    assert (try java_bytecode_example(tables)).is_err()
+    assert java_excluded_name("toString()") && !java_excluded_name("toString(int)")
+    assert java_excluded_name("equals(java.lang.Object)") && !java_excluded_name("equals(f.App)")
+}
+
+test "Java composition remaps declarations and computes candidates only after all contexts" {
+    let state = java_composition()
+    let caller = Node { id: "caller" }
+    let missing = Node { id: "target", body_unavailable: true }
+    let edge = Edge { source: 0, target: 1, certainty: .Direct, count: 1 }
+    java_append(mut state, GraphData { nodes: [caller.clone(), missing], edges: [edge] })?
+    java_append(mut state, GraphData { nodes: [Node { id: "target" }, caller] })?
+    let graph = java_finish(move state, java_bytecode_target(), java_bytecode_fixture(), "{}")?
+    assert graph.nodes.len() == 2 && !graph.nodes[1].body_unavailable
+    assert graph.entry_points is .Some(entries) && entries.candidates == ["caller"]
+    assert graph.identity_roots == ["/p/app", "/p/lib"] && graph.folder_project_builds == ["/p"]
+    let clash = java_composition()
+    java_append(mut clash, GraphData { nodes: [Node { id: "same" }] })?
+    assert (try java_append(mut clash, GraphData { nodes: [Node { id: "same", line: 42 }] })).is_err()
+}

@@ -1,0 +1,82 @@
+namespace ccn_core
+
+priv fn java_relationship_graph(move calls: Vec<CallSite>) -> GraphData {
+    let statement = Statement { kind: .Action { text: "publish", calls } }
+    let function = FunctionFlowIR { symbol: "Ca", file: "/A.java", body: [statement] }
+    GraphData {
+        nodes: [Node { id: "Ca", file: "/A.java" }, Node { id: "Cb", file: "/B.java" }],
+        edges: [Edge { source: 0, target: 1, count: 1, certainty: .Direct, provenance: "bytecode" }],
+        architecture: .Some(ArchitectureFacts { files: [FileFacts { file: "/A.java", content: "x\nabc" }] }),
+        flow_inventory: .Some(FlowInventory { functions: [function] })
+    }
+}
+
+test "Java Reactor groups distinct deferred reference sites without folding in bytecode" {
+    let call = CallSite {
+        span: SourceSpan { start: 2, end: 4 }, invocation: InvocationFacts { timing: .Deferred, dispatch: .Virtual },
+        targets: [CallTarget { symbol: "Cb", certainty: parse_certainty("reference"), provenance: "javac" },
+                  CallTarget { symbol: "Ca", certainty: .Direct, provenance: "javac" }]
+    }
+    let calls: Vec<CallSite> = [call.clone(), call.clone()]
+    call.invocation.dispatch = .Direct
+    calls.push(call.clone())
+    call.span = SourceSpan { start: 8, end: 10 }
+    calls.push(call.clone())
+    call.invocation.timing = .Synchronous
+    call.span = SourceSpan { start: 0, end: 1 }
+    calls.push(call)
+    let graph = java_relationship_graph(move calls)
+    java_reactor(mut graph)?
+    assert graph.edges.len() == 3 && graph.edges[0].provenance == "bytecode"
+    let direct = graph.edges[1]
+    assert direct.kind == "reference" && direct.certainty == .Direct && direct.count == 2
+    assert direct.evidence.len() == 1 && direct.evidence[0].invocation.line == 2
+    assert direct.evidence[0].semantics == "deferred"
+    assert graph.edges[2].certainty == .VirtualDispatch && graph.edges[2].count == 1
+}
+
+test "Java listeners require exact publishing flow sites and preserve distinct event evidence" {
+    let graph = java_relationship_graph([CallSite { span: SourceSpan { start: 2, end: 4 } }])
+    let pair = r#"{"caller":"a","handler":"b","invocation":{"file":"/A.java","line":2,"span":{"start":2,"end":4}},"registration":{"file":"/B.java","line":4},"event_type":"Event","semantics":"possible","qualifiers":{"condition":"x"}}"#
+    let other = r#"{"caller":"a","handler":"b","invocation":{"file":"/A.java","line":2,"span":{"start":2,"end":4}},"registration":{"file":"/B.java","line":4},"event_type":"Event","semantics":"possible","qualifiers":{"condition":"a"}}"#
+    let missing = r#"{"caller":"a","handler":"b","invocation":{"file":"/A.java","line":2,"span":{"start":2,"end":5}},"registration":{"file":"/B.java","line":4},"event_type":"Event","semantics":"possible","qualifiers":{}}"#
+    let inventory = JavaInventory { framework: [pair.clone(), pair, other, missing], framework_listeners: ["b", "b", "z"] }
+    java_framework(mut graph, inventory, "C")?
+    assert graph.edges.len() == 2 && graph.edges[0].provenance == "bytecode"
+    let edge = graph.edges[1]
+    assert edge.kind == "spring-event" && edge.count == 2 && edge.certainty == .Possible
+    assert edge.evidence[0].qualifiers.lookup("condition") == .Some("a")
+    assert edge.evidence[1].supporting_symbols == ["Ca", "Cb"]
+    assert graph.diagnostics[0].ends_with("/A.java:2") && graph.diagnostics.len() == 2
+    let entries = graph.entry_points.take() ?? EntryPoints {}
+    assert entries.framework_entries == ["Cb"]
+    let flows = graph.flow_inventory.take() ?? FlowInventory {}
+    let calls = flow_calls(flows.functions[0])
+    assert calls[0].targets == [CallTarget { symbol: "Cb", certainty: .Possible, provenance: JAVA_SPRING_RULE }]
+    assert calls[0].diagnostic.is_some()
+}
+
+test "Java HTTP routes preserve unresolved blockers and admit only known handlers as entries" {
+    let graph = java_relationship_graph([])
+    let build = BuildTarget { path: "/pom.xml", language: "java", kind: "maven" }
+    let source = JavaSourceSet { project: "demo", input_policy: "", source_set: "main", compile_classpath: [],
+        project_dir: "/", is_test: false, source_roots: [], generated_roots: [], class_dirs: [] }
+    let spring = r#"{"framework":"spring","symbol":"b","path":"/api","methods":["GET","GET"],"restrictions":[],"site":{"file":"/B.java","line":1}}"#
+    let jax = r#"{"framework":"jax_rs","symbol":"z","path":"/blocked","methods":[],"restrictions":[],"site":{"file":"/Z.java","line":2}}"#
+    let inventory = JavaInventory { http_routes: [jax, spring.clone(), spring] }
+    java_http(mut graph, inventory, "C", build, source)?
+    let entries = graph.entry_points.take() ?? EntryPoints {}
+    assert entries.framework_entries == ["Cb"]
+    let facts = graph.boundaries.take() ?? BoundaryInventory {}
+    assert facts.routes.len() == 2
+    for route in facts.routes {
+        assert route.application == "demo" && route.build == "/pom.xml"
+        if route.framework == "spring" {
+            assert route.order == .Some(0) && route.methods == ["GET"] && route.symbol == .Some("Cb")
+        } else {
+            assert route.order.is_none() && route.symbol.is_none()
+            assert route.restrictions == ["jax_rs.handler_identity_unavailable"]
+        }
+    }
+    assert graph.diagnostics[0].starts_with("Spring") && graph.diagnostics[1].starts_with("JAX-RS")
+}

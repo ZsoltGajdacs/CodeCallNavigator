@@ -1,0 +1,84 @@
+namespace ccn_core
+
+pub struct JavaComposition {
+    priv context: GraphComposition = GraphComposition {}
+}
+
+pub fn java_composition() -> JavaComposition { JavaComposition {} }
+
+// A class can be visible in several source sets. Replace an inherited
+// reference with its declaration without changing any prior edge index.
+priv fn java_declaration(mut state: GraphComposition, move node: Node) -> u32 fails { ArtifactError } {
+    if state.identities.lookup(node.id) is .Some(index) {
+        let i = index.to_u64()
+        if !node.body_unavailable {
+            if state.graph.nodes[i].body_unavailable {
+                state.graph.nodes[i] = move node
+            } else if runtime_node(node) != runtime_node(state.graph.nodes[i]) {
+                fail ArtifactError { message: "Java declaration changed between contexts: ${node.id}" }
+            }
+        }
+        return index
+    }
+    if state.graph.nodes.len() >= std.u32.MAX.to_u64() { fail ArtifactError { message: "Too many Java methods" } }
+    let index = state.graph.nodes.len().to_u32()
+    state.identities.insert(node.id.clone(), index)
+    state.graph.nodes.push(move node)
+    index
+}
+
+pub fn java_append(mut state: JavaComposition, move part: GraphData) fails { ArtifactError } {
+    let offsets = Vec.with_capacity<u32>(part.nodes.len())
+    for node in move part.nodes {
+        offsets.push(java_declaration(mut state.context, move node)?)
+    }
+    for edge in move part.edges {
+        if edge.source.to_u64() >= offsets.len() || edge.target.to_u64() >= offsets.len() {
+            fail ArtifactError { message: "Missing Java caller or target" }
+        }
+        edge.source = offsets[edge.source.to_u64()]
+        edge.target = offsets[edge.target.to_u64()]
+        state.context.graph.edges.push(move edge)
+    }
+    if part.entry_points.take() is .Some(entries) {
+        append_entries(mut state.context.graph.entry_points, .Some(move entries))
+    }
+    if part.boundaries is .Some(inventory) { append_boundaries(mut state.context, move inventory) }
+    if part.architecture is .Some(facts) { state.context.files.append_move(move facts.files) }
+    if (try merge_flow_inventory(mut state.context.graph.flow_inventory, move part.flow_inventory)) is .Err(error) {
+        fail ArtifactError { message: error.message }
+    }
+    for (id, semantic) in part.export_identities.into_entries() {
+        state.context.graph.export_identities.insert(id.clone(), semantic.clone())
+    }
+    state.context.graph.diagnostics.append_move(move part.diagnostics)
+}
+
+priv fn java_candidates(mut graph: GraphData) {
+    let called = Set.new<u32>()
+    for edge in graph.edges { let _ = called.insert(edge.target) }
+    let entries = graph.entry_points.take() ?? EntryPoints {}
+    entries.candidates = []
+    for i in 0..graph.nodes.len() {
+        let node = graph.nodes[i]
+        if !node.body_unavailable && !node.signature.contains(":<clinit>()") && !called.contains(i.to_u32()) {
+            entries.candidates.push(node.id.clone())
+        }
+    }
+    graph.entry_points = .Some(move entries)
+}
+
+pub fn java_finish(move state: JavaComposition, build: BuildTarget, metadata: JavaBuildMetadata, versions: str)
+    -> GraphData fails { ArtifactError } {
+    java_candidates(mut state.context.graph)
+    let graph = match try finish_composition(move state.context) {
+        .Ok(value) => move value,
+        .Err(error) => fail ArtifactError { message: error.message },
+    }
+    graph.roots = [build.path.clone()]
+    graph.identity_roots = metadata.modules.clone()
+    if build.kind == "gradle" { graph.folder_project_builds = [build.path.clone()] }
+    graph.engine_versions = versions.clone()
+    graph.diagnostics.push("Java combined declarations use each caller's owning compile context. Paths may cross incompatible consumer contexts and do not describe a single runtime classpath.")
+    graph
+}

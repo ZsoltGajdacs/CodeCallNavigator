@@ -43,6 +43,30 @@ def source_set(build, project, test=False):
     return row
 
 
+def java_analysis(case, binary, build):
+    request = dict(command='analyze', version=2, failure_version=2, project=str(case.project),
+                   roots=[], infer_linked_roots=True, targets=[dict(build, language='java')])
+    # EOF requests cancellation. Keep stdin open through publication and
+    # drain the full fingerprint report without depending on pipe capacity.
+    with tempfile.TemporaryFile(dir=case.root) as out, tempfile.TemporaryFile(dir=case.root) as err:
+        with subprocess.Popen([binary, 'serve-once'], cwd=case.root, env=case.env,
+                              stdin=subprocess.PIPE, stdout=out, stderr=err) as proc:
+            try:
+                proc.stdin.write(json.dumps(request).encode() + b'\n')
+                proc.stdin.flush()
+                proc.wait(timeout=360)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+        out.seek(0)
+        err.seek(0)
+        events = [json.loads(line) for line in out]
+        case.assertEqual(proc.returncode, 0, (err.read(2000), events[-1:]))
+    case.assertEqual(events[-1]['event'], 'complete')
+    return events
+
+
 class JavaPreparation(SavedQuery, unittest.TestCase):
     def setUp(self):
         super().setUp()
@@ -74,26 +98,7 @@ class JavaPreparation(SavedQuery, unittest.TestCase):
         return result['builds'][0]
 
     def rust_inputs(self, build):
-        request = dict(command='analyze', version=2, failure_version=2, project=str(self.project),
-                       roots=[], infer_linked_roots=True, targets=[dict(build, language='java')])
-        # EOF requests cancellation. Keep stdin open through publication and
-        # drain the full fingerprint report without depending on pipe capacity.
-        with tempfile.TemporaryFile(dir=self.root) as out, tempfile.TemporaryFile(dir=self.root) as err:
-            with subprocess.Popen([self.reference, 'serve-once'], cwd=self.root, env=self.env,
-                                  stdin=subprocess.PIPE, stdout=out, stderr=err) as proc:
-                try:
-                    proc.stdin.write(json.dumps(request).encode() + b'\n')
-                    proc.stdin.flush()
-                    proc.wait(timeout=360)
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait()
-            out.seek(0)
-            err.seek(0)
-            events = [json.loads(line) for line in out]
-            self.assertEqual(proc.returncode, 0, (err.read(2000), events[-1:]))
-        self.assertEqual(events[-1]['event'], 'complete')
+        events = java_analysis(self, self.reference, build)
         return {row['path'] for row in events[-1]['fingerprints']}
 
     def test_gradle_composite_and_consumed_changes(self):

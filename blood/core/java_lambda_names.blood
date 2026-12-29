@@ -1,0 +1,72 @@
+namespace ccn_core
+
+pub struct JavaLambda {
+    start: u32
+    end: u32
+    column: u32
+    context: str
+    assigned: str
+}
+
+priv fn java_source_lambda(f: [str]) -> JavaLambda fails { ArtifactError } {
+    let source = JavaLambda { start: java_decimal(f[3])?, end: java_decimal(f[4])?,
+        column: java_decimal(f[5])?, context: f[7].clone(), assigned: f[8].clone() }
+    let last = java_decimal(f[6])?
+    if source.start == 0 || source.end < source.start || source.column == 0 || last == 0 ||
+        (source.start == source.end && last < source.column) || (source.context.is_empty() && source.assigned.is_empty()) {
+        fail invalid_field("Java lambda source range or context")
+    }
+    source
+}
+
+priv fn java_has_lambda(inventory: JavaInventory, class_name: str, line: u32) -> bool {
+    if inventory.lambdas.get_view(class_name) is .Some(sources) {
+        for source in sources {
+            if line == 0 || (line >= source.start && line <= source.end) { return true }
+        }
+    }
+    false
+}
+
+priv fn java_lambda_fallback(suffix: str) -> str {
+    let ordinal = "?"
+    let context = suffix.clone()
+    if std.bytes.rfind_byte(suffix, '$') is .Some(split) {
+        context = suffix[..split].clone()
+        ordinal = suffix[split + 1..].clone()
+    }
+    if context == "static" { context = "Static initializer" }
+    else if context == "new" { context = "Constructor / instance initializer" }
+    else if context.is_empty() { context = "Anonymous" }
+    "$context · lambda #$ordinal"
+}
+
+// Display names are advisory. A source must contain the entire bytecode
+// range and be the only candidate before we borrow its assigned name.
+priv fn java_lambda_label(inventory: JavaInventory, class_name: str, signature: str, flags: u32, start: u32, end: u32) -> str {
+    let begin = 0u64
+    let colon = std.bytes.find_byte(signature, 0, signature.len(), ':')
+    if colon < signature.len() { begin = colon + 1 }
+    let finish = std.bytes.find_byte(signature, begin, signature.len(), '(')
+    let name = signature[begin..finish].clone()
+    if (flags & 0x1000) == 0 || !name.starts_with(r#"lambda$"#) { return name }
+    if start > 0 && end >= start && inventory.lambdas.get_view(class_name) is .Some(sources) {
+        let found: Option<u64> = .None
+        for i in 0..sources.len() {
+            if sources[i].start <= start && end <= sources[i].end {
+                if found.is_some() { return java_lambda_fallback(name[7..]) }
+                found = .Some(i)
+            }
+        }
+        if found is .Some(i) {
+            let source = sources[i]
+            if !source.assigned.is_empty() { return source.assigned.clone() }
+            let label = "${source.context} · lambda at L${source.start}"
+            for j in 0..sources.len() {
+                if i != j && source.start == sources[j].start { return "$label:C${source.column}" }
+            }
+            return label
+        }
+    }
+    java_lambda_fallback(name[7..])
+}

@@ -1,0 +1,86 @@
+namespace ccn_core
+
+priv struct JavaDeclarations {
+    by_file: Map<str, FileFacts> = Map.new()
+    packages: Vec<FileFacts> = []
+    types: Vec<TypeDeclaration> = []
+    owners: Map<str, u64> = Map.new()
+    files: Map<str, Vec<u64>> = Map.new()
+}
+
+priv fn java_values(text: str) -> Vec<str> {
+    let values = text.split(",")
+    values.retain { value => !value.is_empty() }
+    values
+}
+
+priv fn java_file_facts(f: [str], files: Map<str, str>) -> FileFacts fails { ArtifactError } {
+    if !f[1].starts_with("/") { fail invalid_field("Java architecture source path") }
+    let file = FileFacts { file: f[1].clone(), language: "java",
+        content: files.lookup(f[1]) ?? fail invalid_field("Java source snapshot ${f[1]}") }
+    if f[0] == "architecture-package" {
+        if f[2].is_empty() { fail invalid_field("Java architecture package identity") }
+        file.namespaces.push(f[2].clone())
+        file.package_annotations = java_values(f[3])
+        file.application_module_open = match f[4] {
+            "" => .None,
+            "true" => .Some(true),
+            "false" => .Some(false),
+            _ => fail invalid_field("Java application module flag"),
+        }
+        return file
+    }
+    file.namespaces = java_values(f[2])
+    file.names = java_values(f[3])
+    file.kinds = java_values(f[4])
+    file.is_interface = file.kinds.contains("interface")
+    file.annotations = java_values(f[5])
+    file.method_annotations = java_values(f[6])
+    file.base_types = java_values(f[7])
+    file.annotated_interfaces = java_values(f[8])
+    file
+}
+
+priv fn java_type_row(mut facts: JavaDeclarations, f: [str]) fails { ArtifactError } {
+    let key = file_key(f[1], f[2], "")
+    if f[2].is_empty() || facts.owners.contains(key) { fail invalid_field("Java architecture type identity") }
+    let entry = TypeDeclaration { name: f[2].clone(), implemented_types: java_values(f[3]), referenced_types: java_values(f[4]) }
+    if !f[5].is_empty() { entry.kind = .Some(f[5].clone()) }
+    if !f[6].is_empty() { entry.visibility = .Some(read_store_visibility(std.json.encode(f[6]))?) }
+    facts.owners.insert(move key, facts.types.len())
+    facts.files.push_entry(f[1].clone(), facts.types.len())
+    facts.types.push(move entry)
+}
+
+priv fn java_method_row(mut facts: JavaDeclarations, f: [str]) fails { ArtifactError } {
+    let owner = facts.owners.lookup(file_key(f[1], f[2], "")) ?? fail invalid_field("Java architecture method owner")
+    let doc = artifact_document(f[3])?
+    facts.types[owner].methods.push(saved_method(doc.root())?)
+}
+
+priv fn java_attach_types(move facts: JavaDeclarations) -> Vec<FileFacts> fails { ArtifactError } {
+    for pkg in move facts.packages {
+        let path = pkg.file.clone()
+        if facts.by_file.remove(path) is .Some(file) {
+            if file.namespaces != pkg.namespaces { fail invalid_field("Java package ownership") }
+            file.package_annotations = move pkg.package_annotations
+            file.application_module_open = pkg.application_module_open
+            facts.by_file.insert(move path, move file)
+        } else {
+            facts.by_file.insert(move path, move pkg)
+        }
+    }
+    let result = Vec.new<FileFacts>()
+    let paths = facts.by_file.keys()
+    paths.sort()
+    for path in paths {
+        let file = facts.by_file.remove(path) ?? fail invalid_field("Java architecture file")
+        if facts.files.remove(path) is .Some(indices) {
+            for i in indices { file.type_declarations.push(facts.types[i].clone()) }
+            file.type_declarations.sort_by { a, b => a.name.cmp(b.name) }
+        }
+        result.push(move file)
+    }
+    if !facts.files.is_empty() { fail invalid_field("Java type facts without source inventory") }
+    result
+}

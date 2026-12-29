@@ -1,0 +1,64 @@
+namespace ccn_core
+
+// Classpath declarations can be targets in any context. Only the owning
+// context contributes flows, architectural facts and framework relationships.
+priv fn java_owned_facts(mut graph: GraphData, build: BuildTarget, source: JavaSourceSet,
+                         inventory: JavaInventory) fails { ArtifactError } {
+    let facts = ArchitectureFacts { files: inventory.architecture.clone() }
+    for file in mut facts.files {
+        file.build = build.path.clone()
+        file.project = source.project.clone()
+        file.is_test = source.is_test
+    }
+    facts.files.sort_by { a, b => a.file.cmp(b.file) }
+    graph.architecture = .Some(move facts)
+    let prefix = java_prefix(build, source)
+    let stats = java_bind_flows(mut graph, inventory, prefix)?
+    java_reactor(mut graph)?
+    graph.diagnostics.append_move(move stats.unstable_identities)
+    graph.diagnostics.append_move(move stats.correlation_diagnostics)
+    java_framework(mut graph, inventory, prefix)?
+    java_http(mut graph, inventory, prefix, build, source)?
+    if stats.ambiguous_callbacks > 0 {
+        graph.diagnostics.push("${stats.ambiguous_callbacks} Java callback flow(s) remain unavailable because source-to-bytecode attribution is ambiguous")
+    }
+    if stats.shared_callbacks > 0 {
+        graph.diagnostics.push("${stats.shared_callbacks} Java source lambda(s) share verified compiled implementations; individual source flows remain unavailable")
+    }
+}
+
+priv fn java_context_diagnostics(mut graph: GraphData, placeholders: u64, external: u64, tables: JavaTables) {
+    graph.diagnostics.push("Java: $placeholders inherited/reference symbols without declared bodies excluded; $external external relationships excluded. These references are engine-reported, not resolved by name.")
+    graph.diagnostics.push("Java DI, reflection, framework callback ordering and dynamic runtime targets are supported only where reported by java-callgraph2. Bytecode source columns are unavailable.")
+    graph.diagnostics.push("Java equals(java.lang.Object) and hashCode() retain bytecode declarations and call targets in analyzer output but skip type/value inference. All other methods retain full inference; existing graph inclusion rules still apply.")
+    graph.diagnostics.append_move(tables.diagnostics.clone())
+}
+
+/// The build uses zero-based source-set positions. JVM metadata identifies
+/// each staged input starting at one. Inventory keys stay stable across contexts.
+pub fn java_context(build: BuildTarget, metadata: JavaBuildMetadata, owner: u64, staged: [Option<u64>],
+                    inventories: Map<u64, JavaInventory>, tables: JavaTables) -> GraphData fails { ArtifactError } {
+    if owner >= metadata.source_sets.len() { fail ArtifactError { message: "Invalid Java context owner" } }
+    let classes = java_classes(build, metadata, owner, staged, tables)?
+    let collector = JavaCollector {}
+    java_methods(mut collector, build, classes, inventories, tables.method_metadata)?
+    java_validate_methods(collector.declared, classes, tables.method_info)?
+    java_edges(mut collector, build, classes, inventories, tables.method_call)?
+    let graph = move collector.graph
+    graph.roots = [build.path.clone()]
+    graph.entry_points = .Some(EntryPoints { application_starts: move collector.starts })
+    let attached = false
+    for i in 0..staged.len() {
+        if staged[i] != .Some(owner) { continue }
+        let inventory = inventories.get_view(owner) ?? fail ArtifactError { message: "Java source declaration inventory is missing" }
+        java_owned_facts(mut graph, build, metadata.source_sets[owner], inventory)?
+        attached = true
+        break
+    }
+    if !attached { java_owned_facts(mut graph, build, metadata.source_sets[owner], JavaInventory {})? }
+    java_context_diagnostics(mut graph, collector.placeholders, collector.external, tables)
+    match try prune_graph(move graph, collector.excluded) {
+        .Ok(result) => move result,
+        .Err(error) => fail ArtifactError { message: error.message },
+    }
+}
