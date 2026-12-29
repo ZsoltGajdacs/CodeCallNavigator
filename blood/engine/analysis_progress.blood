@@ -22,6 +22,7 @@ priv struct AnalysisRun {
     last: u64
     phase: AnalysisPhase = .Selection
     stages: Map<str, StageCost> = Map.new()
+    counters: Map<str, u64> = Map.new()
     sequence: u64 = 0
 }
 
@@ -52,7 +53,7 @@ priv fn transition(mut run: AnalysisRun, phase: AnalysisPhase) {
 priv fn analysis_metrics(run: AnalysisRun) -> str {
     let complete = run.phase == .Complete
     let elapsed = (run.last - run.started).to_f64() / 1000000.0
-    "{\"schema\":\"codecallnavigator.performance.v1\",\"complete\":$complete,\"elapsed_milliseconds\":$elapsed,\"stages\":${std.json.encode(run.stages)},\"counters\":{}}"
+    "{\"schema\":\"codecallnavigator.performance.v1\",\"complete\":$complete,\"elapsed_milliseconds\":$elapsed,\"stages\":${std.json.encode(run.stages)},\"counters\":${std.json.encode(run.counters)}}"
 }
 
 priv fn activity(mut run: AnalysisRun, fields: str) -> str {

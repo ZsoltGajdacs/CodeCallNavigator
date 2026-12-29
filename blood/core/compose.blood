@@ -120,7 +120,9 @@ priv fn project_versions(results: [TargetResult]) -> str fails { InputError } {
         report.push(",\"projects\":{${std.text.join(entries, ",")}}")
     }
     report.push("}")
-    report
+    let bad = InputError { message: "Invalid composed compiler versions" }
+    let doc = artifact_document(report) ?? fail bad.clone()
+    canonical_node(doc.root(), FieldOrder {}, GraphSlot {}) ?? fail bad
 }
 
 /// Order by build identity before assigning offsets so completion order never

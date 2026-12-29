@@ -25350,6 +25350,57 @@
       "purpose": "Exercise Cargo.lock enforcement, invalid compiler inputs and preservation of the last accepted generation."
     },
     {
+      "id": "tests/test_blood_dispatch.py::DispatchInference.test_scoped_dispatch_and_http_flows",
+      "runner": "python",
+      "file": "tests/test_blood_dispatch.py",
+      "test_name": "test_blood_dispatch.DispatchInference.test_scoped_dispatch_and_http_flows",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "node",
+        "typescript",
+        "rust-reference",
+        "dotnet"
+      ],
+      "purpose": "Compare Roslyn dispatch and exact TypeScript request evidence across ambiguous and scoped ASP.NET applications."
+    },
+    {
+      "id": "tests/test_blood_inference.py::InferenceGraph.test_spring_events_and_http",
+      "runner": "python",
+      "file": "tests/test_blood_inference.py",
+      "test_name": "test_blood_inference.InferenceGraph.test_spring_events_and_http",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "node",
+        "typescript",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Compare real Spring listener and HTTP target evidence in a mixed Maven and TypeScript graph including ambiguous routes."
+    },
+    {
+      "id": "tests/test_blood_inference.py::InferenceGraph.test_next_cache_and_policy",
+      "runner": "python",
+      "file": "tests/test_blood_inference.py",
+      "test_name": "test_blood_inference.InferenceGraph.test_next_cache_and_policy",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "node",
+        "typescript",
+        "rust-reference"
+      ],
+      "purpose": "Verify Next policy and route edits against warm, disabled, cleared and corrupt inference caches and retained generations."
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

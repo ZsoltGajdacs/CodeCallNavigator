@@ -1,9 +1,6 @@
 namespace ccn_engine
 
-// Deliberately separate Blood and Rust decision capabilities. Bump this
-// revision whenever the boundary matcher, routing scopes, configuration or
-// evidence contracts change. The SQLite schema has its own format version.
-priv const INFERENCE_IMPLEMENTATION: str = "ccn-blood-boundary-v1"
+// Build identity covers the matcher and evidence format. SQLite has its own schema version.
 priv const INFERENCE_APPLICATION: i64 = 0x4347494e
 
 priv fn cache_directory(library: str, canonical: str) -> str {
@@ -62,7 +59,7 @@ priv fn inspect_cache(mut cache: ccn_core.DecisionCache, library: str, project: 
 /// Invalid cache state cannot abort an analysis. Reads are immutable and
 /// create neither database nor recovery files before publication.
 pub fn open_cache(library: str, project: str) -> ccn_core.DecisionCache needs { Storage, Database } {
-    let cache = ccn_core.DecisionCache { implementation: ccn_core.graph_digest(INFERENCE_IMPLEMENTATION) }
+    let cache = ccn_core.DecisionCache { implementation: inference_implementation() }
     if (try inspect_cache(mut cache, library, project)) is .Err(problem) {
         cache.stats.rejected += 1
         let message = problem.message

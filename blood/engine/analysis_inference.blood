@@ -1,0 +1,47 @@
+namespace ccn_engine
+
+priv fn resolve_relationships(mut run: AnalysisRun, library: str, project: str, mut graph: ccn_core.GraphData,
+                              config: ccn_core.BoundaryConfiguration) -> Option<ccn_core.DecisionCache>
+    needs { Storage, Database, std.sys.Env } fails { AnalysisError } {
+    let started = std.perf.now_ns()
+    let cache: Option<ccn_core.DecisionCache> = .None
+    if (std.sys.Env.var("CODECALLNAVIGATOR_DISABLE_INFERENCE_CACHE") ?? "") == "1" {
+        run.counters.insert("inference.cache_disabled", 1)
+        if (try ccn_core.resolve_boundaries(mut graph, config)) is .Err(reason) {
+            fail AnalysisError { message: reason.message }
+        }
+    } else {
+        let active = open_cache(library, project)
+        if (try ccn_core.resolve_cached(mut graph, config, mut active)) is .Err(reason) {
+            fail AnalysisError { message: reason.message }
+        }
+        cache = .Some(move active)
+    }
+    run.stages.insert("inference.boundaries", StageCost { milliseconds: (std.perf.now_ns() - started).to_f64() / 1000000.0 })
+    // Rust counts the extracted edges, then adds the inferred edge delta.
+    run.counters.insert("symbols", graph.nodes.len())
+    run.counters.insert("relationships", graph.edges.len())
+    cache
+}
+
+// Publication has already committed. A disconnected progress listener and an
+// unavailable advisory cache cannot turn that success into a failed analysis.
+priv fn inference_notice(mut run: AnalysisRun, message: str) needs { std.sys.Stdio } {
+    if run.channel == "analysis_session" { std.sys.Stdio.eprintln(message)
+        return }
+    let _ = try progress(mut run, message)
+}
+
+priv fn finish_inference(mut run: AnalysisRun, lease: ProjectLease, move cache: Option<ccn_core.DecisionCache>)
+    needs { Storage, Database, std.sys.Stdio } {
+    let .Some(active) = move cache else { return }
+    let started = std.perf.now_ns()
+    commit_cache(lease, mut active)
+    let stats = active.stats
+    run.counters.insert("inference.cache_hits", stats.hits)
+    run.counters.insert("inference.cache_misses", stats.misses)
+    run.counters.insert("inference.cache_rejected", stats.rejected)
+    run.stages.insert("inference.cache_commit", StageCost { milliseconds: (std.perf.now_ns() - started).to_f64() / 1000000.0 })
+    inference_notice(mut run, "Inference cache: ${stats.hits} hits, ${stats.misses} recomputed, ${stats.rejected} rejected")
+    for warning in active.warnings { inference_notice(mut run, "Inference cache warning: $warning") }
+}

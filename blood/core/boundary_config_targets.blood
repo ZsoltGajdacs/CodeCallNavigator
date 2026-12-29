@@ -1,0 +1,23 @@
+namespace ccn_core
+
+// Resolve selectors against canonical paths, never build labels. Gradle files
+// select their directory. Other files must match the discovered build kind too.
+pub fn selected_boundary_target(path: str, directory: bool, targets: [BuildTarget]) -> str fails { InputError } {
+    let gradle = !directory && gradle_file(std.path.file_name(path) ?? "")
+    if directory || gradle {
+        let root = if directory { path.clone() } else {
+            std.path.parent(path) ?? fail InputError { message: "Boundary build file has no directory" }
+        }
+        for target in targets { if target.path == root { return root } }
+        if gradle { fail InputError { message: "Boundary Gradle target is not selected" } }
+        fail InputError { message: "Boundary directory is not selected" }
+    }
+    // A selector needs only filename-based discovery. No display label or
+    // extra build-file read contributes to the selected identity.
+    let tree = snapshot([SnapshotEntry { path: path.clone(), kind: .File }])?
+    let identity = build_identity(target_from_file(tree, path)?)
+    for target in targets {
+        if build_identity(target) == identity { return target.path.clone() }
+    }
+    fail InputError { message: "Boundary target must be selected: $path" }
+}

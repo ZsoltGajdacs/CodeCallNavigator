@@ -37,26 +37,31 @@ priv fn verify_inputs(inputs: [ccn_core.FileFingerprint]) needs { std.sys.Fs } f
 priv struct ApplicationInputs {
     inputs: Vec<ccn_core.FileFingerprint>
     roles: Option<ccn_core.RoleDeclaration> = .None
+    boundaries: ccn_core.BoundaryConfiguration
 }
 
-priv fn application_inputs(project: str) -> ApplicationInputs needs { std.sys.Fs } fails { AnalysisError } {
+priv fn application_inputs(project: str, targets: [ccn_core.BuildTarget]) -> ApplicationInputs needs { std.sys.Fs } fails { AnalysisError } {
     let local = "$project/.codecallnavigator"
-    let path = "$local/functional-core.yml"
-    let paths = ["$local/boundaries.yml", "$local/layers.yml", "$project/.interactive-review/layers.yml", path.clone()]
+    let role_file = "$local/functional-core.yml"
+    let boundary_file = "$local/boundaries.yml"
+    let paths = [boundary_file.clone(), "$local/layers.yml", "$project/.interactive-review/layers.yml", role_file.clone()]
     let tree = observed_tree(paths)?
     let inputs = ccn_core.capture_excluding(tree, paths, []) ?? fail AnalysisError { message: "Cannot capture project configuration" }
     let roles: Option<ccn_core.RoleDeclaration> = .None
+    let boundaries = ccn_core.BoundaryConfiguration {}
     for input in inputs {
-        if input.missing { continue }
-        if input.path == "$local/boundaries.yml" {
-            fail AnalysisError { message: "This build cannot yet analyze a project with an explicit boundary configuration" }
-        }
-        if input.path != path { continue }
+        let path = input.path
+        if input.missing || (path != role_file && path != boundary_file) { continue }
         if input.kind != .File { fail AnalysisError { message: "Expected a file at $path" } }
         let bytes = std.sys.Fs.read(path) ?? fail AnalysisError { message: "Cannot read $path" }
         ccn_core.require_captured_bytes(tree, input, bytes) ?? fail AnalysisError { code: "inputs_changed", message: "Configuration changed: $path" }
         let text = std.bytes.to_str(bytes) ?? fail AnalysisError { message: "Invalid UTF-8 in $path" }
-        roles = .Some(ccn_core.parse_roles(text))
+        if path == role_file {
+            roles = .Some(ccn_core.parse_roles(text))
+        } else {
+            boundaries = deployment_configuration(project, targets, text)?
+            verify_inputs([input.clone()])?
+        }
     }
-    ApplicationInputs { inputs, roles }
+    ApplicationInputs { inputs, roles, boundaries }
 }

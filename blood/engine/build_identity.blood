@@ -6,3 +6,4 @@ priv fn engine_version() -> str { "0.1.0" }
 priv fn engine_build() -> AnalyzerBuild {
     AnalyzerBuild { repository: "", checksums: Map.new<str, str>() }
 }
+priv fn inference_implementation() -> str { "unstaged" }

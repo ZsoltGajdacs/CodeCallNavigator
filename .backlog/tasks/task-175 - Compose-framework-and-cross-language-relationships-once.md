@@ -1,10 +1,11 @@
 ---
 id: TASK-175
 title: Compose framework and cross-language relationships once
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@codex'
 created_date: '2026-12-27T19:04:45Z'
-updated_date: '2026-12-27T19:22:45Z'
+updated_date: '2026-12-29T15:29:12Z'
 labels:
   - blood
   - 02-engine
@@ -30,12 +31,24 @@ Normalize language facts once. Resolve them through the shared core before publi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Verify Spring events, MediatR, DI, observers, callbacks, callable values, HTTP clients and server routes, navigation, supported framework entry points and mixed-language links.
-- [ ] #2 Test duplicate routes, ambiguous receivers, near misses, unsupported blockers and reference-only facts. Graph and chart targets agree on certainty, evidence and source spans.
-- [ ] #3 Compare incremental inference with clean rebuilds, including policy changes and clear-cache. Confirm no linkage based only on registration or spelling.
+- [x] #1 Verify Spring events, MediatR, DI, observers, callbacks, callable values, HTTP clients and server routes, navigation, supported framework entry points and mixed-language links.
+- [x] #2 Test duplicate routes, ambiguous receivers, near misses, unsupported blockers and reference-only facts. Graph and chart targets agree on certainty, evidence and source spans.
+- [x] #3 Compare incremental inference with clean rebuilds, including policy changes and clear-cache. Confirm no linkage based only on registration or spelling.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+- [x] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Bind captured deployment scopes to selected builds, validate application ownership and resolve merged compiler facts exactly once. Compare paired mixed-language Spring and ASP.NET projects, ambiguous routes, dispatch, entries and exact flow evidence. Exercise policy and source invalidation, disabled inference cache and clear-cache against clean Rust and Blood builds. Commit after TASK-174.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Doc-37 records the Rust reference cases and replacement conditions. Blood 0.0.26 changes on 35d2898 passed Mac development. Linux verification from 70f5275 included preceding changes. Setup 10.577 s, compilation 136.576 s, execution 566.307 s, cleanup 0.986 s. Linux ARM64 passed 14/14 stages including 118 integrations. Native verification remains open for the cumulative macOS selector from 643232f. Mac development setup 3.812 s, compilation 100.756 s, execution 37.192 s and cleanup 2.106 s.
+<!-- SECTION:NOTES:END -->

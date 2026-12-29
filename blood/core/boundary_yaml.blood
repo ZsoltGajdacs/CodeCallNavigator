@@ -1,0 +1,54 @@
+namespace ccn_core
+
+// The untagged server variants distinguish a string selector from two
+// mappings. Never interpret null, booleans or numbers as build paths.
+priv fn deployment_string(doc: yaml.Doc, id: yaml.NodeId) -> str fails { LayerError } {
+    if doc.is_null(id) || doc.as_bool(id).is_some() || doc.as_f64(id).is_some() ||
+        doc.as_i64(id).is_some() || doc.as_u64(id).is_some() {
+        fail LayerError { message: "Expected a boundary string" }
+    }
+    yaml_string(doc, id)?
+}
+
+priv fn deployment_application(doc: yaml.Doc, field: Option<yaml.NodeId>) -> Option<str> fails { LayerError } {
+    if field is .Some(id) && !doc.is_null(id) { return .Some(deployment_string(doc, id)?) }
+    .None
+}
+
+priv fn deployment_server(doc: yaml.Doc, id: yaml.NodeId) -> BoundaryServer fails { LayerError } {
+    if doc.kind(id) == .Scalar { return BoundaryServer { target: deployment_string(doc, id)? } }
+    let fields = yaml_map(doc, id, ["target", "origin", "application"])?
+    let target = fields.lookup("target") ?? fail LayerError { message: "Missing boundary server target" }
+    let server = BoundaryServer { target: deployment_string(doc, target)?,
+        application: deployment_application(doc, fields.lookup("application"))? }
+    if fields.lookup("origin") is .Some(origin) {
+        server.origin = .Some(deployment_string(doc, origin)?)
+    } else if server.application.is_none() {
+        fail LayerError { message: "A boundary server mapping requires an application or origin" }
+    }
+    server
+}
+
+priv fn deployment_scope(doc: yaml.Doc, id: yaml.NodeId) -> HttpScope fails { LayerError } {
+    let fields = yaml_map(doc, id, ["client", "client_application", "servers"])?
+    let client = fields.lookup("client") ?? fail LayerError { message: "Missing boundary client" }
+    let list = fields.lookup("servers") ?? fail LayerError { message: "Missing boundary servers" }
+    let servers = Vec.new<BoundaryServer>()
+    for server in yaml_items(doc, list)? { servers.push(deployment_server(doc, server)?) }
+    HttpScope { client: yaml_string(doc, client)?,
+        client_application: optional_text(doc, fields.lookup("client_application"))?, servers }
+}
+
+// Clients are still selectors here. Validate overlap only after canonicalization.
+pub fn parse_boundary_configuration(text: str) -> BoundaryConfiguration fails { LayerError } {
+    let doc = yaml_document(text)?
+    let root = doc.root_id() ?? fail LayerError { message: "Missing boundary configuration" }
+    let fields = yaml_map(doc, root, ["version", "http"])?
+    let version = fields.lookup("version") ?? fail LayerError { message: "Missing boundary configuration version" }
+    if doc.as_u64(version) != .Some(1) { fail LayerError { message: "Unsupported boundary configuration version" } }
+    let config = BoundaryConfiguration {}
+    if fields.lookup("http") is .Some(list) {
+        for scope in yaml_items(doc, list)? { config.http.push(deployment_scope(doc, scope)?) }
+    }
+    config
+}

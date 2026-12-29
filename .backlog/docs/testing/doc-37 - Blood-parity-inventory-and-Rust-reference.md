@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T15:26:36Z'
+updated_date: '2026-12-29T15:29:12Z'
 ---
 ## TASK-150 reference and restore
 
@@ -476,3 +476,9 @@ Linux ARM64 passed 13/13 stages including 111 integrations. Mac ARM64 passed 87 
 RustGraph compares real Cargo selection, target cfg, features, procedural macros, build scripts, locked inputs, workspace starts, Axum and Actix routes, diagnostics, flow results and recovery. Restore locked dependencies before offline verification. Blood owns the test overlay, route entry identities and diagnostics, macro warnings and evidence limits. The v2 worker supplies Cargo resolution, HIR/VFS, source hashes and consistency, cfg-specific facts, call lowering, binary starts, graph validation and syntax-based framework recognition. The Rust client retains v1. Keep this worker until a replacement has equivalent HIR, cfg, expansion, source evidence and graph and flow parity on these fixtures.
 
 Linux ARM64 passed 14/14 stages including 115 integrations. Native verification remains open for the cumulative macOS selector from 643232f.
+
+## TASK-175 Framework and deployment inference
+
+DispatchInference and InferenceGraph compare paired compiler results for MediatR, DI, Spring, observers, Next, TypeScript to Java HTTP and callback references. Check changed policy, ambiguous and duplicate routes, deployment scope, source spans, malformed configuration and cache recovery. Retain the explicit deployment validation and inference cache identity while YAML decoding alone cannot enforce project-specific ambiguity, certainty or implementation invalidation.
+
+Linux ARM64 passed 14/14 stages including 118 integrations. Native verification remains open for the cumulative macOS selector from 643232f.

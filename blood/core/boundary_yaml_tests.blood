@@ -1,0 +1,66 @@
+namespace ccn_core
+
+test "deployment YAML accepts inline servers and block application scopes" {
+    let config = parse_boundary_configuration(r#"version: 1
+http:
+  - client: web/tsconfig.json
+    client_application: storefront
+    servers: [api/pom.xml, {target: api.sln, application: Backend}]
+  - client: web/tsconfig.json
+    client_application: admin
+    servers:
+      - target: gateway/Cargo.toml
+        origin: https://api.example.org:443
+        application: null
+"#)?
+    validate_boundary_scopes(config)?
+    assert config.http.len() == 2 && config.http[0].client_application == .Some("storefront")
+    assert config.http[0].servers[0].target == "api/pom.xml"
+    assert config.http[0].servers[1].application == .Some("Backend")
+    assert config.http[1].servers[0].origin == .Some("https://api.example.org:443")
+    assert config.http[1].servers[0].application.is_none()
+    assert parse_boundary_configuration("version: 1")?.http.is_empty()
+}
+
+test "deployment config accepts JSON syntax and rejects malformed or ambiguous server records" {
+    let json = r#"{"version":1,"http":[{"client":"ui","servers":["api",{"target":"api.sln","application":"A"}]}]}"#
+    let config = parse_boundary_configuration(json)?
+    assert config.http[0].servers[1].application == .Some("A")
+    for invalid in ["{}", "version: 2", "version: 1\nversion: 1", "version: 1\nunknown: true",
+        "version: 1\nhttp: null", "version: 1\nhttp: [{client: web}]", "version: 1\nhttp: [{servers: [api]}]",
+        "version: 1\nhttp: [{client: web, servers: [api], unknown: off}]"] {
+        assert (try parse_boundary_configuration(invalid)).is_err()
+    }
+    for server in ["null", "true", "42", "{}", "{target: api}", "{target: api, application: null}",
+        "{origin: 'http://api'}", "{target: api, origin: null}", "{target: api, application: A, extra: true}"] {
+        let text = "version: 1\nhttp: [{client: web, servers: [$server]}]"
+        assert (try parse_boundary_configuration(text)).is_err()
+    }
+}
+
+test "deployment selectors use build identities and reject overlapping normalized clients" {
+    let targets: Vec<BuildTarget> = [
+        BuildTarget { path: "/p/api", kind: "maven", language: "java" },
+        BuildTarget { path: "/p/code", kind: "gradle", language: "java" },
+        BuildTarget { path: "/p/app/tsconfig.ui.json", kind: "typescript", language: "typescript" }
+    ]
+    assert selected_boundary_target("/p/api/pom.xml", false, targets)? == "/p/api"
+    assert selected_boundary_target("/p/code", true, targets)? == "/p/code"
+    for file in ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"] {
+        assert selected_boundary_target("/p/code/$file", false, targets)? == "/p/code"
+    }
+    assert selected_boundary_target("/p/app/tsconfig.ui.json", false, targets)? == "/p/app/tsconfig.ui.json"
+    assert (try selected_boundary_target("/p/code/pom.xml", false, targets)).is_err()
+    assert (try selected_boundary_target("/p/wrong", true, targets)).is_err()
+    assert (try selected_boundary_target("/p/other/settings.gradle", false, targets)).is_err()
+    let config = parse_boundary_configuration("version: 1\nhttp: [{client: api, servers: [code]}, {client: api/pom.xml, servers: [code]}]")?
+    config.http[0].client = selected_boundary_target("/p/api", true, targets)?
+    config.http[1].client = selected_boundary_target("/p/api/pom.xml", false, targets)?
+    assert (try validate_boundary_scopes(config)).is_err()
+}
+
+test "typed client names preserve plain scalar text before deployment binding" {
+    let config = parse_boundary_configuration("version: 1\nhttp: [{client: 123, client_application: true, servers: [api]}]")?
+    assert config.http[0].client == "123"
+    assert config.http[0].client_application == .Some("true")
+}

@@ -43,3 +43,6 @@ fixtures/**/.gradle/
 !tools/rust-analyzer/Cargo.lock
 !fixtures/rust-routes/Cargo.toml
 !fixtures/rust-routes/Cargo.lock
+!fixtures/mediatr-dispatch/
+fixtures/mediatr-dispatch/**/bin/
+fixtures/mediatr-dispatch/**/obj/

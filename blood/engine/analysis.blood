@@ -48,7 +48,7 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
     let targets = select_analysis(project, request)?
     transition(mut run, .Preparation)
     progress(mut run, "Preparing analysis inputs…")?
-    let extra = application_inputs(project)?
+    let extra = application_inputs(project, targets)?
     let jobs = prepare_targets(mut run, targets, cancelled)?
     transition(mut run, .Normalization)
     let results = extract_targets(mut run, mut jobs, cancelled)?
@@ -61,10 +61,7 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
         .Err(error) => fail AnalysisError { message: error.message },
     }
     combined.analysis.functional_core = move extra.roles
-    let cache = open_cache(library, project)
-    if (try ccn_core.resolve_cached(mut combined.graph, ccn_core.BoundaryConfiguration {}, mut cache)) is .Err(error) {
-        fail AnalysisError { message: error.message }
-    }
+    let cache = resolve_relationships(mut run, library, project, mut combined.graph, extra.boundaries)?
     transition(mut run, .Encoding)
     check_attempt(cancelled)?
     progress(mut run, "Encoding the graph…")?
@@ -96,7 +93,7 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
         check_attempt(cancelled)?
         fail storage_failure(error)
     }
-    commit_cache(lease, mut cache)
+    finish_inference(mut run, lease, move cache)
     transition(mut run, .Complete)
     Publication { digest: ccn_core.generation_id(bundle), roots: move roots.entries,
         versions: move combined.graph.engine_versions, inputs: move combined.inputs }

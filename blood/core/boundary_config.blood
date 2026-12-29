@@ -97,9 +97,13 @@ priv fn validate_deployments(inventory: BoundaryInventory, scope: HttpScope) fai
     }
 }
 
-pub fn validate_boundary_config(graph: GraphData, config: BoundaryConfiguration) fails { InvalidGraph } {
+pub fn validate_boundary_scopes(config: BoundaryConfiguration) fails { InvalidGraph } {
     if config.version != 1 { fail InvalidGraph { message: "Unsupported boundary configuration version" } }
     for i in 0..config.http.len() { validate_http_scope(config.http[i], config.http[0..i])? }
+}
+
+pub fn validate_boundary_config(graph: GraphData, config: BoundaryConfiguration) fails { InvalidGraph } {
+    validate_boundary_scopes(config)?
     if graph.boundaries is .Some(inventory) {
         for scope in config.http { validate_deployments(inventory, scope)? }
     }

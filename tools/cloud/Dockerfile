@@ -91,3 +91,8 @@ RUN set -e; cd /tmp/reference; mkdir -p crates/codecallnavigator-core/src; touch
     for project in tools/rust-analyzer fixtures/rust-routes; do \
     mkdir -p "$project/src"; touch "$project/src/main.rs"; cargo fetch --locked --manifest-path "$project/Cargo.toml"; \
     done; rm -rf /tmp/reference
+
+# Use the fixture locks to seed MediatR for offline mixed-language analysis.
+COPY fixtures/mediatr-dispatch/ /tmp/mediatr-dispatch/
+RUN cd /tmp/mediatr-dispatch && dotnet restore MediatRDispatch.sln --locked-mode -p:NuGetAudit=false && \
+    cd / && rm -rf /tmp/mediatr-dispatch

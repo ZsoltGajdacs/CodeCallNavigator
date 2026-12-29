@@ -75,6 +75,18 @@ def build_reference(engine_profile=None):
         subprocess.run(['cargo', 'build', '--frozen', *args], cwd=root / crate, check=True)
 
 
+def inference_implementation():
+    """Invalidate stored decisions when the matcher or its evidence contract changes."""
+    digest = hashlib.sha256(b'ccn-blood-boundary-v2')
+    for source in sorted((WORKSPACE / 'core').glob('*.blood')):
+        if source.stem.endswith('_tests'):
+            continue
+        if source.stem.startswith(('boundary', 'cache', 'compose', 'runtime_', 'model')):
+            digest.update(source.name.encode() + b'\0')
+            digest.update(hashlib.sha256(source.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def stage_build_identity(engine):
     """Freeze local trust inputs in the disposable development executable."""
     crate = ROOT / 'crates/codecallnavigator-engine/Cargo.toml'
@@ -86,6 +98,7 @@ def stage_build_identity(engine):
         pins.extend(sorted((ROOT / folder).rglob('*')))
     lines = ['namespace ccn_engine', '', 'priv fn engine_version() -> str { ' +
              json.dumps(os.environ.get('CODECALLNAVIGATOR_RELEASE_VERSION', version)).replace('$', '$$') + ' }',
+             f'priv fn inference_implementation() -> str {{ "{inference_implementation()}" }}',
              'priv fn engine_build() -> AnalyzerBuild {', '    let pins = Map.new<str, str>()']
     for path in pins:
         if path.is_file() and not path.is_symlink():

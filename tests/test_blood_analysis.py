@@ -17,6 +17,7 @@ class AnalysisFixture(SavedQuery):
     def setUp(self):
         super().setUp()
         # Keep the library and temporary compiler output outside watched directories.
+        self.env.pop('CODECALLNAVIGATOR_DISABLE_INFERENCE_CACHE', None)
         self.library = self.root / 'graphs'
         self.env.update(CODECALLNAVIGATOR_GRAPH_LIBRARY=str(self.library), TMPDIR=str(self.root))
         compiler = Path(os.environ['CODECALLNAVIGATOR_TS_NODE_MODULES']).resolve() / 'typescript'
@@ -66,7 +67,7 @@ class AnalysisPublication(AnalysisFixture, unittest.TestCase):
         self.assertEqual([e['message'] for e in events[1:-1]], [
             'Preparing analysis inputs…', 'Preparing tsconfig.json', 'Extracting tsconfig.json',
             'Resolving graph relationships…', 'Encoding the graph…', 'Validating analyzed inputs…',
-            'Publishing the graph…',
+            'Publishing the graph…', 'Inference cache: 0 hits, 0 recomputed, 0 rejected',
         ])
         result = events[-1]
         self.assertEqual(result['roots'], [['repo', str(self.project)]])
@@ -84,7 +85,7 @@ class AnalysisPublication(AnalysisFixture, unittest.TestCase):
         self.assertGreater(metrics['elapsed_milliseconds'], 0)
         self.assertIsInstance(metrics['counters'], dict)
         for stage in ('selection', 'preparation', 'normalization', 'composition',
-                      'encoding', 'verification', 'publication'):
+                      'encoding', 'verification', 'publication', 'inference.boundaries', 'inference.cache_commit'):
             row = metrics['stages'][stage]
             self.assertEqual(set(row), {'calls', 'milliseconds'})
             self.assertGreaterEqual(row['calls'], 1)

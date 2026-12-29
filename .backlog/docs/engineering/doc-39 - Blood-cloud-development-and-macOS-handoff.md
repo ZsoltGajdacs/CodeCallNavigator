@@ -3,7 +3,7 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-29T15:23:28Z'
+updated_date: '2026-12-29T15:26:39Z'
 ---
 ## Start from develop
 
@@ -49,6 +49,8 @@ On a direct host, match the Node modules in tools/cloud/Dockerfile and set CODEC
 For paired Blood worker checks use the primary compiler from `tools/cloud/Dockerfile` (TypeScript 6.0.3 with React 19, Next 16, `@types/react@19.3.4` and `@types/node@24.19.5`). Install the second compiler with `npm install --prefix target/verification/sdks/ts59 --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.3`. Set `CODECALLNAVIGATOR_TS59_NODE_MODULES` when the secondary node_modules directory is elsewhere.
 
 For the paired Rust analyzer checks, install `rust-src` for the active Rust 1.100 toolchain. Preload `cargo fetch --locked --manifest-path tools/rust-analyzer/Cargo.toml` and `cargo fetch --locked --manifest-path fixtures/rust-routes/Cargo.toml` before going offline. The selector builds the locked analyzer and stages a private copy for Blood.
+
+Before offline dispatch verification, run `dotnet restore fixtures/mediatr-dispatch/MediatRDispatch.sln --locked-mode -p:NuGetAudit=false` with the pinned SDK to preload the MediatR packages.
 Java builds use JDK 25, Maven 3.9 or 4 and the Gradle wrapper in fixtures/gradle. Set JAVA_HOME to the full JDK and add its bin directory to PATH. The image seeds Gradle dependencies and a mirror of java-callgraph2. CODECALLNAVIGATOR_MAVEN_SEED points to the fixture repository that the Maven launcher copies into a fresh verification cache. For a direct host, run `python3 tools/bootstrap.py --adapters-only --language java` while online, then `tools/verification/maven-bin/mvn -f fixtures/maven/reactor/pom.xml test-compile`. Rebuild the image when the Java adapter locks, wrapper or fixture dependencies change.
 
 Warm the remaining Java compiler fixtures on a direct host before disconnecting. Run `for project in java-duplicates reactive-inventory spring-events jax-rs; do tools/verification/maven-bin/mvn -f "fixtures/$project/pom.xml" test-compile || exit 1; done` from the repository root. The image does this when it prepares the Maven cache.

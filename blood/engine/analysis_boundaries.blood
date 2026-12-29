@@ -1,0 +1,33 @@
+namespace ccn_engine
+
+priv fn deployment_target(project: str, selector: str, targets: [ccn_core.BuildTarget]) -> str
+    needs { std.sys.Fs } fails { AnalysisError } {
+    let path = analysis_path(project, selector)
+    let selected = resolve_project(path, "Cannot open boundary target") ??
+        fail AnalysisError { message: "Cannot open boundary target: $selector" }
+    match try ccn_core.selected_boundary_target(selected.path, selected.directory, targets) {
+        .Ok(value) => value,
+        .Err(reason) => fail AnalysisError { message: reason.message },
+    }
+}
+
+priv fn deployment_configuration(project: str, targets: [ccn_core.BuildTarget], text: str) -> ccn_core.BoundaryConfiguration
+    needs { std.sys.Fs } fails { AnalysisError } {
+    let config = match try ccn_core.parse_boundary_configuration(text) {
+        .Ok(value) => move value,
+        .Err(reason) => fail AnalysisError { message: "Invalid boundaries.yml: ${reason.message}" },
+    }
+    for i in 0..config.http.len() {
+        let client = deployment_target(project, config.http[i].client, targets)?
+        config.http[i].client = client
+        if config.http[i].servers.is_empty() { fail AnalysisError { message: "Boundary scope needs a server" } }
+        for j in 0..config.http[i].servers.len() {
+            let server = deployment_target(project, config.http[i].servers[j].target, targets)?
+            config.http[i].servers[j].target = server
+        }
+    }
+    if (try ccn_core.validate_boundary_scopes(config)) is .Err(reason) {
+        fail AnalysisError { message: reason.message }
+    }
+    config
+}
