@@ -1,0 +1,127 @@
+namespace ccn_engine
+
+priv fn journal_listing(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { AnalysisError } {
+    let list = std.sys.Fs.list_lossless(path) ?? fail AnalysisError { message: "Cannot read compiler scope $path" }
+    if !list.invalid.is_empty() { fail AnalysisError { message: "Non UTF-8 entry in compiler scope $path" } }
+    list.entries
+}
+
+priv fn journal_beneath(path: str, outputs: [str]) -> bool {
+    for root in outputs { if ccn_core.java_under(path, root) { return true } }
+    false
+}
+
+priv enum JavaVisit { Enter { path: str }, Leave { physical: str } }
+
+// Track ancestors, not a global visited set. Two lexical aliases may
+// legitimately expose the same files at distinct compiler paths.
+priv fn journal_scope(scope: ccn_core.JavaScope, classes: [str], resolved: [str], mut linked: Vec<str>)
+    needs { std.sys.Fs } fails { AnalysisError } {
+    let pending = Vec.new<JavaVisit>()
+    pending.push(.Enter { path: scope.path.clone() })
+    let members = Vec.new<str>()
+    let active = Set.new<str>()
+    while pending.try_pop() is .Some(visit) {
+        let path = match visit {
+            .Enter { path } => path,
+            .Leave { physical } => {
+                let _ = active.remove(physical)
+                continue
+            },
+        }
+        if scope.selection == "class" && journal_beneath(path, classes) { continue }
+        // Fs.resolve resolves the existing prefix and retains missing probes.
+        let physical = std.sys.Fs.resolve(path) ?? fail AnalysisError { message: "Cannot resolve compiler scope $path" }
+        if scope.selection == "class" && journal_beneath(physical, resolved) { continue }
+        let selected = (std.path.extension(path) ?? "") == scope.selection
+        match journal_kind(physical, !selected)? {
+            .Missing => {},
+            .File => {
+                if !selected { continue }
+                linked.push(path.clone())
+                members.push(path)
+            },
+            .Directory => {
+                if !active.insert(physical.clone()) { fail AnalysisError { message: "Cyclic compiler scope: $path" } }
+                linked.push(path.clone())
+                pending.push(.Leave { physical })
+                for entry in journal_listing(path)? { pending.push(.Enter { path: std.path.join(path, entry.name) }) }
+            },
+        }
+    }
+    members.sort()
+    if ccn_core.java_member_change(scope.members, members) is .Some(change) { fail journal_changed(change) }
+}
+
+priv fn journal_links(paths: [str]) -> Map<str, str> needs { std.sys.Fs } fails { AnalysisError } {
+    let state = RecordedInputs {}
+    for path in paths { let _ = recorded_path(mut state, "/", path, 0) }
+    let tree = ccn_core.snapshot(state.entries) ?? fail AnalysisError { message: "Invalid compiler link inventory" }
+    let links = Map.new<str, str>()
+    for path in paths {
+        let bindings = ccn_core.java_observed_links(tree, path) ?? fail journal_changed("Cannot resolve required compiler link at $path")
+        for binding in bindings { links.insert(binding.path.clone(), binding.target.clone()) }
+    }
+    links
+}
+
+priv fn journal_membership(op: ccn_core.JavaOperation, sources_only: bool)
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let physical = Vec.new<str>()
+    let linked = Vec.new<str>()
+    if !sources_only {
+        for root in op.classes {
+            physical.push(std.sys.Fs.resolve(root) ?? fail AnalysisError { message: "Cannot resolve compiler exclusion $root" })
+        }
+        for path in op.after.inputs.keys_view() { linked.push(path.clone()) }
+        for path in op.after.links.keys_view() { linked.push(path.clone()) }
+    }
+    let expected = Map.new<str, str>()
+    for path in op.after.links.keys_view() {
+        if sources_only && !ccn_core.java_source_link(op.after, path) { continue }
+        if op.after.links.lookup(path) is .Some(target) { expected.insert(path.clone(), target) }
+    }
+    for scope in op.after.scopes {
+        if sources_only && scope.selection != "java" { continue }
+        if (try journal_scope(scope, op.classes, physical, mut linked)) is .Err(error) {
+            fail AnalysisError { message: "Java compiler input membership for ${op.operation}: ${error.message}", code: error.code }
+        }
+    }
+    linked.sort()
+    linked.dedup()
+    if ccn_core.java_link_change(expected, journal_links(linked)?) is .Some(change) {
+        fail journal_changed("${op.operation}: $change")
+    }
+}
+
+priv fn java_contains_class(root: str) -> bool needs { std.sys.Fs } fails { AnalysisError } {
+    if journal_kind(root, false)? != .Directory { return false }
+    let ignored = std.path.join(root, "META-INF/versions")
+    let pending: Vec<str> = [root.clone()]
+    while pending.try_pop() is .Some(folder) {
+        if folder == ignored { continue }
+        for entry in journal_listing(folder)? {
+            if entry.kind == .Dir { pending.push(std.path.join(folder, entry.name)) }
+            if entry.name != "module-info.class" && (std.path.extension(entry.name) ?? "") == "class" { return true }
+        }
+    }
+    false
+}
+
+priv fn journal_has_content(source: ccn_core.JavaSourceSet) -> bool needs { std.sys.Fs } fails { AnalysisError } {
+    let pending = source.source_roots.clone()
+    while pending.try_pop() is .Some(path) {
+        if journal_kind(path, false)? != .Directory {
+            if (std.path.extension(path) ?? "") == "java" { return true }
+            continue
+        }
+        for entry in journal_listing(path)? {
+            let item = std.path.join(path, entry.name)
+            if !ccn_core.includes_scoped_tree_entry(item, entry.kind == .Dir, entry.kind == .Symlink) { continue }
+            if entry.kind == .Dir { pending.push(item) }
+            else if entry.kind == .File && (std.path.extension(item) ?? "") == "java" { return true }
+        }
+    }
+    for root in source.class_dirs { if java_contains_class(root)? { return true } }
+    false
+}

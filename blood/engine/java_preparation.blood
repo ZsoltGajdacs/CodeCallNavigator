@@ -1,0 +1,131 @@
+namespace ccn_engine
+
+priv struct JavaPreflight {
+    metadata: ccn_core.JavaBuildMetadata
+    configuration: Vec<ccn_core.FileFingerprint>
+}
+
+priv struct CompiledJava {
+    metadata: ccn_core.JavaBuildMetadata
+    contexts: Vec<JavaContext>
+    inputs: Vec<ccn_core.FileFingerprint>
+    watches: Vec<ccn_core.FileFingerprint>
+    outputs: Vec<ccn_core.FileFingerprint>
+    observed: JavaObservation
+}
+
+priv struct JavaExport { metadata: ccn_core.JavaBuildMetadata, journal: str = "" }
+
+priv fn java_export_at(build: ccn_core.BuildTarget, folder: str, attempt: str, cancelled: () -> bool) -> JavaExport
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let path = "$folder/observation.json"
+    let text = match try java_command(build, folder, attempt, cancelled) {
+        .Ok(value) => value,
+        .Err(error) => {
+            if !attempt.is_empty() && error.code == "failed" && (try compiler_output(path)) is .Ok(journal) {
+                if java_observation_failure(journal, attempt) is .Some(reason) { fail reason }
+            }
+            fail error
+        },
+    }
+    let metadata = match try ccn_core.java_metadata(text) {
+        .Ok(value) => value,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+    if build.kind == "gradle" { ccn_core.java_label_gradle(mut metadata, build.label) }
+    if attempt.is_empty() { return JavaExport { metadata } }
+    let journal = compiler_output(path) ?? fail AnalysisError { message: "Java compiler did not export current input evidence for ${build.label}" }
+    JavaExport { metadata, journal }
+}
+
+priv fn java_export(build: ccn_core.BuildTarget, attempt: str, cancelled: () -> bool) -> JavaExport
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let root = store_realpath(std.sys.Env.var("TMPDIR") ?? "/tmp") ?? fail AnalysisError { message: "Missing temporary directory" }
+    let folder = "$root/ccn-java-${std.perf.now_ns()}"
+    std.sys.Fs.create_dir_mode(folder, 448u32) ?? fail AnalysisError { message: "Cannot reserve Java build workspace" }
+    let result = try java_export_at(build, folder, attempt, cancelled)
+    std.sys.Fs.remove_tree(folder) ?? fail AnalysisError { message: "Java workspace cleanup unverified" }
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}
+
+priv fn java_preflight(build: ccn_core.BuildTarget, mut modules: Map<str, str>, cancelled: () -> bool) -> JavaPreflight
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let paths = java_configuration(build)?
+    let configuration = capture_excluding_inputs(paths, [])?
+    let metadata = java_export(build, "", cancelled)?.metadata
+    verify_inputs(configuration)?
+    for module in metadata.modules {
+        let path = store_realpath(module) ?? fail AnalysisError { message: "Cannot resolve Java module $module" }
+        if !java_directory(path) { fail AnalysisError { message: "Missing Java module $path" } }
+        if modules.lookup(path) is .Some(owner) {
+            fail AnalysisError { message: "Selected builds $owner and ${build.label} overlap at $path. Select only one owner." }
+        }
+        modules.insert(path, build.label.clone())
+    }
+    let extra = Vec.new<str>()
+    for path in metadata.configuration_inputs {
+        if !paths.contains(path) { extra.push(path.clone()) }
+    }
+    configuration.append_move(capture_excluding_inputs(extra, [])?)
+    verify_inputs(configuration)?
+    JavaPreflight { metadata, configuration }
+}
+
+priv fn java_producer_files(metadata: ccn_core.JavaBuildMetadata) -> Vec<ccn_core.FileFingerprint>
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let inputs = build_inputs(ccn_core.java_producers(metadata), metadata.output_roots, false)?
+    let guarded = Vec.new<ccn_core.FileFingerprint>()
+    for file in inputs {
+        if file.kind != .File { continue }
+        let path = store_realpath(file.path) ?? file.path.clone()
+        if !ccn_core.java_compiler_source(metadata, path) { guarded.push(file.clone()) }
+    }
+    guarded
+}
+
+priv fn java_verify(job: CompiledJava) needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    java_verify_membership(job.observed)?
+    verify_inputs(job.inputs)?
+    verify_inputs(job.outputs)?
+}
+
+priv fn java_compile(build: ccn_core.BuildTarget, before: JavaPreflight, cancelled: () -> bool) -> CompiledJava
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    verify_inputs(before.configuration)?
+    let guarded = java_producer_files(before.metadata)?
+    let baseline = java_empty_outputs(before.metadata)
+    let attempt = "ccn-${std.perf.now_ns()}"
+    let compiled = java_export(build, attempt, cancelled)?
+    let metadata = move compiled.metadata
+    verify_inputs(before.configuration)?
+    if (try ccn_core.java_verify_membership(before.metadata, metadata)) is .Err(error) {
+        fail AnalysisError { code: "inputs_changed", message: error.message }
+    }
+    verify_inputs(guarded)?
+    let observed = java_observe(compiled.journal, attempt, metadata)?
+    java_verify_outputs(mut observed, baseline, metadata)
+    check_attempt(cancelled)?
+    let inputs = before.configuration.clone()
+    inputs.append_move(build_inputs(ccn_core.java_producers(metadata), metadata.output_roots, false)?)
+    inputs.append_move(observed.inputs.clone())
+    let watches = build_inputs(ccn_core.java_scheduling_roots(metadata, build.path), metadata.output_roots, true)?
+    watches.append_move(observed.watches.clone())
+    let contexts = java_contexts(metadata)?
+    let owned = Vec.new<str>()
+    for source in metadata.source_sets {
+        for root in source.class_dirs {
+            owned.push(root.clone())
+            if (try store_realpath(root)) is .Ok(real) { owned.push(real) }
+        }
+    }
+    // A composite dependency is an input even when it lives in the checkout.
+    // Only the owning source sets can refresh their own bytecode in place.
+    let outputs = Vec.new<ccn_core.FileFingerprint>()
+    for file in java_output_snapshot(contexts)? {
+        if journal_beneath(file.path, owned) { outputs.push(file.clone()) }
+        else { inputs.push(file.clone()) }
+    }
+    let job = CompiledJava { metadata, inputs, watches, outputs, contexts, observed }
+    java_verify(job)?
+    job
+}

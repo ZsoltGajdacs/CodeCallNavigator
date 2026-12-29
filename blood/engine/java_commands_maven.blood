@@ -1,0 +1,103 @@
+namespace ccn_engine
+
+// Parse only argument streams that can supply an extension path. Maven
+// reads maven.config differently, with one literal argument per line.
+priv fn maven_words(text: str) -> Vec<str> fails { AnalysisError } {
+    let words = Vec.new<str>()
+    if !text.contains("maven.ext.class.path") { return words }
+    let quote = std.text.Char(0)
+    let escaped = false
+    let comment = false
+    let active = false
+    let word = ""
+    for ch in text.chars() {
+        if comment {
+            if ch == '\n' { comment = false }
+            continue
+        }
+        if escaped {
+            escaped = false
+            if ch == '\n' { continue }
+            if quote == '"' && ch != '"' && ch != '\\' && ch != '$' && ch != '`' { word.push("\\") }
+        } else if ch == '\\' && quote != 39 {
+            escaped = true
+            continue
+        } else if quote != 0 {
+            if ch == quote {
+                quote = std.text.Char(0)
+                continue
+            }
+        } else if ch == '"' || ch == 39 {
+            active = true
+            quote = ch
+            continue
+        } else if ch == '#' && !active {
+            comment = true
+            continue
+        } else if ch == ' ' || ch == '\t' || ch == '\n' {
+            if active {
+                words.push(move word)
+                word = ""
+                active = false
+            }
+            continue
+        }
+        active = true
+        std.text.push_char(mut word, ch)
+    }
+    if quote != 0 || escaped { fail AnalysisError { message: "Malformed Maven argument quoting" } }
+    if active { words.push(move word) }
+    words
+}
+
+priv fn maven_definition(args: [str]) -> Option<str> {
+    let value: Option<str> = .None
+    for i in 0..args.len() {
+        let arg = args[i]
+        let definition = if (arg == "-D" || arg == "--define") && i + 1 < args.len() { args[i+1].clone() }
+            else if arg.starts_with("-D") { arg[2..].clone() }
+            else if arg.starts_with("--define=") { arg[9..].clone() }
+            else { continue }
+        if definition == "maven.ext.class.path" { value = .Some("true") }
+        if definition.starts_with("maven.ext.class.path=") { value = .Some(definition[21..].clone()) }
+    }
+    value
+}
+
+priv fn maven_extensions(root: str, jvm: str, opts: str, config: str, args: str, helper: str) -> str fails { AnalysisError } {
+    let system = maven_words(jvm)?
+    system.append_move(maven_words(opts)?)
+    let user = Vec.new<str>()
+    for line in config.lines() {
+        let argument = line.trim()
+        if !argument.is_empty() && !argument.starts_with("#") { user.push(argument.clone()) }
+    }
+    user.append_move(maven_words(args)?)
+    let classpath = maven_definition(user) ?? maven_definition(system) ?? ""
+    let paths = Vec.new<str>()
+    for path in classpath.split(":") {
+        if path.is_empty() { continue }
+        paths.push(analysis_path(root, path))
+    }
+    paths.push(helper.clone())
+    for path in paths {
+        if path.contains(":") { fail AnalysisError { message: "Colon in Maven extension path: $path" } }
+    }
+    std.text.join(paths, ":")
+}
+
+priv fn maven_config_file(folder: str, name: str) -> str needs { std.sys.Fs } fails { AnalysisError } {
+    let path = std.path.join(folder, name)
+    if !java_file(path) { return "" }
+    std.sys.Fs.read_text(path) ?? fail AnalysisError { message: "Cannot read Maven configuration: $path" }
+}
+
+priv fn maven_classpath(root: str, helper: str) -> str needs { std.sys.Fs, std.sys.Env } fails { AnalysisError } {
+    let jvm = ""
+    let config = ""
+    if maven_directory(root) is .Some(folder) {
+        jvm = maven_config_file(folder, "jvm.config")?
+        config = maven_config_file(folder, "maven.config")?
+    }
+    maven_extensions(root, jvm, std.sys.Env.var("MAVEN_OPTS") ?? "", config, std.sys.Env.var("MAVEN_ARGS") ?? "", helper)?
+}

@@ -1,0 +1,50 @@
+namespace ccn_engine
+
+// Staged only in the verification engine. Expose the result of the same
+// preparation pass used by all analysis commands without publishing a graph.
+@derive(std.Json)
+priv struct JavaProbeTarget { kind: str, path: str, label: str }
+
+@derive(std.Json)
+priv struct JavaProbeSource {
+    project: str, is_test: bool, source_roots: Vec<str>, class_dirs: Vec<str>,
+    classpath_aliases: Vec<str>, generated_roots: Vec<str>, compile_classpath: Vec<str>
+}
+
+@derive(std.Json)
+priv struct JavaProbeResult {
+    modules: Vec<str>, sources: Vec<JavaProbeSource>, inputs: Vec<str>,
+    outputs: Vec<str>, watches: Vec<str>, limit: Option<str>
+}
+
+priv fn java_probe_paths(items: [ccn_core.FileFingerprint]) -> Vec<str> {
+    let paths = Vec.new<str>()
+    for item in items { paths.push(item.path.clone()) }
+    paths
+}
+
+pub fn java_build_probe(input: str) -> str needs { Storage, Processes, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.json.Bad } {
+    let targets = Vec.new<ccn_core.BuildTarget>()
+    for build in std.json.decode<Vec<JavaProbeTarget>>(input)? {
+        targets.push(ccn_core.BuildTarget { language: "java", path: build.path.clone(), label: build.label.clone(), kind: build.kind.clone() })
+    }
+    let run = start_run("cli")
+    let jobs = match try prepare_targets(mut run, targets, { => false }) {
+        .Ok(value) => value,
+        .Err(reason) => return "{\"error\":${std.json.encode(reason.message)}}",
+    }
+    let results = Vec.new<JavaProbeResult>()
+    for prepared in jobs {
+        let .Java { job } = prepared.data else { return "{\"error\":\"Missing Java result\"}" }
+        let sources = Vec.new<JavaProbeSource>()
+        for item in job.metadata.source_sets {
+            sources.push(JavaProbeSource { project: item.project.clone(), is_test: item.is_test,
+                source_roots: item.source_roots.clone(), class_dirs: item.class_dirs.clone(),
+                classpath_aliases: item.classpath_aliases.clone(), generated_roots: item.generated_roots.clone(), compile_classpath: item.compile_classpath.clone() })
+        }
+        results.push(JavaProbeResult { modules: job.metadata.modules.clone(), sources,
+            inputs: java_probe_paths(job.inputs), outputs: java_probe_paths(job.outputs),
+            watches: java_probe_paths(job.watches), limit: job.observed.limit.clone() })
+    }
+    "{\"builds\":${std.json.encode(results)}}"
+}

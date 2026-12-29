@@ -1,11 +1,18 @@
 namespace ccn_engine
 
-priv enum Preparation { TypeScript { job: TsPreparation }, CSharp { job: CsPreparation } }
+priv enum Preparation { TypeScript { job: TsPreparation }, CSharp { job: CsPreparation }, Java { job: CompiledJava } }
 priv struct PreparedTarget { target: ccn_core.BuildTarget, data: Preparation }
 
-priv fn prepare_target(mut run: AnalysisRun, target: ccn_core.BuildTarget, cancelled: () -> bool) -> Preparation
+priv fn prepare_target(mut run: AnalysisRun, target: ccn_core.BuildTarget, preflight: Map<str, JavaPreflight>, cancelled: () -> bool) -> Preparation
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     match target.language {
+        "java" => {
+            let before = preflight.lookup(target.path) ?? fail AnalysisError { message: "Missing Java preflight" }
+            progress(mut run, "Compiling all Java source sets for ${target.label}…")?
+            let job = java_compile(target, before, cancelled)?
+            if target.kind == "maven" { run.maven_sources.insert(target.path.clone(), maven_authored(job)) }
+            .Java { job: move job }
+        },
         "typescript" => .TypeScript { job: prepare_ts(target, cancelled)? },
         "csharp" => .CSharp { job: prepare_cs(mut run, target, cancelled)? },
         _ => fail AnalysisError { message: "Compiler adapter unavailable for ${target.language}" },
@@ -14,12 +21,27 @@ priv fn prepare_target(mut run: AnalysisRun, target: ccn_core.BuildTarget, cance
 
 priv fn prepare_targets(mut run: AnalysisRun, targets: [ccn_core.BuildTarget], cancelled: () -> bool) -> Vec<PreparedTarget>
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    // Resolve every Java module owner before any compiler can alter its outputs.
+    let preflight = Map.new<str, JavaPreflight>()
+    let modules = Map.new<str, str>()
+    for target in targets {
+        if target.language != "java" { continue }
+        check_attempt(cancelled)?
+        if target.kind == "maven" && run.maven_sources.lookup(target.path) is .Some(previous) {
+            maven_retry(previous, cancelled)?
+        }
+        progress(mut run, "Evaluating ${target.label}…")?
+        match try java_preflight(target, mut modules, cancelled) {
+            .Ok(value) => preflight.insert(target.path.clone(), move value),
+            .Err(error) => fail attributed(move error, target, "preparation"),
+        }
+    }
     let jobs = Vec.new<PreparedTarget>()
     let owners = Map.new<str, str>()
     for target in targets {
         check_attempt(cancelled)?
         progress(mut run, "Preparing ${target.label}")?
-        let data = match try prepare_target(mut run, target, cancelled) {
+        let data = match try prepare_target(mut run, target, preflight, cancelled) {
             .Ok(prepared) => prepared,
             .Err(error) => fail attributed(move error, target, "preparation"),
         }
@@ -41,6 +63,10 @@ priv fn extract_target(prepared: PreparedTarget, cancelled: () -> bool) -> ccn_c
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
     let target = prepared.target.clone()
     match prepared.data {
+        .Java { job } => {
+            java_verify(job)?
+            fail AnalysisError { message: "Java build prepared, bytecode extraction unavailable" }
+        },
         .TypeScript { job } => ccn_core.TargetResult { target, graph: extract_ts(job, cancelled)?, inputs: job.inputs.clone() },
         .CSharp { job } => {
             let graph = extract_cs(job, target, cancelled)?

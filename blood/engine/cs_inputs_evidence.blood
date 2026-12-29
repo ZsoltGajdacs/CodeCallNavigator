@@ -68,37 +68,6 @@ priv fn cs_compiler_files(mut observed: CsInputs, text: str) needs { std.sys.Fs 
     observed.inputs.append_move(move inputs)
 }
 
-priv fn cs_list_scopes(mut state: RecordedInputs, roots: [str]) needs { std.sys.Fs } fails { AnalysisError } {
-    let pending = Vec.new<str>()
-    for path in roots {
-        let actual = recorded_path(mut state, "/", path, 0) ?? continue
-        let index = recorded_entry(mut state, actual)
-        if state.entries[index].kind == .Directory { pending.push(actual) }
-    }
-    while pending.try_pop() is .Some(folder) {
-        if !state.listed.insert(folder.clone()) { continue }
-        let listing = std.sys.Fs.list_lossless(folder) ?? fail AnalysisError { message: "Cannot read $folder" }
-        if !listing.invalid.is_empty() { fail AnalysisError { message: "Non UTF-8 entry in $folder" } }
-        for item in listing.entries {
-            let path = std.path.join(folder, item.name)
-            let _ = remember_entry(mut state, path, recorded_kind(item.kind))
-            if item.kind == .Dir && ccn_core.includes_scoped_tree_entry(path, true, false) {
-                pending.push(path)
-            }
-        }
-    }
-}
-
-priv fn cs_watch(scopes: [str]) -> Vec<ccn_core.FileFingerprint> needs { std.sys.Fs } fails { AnalysisError } {
-    let state = RecordedInputs {}
-    cs_list_scopes(mut state, scopes)?
-    let tree = ccn_core.snapshot(state.entries) ?? fail AnalysisError { message: "Invalid C# input scope" }
-    let roots = Vec.new<ccn_core.ScanRoot>()
-    for path in scopes { roots.push(.Required { path: path.clone() }) }
-    let paths = ccn_core.collect_inputs(tree, roots, [], true) ?? fail AnalysisError { message: "Cannot collect C# watch inputs" }
-    capture_excluding_inputs(paths, [])?
-}
-
 priv fn cs_evidence(mut inputs: CsInputs, context: CsContext, text: str)
     needs { Processes, Storage, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
     // All evaluated files are explicit roots even when hidden or symlinked.
@@ -113,6 +82,6 @@ priv fn cs_evidence(mut inputs: CsInputs, context: CsContext, text: str)
             inputs.dependencies.push(ccn_core.DependencyInput { path: item.path.clone(), hash: item.hash.clone() })
         }
     }
-    inputs.inputs.append_move(cs_watch(inputs.watch)?)
+    inputs.inputs.append_move(build_inputs(inputs.watch, [], true)?)
     verify_inputs(inputs.inputs)?
 }

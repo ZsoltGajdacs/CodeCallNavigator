@@ -1,0 +1,77 @@
+namespace ccn_engine
+
+priv fn java_file(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)) is .Ok(info) { return info.kind == .File }
+    false
+}
+
+priv fn maven_directory(root: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = root.clone()
+    loop {
+        let config = std.path.join(dir, ".mvn")
+        if (try std.sys.Fs.stat(config)) is .Ok(info) && info.kind == .Dir { return .Some(config) }
+        if dir == "/" { return .None }
+        dir = std.path.parent(dir) ?? return .None
+    }
+}
+
+priv fn maven_files(mut paths: Vec<str>, folder: str) {
+    for name in ["maven.config", "jvm.config", "extensions.xml", "wrapper/maven-wrapper.properties", "wrapper/maven-wrapper.jar"] {
+        paths.push(std.path.join(folder, name))
+    }
+}
+
+priv fn java_user_home(key: str, suffix: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(key) is .Some(home) { return .Some(home.clone()) }
+    let home = std.sys.Env.var("HOME") ?? return .None
+    .Some(std.path.join(home, suffix))
+}
+
+priv fn java_explicit_config(mut paths: Vec<str>, root: str, kind: str) needs { std.sys.Env, std.sys.Fs } {
+    if kind == "gradle" {
+        for name in ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties",
+            "gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar"] {
+            paths.push(std.path.join(root, name))
+        }
+        if java_user_home("GRADLE_USER_HOME", ".gradle") is .Some(home) {
+            for name in ["gradle.properties", "init.gradle", "init.gradle.kts"] { paths.push(std.path.join(home, name)) }
+        }
+        return
+    }
+    for name in ["pom.xml", "mvnw", "mvnw.cmd"] { paths.push(std.path.join(root, name)) }
+    maven_files(mut paths, std.path.join(root, ".mvn"))
+    if (try std.path.parent(root)) is .Ok(parent) && maven_directory(parent) is .Some(folder) {
+        maven_files(mut paths, folder)
+    }
+    if java_user_home("MAVEN_USER_HOME", ".m2") is .Some(home) {
+        for name in ["settings.xml", "toolchains.xml"] { paths.push(std.path.join(home, name)) }
+    }
+}
+
+// Include absent root configuration files so creating one invalidates
+// preparation. Do not freeze source or generated directory membership.
+priv fn java_configuration(build: ccn_core.BuildTarget) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, Processes } fails { AnalysisError } {
+    if build.kind != "gradle" && build.kind != "maven" { fail AnalysisError { message: "Unsupported Java build: ${build.kind}" } }
+    let paths = Vec.new<str>()
+    java_explicit_config(mut paths, build.path, build.kind)
+    let tree = match try discovery_listing(build.path) {
+        .Ok(value) => value,
+        .Err(error) => {
+            if engine_cancelled() { fail cancelled_analysis() }
+            fail AnalysisError { message: error.message }
+        },
+    }
+    for entry in tree.entries {
+        if entry.kind != .File { continue }
+        let name = std.path.file_name(entry.path) ?? continue
+        if build.kind == "maven" {
+            if name == "pom.xml" { paths.push(entry.path.clone()) }
+        } else if name.ends_with(".gradle") || name.ends_with(".gradle.kts") || name == "gradle.properties" {
+            paths.push(entry.path.clone())
+        }
+    }
+    paths.sort()
+    paths.dedup()
+    paths
+}

@@ -1,0 +1,102 @@
+namespace ccn_core
+
+// Compare only links which resolved consumed inputs. A producer may create
+// a formerly empty generated output directory during the same invocation.
+priv fn journal_consumed_links(snapshot: JavaSnapshot) -> Map<str, str> {
+    let links = Map.new<str, str>()
+    if snapshot.links.is_empty() { return links }
+    let pending = Vec.new<str>()
+    for path in snapshot.inputs.keys_view() { pending.push(path.clone()) }
+    let visited = Set.new<str>()
+    while pending.try_pop() is .Some(path) {
+        if !visited.insert(path.clone()) { continue }
+        let parent = std.path.parent(path) ?? "/"
+        if path != "/" { pending.push(parent.clone()) }
+        if snapshot.links.lookup(path) is .Some(target) {
+            let actual = if target.starts_with("/") { target.clone() } else { std.path.join(parent, target) }
+            pending.push(actual)
+            links.insert(path, target)
+        }
+    }
+    links
+}
+
+pub fn java_link_change(expected: Map<str, str>, current: Map<str, str>) -> Option<str> {
+    for path in expected.keys_view() {
+        if expected.lookup(path) != current.lookup(path) { return .Some("required link target changed at $path") }
+    }
+    for path in current.keys_view() {
+        if !expected.contains(path) { return .Some("required link target changed at $path") }
+    }
+    .None
+}
+
+pub fn java_member_change(expected: [str], current: [str]) -> Option<str> {
+    for i in 0..expected.len() {
+        if i >= current.len() || expected[i] != current[i] {
+            let path = if i < current.len() && current[i] < expected[i] { current[i].clone() } else { expected[i].clone() }
+            return .Some("compiler input membership changed at $path")
+        }
+    }
+    if current.len() > expected.len() { return .Some("compiler input membership changed at ${current[expected.len()]}") }
+    .None
+}
+
+priv fn journal_difference(before: JavaSnapshot, after: JavaSnapshot) -> Option<str> {
+    for path in before.inputs.keys_view() {
+        if before.inputs.lookup(path) != after.inputs.lookup(path) {
+            return .Some("compiler input content or kind changed at $path")
+        }
+    }
+    for path in after.inputs.keys_view() {
+        if !before.inputs.contains(path) { return .Some("compiler input content or kind changed at $path") }
+    }
+    if java_link_change(journal_consumed_links(before), journal_consumed_links(after)) is .Some(reason) { return .Some(reason) }
+    for i in 0..before.scopes.len() {
+        let scope = before.scopes[i]
+        if i >= after.scopes.len() || after.scopes[i].path != scope.path || after.scopes[i].selection != scope.selection {
+            return .Some("compiler input scope changed at ${scope.path}")
+        }
+        if java_member_change(scope.members, after.scopes[i].members) is .Some(reason) { return .Some(reason) }
+    }
+    if after.scopes.len() > before.scopes.len() {
+        return .Some("compiler input scope changed at ${after.scopes[before.scopes.len()].path}")
+    }
+    .None
+}
+
+pub fn java_source_link(snapshot: JavaSnapshot, link: str) -> bool {
+    for scope in snapshot.scopes {
+        if scope.selection == "java" && (java_under(link, scope.path) || java_under(scope.path, link)) { return true }
+    }
+    false
+}
+
+// A no-source invocation did not consume the supplied classpath. Initial
+// consistency still checks the full journal before retaining this subset.
+pub fn java_guard_paths(op: JavaOperation) -> Vec<str> {
+    let paths = Vec.new<str>()
+    if op.outcome == .NoSource {
+        for scope in op.after.scopes {
+            if scope.selection != "java" { continue }
+            paths.push(scope.path.clone())
+            for path in scope.members { paths.push(path.clone()) }
+        }
+        for path in op.after.links.keys_view() {
+            if java_source_link(op.after, path) { paths.push(path.clone()) }
+        }
+    } else {
+        for path in op.after.inputs.keys_view() { paths.push(path.clone()) }
+        for path in op.after.links.keys_view() { paths.push(path.clone()) }
+    }
+    paths
+}
+
+// Java's Path.toAbsolutePath preserves parent components. Resolve them only
+// after any links to their left, keeping the compiler's spelling in evidence.
+pub fn java_observed_links(tree: Snapshot, path: str) -> Vec<LinkBinding> fails { InputError } {
+    if !path.starts_with("/") || path.contains("\0") { fail InputError { message: "Invalid Java input path" } }
+    let walk = LinkWalk {}
+    let _ = walk_snapshot(tree, "/", path, mut walk)?
+    walk.links
+}

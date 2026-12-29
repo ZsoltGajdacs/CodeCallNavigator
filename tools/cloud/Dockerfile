@@ -46,3 +46,21 @@ RUN cd /opt/ccn && python tools/bootstrap.py --adapters-only --language csharp &
     git clone --bare vendor/callatlas /opt/callatlas.git && \
     git config --global url.file:///opt/callatlas.git.insteadOf "$(git -C vendor/callatlas remote get-url origin)" && \
     rm -rf /opt/ccn/vendor
+
+# Prime the two build tools with the same wrapper, dependency locks and
+# settings used in the verification checkout. Leave project outputs behind.
+COPY --from=maven:3.9-eclipse-temurin-25 /opt/java/openjdk /opt/java/openjdk
+COPY --from=maven:3.9-eclipse-temurin-25 /usr/share/maven /usr/share/maven
+ENV JAVA_HOME=/opt/java/openjdk PATH="/opt/java/openjdk/bin:/usr/share/maven/bin:${PATH}"
+COPY fixtures/gradle/ /opt/ccn/fixtures/gradle/
+COPY tools/java-bytecode/ /opt/ccn/tools/java-bytecode/
+COPY tools/maven-metadata/ /opt/ccn/tools/maven-metadata/
+RUN cd /opt/ccn && python tools/bootstrap.py --adapters-only --language java && \
+    git clone --bare vendor/java-callgraph2 /opt/java-callgraph2.git && \
+    git config --global url.file:///opt/java-callgraph2.git.insteadOf "$(git -C vendor/java-callgraph2 remote get-url origin)" && \
+    rm -rf /opt/ccn/vendor /opt/ccn/tools/java-bytecode /opt/ccn/tools/maven-metadata
+COPY tools/verification/maven-settings.xml /opt/ccn/settings.xml
+COPY fixtures/maven/ /opt/ccn/fixtures/maven/
+RUN cd /opt/ccn && MAVEN_USER_HOME=/opt/maven-cache mvn -B -s settings.xml -f fixtures/maven/reactor/pom.xml test-compile && \
+    rm -rf /opt/ccn/fixtures
+ENV CODECALLNAVIGATOR_MAVEN_SEED=/opt/maven-cache/repository

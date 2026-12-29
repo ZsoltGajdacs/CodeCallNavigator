@@ -1,0 +1,35 @@
+namespace ccn_engine
+
+test "Maven extension path respects JVM defaults user precedence quoting and explicit clearing" {
+    let jvm = "-Dmaven.ext.class.path=/jvm.jar"
+    let opts = "-Xmx2g '-Dmaven.ext.class.path=/path with spaces/ext.jar'"
+    let config = "# defaults\n-Dmessage=don't\n--define=maven.ext.class.path=local dir/a.jar"
+    assert maven_extensions("/r", jvm, opts, "", "", "/helper")? == "/path with spaces/ext.jar:/helper"
+    assert maven_extensions("/r", jvm, opts, config, "", "/helper")? == "/r/local dir/a.jar:/helper"
+    let args = "-Dmaven.ext.class.path=old --define maven.ext.class.path=relative.jar::/two.jar"
+    assert maven_extensions("/r", jvm, opts, config, args, "/helper")? == "/r/relative.jar:/two.jar:/helper"
+    assert maven_extensions("/r", jvm, opts, config, "-D maven.ext.class.path=", "/helper")? == "/helper"
+    assert (try maven_extensions("/r", "", "", "", "'-Dmaven.ext.class.path=x", "/helper")).is_err()
+}
+
+test "Java metadata does not request compilation and compile preserves native incrementality" {
+    let early = java_build_args("gradle", "/work", "/gradle", "/init", "/helper", "/tmp/job", "", 4)
+    assert early.contains("--no-configuration-cache") && early.contains("codecallnavigatorExportMetadata")
+    assert !early.contains("--parallel") && !early.contains("--rerun-tasks")
+    let later = java_build_args("gradle", "/work", "/gradle", "/init", "/helper", "/tmp/job", "a", 4)
+    assert later.contains("--parallel") && later.contains("--max-workers") && later.contains("4")
+    assert later.contains("-Dcodecallnavigator.observation.attempt=a") && later.contains("codecallnavigatorCompileAndExport")
+    let pre = java_build_args("maven", "/work", "/mvn", "", "/helper", "/tmp/job", "", 4)
+    assert pre.contains("validate") && !pre.contains("-T")
+    let compile = java_build_args("maven", "/work", "/mvn", "", "/helper", "/tmp/job", "b", 4)
+    assert compile.contains("test-compile") && !compile.contains("clean") && compile.contains("0.5C")
+    assert compile.contains("-Dcodecallnavigator.observation.file=/tmp/job/observation.json")
+    assert compile.contains("-Dmaven.test.skip=false") && compile.contains("-DskipTests=true")
+}
+
+test "JDK release parsing accepts only major 25" {
+    assert java_release_25("JAVA_VERSION=\"25.0.2\"\n")
+    assert java_release_25("JAVA_VERSION=25-ea")
+    assert !java_release_25("JAVA_VERSION=\"250.1\"")
+    assert !java_release_25("OTHER_VERSION=\"25\"")
+}

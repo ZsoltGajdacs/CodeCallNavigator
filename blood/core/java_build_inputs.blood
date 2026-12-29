@@ -1,0 +1,54 @@
+namespace ccn_core
+
+priv fn java_distinct_paths(move paths: Vec<str>) -> Vec<str> {
+    paths.sort_by { left, right => path_order(left, right) }
+    paths.dedup()
+    paths
+}
+
+/// Declared resources of every type are required inputs, independent of the
+/// broad scheduling scan. Expand these roots with source filtering disabled.
+pub fn java_producers(metadata: JavaBuildMetadata) -> Vec<str> {
+    let paths = metadata.build_inputs.clone()
+    for source in metadata.source_sets {
+        for path in source.build_inputs { paths.push(path.clone()) }
+    }
+    java_distinct_paths(move paths)
+}
+
+/// Before compilation, guard declared files except compiler sources. A
+/// prerequisite can generate or rewrite these before the native journal
+/// records their consumption. Pass the resolved path when available.
+pub fn java_compiler_source(metadata: JavaBuildMetadata, path: str) -> bool {
+    if !path.ends_with(".java") || path.ends_with("/.java") || path == ".java" { return false }
+    for source in metadata.source_sets {
+        for root in source.source_roots {
+            if path == root || path.starts_with(directory_prefix(root)) { return true }
+        }
+        for root in source.generated_roots {
+            if path == root || path.starts_with(directory_prefix(root)) { return true }
+        }
+    }
+    false
+}
+
+pub fn java_scheduling_roots(metadata: JavaBuildMetadata, root: str) -> Vec<str> {
+    let paths = metadata.modules.clone()
+    paths.push(root.clone())
+    for source in metadata.source_sets {
+        for path in source.source_roots { paths.push(path.clone()) }
+        for path in source.generated_roots { paths.push(path.clone()) }
+    }
+    java_distinct_paths(move paths)
+}
+
+/// Maven may register additional sources and classpath entries during
+/// test-compile. Only the configuration and module sets must stay fixed.
+pub fn java_verify_membership(before: JavaBuildMetadata, after: JavaBuildMetadata) fails { ArtifactError } {
+    if java_distinct_paths(before.configuration_inputs.clone()) != java_distinct_paths(after.configuration_inputs.clone()) {
+        fail ArtifactError { message: "Build configuration inputs changed during compilation" }
+    }
+    if java_distinct_paths(before.modules.clone()) != java_distinct_paths(after.modules.clone()) {
+        fail ArtifactError { message: "Build module membership changed during compilation" }
+    }
+}

@@ -1,0 +1,44 @@
+namespace ccn_engine
+
+// Maven can reuse a class after an authored source changes if its timestamp
+// fails to advance. Retain the last observed sources for the session's next
+// attempt, including a retry after a later target fails.
+priv fn maven_authored(job: CompiledJava) -> Vec<ccn_core.FileFingerprint> {
+    let files = Vec.new<ccn_core.FileFingerprint>()
+    for file in job.inputs {
+        if file.kind == .File && file.path.ends_with(".java") && !journal_beneath(file.path, job.metadata.output_roots) {
+            files.push(file.clone())
+        }
+    }
+    files
+}
+
+priv fn maven_newer(before: ccn_core.FileFingerprint, after: ccn_core.FileFingerprint) fails { AnalysisError } {
+    if after.kind == .File && after.hash != before.hash && after.modified_ns <= before.modified_ns {
+        fail AnalysisError { message: "Maven cannot establish current compilation for ${before.path}: content changed without a newer source timestamp. Save the file with a newer timestamp or rebuild with Maven and restart analysis." }
+    }
+}
+
+priv fn maven_retry(previous: [ccn_core.FileFingerprint], cancelled: () -> bool)
+    needs { std.sys.Fs } fails { AnalysisError } {
+    for source in previous {
+        check_attempt(cancelled)?
+        let inputs = capture_excluding_inputs([source.path.clone()], [])?
+        for current in inputs { maven_newer(source, current)? }
+    }
+}
+
+test "Maven retry rejects same timestamp edits but accepts fresh content and removed sources" {
+    let initial = ccn_core.FileFingerprint { path: "/app/App.java", kind: .File, hash: "original", modified_ns: 30 }
+    let file = initial.clone()
+    maven_newer(initial, file)?
+    file.hash = "changed"
+    assert (try maven_newer(initial, file)).is_err()
+    file.modified_ns = 29
+    assert (try maven_newer(initial, file)).is_err()
+    file.modified_ns = 31
+    maven_newer(initial, file)?
+    file.kind = .Missing
+    file.modified_ns = 0
+    maven_newer(initial, file)?
+}

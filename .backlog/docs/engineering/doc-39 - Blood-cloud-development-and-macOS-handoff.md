@@ -3,7 +3,7 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-29T12:02:52Z'
+updated_date: '2026-12-29T13:04:32Z'
 ---
 ## Start from develop
 
@@ -45,6 +45,8 @@ The workflow uses Ubuntu ARM64. Prefer native ARM64. On x86_64 the CPU must supp
 `./verify-changes.sh --phase cloud --format json`. The image supplies Rust 1.100.0 for the headless references, Node 24 with the TypeScript dependencies and the .NET 11.0.101 SDK. Docker seeds the NuGet cache and a bare mirror of the pinned CallAtlas revision. The selector bootstraps the checkout with the recorded patch and builds the adapter offline. Rebuild the image when the analyzer lock or patch changes.
 
 On a direct host, match the Node modules in tools/cloud/Dockerfile and set CODECALLNAVIGATOR_TS_NODE_MODULES to their directory. Set DOTNET_ROOT to the SDK installation and include it on PATH. Run `python3 tools/bootstrap.py --adapters-only --language csharp` online to prepare that checkout.
+Java builds use JDK 25, Maven 3.9 or 4 and the Gradle wrapper in fixtures/gradle. Set JAVA_HOME to the full JDK and add its bin directory to PATH. The image seeds Gradle dependencies and a mirror of java-callgraph2. CODECALLNAVIGATOR_MAVEN_SEED points to the fixture repository that the Maven launcher copies into a fresh verification cache. For a direct host, run `python3 tools/bootstrap.py --adapters-only --language java` while online, then `tools/verification/maven-bin/mvn -f fixtures/maven/reactor/pom.xml test-compile`. Rebuild the image when the Java adapter locks, wrapper or fixture dependencies change.
+
 On a direct host, install the same Rust toolchain and prime Cargo while online.
 From the root use a temporary standalone copy of the core and engine manifests with the
 workspace lock. The selector checks that the pruned package versions, sources

@@ -16,6 +16,10 @@ def maven_home(root):
 def prepare(root):
     home = maven_home(root)
     home.mkdir(parents=True, exist_ok=True)
+    # The offline image carries the same repository mirror used by this launcher.
+    seed = os.environ.get("CODECALLNAVIGATOR_MAVEN_SEED")
+    if seed and not (home / "repository").exists():
+        shutil.copytree(seed, home / "repository")
     settings = (root / "tools/verification/maven-settings.xml").read_bytes()
     files = {"settings.xml": settings, "toolchains.xml": b"<toolchains/>\n"}
     for name, contents in files.items():

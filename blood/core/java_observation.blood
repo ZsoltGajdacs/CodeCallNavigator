@@ -1,0 +1,197 @@
+namespace ccn_core
+
+// Compiler journals are attempt-local. They are never graph payloads.
+@derive(Copy, Eq)
+pub enum JavaOutcome { Success, UpToDate, FromCache, NoSource, NotApplicable, Unsupported }
+
+@derive(Eq)
+pub struct JavaObservedInput { kind: InputKind, sha256: Option<str> }
+
+pub struct JavaScope { path: str, selection: str, members: Vec<str> }
+
+pub struct JavaSnapshot {
+    scopes: Vec<JavaScope> = []
+    inputs: Map<str, JavaObservedInput> = Map.new()
+    links: Map<str, str> = Map.new()
+}
+
+pub struct JavaOperation {
+    project: str
+    source_set: str
+    operation: str
+    outcome: JavaOutcome
+    after: JavaSnapshot
+    classes: Vec<str>
+    generated_sources: Vec<str>
+    detail: Option<str> = .None
+    inconsistent: Option<str> = .None
+}
+
+pub struct JavaJournal { operations: Vec<JavaOperation> = [], failure: Option<str> = .None }
+
+priv fn journal_fields(node: std.json.DocNode, allowed: [str]) fails { ArtifactError } {
+    if !node.is_object() { fail invalid_field("Java compiler observation") }
+    let seen = Set.new<str>()
+    let items = node.fields()
+    while items.next(node) is .Some(field) {
+        let key = field.key_str()
+        let known = false
+        for name in allowed { if name == key { known = true } }
+        if !known || !seen.insert(key.clone()) { fail ArtifactError { message: "Invalid Java compiler observation field: $key" } }
+    }
+}
+
+priv fn journal_absolute(path: str) fails { ArtifactError } {
+    if !path.starts_with("/") || path.contains("\0") {
+        fail ArtifactError { message: "Compiler observation path must be absolute: $path" }
+    }
+}
+
+priv fn journal_path(node: std.json.DocNode, key: str) -> str fails { ArtifactError } {
+    let path = saved_text(node, key)?
+    journal_absolute(path)?
+    path
+}
+
+priv fn journal_inputs(mut snapshot: JavaSnapshot, list: std.json.DocNode) fails { ArtifactError } {
+    let rows = list.elems()
+    while rows.next(list) is .Some(row) {
+        journal_fields(row, ["path", "kind", "sha256"])?
+        let path = journal_path(row, "path")?
+        if snapshot.inputs.contains(path) { fail ArtifactError { message: "Duplicate compiler input: $path" } }
+        let kind: InputKind = match saved_text(row, "kind")? {
+            "file" => .File,
+            "directory" => .Directory,
+            "missing" => .Missing,
+            _ => fail invalid_field("kind"),
+        }
+        let sha256 = nullable_text(row, "sha256")?
+        if (kind == .File) != sha256.is_some() {
+            fail ArtifactError { message: "Compiler input kind and digest disagree: $path" }
+        }
+        if sha256 is .Some(hash) && !history_digest(hash) {
+            fail ArtifactError { message: "Invalid compiler SHA-256 for $path" }
+        }
+        snapshot.inputs.insert(path, JavaObservedInput { kind, sha256 })
+    }
+}
+
+pub fn java_under(path: str, root: str) -> bool {
+    path == root || path.starts_with(directory_prefix(root))
+}
+
+priv fn journal_scopes(mut snapshot: JavaSnapshot, list: std.json.DocNode) fails { ArtifactError } {
+    let rows = list.elems()
+    let keys = Set.new<str>()
+    while rows.next(list) is .Some(row) {
+        journal_fields(row, ["path", "selection", "members"])?
+        let path = journal_path(row, "path")?
+        let selection = saved_text(row, "selection")?
+        if selection != "class" && selection != "java" { fail invalid_field("selection") }
+        if !keys.insert("$path\0$selection") { fail ArtifactError { message: "Duplicate compiler input scope: $path" } }
+        if !snapshot.inputs.contains(path) { fail ArtifactError { message: "Compiler scope lacks a kind observation: $path" } }
+        let members = saved_texts(row, "members", true)?
+        members.sort()
+        for i in 0..members.len() {
+            let member = members[i]
+            journal_absolute(member)?
+            if !java_under(member, path) || (std.path.extension(member) ?? "") != selection || (i > 0 && members[i-1] == member) {
+                fail ArtifactError { message: "Invalid compiler scope member: $member" }
+            }
+            if snapshot.inputs.lookup(member) is .Some(input) && input.kind == .File { continue }
+            fail ArtifactError { message: "Compiler scope member lacks file evidence: $member" }
+        }
+        snapshot.scopes.push(JavaScope { path, selection, members })
+    }
+    snapshot.scopes.sort_by { a, b => path_order(a.path, b.path).then(a.selection.cmp(b.selection)) }
+}
+
+priv fn journal_snapshot(node: std.json.DocNode) -> JavaSnapshot fails { ArtifactError } {
+    journal_fields(node, ["inputs", "scopes", "links"])?
+    let snapshot = JavaSnapshot {}
+    journal_inputs(mut snapshot, saved_array(node, "inputs")?)?
+    journal_scopes(mut snapshot, saved_array(node, "scopes")?)?
+    let links = saved_array(node, "links")?
+    let rows = links.elems()
+    while rows.next(links) is .Some(row) {
+        journal_fields(row, ["path", "target"])?
+        let path = journal_path(row, "path")?
+        let target = saved_text(row, "target")?
+        if target.is_empty() || snapshot.links.contains(path) { fail ArtifactError { message: "Invalid or duplicate compiler link: $path" } }
+        snapshot.links.insert(path, target)
+    }
+    snapshot
+}
+
+priv fn journal_outcome(value: str) -> JavaOutcome fails { ArtifactError } {
+    match value {
+        "success" => .Success,
+        "up_to_date" => .UpToDate,
+        "from_cache" => .FromCache,
+        "no_source" => .NoSource,
+        "not_applicable" => .NotApplicable,
+        "unsupported" => .Unsupported,
+        _ => fail invalid_field("outcome"),
+    }
+}
+
+priv fn journal_operation(row: std.json.DocNode) -> JavaOperation fails { ArtifactError } {
+    journal_fields(row, ["project", "sourceSet", "operation", "outcome", "before", "consumedAfter", "after", "outputs", "detail"])?
+    let project = journal_path(row, "project")?
+    let source_set = saved_text(row, "sourceSet")?
+    let operation = saved_text(row, "operation")?
+    if source_set.is_empty() || operation.is_empty() { fail ArtifactError { message: "Java compilation observation lacks native ownership" } }
+    let outcome = journal_outcome(saved_text(row, "outcome")?)?
+    let before = journal_snapshot(saved_field(row, "before")?)?
+    let consumed = journal_snapshot(saved_field(row, "consumedAfter")?)?
+    let after = journal_snapshot(saved_field(row, "after")?)?
+    let outputs = saved_field(row, "outputs")?
+    journal_fields(outputs, ["classes", "generatedSources"])?
+    let classes = saved_texts(outputs, "classes", true)?
+    let generated_sources = saved_texts(outputs, "generatedSources", true)?
+    for path in classes { journal_absolute(path)? }
+    for path in generated_sources { journal_absolute(path)? }
+    JavaOperation { project, source_set, operation, outcome, after, classes, generated_sources,
+        detail: nullable_text(row, "detail")?, inconsistent: journal_difference(before, consumed) }
+}
+
+priv fn journal_failure(failure: std.json.DocNode, operations: [JavaOperation]) -> str fails { ArtifactError } {
+    journal_fields(failure, ["path", "change", "operation"])?
+    let path = journal_path(failure, "path")?
+    let operation = saved_text(failure, "operation")?
+    let reason = match saved_text(failure, "change")? {
+        "content_changed" => "compiler input content changed",
+        "membership_changed" => "compiler input membership changed",
+        "kind_changed" => "compiler input kind changed",
+        "link_changed" => "required link target changed",
+        _ => fail invalid_field("change"),
+    }
+    for item in operations {
+        if item.operation == operation { return "Java compiler operation $operation: $reason at $path" }
+    }
+    fail ArtifactError { message: "Java consistency diagnostic has no compiler operation" }
+}
+
+pub fn java_journal(text: str, attempt: str) -> JavaJournal fails { ArtifactError } {
+    let doc = artifact_document(text) ?? fail ArtifactError { message: "Invalid Java compilation input evidence" }
+    let root = doc.root()
+    journal_fields(root, ["version", "attempt", "operations", "failure"])?
+    if saved_number(root, "version")? != 1 { fail ArtifactError { message: "Unsupported Java compile observation version" } }
+    if saved_text(root, "attempt")? != attempt { fail ArtifactError { message: "Java compilation evidence belongs to a different attempt" } }
+    let result = JavaJournal {}
+    let seen = Set.new<str>()
+    let list = saved_array(root, "operations")?
+    let rows = list.elems()
+    while rows.next(list) is .Some(row) {
+        let item = journal_operation(row)?
+        let key: Vec<str> = [item.project.clone(), item.source_set.clone(), item.operation.clone()]
+        if !seen.insert(std.json.encode(key)) {
+            fail ArtifactError { message: "Duplicate Java compiler operation: ${item.operation}" }
+        }
+        result.operations.push(move item)
+    }
+    if present_field(root, "failure") is .Some(failure) {
+        result.failure = .Some(journal_failure(failure, result.operations)?)
+    }
+    result
+}

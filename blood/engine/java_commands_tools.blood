@@ -1,0 +1,64 @@
+namespace ccn_engine
+
+priv fn java_release_25(release: str) -> bool {
+    for line in release.lines() {
+        if !line.starts_with("JAVA_VERSION=") { continue }
+        let offset = if line.starts_with("JAVA_VERSION=\"") { 14u64 } else { 13u64 }
+        return line[offset..].starts_with("25") &&
+            (line.len() == offset + 2 || !std.text.is_ascii_digit(line.byte(offset + 2)))
+    }
+    false
+}
+
+priv fn java_full_jdk(path: str) -> bool needs { std.sys.Fs } {
+    if !std.path.is_abs(path) || !java_file(std.path.join(path, "bin/javac")) { return false }
+    java_release_25(std.sys.Fs.read_text(std.path.join(path, "release")) ?? "")
+}
+
+priv fn java_home(cancelled: () -> bool) -> str needs { Processes, std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    if std.sys.Env.var("JAVA_HOME") is .Some(home) && java_full_jdk(home) { return home.clone() }
+    if std.os.target() == .MacOs && java_file("/usr/libexec/java_home") {
+        let lookup = CompilerJob { argv: ["/usr/libexec/java_home", "-v", "25"] }
+        if (try run_job(lookup, false, cancelled)) is .Ok(result) {
+            let path = std.bytes.to_str(result.stdout) ?? ""
+            let home = path.trim()
+            if java_full_jdk(home) { return home.clone() }
+        }
+    }
+    if cancelled() || engine_cancelled() { fail cancelled_analysis() }
+    fail AnalysisError { message: "Java analysis requires an installed JDK 25; configure JAVA_HOME or install JDK 25" }
+}
+
+priv fn java_wrapper(root: str, kind: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = root.clone()
+    loop {
+        let path = std.path.join(dir, if kind == "gradle" { "gradlew" } else { "mvnw" })
+        if java_file(path) { return .Some(path) }
+        if kind == "gradle" || dir == "/" { return .None }
+        dir = std.path.parent(dir) ?? return .None
+    }
+}
+
+priv fn java_tool(root: str, kind: str) -> str needs { std.sys.Env, std.sys.Fs } fails { AnalysisError } {
+    if java_wrapper(root, kind) is .Some(path) { return path.clone() }
+    let tool = if kind == "gradle" { "gradle" } else { "mvn" }
+    let path = std.sys.Env.var("PATH") ?? ""
+    for folder in "$path:/opt/homebrew/bin:/usr/local/bin:/usr/bin".split(":") {
+        if !std.path.is_abs(folder) { continue }
+        let candidate = std.path.join(folder, tool)
+        if java_file(candidate) { return candidate }
+    }
+    if kind == "maven" {
+        fail AnalysisError { message: "No Maven Wrapper or installed Maven found; install Maven 3.9+ or Maven 4" }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let cache = std.path.join(home, ".gradle/wrapper/dists/gradle-9.9.2-bin")
+        if (try std.sys.Fs.list(cache)) is .Ok(entries) {
+            for entry in entries {
+                let candidate = "$cache/${entry.name}/gradle-9.9.2/bin/gradle"
+                if java_file(candidate) { return candidate }
+            }
+        }
+    }
+    fail AnalysisError { message: "No Gradle wrapper or installed Gradle found" }
+}

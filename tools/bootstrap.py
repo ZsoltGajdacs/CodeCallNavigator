@@ -158,7 +158,14 @@ def upgrade_legacy_patch(command, spec, difference, patch):
 
 
 def build_java_adapter():
-    java_home = subprocess.check_output(["/usr/libexec/java_home", "-v", "25"], text=True).strip()
+    if sys.platform == "darwin":
+        java_home = subprocess.check_output(["/usr/libexec/java_home", "-v", "25"], text=True).strip()
+    elif os.environ.get("JAVA_HOME"):
+        java_home = os.environ["JAVA_HOME"]
+    elif javac := shutil.which("javac"):
+        java_home = str(Path(javac).resolve().parents[1])
+    else:
+        raise RuntimeError("Install JDK 25 and set JAVA_HOME")
     environment = {**os.environ, "JAVA_HOME": java_home}
     subprocess.run([str(ROOT / "fixtures/gradle/gradlew"), "--project-dir", str(ROOT / "tools/java-bytecode"),
                     "installDist", "--console=plain", "--no-configuration-cache"], env=environment, check=True)

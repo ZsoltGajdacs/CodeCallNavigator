@@ -19,6 +19,10 @@ def taskSourceInputs = { first ->
     def visited = new HashSet()
     def visit
     visit = { task ->
+        // The metadata export holds only this build's project locks. Resolving
+        // another build's task inputs here violates Gradle's ownership rules.
+        // Its compiled dependency is observed on the consumer's classpath.
+        if (task.project.gradle != first.project.gradle) { return }
         if (visited.add(task.path)) {
             def outputRoot = task.project.layout.buildDirectory.get().asFile.toPath()
             task.inputs.files.files.findAll {
@@ -61,6 +65,9 @@ def configurationInputs = { projects ->
 }
 
 gradle.projectsEvaluated {
+    // The init script also runs in included builds. Their classes enter the
+    // caller's compile classpath, but only the owner may write its journal.
+    if (gradle.parent != null) { return }
     def root = gradle.rootProject
     def javaProjects = root.allprojects.findAll { it.extensions.findByName('sourceSets') != null }
     def observationFile = System.getProperty('codecallnavigator.observation.file')

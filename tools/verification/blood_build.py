@@ -79,7 +79,8 @@ def stage_build_identity(engine):
     """Freeze local trust inputs in the disposable development executable."""
     crate = ROOT / 'crates/codecallnavigator-engine/Cargo.toml'
     version = tomllib.loads(crate.read_text())['package']['version']
-    pins = [ROOT / 'analyzers.lock.json', ROOT / 'tools/gradle-metadata.gradle']
+    pins = [ROOT / 'analyzers.lock.json', ROOT / 'tools/gradle-metadata.gradle',
+            ROOT / 'tools/maven-metadata/build/libs/codecallnavigator-maven-metadata.jar']
     for folder in ('tools/typescript', 'vendor/callatlas/src/CallAtlas.Cli/bin/Release/net11.0'):
         pins.extend(sorted((ROOT / folder).rglob('*')))
     lines = ['namespace ccn_engine', '', 'priv fn engine_version() -> str { ' +
@@ -113,6 +114,7 @@ def stage_engine(engine):
 
 def stage_probe_engine(workspace):
     shutil.copytree(WORKSPACE / 'engine', workspace / 'engine')
+    shutil.copyfile(ROOT / 'tools/verification/java_build_probe.blood', workspace / 'engine/java_build_probe.blood')
     stage_engine(workspace / 'engine')
 
 
@@ -171,7 +173,7 @@ def compile_blood(build, mode, members):
             # Since 0.0.26 a main with services must be a root. The probe
             # imports the engine, so build its CLI from the same staged inputs
             # without the differential package. Reuse the native archives.
-            shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential'))
+            shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'java_build_probe.blood'))
             (engine / 'workspace.blood').write_text(
                 f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
     for member in members:

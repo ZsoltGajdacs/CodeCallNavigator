@@ -1,0 +1,110 @@
+namespace ccn_core
+
+pub struct JavaSourceSet {
+    project: str
+    input_policy: str
+    application: Option<str> = .None
+    source_set: str
+    compile_classpath: Vec<str>
+    classpath_aliases: Vec<str> = []
+    project_dir: str
+    is_test: bool
+    source_roots: Vec<str>
+    generated_roots: Vec<str>
+    class_dirs: Vec<str>
+    raw_class_dirs: Option<Vec<str>> = .None
+    build_inputs: Vec<str> = []
+}
+
+pub struct JavaBuildMetadata {
+    compile_observation_version: u32
+    configuration_inputs: Vec<str>
+    modules: Vec<str>
+    source_sets: Vec<JavaSourceSet> = []
+    build_inputs: Vec<str>
+    output_roots: Vec<str>
+}
+
+// Preserve order and lexical spelling. Classpath precedence and raw output
+// directory aliases cannot be recovered from a sorted set of canonical paths.
+priv fn java_build_paths(n: std.json.DocNode, key: str, required: bool) -> Vec<str> fails { ArtifactError } {
+    let paths = saved_texts(n, key, required)?
+    for path in paths {
+        if !std.path.is_abs(path) || path.contains("\0") {
+            fail ArtifactError { message: "Java build metadata $key must contain absolute paths: $path" }
+        }
+    }
+    paths
+}
+
+priv fn java_source_set(n: std.json.DocNode, modules: Set<str>, mut outputs: Set<str>) -> JavaSourceSet fails { ArtifactError } {
+    let policy = default_text(n, "inputPolicy")?
+    if policy != "scoped_v1" {
+        fail ArtifactError { message: "Java adapter lacks scoped input policy; rebuild matching analyzer resources" }
+    }
+    let project = saved_text(n, "project")?
+    let source_set = saved_text(n, "sourceSet")?
+    let directory = saved_text(n, "projectDir")?
+    if !modules.contains(directory) {
+        fail ArtifactError { message: "Source-set module ownership is missing for $directory" }
+    }
+    if project.is_empty() || source_set.is_empty() {
+        fail ArtifactError { message: "Source-set project name is missing" }
+    }
+    let classes = java_build_paths(n, "classDirs", true)?
+    for path in classes {
+        if !outputs.insert(path.clone()) {
+            fail ArtifactError { message: "Class output has ambiguous ownership: $path" }
+        }
+    }
+    let raw: Option<Vec<str>> = .None
+    if present_field(n, "rawClassDirs").is_some() { raw = .Some(java_build_paths(n, "rawClassDirs", true)?) }
+    JavaSourceSet {
+        project, source_set, input_policy: policy, project_dir: directory, application: nullable_text(n, "application")?,
+        is_test: saved_flag(n, "isTest", true)?, compile_classpath: java_build_paths(n, "compileClasspath", true)?,
+        classpath_aliases: java_build_paths(n, "classpathAliases", false)?, source_roots: java_build_paths(n, "sourceRoots", true)?,
+        generated_roots: java_build_paths(n, "generatedRoots", true)?, class_dirs: classes, raw_class_dirs: raw,
+        build_inputs: java_build_paths(n, "buildInputs", false)?
+    }
+}
+
+priv fn java_decode_metadata(n: std.json.DocNode) -> JavaBuildMetadata fails { ArtifactError } {
+    let version = saved_u32(n, "compileObservationVersion")?
+    if version != 1 {
+        fail ArtifactError { message: "Java adapter lacks current compile observation capability; rebuild matching analyzer resources" }
+    }
+    let result = JavaBuildMetadata {
+        compile_observation_version: version, configuration_inputs: java_build_paths(n, "configurationInputs", true)?,
+        modules: java_build_paths(n, "modules", true)?, build_inputs: java_build_paths(n, "buildInputs", true)?,
+        output_roots: java_build_paths(n, "outputRoots", true)?
+    }
+    if result.modules.is_empty() { fail ArtifactError { message: "Build metadata contains no modules" } }
+    let modules = Set.new<str>()
+    for path in result.modules {
+        if !modules.insert(path.clone()) { fail ArtifactError { message: "Build metadata contains duplicate module ownership: $path" } }
+    }
+    let outputs = Set.new<str>()
+    let sources = saved_array(n, "sourceSets")?
+    let rows = sources.elems()
+    while rows.next(sources) is .Some(row) {
+        result.source_sets.push(java_source_set(row, modules, mut outputs)?)
+    }
+    result
+}
+
+/// Both native metadata passes use this contract. The engine verifies that
+/// module directories exist and checks canonical ownership across targets.
+pub fn java_metadata(text: str) -> JavaBuildMetadata fails { ArtifactError } {
+    let doc = artifact_document(text) ?? fail ArtifactError { message: "Invalid Java build metadata JSON" }
+    match try java_decode_metadata(doc.root()) {
+        .Ok(result) => move result,
+        .Err(error) => fail ArtifactError { message: "Invalid Java build metadata: ${error.message}" },
+    }
+}
+
+pub fn java_label_gradle(mut metadata: JavaBuildMetadata, label: str) {
+    for source in mut metadata.source_sets {
+        source.application = .Some(source.project.clone())
+        source.project = if source.project == ":" { label.clone() } else { "$label${source.project}" }
+    }
+}

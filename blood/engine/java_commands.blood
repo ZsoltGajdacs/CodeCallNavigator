@@ -1,0 +1,66 @@
+namespace ccn_engine
+
+priv fn java_metadata_path(kind: str, scratch: str, attempt: str) -> str {
+    if kind == "gradle" { return "$scratch/gradle-metadata.json" }
+    if attempt.is_empty() { "$scratch/maven-initial.json" } else { "$scratch/maven-final.json" }
+}
+
+// Disable Gradle configuration caching only. Task listeners observe native
+// incremental builds and build-cache hits without forcing recompilation.
+priv fn java_build_args(kind: str, root: str, executable: str, script: str, extension: str,
+                        scratch: str, attempt: str, workers: u64) -> Vec<str> {
+    let gradle = kind == "gradle"
+    let argv: Vec<str> = [executable.clone()]
+    if gradle {
+        argv.append_move(["--no-daemon", "--no-configuration-cache", "--console=plain", "-I", script.clone(),
+            "-Dcodecallnavigator.observerJar=$extension", "-PcodecallnavigatorMetadataFile=$scratch/gradle-metadata.json"])
+    } else {
+        argv.append_move(["--batch-mode", "--no-transfer-progress", "-f", std.path.join(root, "pom.xml"),
+            "-Dmaven.ext.class.path=$extension", "-Dcodecallnavigator.metadata.initial=$scratch/maven-initial.json",
+            "-Dcodecallnavigator.metadata.final=$scratch/maven-final.json", "-DskipTests=true", "-DskipITs=true",
+            "-Dmaven.test.skip=false", "-Dmaven.main.skip=false"])
+    }
+    if attempt.is_empty() {
+        argv.push(if gradle { "codecallnavigatorExportMetadata" } else { "validate" })
+    } else {
+        if gradle { argv.append_move(["--parallel", "--max-workers", "$workers"]) }
+        else { argv.append_move(["-T", "0.5C"]) }
+        argv.push("-Dcodecallnavigator.observation.file=$scratch/observation.json")
+        argv.push("-Dcodecallnavigator.observation.attempt=$attempt")
+        argv.push(if gradle { "codecallnavigatorCompileAndExport" } else { "test-compile" })
+    }
+    argv
+}
+
+priv fn java_command(build: ccn_core.BuildTarget, scratch: str, attempt: str, cancelled: () -> bool) -> str
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    if build.kind != "gradle" && build.kind != "maven" { fail AnalysisError { message: "Unsupported Java build: ${build.kind}" } }
+    let metadata = java_metadata_path(build.kind, scratch, attempt)
+    store_remove(metadata) ?? fail AnalysisError { message: "Cannot clear previous Java metadata: $metadata" }
+    if !attempt.is_empty() {
+        store_remove("$scratch/observation.json") ?? fail AnalysisError { message: "Cannot clear previous Java compilation evidence" }
+    }
+    let home = java_home(cancelled)?
+    let tool = java_tool(build.path, build.kind)?
+    let resources = match try discover_resources(engine_build()) {
+        .Ok(value) => value,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+    let helper = analyzer_path(resources, .Maven) ?? fail AnalysisError { message: "Missing or incompatible Java compile observer" }
+    let script = ""
+    let extension = helper.clone()
+    if build.kind == "gradle" {
+        script = analyzer_path(resources, .Gradle) ?? fail AnalysisError { message: "Missing or incompatible Gradle metadata script" }
+    } else { extension = maven_classpath(build.path, helper)? }
+    // Preserve the project's native environment and scope JAVA_HOME to this
+    // process tree. Worker flags belong before the Gradle task, exactly once.
+    let argv: Vec<str> = ["/usr/bin/env", "JAVA_HOME=$home"]
+    argv.append_move(java_build_args(build.kind, build.path, tool, script, extension, scratch, attempt, compiler_workers()))
+    let job = CompilerJob { tool: if build.kind == "maven" { .Maven } else { .Direct }, argv, cwd: build.path.clone() }
+    if (try run_job(job, false, cancelled)) is .Err(error) {
+        if error.message == "Analysis cancelled" { fail cancelled_analysis() }
+        fail AnalysisError { message: "${build.kind} build failed: ${error.message}" }
+    }
+    check_attempt(cancelled)?
+    compiler_output(metadata) ?? fail AnalysisError { message: "${build.kind} did not export complete metadata: $metadata" }
+}

@@ -1,0 +1,66 @@
+namespace ccn_core
+
+priv fn java_test_set() -> str {
+    let source = r#"{"project":":","projectDir":"/p","sourceSet":"test","isTest":true,"inputPolicy":"scoped_v1","#
+    source.push(r#""compileClasspath":["/z.jar","/a.jar"],"classpathAliases":["/p/app.jar"],"classDirs":["/p/bin"],"rawClassDirs":["/linked/bin"],"#)
+    source.push(r#""sourceRoots":["/p/src"],"generatedRoots":["/p/generated"],"buildInputs":["/p/src","/p/config"]}"#)
+    source
+}
+
+priv fn java_test_metadata(sets: str) -> str {
+    let text = r#"{"compileObservationVersion":1,"configurationInputs":["/p/conf"],"modules":["/p","/p/lib"],"sourceSets":["#
+    text.push(sets)
+    text.push(r#"],"buildInputs":["/p/config","/external/data"],"outputRoots":["/p/bin"]}"#)
+    text
+}
+
+test "Java metadata preserves compiler order, raw paths and Gradle application identities" {
+    let first = java_test_set()
+    let second = first.replace(r#""project":":""#, r#""project":":lib""#).replace("/p/bin", "/p/lib/bin")
+    let metadata = java_metadata(java_test_metadata("$first,$second"))?
+    java_label_gradle(mut metadata, "checkout")
+    let root = metadata.source_sets[0]
+    assert root.application == .Some(":") && root.project == "checkout"
+    assert root.is_test && root.source_set == "test"
+    assert root.compile_classpath[0] == "/z.jar" && root.compile_classpath[1] == "/a.jar"
+    assert root.classpath_aliases[0] == "/p/app.jar" && root.class_dirs[0] == "/p/bin"
+    assert root.raw_class_dirs is .Some(paths) && paths[0] == "/linked/bin"
+    assert metadata.source_sets[1].application == .Some(":lib") && metadata.source_sets[1].project == "checkout:lib"
+}
+
+test "Java metadata rejects outdated observers, unowned source sets, ambiguous outputs and relative inputs" {
+    let source = java_test_set()
+    let text = java_test_metadata(source)
+    assert (try java_metadata(text.replace("Version\":1", "Version\":2"))).is_err()
+    assert (try java_metadata(text.replace("scoped_v1", "legacy"))).is_err()
+    assert (try java_metadata(text.replace("Dir\":\"/p", "Dir\":\"/not-owned"))).is_err()
+    assert (try java_metadata(text.replace("/p/lib", "/p"))).is_err()
+    assert (try java_metadata(java_test_metadata("$source,$source"))).is_err()
+    assert (try java_metadata(text.replace("/external/data", "relative/data"))).is_err()
+    assert (try java_metadata(text.replace("/p/generated", "generated"))).is_err()
+    assert (try java_metadata(text.replace("\"isTest\":true", "\"isTest\":1"))).is_err()
+}
+
+test "Java preparation compares configuration and module sets without freezing generated sources" {
+    let text = java_test_metadata("")
+    let before = java_metadata(text)?
+    let reordered = java_test_metadata(java_test_set()).replace("\"/p\",\"/p/lib\"", "\"/p/lib\",\"/p\"")
+    java_verify_membership(before, java_metadata(reordered)?)?
+    let changed = java_metadata(text.replace("/p/lib", "/p/new"))?
+    assert (try java_verify_membership(before, changed)).is_err()
+    let added = java_metadata(text.replace("\"/p/conf\"", "\"/p/conf\",\"/p/other\""))?
+    assert (try java_verify_membership(before, added)).is_err()
+}
+
+test "Java producer guards exclude only compiler Java sources and keep generated roots for scheduling" {
+    let metadata = java_metadata(java_test_metadata(java_test_set()))?
+    let inputs = java_producers(metadata)
+    assert inputs.len() == 3 && inputs.contains("/external/data") && inputs.contains("/p/src") && inputs.contains("/p/config")
+    let watch = java_scheduling_roots(metadata, "/p")
+    assert watch.len() == 4 && watch.contains("/p/lib") && watch.contains("/p/src") && watch.contains("/p/generated")
+    assert java_compiler_source(metadata, "/p/src/pkg/App.java")
+    assert java_compiler_source(metadata, "/p/generated/Extra.java")
+    assert !java_compiler_source(metadata, "/p/src/main.properties")
+    assert !java_compiler_source(metadata, "/p/src-old/App.java")
+    assert !java_compiler_source(metadata, "/p/src/.java")
+}

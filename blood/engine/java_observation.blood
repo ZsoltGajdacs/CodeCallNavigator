@@ -1,0 +1,134 @@
+namespace ccn_engine
+
+priv struct JavaObservation {
+    journal: ccn_core.JavaJournal
+    inputs: Vec<ccn_core.FileFingerprint> = []
+    watches: Vec<ccn_core.FileFingerprint> = []
+    limit: Option<str> = .None
+}
+
+priv fn journal_changed(message: str) -> AnalysisError {
+    AnalysisError { code: "inputs_changed", message: "Project inputs changed during Java compilation. $message" }
+}
+
+// Only replace a reaped native failure with a valid diagnostic belonging to
+// the same attempt. An incomplete, damaged or stale journal proves nothing.
+priv fn java_observation_failure(text: str, attempt: str) -> Option<AnalysisError> {
+    let journal = ccn_core.java_journal(text, attempt) ?? return .None
+    if journal.failure is .Some(message) { return .Some(journal_changed(message)) }
+    .None
+}
+
+priv fn journal_sha256(path: str) -> str needs { std.sys.Fs } fails { AnalysisError } {
+    let error = AnalysisError { message: "Cannot verify Java compiler input: $path" }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? fail error.clone()
+    defer close_query_file(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) ?? fail error.clone()
+    if stat.kind != .File { fail journal_changed("compiler input kind changed at $path") }
+    let hash = std.crypto.Sha256.new()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        bytes.clear()
+        let count = std.sys.Fs.read_some_max(fd, mut bytes, 65536) ?? fail error.clone()
+        if count == 0 { break }
+        hash.update(bytes.view_of())
+    }
+    std.enc.hex_str_in(hash.finish(), .Lower)
+}
+
+priv fn journal_kind(path: str, irrelevant: bool) -> ccn_core.InputKind needs { std.sys.Fs } fails { AnalysisError } {
+    match try std.sys.Fs.stat(path) {
+        .Err(error) => {
+            if error.kind == .NotFound { return .Missing }
+            fail AnalysisError { message: "Cannot inspect compiler input $path" }
+        },
+        .Ok(stat) => match stat.kind {
+            .Dir => .Directory,
+            .File => .File,
+            _ => if irrelevant { .Missing } else { fail AnalysisError { message: "Unsupported nonregular compiler input: $path" } },
+        },
+    }
+}
+
+priv fn journal_verify_inputs(snapshot: ccn_core.JavaSnapshot, mut verified: Map<str, ccn_core.JavaObservedInput>)
+    needs { std.sys.Fs } fails { AnalysisError } {
+    for path in snapshot.inputs.keys_view() {
+        let input = snapshot.inputs.lookup(path) ?? fail AnalysisError { message: "Missing input: $path" }
+        if verified.lookup(path) is .Some(previous) {
+            if previous != input { fail journal_changed("compiler operations disagree on input at $path") }
+            continue
+        }
+        let actual = std.sys.Fs.resolve(path) ?? fail AnalysisError { message: "Cannot resolve compiler input: $path" }
+        if journal_kind(actual, false)? != input.kind { fail journal_changed("compiler input kind changed at $path") }
+        if input.sha256 is .Some(hash) && journal_sha256(actual)? != hash {
+            fail journal_changed("compiler input content changed at $path")
+        }
+        verified.insert(path.clone(), input)
+    }
+}
+
+priv fn journal_verify(journal: ccn_core.JavaJournal, metadata: ccn_core.JavaBuildMetadata)
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let verified = Map.new<str, ccn_core.JavaObservedInput>()
+    for op in journal.operations {
+        if op.inconsistent is .Some(reason) { fail journal_changed("${op.operation}: $reason") }
+        journal_verify_inputs(op.after, mut verified)?
+        journal_membership(op, false)?
+    }
+    for source in metadata.source_sets {
+        let covered = false
+        for op in journal.operations {
+            if op.outcome == .NotApplicable || op.source_set != source.source_set { continue }
+            let project = store_realpath(op.project) ?? fail AnalysisError { message: "Cannot resolve Java operation project ${op.project}" }
+            if project == source.project_dir {
+                covered = true
+                break
+            }
+        }
+        if !covered && journal_has_content(source)? {
+            fail AnalysisError { message: "Java compiler supplied no input observation for ${source.project} / ${source.source_set}; unsupported compiler configuration" }
+        }
+    }
+}
+
+priv fn java_verify_membership(observed: JavaObservation) needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    for op in observed.journal.operations { journal_membership(op, op.outcome == .NoSource)? }
+}
+
+priv fn java_observe(text: str, attempt: str, metadata: ccn_core.JavaBuildMetadata) -> JavaObservation
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let journal = match try ccn_core.java_journal(text, attempt) {
+        .Ok(value) => value,
+        .Err(error) => fail AnalysisError { message: "Invalid Java compilation input evidence: ${error.message}" },
+    }
+    if journal.failure is .Some(reason) { fail journal_changed(reason) }
+    let paths = Vec.new<str>()
+    for op in journal.operations {
+        if op.outcome == .Unsupported {
+            let reason = op.detail ?? "native compiler inputs could not be observed"
+            fail AnalysisError { message: "Unsupported Java compiler observation for ${op.operation}: $reason" }
+        }
+        paths.append_move(ccn_core.java_guard_paths(op))
+    }
+    paths.sort()
+    paths.dedup()
+    // Never let a change during conversion from the native SHA-256 journal
+    // to the engine's link-aware BLAKE3 observations establish a new baseline.
+    journal_verify(journal, metadata)?
+    // Path.toAbsolutePath can retain "..". Keep lexical links in the journal
+    // and use the physical file for the validated snapshot key in that case.
+    for i in 0..paths.len() {
+        if std.path.normalize(paths[i]) != paths[i] {
+            let resolved = std.sys.Fs.resolve(paths[i]) ?? fail journal_changed("Cannot resolve ${paths[i]}")
+            paths[i] = move resolved
+        }
+    }
+    let fingerprints = capture_excluding_inputs(paths, metadata.output_roots)?
+    journal_verify(journal, metadata)?
+    let result = JavaObservation { journal }
+    for input in fingerprints {
+        if input.kind == .Directory { result.watches.push(input.clone()) }
+        else { result.inputs.push(input.clone()) }
+    }
+    result
+}

@@ -1,0 +1,102 @@
+namespace ccn_core
+
+// Wire validation only. Real Gradle and Maven journals exercise the live
+// filesystem, compiler identity and output checks in integration.
+priv fn journal_test_wire() -> str {
+    let empty = r#"{"scopes":[],"inputs":[],"links":[]}"#
+    let row = r#"{"project":"/project","sourceSet":"main","operation":"native:compile","outcome":"no_source","before":EMPTY,"consumedAfter":EMPTY,"after":EMPTY,"outputs":{"classes":["/project/classes"],"generatedSources":[]}}"#
+    "{\"version\":1,\"attempt\":\"current\",\"operations\":[${row.replace("EMPTY", empty)}]}"
+}
+
+test "Java observation v1 rejects unknown fields, wrong attempt and duplicate or unowned operations" {
+    let text = journal_test_wire()
+    let record = java_journal(text, "current")?
+    assert record.operations.len() == 1 && record.operations[0].outcome == .NoSource
+    assert (try java_journal(text, "stale")).is_err()
+    for changed in [
+        text.replace("\"version\":1", "\"version\":2"),
+        text.replace("\"no_source\"", "\"invented\""),
+        text.replace("\"main\"", "\"\""),
+        text.replace("/project", "relative"),
+        text.replace("\"scopes\":", "\"future\":true,\"scopes\":"),
+        text.replace("\"classes\":", "\"classes\":[],\"classes\":"),
+    ] { assert (try java_journal(changed, "current")).is_err() }
+    let body = text[text.find("[")? + 1..text.len()-2].clone()
+    let duplicate = text.replace(body, "$body,$body")
+    assert (try java_journal(duplicate, "current")).is_err()
+}
+
+test "Java observation typed failures remain bound to an operation and a specific input" {
+    let diagnostic = r#""failure":{"operation":"native:compile","change":"content_changed","path":"/project/Changed.java"}"#
+    let text = journal_test_wire().replace("\"version\":1", "\"version\":1,$diagnostic")
+    let journal = java_journal(text, "current")?
+    let reason = journal.failure ?? ""
+    assert reason.contains("native:compile") && reason.contains("content changed") && reason.contains("/project/Changed.java")
+    assert (try java_journal(text.replace(diagnostic, diagnostic.replace("native:", "foreign:")), "current")).is_err()
+    assert (try java_journal(text.replace("content_changed", "new_failure"), "current")).is_err()
+}
+
+priv fn journal_test_snapshot() -> str {
+    let hash = input_digest("source")
+    let snapshot = r#"{"inputs":[{"path":"/src","kind":"directory"},{"path":"/src/alias/Input.java","kind":"file","sha256":"HASH"},{"path":"/lib.jar","kind":"missing"}],"scopes":[{"path":"/src","selection":"java","members":["/src/alias/Input.java"]}],"links":[{"path":"/src/alias","target":"/external"}]}"#
+    snapshot.replace("HASH", hash)
+}
+
+test "Java observation requires exact file digests and evidence for each scoped member" {
+    let snapshot = journal_test_snapshot()
+    let doc = artifact_document(snapshot)?
+    let valid = journal_snapshot(doc.root())?
+    assert valid.inputs.len() == 3 && valid.scopes.len() == 1
+    for changed in [
+        snapshot.replace(input_digest("source"), "bad"),
+        snapshot.replace("\"file\"", "\"directory\""),
+        snapshot.replace("/src/alias/Input.java", "/src-other/Input.java"),
+        snapshot.replace("Input.java", "Input.class"),
+        snapshot.replace("\"members\":[", "\"members\":[\"/src/Other.java\","),
+        snapshot.replace("\"members\":[", "\"members\":[\"/src/alias/Input.java\","),
+        snapshot.replace("\"/external\"", "\"\""),
+    ] {
+        let invalid = artifact_document(changed)?
+        assert (try journal_snapshot(invalid.root())).is_err()
+    }
+}
+
+test "Java consumed links use frozen aliases while unused producer directories can change" {
+    let doc = artifact_document(journal_test_snapshot())?
+    let before = journal_snapshot(doc.root())?
+    let after = before.clone()
+    after.links.insert("/src/unused", "/generated")
+    assert journal_difference(before, after).is_none()
+    after.links.insert("/src/alias", "/retargeted")
+    assert (journal_difference(before, after) ?? "").contains("/src/alias")
+    after = before.clone()
+    after.scopes[0].members.push("/src/New.java")
+    assert (journal_difference(before, after) ?? "").contains("membership")
+    let changed = before.clone()
+    changed.inputs.insert("/lib.jar", JavaObservedInput { kind: .Directory, sha256: .None })
+    assert (journal_difference(before, changed) ?? "").contains("/lib.jar")
+}
+
+test "Java no-source reuse watches sources and their links without consuming the classpath" {
+    let snapshot = journal_test_snapshot()
+    let text = journal_test_wire().replace(r#"{"scopes":[],"inputs":[],"links":[]}"#, snapshot)
+    let journal = java_journal(text, "current")?
+    let op = journal.operations[0].clone()
+    let paths = java_guard_paths(op)
+    assert paths.contains("/src") && paths.contains("/src/alias") && paths.contains("/src/alias/Input.java")
+    assert !paths.contains("/lib.jar")
+    op.outcome = .UpToDate
+    assert java_guard_paths(op).contains("/lib.jar")
+}
+
+test "Java journal paths observe links before resolving parent components" {
+    let tree = snapshot([
+        SnapshotEntry { path: "/p/alias", kind: .Link, target: "/external/sub" },
+        SnapshotEntry { path: "/external/sub", kind: .Directory },
+        SnapshotEntry { path: "/external/lib", kind: .Link, target: "/lib" },
+        SnapshotEntry { path: "/lib/A.class", kind: .File },
+    ])?
+    let links = java_observed_links(tree, "/p/alias/../lib/A.class")?
+    assert links.len() == 2 && links[0].target == "/external/sub"
+    assert links[1].path == "/p/alias/../lib" && links[1].target == "/lib"
+}

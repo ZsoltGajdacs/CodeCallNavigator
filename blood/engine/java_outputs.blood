@@ -1,0 +1,88 @@
+namespace ccn_engine
+
+priv struct JavaContext {
+    source: u64
+    classpath: Vec<str>
+}
+
+priv fn java_directory(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)) is .Ok(info) { return info.kind == .Dir }
+    false
+}
+
+priv fn java_classpath(source: ccn_core.JavaSourceSet) -> Vec<str> needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let paths = source.class_dirs.clone()
+    paths.append_move(source.compile_classpath.clone())
+    let ordered = Vec.new<str>()
+    let seen = Set.new<str>()
+    for entry in paths {
+        let path = match try store_realpath(entry) {
+            .Ok(value) => value,
+            .Err(_) => {
+                if entry.ends_with(".jar") || entry.ends_with(".zip") || (try std.sys.Fs.stat(entry)).is_ok() {
+                    fail AnalysisError { message: "Missing or unreadable Java compile classpath entry: $entry" }
+                }
+                entry.clone()
+            },
+        }
+        if seen.insert(path.clone()) { ordered.push(path) }
+    }
+    ordered
+}
+
+priv fn java_contexts(metadata: ccn_core.JavaBuildMetadata) -> Vec<JavaContext>
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let contexts = Vec.new<JavaContext>()
+    let keys = Set.new<str>()
+    for i in 0..metadata.source_sets.len() {
+        let source = metadata.source_sets[i]
+        if !keys.insert("${source.project_dir}\0${source.source_set}") {
+            fail AnalysisError { message: "Duplicate Java source-set identity for ${source.project}" }
+        }
+        let classes = false
+        let module = false
+        for path in source.class_dirs {
+            if java_contains_class(path)? { classes = true }
+            if java_file("$path/module-info.class") { module = true }
+        }
+        if classes { contexts.push(JavaContext { source: i, classpath: java_classpath(source)? }) }
+        else if !module {
+            for file in build_inputs(source.source_roots, [], true)? {
+                if file.kind == .File && file.path.ends_with(".java") {
+                    let role = if source.is_test { "test" } else { "production" }
+                    fail AnalysisError { message: "No compiled Java output for ${source.project} ($role)" }
+                }
+            }
+        }
+    }
+    if contexts.is_empty() { fail AnalysisError { message: "Build emitted no Java class directories" } }
+    contexts
+}
+
+// Keep classpath precedence in contexts. Deduplicate only the filesystem
+// snapshot shared by multiple source sets.
+priv fn java_output_snapshot(contexts: [JavaContext]) -> Vec<ccn_core.FileFingerprint>
+    needs { std.sys.Fs } fails { AnalysisError } {
+    let paths = Vec.new<str>()
+    let pending = Vec.new<str>()
+    let visited = Set.new<str>()
+    for context in contexts {
+        for path in context.classpath {
+            if java_directory(path) { pending.push(path.clone()) }
+            else { paths.push(path.clone()) }
+        }
+    }
+    while pending.try_pop() is .Some(folder) {
+        if !visited.insert(folder.clone()) { continue }
+        paths.push(folder.clone())
+        let listing = std.sys.Fs.list_lossless(folder) ?? fail AnalysisError { message: "Cannot list Java classpath $folder" }
+        if !listing.invalid.is_empty() { fail AnalysisError { message: "Non UTF-8 entry in $folder" } }
+        for item in listing.entries {
+            if item.kind == .Dir { pending.push(std.path.join(folder, item.name)) }
+            else if item.name.ends_with(".class") { paths.push(std.path.join(folder, item.name)) }
+        }
+    }
+    paths.sort()
+    paths.dedup()
+    capture_excluding_inputs(paths, [])?
+}

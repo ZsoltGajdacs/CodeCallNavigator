@@ -19,3 +19,15 @@ blood/**
 !analyzers.lock.json
 !patches/
 !patches/callatlas-assembly-identity.patch
+!tools/verification/
+!tools/verification/maven-settings.xml
+!tools/java-bytecode/
+!tools/maven-metadata/
+tools/**/build/
+tools/**/.gradle/
+!fixtures/
+!fixtures/gradle/
+!fixtures/maven/
+fixtures/maven/**/target/
+fixtures/gradle/**/build/
+fixtures/gradle/.gradle/

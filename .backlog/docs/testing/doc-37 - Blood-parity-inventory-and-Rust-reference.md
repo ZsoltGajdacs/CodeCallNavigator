@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T13:04:14Z'
+updated_date: '2026-12-29T13:47:38Z'
 ---
 ## TASK-150 reference and restore
 
@@ -452,3 +452,9 @@ The 0.0.26 Apple Silicon selector from 643232f passed 81 of 84 stages including 
 CSharpAnalysis runs the pinned and patched CallAtlas against independent Rust and Blood stores. Fixture.sln exercises linked, generated, test and UTF-16 sources, imported properties, dispatch, entries, known effects, exceptions and unsupported flows. Collisions.sln and two individually selected projects check assembly ownership, configuration inputs, restore evidence and analyzer identity. Missing SDKs, invalid code, mid-build edits, contention and cancellation preserve the prior generation. The working graph uses compiler evidence. Clean checkout attribution is owned by TASK-177.
 
 Linux ARM64 passed 13/13 stages and 97 integration tests. macOS ARM64 from 643232f passed 82/85 stages including 378 Python integration cases, performance and cleanup. Locked desktop checks for C#, flow comparison and expansion remain open. Retain the MSBuild preprocessing reader until a supported evaluated import API preserves the same source ownership and stale-input cases.
+
+## TASK-171 Java build preparation
+
+JavaPreparation compares the Blood preparation pass with Rust analyzers/java/build.rs, gradle.rs and maven on real composite and reactor builds. It checks generated roots, resources, profiles, test compilation, dependencies, warm reuse, preserved timestamps, mid-build edits and preflight failure before compilation. Gradle observation stays with each participating build to respect composite project locks. Retain the observation journals until native build APIs expose equivalent ordered source-set ownership, classpaths and before/after hashes. Maven failures carry bounded process diagnostics. Rust log grouping is not reproduced.
+
+Linux ARM64 passed 13/13 stages including 100 integrations. macOS ARM64 from 643232f passed 84/87 stages including all 381 Python integrations, packaging, performance and cleanup. Locked desktop checks for C#, flow comparison and expansion remain open.

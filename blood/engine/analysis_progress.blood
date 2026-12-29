@@ -16,6 +16,7 @@ priv struct StageCost { calls: u64 = 1, milliseconds: f64 }
 
 priv struct AnalysisRun {
     channel: str
+    maven_sources: Map<str, Vec<ccn_core.FileFingerprint>> = Map.new()
     started: u64
     last: u64
     phase: AnalysisPhase = .Selection

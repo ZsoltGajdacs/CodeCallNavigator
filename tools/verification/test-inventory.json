@@ -25067,6 +25067,54 @@
       "purpose": "Compare both independent C# build targets, compiler assets and dependency identity with real Rust and Blood publications"
     },
     {
+      "id": "tests/test_blood_java.py::JavaPreparation.test_gradle_composite_and_consumed_changes",
+      "runner": "python",
+      "file": "tests/test_blood_java.py",
+      "test_name": "test_blood_java.JavaPreparation.test_gradle_composite_and_consumed_changes",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Prove native Gradle composite classpaths, generation, reuse and consumed source consistency under real compiler task actions"
+    },
+    {
+      "id": "tests/test_blood_java.py::JavaPreparation.test_maven_reactor_and_profiles",
+      "runner": "python",
+      "file": "tests/test_blood_java.py",
+      "test_name": "test_blood_java.JavaPreparation.test_maven_reactor_and_profiles",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Compare Maven reactor profiles, custom roots, producer and classpath evidence with the independent Rust engine"
+    },
+    {
+      "id": "tests/test_blood_java.py::JavaPreparation.test_missing_wrapper_tool",
+      "runner": "python",
+      "file": "tests/test_blood_java.py",
+      "test_name": "test_blood_java.JavaPreparation.test_missing_wrapper_tool",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "A broken selected wrapper must not fall through to a locally installed tool"
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",
