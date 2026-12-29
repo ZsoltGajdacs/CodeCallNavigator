@@ -20,7 +20,7 @@ pub fn release_capture(move captured: Captured) needs { Storage } {
 
 priv fn history_lock_path(root: str) -> str needs { Storage } fails { StoreError } {
     if !store_exists("$root/library.lock")? || !store_exists("$root/catalog.sqlite3")? {
-        fail StoreError { message: "Local graph library missing" }
+        fail StoreError { message: "Local graph library missing", reason: .MissingGraph }
     }
     "$root/library.lock"
 }
@@ -47,7 +47,7 @@ priv fn history_capture(root: str, entry: ccn_core.CatalogEntry) -> Captured nee
 }
 
 priv fn history_working(db: u64, project: str) -> ccn_core.CatalogEntry needs { Database } fails { StoreError } {
-    let id = history_current(db, project)? ?? fail StoreError { message: "Missing working graph" }
+    let id = history_current(db, project)? ?? fail StoreError { message: "Missing working graph", reason: .MissingGraph }
     let rows = db_query(db, "SELECT id,entry FROM bundles WHERE id=?1", [history_text(id)])?
     if rows.len() != 1 { fail StoreError { message: "Missing working bundle" } }
     let entry = history_checked(rows[0])?
@@ -61,7 +61,7 @@ pub fn require_generation(lease: ProjectLease, expected: str) needs { Storage, D
     let db = history_database(lease.library, false)?
     defer history_close(db)
     let entry = history_working(db, ccn_core.graph_digest(lease.project))?
-    if ccn_core.graph_digest(entry.manifest) != expected { fail StoreError { message: "Graph generation changed" } }
+    if ccn_core.graph_digest(entry.manifest) != expected { fail StoreError { message: "Graph generation changed", reason: .GenerationChanged } }
 }
 
 pub fn capture_working(library: str, project: str) -> Captured needs { Storage, Database } fails { StoreError } {

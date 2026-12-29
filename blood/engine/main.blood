@@ -6,7 +6,8 @@ priv fn usage() -> str needs { std.sys.Env } {
     let program = if file == "ccnavigator" { "ccnavigator" } else { "codecallnavigator-engine" }
     let lines = Vec.new<str>()
     for command in ["--version", "capabilities", "query < request.json", "query-session < requests.ndjson",
-                    "discover PROJECT", "clear-cache --project PROJECT", "graph-path --project PROJECT"] {
+                    "discover PROJECT", "analyze --project PROJECT [--root NAME=PATH] TARGET...",
+                    "clear-cache --project PROJECT", "graph-path --project PROJECT"] {
         lines.push("$program $command")
     }
     std.text.join(lines, "\n")
@@ -29,7 +30,7 @@ priv fn capabilities() -> str {
     "{\"query_version\":$version,\"operations\":$operations,\"entry_points\":$entry_points,\"invocation_boundaries\":$invocation_boundaries,\"architecture_boundaries\":$architecture_boundaries,\"flow_expansion\":$flow_expansion,\"flow_languages\":$flow_languages,\"source_origins\":$source_origins,\"generation_binding\":$generation_binding,\"flow_resources\":$flow_resources,\"generation_required\":$generation_required,\"analysis_failure_version\":2,\"default_limits\":$limits,\"maximum_limits\":$maximum}"
 }
 
-priv fn dispatcher(cmd: Command) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, Storage, Database, Processes } fails { CliError } {
+priv fn dispatcher(cmd: Command) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, Storage, Database, Codec, Processes } fails { CliError } {
     if Processes.interrupt(1) < 0 { fail CliError { message: "Cannot install engine cancellation" } }
     let text = match cmd.kind {
         .Query | .QuerySession => return query_stream(cmd.kind == .QuerySession)?,
@@ -45,6 +46,7 @@ priv fn dispatcher(cmd: Command) -> u8 needs { std.sys.Stdio, std.sys.Env, std.s
             let removed = project_clear_cache(cmd.project)?
             "Cleared inference cache ($removed files removed)"
         },
+        .Analyze => analyze_command(cmd)?,
         .Serve => return serve_once()?,
         .ServeAnalysisSession => return analysis_stream()?,
         _ => fail CliError { message: "Operation unavailable in this engine build" },
@@ -53,7 +55,7 @@ priv fn dispatcher(cmd: Command) -> u8 needs { std.sys.Stdio, std.sys.Env, std.s
     0
 }
 
-priv fn engine_main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, Storage, Database, Processes } fails { CliError } {
+priv fn engine_main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, Storage, Database, Codec, Processes } fails { CliError } {
     let args = Vec.new<str>()
     while std.sys.Env.arg_bytes(args.len()) is .Some(raw) {
         args.push(raw.to_str() ?? fail CliError { message: "Invalid argument encoding" })
@@ -62,7 +64,7 @@ priv fn engine_main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process,
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs } {
-    provide { Storage, Database, Processes } {
+    provide { Storage, Database, Codec, Processes } {
         match try engine_main() {
             .Ok(status) => status,
             .Err(error) => {

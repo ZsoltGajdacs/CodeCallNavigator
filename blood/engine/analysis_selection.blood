@@ -1,0 +1,85 @@
+namespace ccn_engine
+
+priv struct AnalysisError {
+    message: str
+    code: str = "failed"
+    target: Option<ccn_core.BuildIdentity> = .None
+    phase: str = ""
+}
+
+priv struct AnalysisRoots {
+    owners: ccn_core.Roots
+    entries: Vec<ccn_core.LogicalRoot>
+}
+
+priv fn analysis_path(project: str, item: str) -> str {
+    if std.path.is_abs(item) { item.clone() } else { "$project/$item" }
+}
+
+priv fn analysis_roots(project: str, configured: [ccn_core.LogicalRoot]) -> AnalysisRoots needs { Storage } fails { AnalysisError } {
+    let entries = Vec.new<ccn_core.LogicalRoot>()
+    let mapped = false
+    for root in configured {
+        let path = store_realpath(analysis_path(project, root.path)) ?? fail AnalysisError { message: "Cannot open logical root ${root.name}" }
+        if !(store_is_dir(path) ?? false) { fail AnalysisError { message: "Logical root must be a directory" } }
+        if root.name == "repo" {
+            if path != project { fail AnalysisError { message: "Logical root repo must name the project" } }
+            mapped = true
+        }
+        entries.push(ccn_core.LogicalRoot { name: root.name.clone(), path })
+    }
+    if !mapped { entries.push(ccn_core.LogicalRoot { name: "repo", path: project.clone() }) }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    let owners = ccn_core.roots(entries) ?? fail AnalysisError { message: "Invalid or duplicate logical root" }
+    AnalysisRoots { owners, entries }
+}
+
+priv fn cli_targets(project: str, paths: [str]) -> Vec<ccn_core.BuildTarget> needs { std.sys.Fs, std.sys.Env, Processes } fails { AnalysisError } {
+    let targets = Vec.new<ccn_core.BuildTarget>()
+    let choices = paths.to_vec()
+    if choices.is_empty() { choices.push(project.clone()) }
+    for path in choices {
+        let selected = resolve_project(analysis_path(project, path), "Cannot open selected target") ??
+            fail AnalysisError { message: "Cannot open selected target $path" }
+        if selected.directory {
+            let builds = project_builds(selected.path) ?? fail AnalysisError { message: "Cannot discover builds in $path" }
+            inspect_cargo_workspaces(mut builds) ?? fail AnalysisError { message: "Unable to inspect Cargo workspaces" }
+            targets.append_move(ccn_core.default_targets(move builds))
+        } else {
+            let bytes = std.sys.Fs.read(selected.path) ?? fail AnalysisError { message: "Cannot read $path" }
+            let tree = ccn_core.snapshot([ccn_core.SnapshotEntry { path: selected.path.clone(), kind: .File, bytes }])
+                ?? fail AnalysisError { message: "Invalid build location $path" }
+            targets.push(ccn_core.target_from_file(tree, selected.path) ?? fail AnalysisError { message: "Unsupported build file: $path" })
+        }
+    }
+    targets
+}
+
+priv fn select_analysis(project: str, request: EngineRequest) -> Vec<ccn_core.BuildTarget> needs { Storage, std.sys.Fs, std.sys.Env, Processes } fails { AnalysisError } {
+    let targets = if request.kind == "cli" { cli_targets(project, request.paths)? } else { request.targets.clone() }
+    if targets.is_empty() { fail AnalysisError { message: "Select at least one build target" } }
+    for i in 0..targets.len() {
+        let path = analysis_path(project, targets[i].path)
+        targets[i].path = store_realpath(path) ?? fail AnalysisError { message: "Cannot open selected target $path" }
+        if !ccn_core.supported_build_kind(targets[i].language, targets[i].kind) {
+            fail AnalysisError { message: "Unsupported target kind at $path" }
+        }
+    }
+    match try ccn_core.configure_cargo(mut targets, request.cargo) {
+        .Err(error) => fail AnalysisError { message: error.message },
+        .Ok(_) => {},
+    }
+    targets.sort_by { a, b => a.path.cmp(b.path).then(a.kind.cmp(b.kind)) }
+    let result = Vec.new<ccn_core.BuildTarget>()
+    for target in move targets {
+        if !result.is_empty() {
+            let prior = result[result.len()-1]
+            if prior.path == target.path && prior.kind == target.kind {
+                if prior.cargo != target.cargo { fail AnalysisError { message: "Conflicting options for ${target.path}" } }
+                continue
+            }
+        }
+        result.push(move target)
+    }
+    result
+}

@@ -70,7 +70,7 @@ class EngineCli(unittest.TestCase):
             self.assertEqual(self.invoke(self.blood, flag), expected)
         # Blood intentionally advertises just the currently available subset.
         exposed = {'--version', 'capabilities', 'query', 'query-session', 'discover',
-                   'clear-cache', 'graph-path'}
+                   'analyze', 'clear-cache', 'graph-path'}
         lines = self.invoke(self.rust, '--help').decode().splitlines()
         usage = [line.split(' ', 1)[1] for line in lines if line.split()[1] in exposed]
         self.assertEqual({line.split()[0] for line in usage}, exposed)

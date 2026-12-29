@@ -1,0 +1,106 @@
+namespace ccn_core
+
+priv fn compose_fixture(path: str) -> TargetResult {
+    let source = "/p/shared.ts"
+    let target = BuildTarget { path: path.clone(), kind: "typescript", language: "typescript" }
+    let caller = Node { id: "a", file: source.clone(), language: "typescript", build: "/p/tsconfig.json" }
+    let callee = caller.clone()
+    callee.id = "b"
+    let site = SourceSite { file: source.clone(), line: 1 }
+    let fact = RelationshipEvidence { rule: "react.render", version: 1, semantics: "possible-invocation",
+        invocation: site.clone(), supporting_symbols: ["a", "b"] }
+    let edge = Edge { source: 0, target: 1, count: 2, provenance: "compiler", certainty: .Direct, evidence: [fact] }
+    let route = RouteFact { framework: "next", application: "app", build: caller.build.clone(), kind: "http",
+        symbol: .Some("a"), methods: ["POST", "GET", "POST"], site }
+    let graph = GraphData {
+        nodes: [caller, callee], edges: [edge], engine_versions: r#"{"typescript":"5"}"#,
+        entry_points: .Some(EntryPoints { candidates: ["a"] }), boundaries: .Some(BoundaryInventory { routes: [route] }),
+        architecture: .Some(ArchitectureFacts { files: [FileFacts { file: source.clone(), content: "same" }] }),
+        flow_inventory: .Some(FlowInventory { functions: [FunctionFlowIR { symbol: "a", file: source.clone() }] })
+    }
+    let config = FileFingerprint { path: path.clone(), kind: .File, hash: input_digest("{}"), observation_policy: .ScopedV1 }
+    let input = FileFingerprint { path: source, kind: .File, hash: input_digest("same"), observation_policy: .ScopedV1 }
+    TargetResult { target, graph, inputs: [config, input] }
+}
+
+test "composition remaps shared TypeScript endpoints and retains distinct evidence" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/p" }])?
+    let a = compose_fixture("/p/a.json")
+    let b = compose_fixture("/p/b.json")
+    b.graph.nodes.reverse()
+    b.graph.edges[0].source = 1
+    b.graph.edges[0].target = 0
+    b.graph.edges[0].evidence[0].supporting_symbols = ["b", "a", "b"]
+    let distinct = b.graph.edges[0].clone()
+    distinct.evidence[0].invocation.line = 2
+    b.graph.edges.push(distinct)
+    let selected = [b.target.clone(), a.target.clone()]
+    let composition = compose_targets(selected, [b, a], [], owners)?
+    let graph = composition.graph
+    assert graph.nodes.len() == 2 && graph.nodes[0].id == "a"
+    assert graph.edges.len() == 2
+    for edge in graph.edges { assert edge.source == 0 && edge.target == 1 && edge.count == 2 }
+    assert graph.edges[0].evidence[0].invocation.line == 1 && graph.edges[1].evidence[0].invocation.line == 2
+    assert graph.architecture is .Some(facts) && facts.files.len() == 1
+    assert graph.entry_points is .Some(entries) && entries.candidates.len() == 1
+    assert graph.boundaries is .Some(routes) && routes.routes.len() == 1 && routes.routes[0].methods.len() == 2
+    assert graph.flow_inventory is .Some(flows) && flows.functions.len() == 1
+    assert composition.inputs.len() == 3 && composition.analysis.inputs.len() == 3
+    assert composition.analysis.selection is .Some(selection) && selection.complete && selection.targets.len() == 2
+    assert composition.analysis.engine_versions.contains("@repo/b.json")
+}
+
+test "composition rejects partial duplicate and inconsistent compile contexts" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/p" }])?
+    let a = compose_fixture("/p/a.json")
+    let b = compose_fixture("/p/b.json")
+    let selected = [a.target.clone(), b.target.clone()]
+    assert (try compose_targets([], [], [], owners)).is_err()
+    assert (try compose_targets(selected, [a.clone()], [], owners)).is_err()
+    assert (try compose_targets(selected, [a.clone(), a.clone()], [], owners)).is_err()
+    assert (try compose_targets([a.target.clone(), a.target.clone()], [a.clone(), b.clone()], [], owners)).is_err()
+    let changed = b.clone()
+    changed.graph.nodes[0].is_generated = true
+    assert (try compose_targets(selected, [a.clone(), changed], [], owners)).is_err()
+    let conflict = b.clone()
+    conflict.inputs[1].hash = input_digest("new")
+    assert (try compose_targets(selected, [a.clone(), conflict], [], owners)).is_err()
+    let partial = b.clone()
+    let _ = partial.inputs.remove(0)?
+    assert (try compose_targets(selected, [a.clone(), partial], [], owners)).is_err()
+    let mismatch = b.clone()
+    mismatch.graph.architecture = .Some(ArchitectureFacts { files: [FileFacts { file: "/p/shared.ts", content: "new" }] })
+    assert (try compose_targets(selected, [a.clone(), mismatch], [], owners)).is_err()
+    let extra = a.inputs[1].clone()
+    extra.hash = input_digest("new")
+    assert (try compose_targets(selected, [a.clone(), b.clone()], [extra], owners)).is_err()
+    a.target.kind = "cargo"
+    a.target.language = "rust"
+    b.target.kind = "cargo"
+    b.target.language = "rust"
+    for node in mut a.graph.nodes { node.language = "rust" }
+    for node in mut b.graph.nodes { node.language = "rust" }
+    assert (try compose_targets([a.target.clone(), b.target.clone()], [a, b], [], owners)).is_err()
+}
+
+test "composition keeps unmapped inputs and independent directory scopes for verification" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/p" }])?
+    let a = compose_fixture("/p/a.json")
+    let b = compose_fixture("/p/b.json")
+    b.graph.entry_points = .None
+    let selected = [a.target.clone(), b.target.clone()]
+    let directory = FileFingerprint { path: "/p", kind: .Directory, observation_policy: .ScopedV1,
+        hash: input_digest("out"), excluded_children: ["gen"] }
+    a.inputs.push(directory.clone())
+    directory.excluded_children = ["out"]
+    directory.hash = input_digest("gen")
+    b.inputs.push(directory)
+    let external = FileFingerprint { path: "/external/compiler", kind: .File, hash: input_digest("compiler"),
+        observation_policy: .ScopedV1 }
+    let complete = compose_targets(selected, [a.clone(), b.clone()], [external.clone()], owners)?
+    assert complete.graph.entry_points.is_none()
+    assert complete.inputs.len() == 6 && complete.analysis.inputs.len() == 5
+    assert complete.analysis.limitations.len() == 1 && complete.analysis.limitations[0].code == "unmapped_input"
+    external.hash = "malformed"
+    assert (try compose_targets(selected, [a, b], [external], owners)).is_err()
+}

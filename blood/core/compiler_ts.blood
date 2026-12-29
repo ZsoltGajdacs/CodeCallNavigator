@@ -1,0 +1,120 @@
+namespace ccn_core
+
+// Watches can grow between passes. Only compiler membership and the
+// toolchain must remain identical when the adapter reopens the project.
+@derive(Eq)
+pub struct TsMembership {
+    configs: Vec<str>
+    sources: Vec<str>
+    inputs: Vec<str>
+    dependency_inputs: Vec<str>
+    manifest_probes: Vec<str>
+    versions: str
+}
+
+pub struct TsMetadata {
+    membership: TsMembership
+    owners: Map<str, str>
+    paths: Vec<str>
+    watch_roots: Vec<str>
+    output_roots: Vec<str>
+}
+
+priv fn ts_paths(n: std.json.DocNode, key: str) -> Vec<str> fails { ArtifactError } {
+    let paths = saved_texts(n, key, key != "output_roots")?
+    for path in paths {
+        if !path.starts_with("/") { fail ArtifactError { message: "TypeScript input is not absolute: $path" } }
+    }
+    if key != "inputs" {
+        paths.sort()
+        paths.dedup()
+    }
+    paths
+}
+
+priv fn ts_strings(n: std.json.DocNode, key: str) -> Map<str, str> fails { ArtifactError } {
+    let object = saved_field(n, key)?
+    if !object.is_object() { fail invalid_field(key) }
+    let result = Map.new<str, str>()
+    let fields = object.fields()
+    while fields.next(object) is .Some(field) {
+        let name = field.key_str()
+        if result.contains(name) { fail invalid_field(key) }
+        result.insert(name, field.value.as_str() ?? fail invalid_field(key))
+    }
+    result
+}
+
+priv fn ts_versions(n: std.json.DocNode) -> str fails { ArtifactError } {
+    let v = saved_field(n, "versions")?
+    if saved_text(v, "adapter")? != "7" || saved_text(v, "input_policy")? != "scoped_v1" ||
+        saved_text(v, "boundary_rules")? != "1" || saved_text(v, "build_evidence")? != "1" ||
+        saved_text(v, "architecture_type_facts")? != "2" || saved_text(v, "typescript")?.is_empty() {
+        fail ArtifactError { message: "Incompatible TypeScript adapter capabilities" }
+    }
+    canonical_node(v, FieldOrder {}, GraphSlot {})?
+}
+
+pub fn compiler_ts_metadata(text: str) -> TsMetadata fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let n = doc.root()
+    let membership = TsMembership { configs: ts_paths(n, "configs")?, sources: ts_paths(n, "sources")?,
+        inputs: ts_paths(n, "inputs")?, dependency_inputs: ts_paths(n, "dependency_inputs")?,
+        manifest_probes: ts_paths(n, "manifest_probes")?, versions: ts_versions(n)? }
+    if membership.configs.is_empty() { fail ArtifactError { message: "TypeScript emitted no configurations" } }
+    let owners = ts_strings(n, "owners")?
+    let all = Set.new<str>()
+    for source in membership.sources {
+        if !owners.contains(source) { fail ArtifactError { message: "Missing TypeScript owner for $source" } }
+        all.insert(source.clone())
+    }
+    for path in membership.configs { all.insert(path.clone()) }
+    for path in membership.inputs { all.insert(path.clone()) }
+    for path in membership.dependency_inputs { if !all.contains(path) { fail invalid_field("dependency_inputs") } }
+    for path in membership.manifest_probes { if !all.contains(path) { fail invalid_field("manifest_probes") } }
+    let paths = Vec.new<str>()
+    for path in all.items_view() { paths.push(path.clone()) }
+    paths.sort()
+    TsMetadata { membership, owners, paths, watch_roots: ts_paths(n, "watch_roots")?, output_roots: ts_paths(n, "output_roots")? }
+}
+
+// A reference to a callable does not establish that it was invoked.
+priv fn ts_candidates(mut graph: GraphData) {
+    if graph.entry_points.take() is .Some(entries) {
+        let called = Set.new<u32>()
+        for edge in graph.edges { if edge.kind != "reference" { called.insert(edge.target) } }
+        entries.candidates = []
+        for i in 0..graph.nodes.len() {
+            if !called.contains(i.to_u32()) && !graph.nodes[i].body_unavailable {
+                entries.candidates.push(graph.nodes[i].id.clone())
+            }
+        }
+        entries.candidates.sort()
+        graph.entry_points = .Some(entries)
+    }
+}
+
+pub fn compiler_ts_graph(text: str, versions: str) -> GraphData fails { ArtifactError } {
+    let doc = artifact_document(text)?
+    let n = doc.root()
+    if saved_text(n, "schema")? != "codecallnavigator.typescript.v2" {
+        fail ArtifactError { message: "Unsupported TypeScript adapter schema" }
+    }
+    if ts_versions(n)? != versions { fail ArtifactError { message: "TypeScript toolchain changed during analysis" } }
+    let graph = saved_graph(n, .Runtime)?
+    if graph.boundaries.is_none() { fail ArtifactError { message: "TypeScript adapter omitted boundary inventory" } }
+    for node in graph.nodes {
+        if node.language != "typescript" { fail ArtifactError { message: "TypeScript adapter emitted a foreign language symbol" } }
+    }
+    graph.export_identities = ts_strings(n, "export_identities")?
+    graph.engine_versions = versions.clone()
+    let excluded = Set.new<str>()
+    for id in saved_texts(n, "excluded_methods", true)? { excluded.insert(id.clone()) }
+    let result = match try prune_graph(move graph, excluded) {
+        .Ok(value) => value,
+        .Err(error) => fail ArtifactError { message: error.message },
+    }
+    ts_candidates(mut result)
+    if (try validate_graph(result)) is .Err(error) { fail ArtifactError { message: error.message } }
+    result
+}

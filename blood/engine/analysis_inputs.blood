@@ -1,0 +1,62 @@
+namespace ccn_engine
+
+priv fn observed_tree(paths: [str]) -> ccn_core.Snapshot needs { std.sys.Fs } fails { AnalysisError } {
+    let state = RecordedInputs {}
+    for path in paths {
+        record_input(mut state, path, false) ?? fail AnalysisError { message: "Cannot observe $path" }
+    }
+    match try ccn_core.snapshot(state.entries) {
+        .Ok(tree) => tree,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+}
+
+priv fn capture_excluding_inputs(paths: [str], outputs: [str]) -> Vec<ccn_core.FileFingerprint> needs { std.sys.Fs } fails { AnalysisError } {
+    let tree = observed_tree(paths)?
+    match try ccn_core.capture_excluding(tree, paths, outputs) {
+        .Ok(inputs) => inputs,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+}
+
+priv fn verify_inputs(inputs: [ccn_core.FileFingerprint]) needs { std.sys.Fs } fails { AnalysisError } {
+    // Includes external compiler inputs that have no portable checkout mapping.
+    let paths = Vec.new<str>()
+    for input in inputs { paths.push(input.path.clone()) }
+    let tree = observed_tree(paths)?
+    match try ccn_core.first_changed(tree, inputs) {
+        .Err(error) => fail AnalysisError { message: error.message },
+        .Ok(change) => {
+            if change is .Some(item) {
+                fail AnalysisError { code: "inputs_changed", message: "Input changed during analysis: ${item.path}" }
+            }
+        },
+    }
+}
+
+priv struct ApplicationInputs {
+    inputs: Vec<ccn_core.FileFingerprint>
+    roles: Option<ccn_core.RoleDeclaration> = .None
+}
+
+priv fn application_inputs(project: str) -> ApplicationInputs needs { std.sys.Fs } fails { AnalysisError } {
+    let local = "$project/.codecallnavigator"
+    let path = "$local/functional-core.yml"
+    let paths = ["$local/boundaries.yml", "$local/layers.yml", "$project/.interactive-review/layers.yml", path.clone()]
+    let tree = observed_tree(paths)?
+    let inputs = ccn_core.capture_excluding(tree, paths, []) ?? fail AnalysisError { message: "Cannot capture project configuration" }
+    let roles: Option<ccn_core.RoleDeclaration> = .None
+    for input in inputs {
+        if input.missing { continue }
+        if input.path == "$local/boundaries.yml" {
+            fail AnalysisError { message: "This build cannot yet analyze a project with an explicit boundary configuration" }
+        }
+        if input.path != path { continue }
+        if input.kind != .File { fail AnalysisError { message: "Expected a file at $path" } }
+        let bytes = std.sys.Fs.read(path) ?? fail AnalysisError { message: "Cannot read $path" }
+        ccn_core.require_captured_bytes(tree, input, bytes) ?? fail AnalysisError { code: "inputs_changed", message: "Configuration changed: $path" }
+        let text = std.bytes.to_str(bytes) ?? fail AnalysisError { message: "Invalid UTF-8 in $path" }
+        roles = .Some(ccn_core.parse_roles(text))
+    }
+    ApplicationInputs { inputs, roles }
+}

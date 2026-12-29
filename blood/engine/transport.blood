@@ -3,7 +3,7 @@ namespace ccn_engine
 // One owner retains bytes after LF, including an incomplete UTF-8 scalar.
 // A frame budget includes its delimiter and is enforced before JSON parsing.
 priv const FRAME_BYTES: u64 = 4194304
-priv struct Frames { pending: Vec<u8> = [], cursor: u64 = 0, eof: bool = false, control: Vec<u8> = [] }
+priv struct Frames { pending: Vec<u8> = [], cursor: u64 = 0, eof: bool = false, control: Vec<u8> = [], session: bool = false, cancelled: bool = false }
 
 priv fn emit_line(line: str) needs { std.sys.Stdio } fails { CliError } {
     std.sys.Stdio.write_out_no_sigpipe("$line\n") ?? fail CliError { message: "Cannot write engine response" }
@@ -56,25 +56,31 @@ priv fn query_stream(session: bool) -> u8 needs { std.sys.Stdio, Processes, Stor
     }
 }
 
-priv fn cancel_control(line: str) -> bool {
-    if line.trim() == "cancel" { return true }
+priv fn cancel_control(line: str, session: bool) -> bool {
+    if !session && line.trim() == "cancel" { return true }
     let doc = std.json.Doc.parse(line) ?? return false
     let cmd = doc.root().get("command") ?? return false
     let version = doc.root().get("version") ?? return false
+    if session { return cmd.as_str() == .Some("cancel_refresh") && version.as_u64() == .Some(1) }
     cmd.as_str() == .Some("cancel") && version.as_u64() == .Some(2)
 }
 
 // Retain partial control lines without blocking the caller's next work step.
 priv fn cancellation_pending(mut frames: Frames) -> bool needs { Processes, std.sys.Stdio } {
+    if !frames.cancelled { frames.cancelled = poll_cancellation(mut frames) }
+    frames.cancelled
+}
+
+priv fn poll_cancellation(mut frames: Frames) -> bool needs { Processes, std.sys.Stdio } {
     loop {
         if engine_cancelled() || frames.eof { return true }
         while frames.cursor < frames.pending.len() {
             let b = frames.pending[frames.cursor]
             frames.cursor += 1
             frames.control.push(b)
-            if frames.control.len() > FRAME_BYTES { return true }
+            if frames.control.len() > FRAME_BYTES || (frames.session && frames.control.len() > 65536) { return true }
             if b == 10 {
-                if cancel_control(std.bytes.to_str(frames.control) ?? return true) { return true }
+                if cancel_control(std.bytes.to_str(frames.control) ?? return true, frames.session) { return true }
                 frames.control.truncate(0)
             }
         }
@@ -108,6 +114,8 @@ priv fn session_stopped(mut frames: Frames) -> bool needs { Processes, std.sys.S
         if (query_string(n, "command") ?? "") != "cancel_refresh" || (query_number(n, "version") ?? 0) != 1 {
             fail bad
         }
+        frames.cancelled = true
+        return false
     }
     true
 }

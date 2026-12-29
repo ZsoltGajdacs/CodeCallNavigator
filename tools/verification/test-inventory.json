@@ -24932,6 +24932,81 @@
       "purpose": "Compare Rust and Blood portable flow without secondary checkout using real engine processes and saved artifacts"
     },
     {
+      "id": "tests/test_blood_analysis.py::AnalysisPublication.test_machine_publication_and_repeat",
+      "runner": "python",
+      "file": "tests/test_blood_analysis.py",
+      "test_name": "test_blood_analysis.AnalysisPublication.test_machine_publication_and_repeat",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "typescript"
+      ],
+      "purpose": "Verify Blood analysis machine publication and repeat with the installed TypeScript compiler and a real graph library"
+    },
+    {
+      "id": "tests/test_blood_analysis.py::AnalysisPublication.test_cli_publication_and_failed_replacements",
+      "runner": "python",
+      "file": "tests/test_blood_analysis.py",
+      "test_name": "test_blood_analysis.AnalysisPublication.test_cli_publication_and_failed_replacements",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "typescript"
+      ],
+      "purpose": "Verify Blood analysis cli publication and failed replacements with the installed TypeScript compiler and a real graph library"
+    },
+    {
+      "id": "tests/test_blood_analysis_lifecycle.py::AnalysisLifecycle.test_lock_and_generation_precede_preparation",
+      "runner": "python",
+      "file": "tests/test_blood_analysis_lifecycle.py",
+      "test_name": "test_blood_analysis_lifecycle.AnalysisLifecycle.test_lock_and_generation_precede_preparation",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "typescript"
+      ],
+      "purpose": "Verify Blood analysis lock and generation precede preparation with the installed TypeScript compiler and a real graph library"
+    },
+    {
+      "id": "tests/test_blood_analysis_lifecycle.py::AnalysisLifecycle.test_edits_and_cancellation_during_build",
+      "runner": "python",
+      "file": "tests/test_blood_analysis_lifecycle.py",
+      "test_name": "test_blood_analysis_lifecycle.AnalysisLifecycle.test_edits_and_cancellation_during_build",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "typescript"
+      ],
+      "purpose": "Verify Blood analysis edits and cancellation during build with the installed TypeScript compiler and a real graph library"
+    },
+    {
+      "id": "tests/test_blood_analysis_lifecycle.py::AnalysisLifecycle.test_session_first_attempt",
+      "runner": "python",
+      "file": "tests/test_blood_analysis_lifecycle.py",
+      "test_name": "test_blood_analysis_lifecycle.AnalysisLifecycle.test_session_first_attempt",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "typescript"
+      ],
+      "purpose": "Verify Blood analysis session first attempt with the installed TypeScript compiler and a real graph library"
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

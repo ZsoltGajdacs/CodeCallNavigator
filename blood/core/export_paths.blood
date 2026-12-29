@@ -1,0 +1,55 @@
+namespace ccn_core
+
+priv fn export_path(owners: Roots, local: str) -> str fails { ArtifactError } {
+    portable(owners, local) ?? fail ArtifactError { message: "No logical graph root for $local" }
+}
+
+priv fn export_paths(owners: Roots, paths: [str]) -> Vec<str> fails { ArtifactError } {
+    let result = Vec.new<str>()
+    for path in paths { result.push(export_path(owners, path)?) }
+    result
+}
+
+priv fn export_diagnostics(owners: Roots, diagnostics: [str]) -> Vec<str> {
+    let result = Vec.new<str>()
+    for item in diagnostics { result.push(embedded(owners, item)) }
+    result
+}
+
+// Folder-owned builds and TypeScript configs use the local directory name
+// as their project display prefix. Leave explicit project names untouched.
+priv fn export_project(owners: Roots, folders: Set<str>, build: str, language: str, project: str) -> str fails { ArtifactError } {
+    let folder = folders.contains(build)
+    if build.is_empty() || (!folder && language != "typescript") { return project.clone() }
+    let directory = if folder { std.path.normalize(build) } else { display_parent(build) }
+    let basename = std.path.file_name(directory) ?? return project.clone()
+    let marker = std.path.normalize(export_path(owners, directory)?)
+    if project == basename { return marker }
+    if project.starts_with("$basename:") { return "$marker${project[basename.len()..]}" }
+    project.clone()
+}
+
+priv fn export_architecture(mut out: str, move facts: ArchitectureFacts, owners: Roots, folders: Set<str>) fails { ArtifactError } {
+    for item in mut facts.files {
+        item.project = export_project(owners, folders, item.build, item.language, item.project)?
+        item.build = export_path(owners, item.build)?
+        item.file = export_path(owners, item.file)?
+    }
+    runtime_architecture(mut out, facts)
+}
+
+priv fn export_flows(mut out: str, inventory: FlowInventory, owners: Roots, folders: Set<str>, table: SymbolTable) fails { ArtifactError } {
+    let flows = export_flow_symbols(inventory.clone(), table) ?? fail invalid_field("flow symbol")
+    out.push("{")
+    wire_value(mut out, "version", flows.version)
+    wire_array(mut out, "functions")
+    for function in mut flows.functions {
+        let project = export_project(owners, folders, function.build, function.language, function.project)?
+        let file = export_path(owners, function.file)?
+        let build = export_path(owners, function.build)?
+        function.diagnostics = export_diagnostics(owners, function.diagnostics)
+        if !out.ends_with("[") { out.push(",") }
+        wire_function(mut out, function, file, build, project)
+    }
+    out.push("]}")
+}

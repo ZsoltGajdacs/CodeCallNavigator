@@ -1,0 +1,124 @@
+namespace ccn_core
+
+/// Each compiler result must carry its own preparation observations. A
+/// fingerprint from another selected target cannot cover a missing manifest.
+pub struct TargetResult { target: BuildTarget, graph: GraphData, inputs: Vec<FileFingerprint> }
+
+pub struct Composition { graph: GraphData, inputs: Vec<FileFingerprint>, analysis: Analysis }
+
+priv fn selected_order(a: BuildTarget, b: BuildTarget) -> Ordering {
+    path_order(a.path, b.path).then(a.kind.cmp(b.kind))
+}
+
+priv fn checked_selection(targets: [BuildTarget], mut results: Vec<TargetResult>) fails { InputError } {
+    if targets.is_empty() { fail InputError { message: "Select at least one build" } }
+    if targets.len() != results.len() { fail InputError { message: "Incomplete analysis target set" } }
+    let ordered = targets.to_vec()
+    ordered.sort_by { a, b => selected_order(a, b) }
+    results.sort_by { a, b => selected_order(a.target, b.target) }
+    for i in 0..ordered.len() {
+        let target = ordered[i]
+        if i > 0 && selected_order(ordered[i-1], target) == .Equal {
+            fail InputError { message: "Duplicate analysis target: ${target.path}" }
+        }
+        let actual = results[i].target
+        if !supported_build_kind(target.language, target.kind) || selected_order(target, actual) != .Equal ||
+            target.language != actual.language || target.cargo != actual.cargo {
+            fail InputError { message: "Missing or mismatched analysis result for ${target.path}" }
+        }
+    }
+}
+
+priv fn observed_build(target: BuildTarget, input: FileFingerprint) -> bool {
+    if input.kind != .File { return false }
+    if target.language != "java" { return input.path == target.path }
+    if (std.path.parent(input.path) ?? "") != target.path { return false }
+    let name = std.path.file_name(input.path) ?? ""
+    if target.kind == "maven" { name == "pom.xml" } else { gradle_file(name) }
+}
+
+priv fn check_observation(input: FileFingerprint) fails { InputError } {
+    if !input.path.starts_with("/") || input.path.contains("\0") || std.path.normalize(input.path) != input.path ||
+        !valid_input_hash(input.kind, input.hash) || input.missing != (input.kind == .Missing) {
+        fail InputError { message: "Invalid input observation for ${input.path}" }
+    }
+    for name in input.excluded_children {
+        if name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") {
+            fail InputError { message: "Invalid excluded child for ${input.path}" }
+        }
+    }
+}
+
+priv struct Observations {
+    inputs: Vec<FileFingerprint> = []
+    known: Map<str, u64> = Map.new()
+}
+
+priv fn add_observation(mut values: Observations, input: FileFingerprint) fails { InputError } {
+    check_observation(input)?
+    let item = input.clone()
+    item.excluded_children.sort()
+    item.excluded_children.dedup()
+    // Directory observations with distinct exclusions are independent.
+    let key = "${item.path}\0${std.json.encode(item.excluded_children)}"
+    if values.known.lookup(key) is .Some(position) {
+        let previous = values.inputs[position]
+        if previous.kind != item.kind || previous.hash != item.hash || previous.observation_policy != item.observation_policy {
+            fail InputError { message: "Conflicting observations for ${item.path}" }
+        }
+        return
+    }
+    values.known.insert(key, values.inputs.len())
+    values.inputs.push(item)
+}
+
+priv fn observed_inputs(results: [TargetResult], extra: [FileFingerprint]) -> Vec<FileFingerprint> fails { InputError } {
+    let values = Observations {}
+    for result in results {
+        let covered = false
+        for input in result.inputs {
+            add_observation(mut values, input)?
+            if observed_build(result.target, input) { covered = true }
+        }
+        if !covered { fail InputError { message: "Missing build observation for ${result.target.path}" } }
+    }
+    for input in extra { add_observation(mut values, input)? }
+    values.inputs
+}
+
+priv fn project_versions(results: [TargetResult]) -> str fails { InputError } {
+    let versions = Map.new<str, str>()
+    for result in results {
+        let text = result.graph.engine_versions
+        if text.is_empty() { continue }
+        let doc = artifact_document(text) ?? fail InputError { message: "Invalid compiler versions for ${result.target.path}" }
+        versions.insert(result.target.path.clone(), doc.root().encode())
+    }
+    let report = "{\"input_observation_policy\":\"scoped_v1\""
+    if versions.len() > 0 {
+        let keys = versions.keys()
+        keys.sort()
+        let entries = Vec.new<str>()
+        for key in keys {
+            if versions.get_view(key) is .Some(value) { entries.push("${std.json.encode(key)}:$value") }
+        }
+        report.push(",\"projects\":{${std.text.join(entries, ",")}}")
+    }
+    report.push("}")
+    report
+}
+
+/// Order by build identity before assigning offsets so completion order never
+/// changes graph ownership. Preserve unmapped inputs for final live verification.
+pub fn compose_targets(targets: [BuildTarget], move results: Vec<TargetResult>, extra: [FileFingerprint],
+                       owners: Roots) -> Composition fails { InputError } {
+    checked_selection(targets, mut results)?
+    let inputs = observed_inputs(results, extra)?
+    let versions = project_versions(results)?
+    let analysis = build_selected(inputs, targets, versions, owners)?
+    let state = GraphComposition {}
+    for result in move results { append_target(mut state, move result.graph, result.target.language)? }
+    let graph = finish_composition(move state)?
+    graph.engine_versions = versions
+    Composition { graph, inputs, analysis }
+}

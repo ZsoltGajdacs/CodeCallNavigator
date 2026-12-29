@@ -1,0 +1,87 @@
+namespace ccn_engine
+
+priv const WORKING_RETENTION: str = r#"{"status":"working_only","reason":"Git snapshot attribution unavailable in this engine build"}"#
+
+priv fn fingerprint_wire(inputs: [ccn_core.FileFingerprint]) -> str {
+    let rows = Vec.new<str>()
+    for input in inputs {
+        let kind = match input.kind { .File => "file", .Directory => "directory", .Missing => "missing" }
+        let policy = if input.observation_policy == .Legacy { "legacy" } else { "scoped_v1" }
+        let out = "{\"kind\":\"$kind\",\"observation_policy\":\"$policy\",\"path\":${std.json.encode(input.path)}"
+        out.push(",\"size\":${input.size},\"modified_ns\":${input.modified_ns},\"hash\":${std.json.encode(input.hash)}")
+        if input.missing { out.push(",\"missing\":true") }
+        if !input.excluded_children.is_empty() { out.push(",\"excluded_children\":${std.json.encode(input.excluded_children)}") }
+        out.push("}")
+        rows.push(move out)
+    }
+    query_list(rows)
+}
+
+priv fn root_wire(entries: [ccn_core.LogicalRoot]) -> str {
+    let rows = Vec.new<str>()
+    for entry in entries { rows.push("[${std.json.encode(entry.name)},${std.json.encode(entry.path)}]") }
+    query_list(rows)
+}
+
+priv fn complete_event(mut run: AnalysisRun, product: Publication) -> str {
+    let metrics = analysis_metrics(run)
+    let roots = root_wire(product.roots)
+    let digest = std.json.encode(product.digest)
+    if run.channel == "cli" { return "Published working graph (${product.digest})" }
+    if run.channel == "analysis_session" {
+        let elapsed = (run.last - run.started).to_f64() / 1000000.0
+        return activity(mut run, "\"state\":\"published\",\"generation\":$digest,\"roots\":$roots,\"metrics\":$metrics,\"analysis_milliseconds\":$elapsed,\"retention\":$WORKING_RETENTION")
+    }
+    let facts = fingerprint_wire(product.inputs)
+    "{\"event\":\"complete\",\"roots\":$roots,\"digest\":$digest,\"fingerprints\":$facts,\"engine_versions\":${std.json.encode(product.versions)},\"metrics\":$metrics,\"retention\":$WORKING_RETENTION}"
+}
+
+priv fn analysis_failed(mut run: AnalysisRun, error: AnalysisError, contract: u64) -> str {
+    let stopped = error.code == "cancelled"
+    transition(mut run, if stopped { .Cancelled } else { .Failed })
+    if run.channel != "analysis_session" { return failure_event(error, contract) }
+    let elapsed = (run.last - run.started).to_f64() / 1000000.0
+    if stopped { return activity(mut run, "\"state\":\"cancelled\",\"reason\":\"user_cancelled\",\"analysis_milliseconds\":$elapsed") }
+    let reason = "{\"code\":${std.json.encode(error.code)},\"message\":${std.json.encode(failure_text(error.message))}}"
+    activity(mut run, "\"state\":\"failed\",\"error\":$reason,\"analysis_milliseconds\":$elapsed${failure_fields(error, 2)}")
+}
+
+@derive(std.Json)
+priv struct AnalyzerChoice {
+    path: str, kind: str, language: str, backend: str, mode: str, version: str
+}
+
+// A source or configuration selected by this compiler belongs to the project
+// even when the dependency enumerator also reached it via a package alias.
+priv fn ts_dependencies(mut entries: Vec<ccn_core.DependencyInput>, job: TsPreparation) {
+    let paths = Set.new<str>()
+    for path in job.membership.dependency_inputs { let _ = paths.insert(path.clone()) }
+    for path in job.membership.configs { let _ = paths.remove(path) }
+    for path in job.membership.sources { let _ = paths.remove(path) }
+    for item in job.inputs {
+        if item.kind != .Missing && paths.contains(item.path) {
+            entries.push(ccn_core.DependencyInput { path: item.path.clone(), hash: item.hash.clone() })
+        }
+    }
+}
+
+priv fn analysis_metadata(analysis: ccn_core.Analysis, jobs: [TsPreparation], owners: ccn_core.Roots) -> str fails { AnalysisError } {
+    let analyzers = Vec.new<AnalyzerChoice>()
+    let entries = Vec.new<ccn_core.DependencyInput>()
+    for job in jobs {
+        let path = ccn_core.portable(owners, job.target.path) ?? job.target.path.clone()
+        let doc = std.json.Doc.parse(job.membership.versions) ?? fail AnalysisError { message: "Invalid TypeScript version" }
+        let version = query_string(doc.root(), "typescript") ?? fail AnalysisError { message: "Missing compiler version" }
+        analyzers.push(AnalyzerChoice { path, kind: job.target.kind.clone(), language: job.target.language.clone(),
+            backend: "TypeScript", mode: "compiler API", version })
+        ts_dependencies(mut entries, job)
+    }
+    analyzers.sort_by { a, b => a.path.cmp(b.path).then(a.kind.cmp(b.kind)).then(a.language.cmp(b.language)) }
+    let project = ccn_core.local_path(owners, "@repo/") ?? fail AnalysisError { message: "Missing project root" }
+    let identity = ccn_core.dependency_identity(std.path.normalize(project), move entries)
+    let builds = if analysis.selection is .Some(selection) { ccn_core.export_selection(selection) } else { "null" }
+    let out = "{\"builds\":$builds,\"targets\":${std.json.encode(analysis.targets)},\"roots\":${std.json.encode(analysis.roots)}"
+    out.push(",\"analyzers\":${std.json.encode(analyzers)},\"evidence_policy\":\"evaluated_build.v1\",\"engine_version\":${std.json.encode(engine_version())}")
+    out.push(",\"dependency_identity\":${std.json.encode(identity)},\"engine_versions\":${std.json.encode(analysis.engine_versions)}}")
+    out
+}

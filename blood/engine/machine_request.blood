@@ -1,6 +1,7 @@
 namespace ccn_engine
 
 priv struct EngineRequest {
+    paths: Vec<str> = []
     kind: str, project: str, failure_version: u64 = 0,
     targets: Vec<ccn_core.BuildTarget> = [], roots: Vec<ccn_core.LogicalRoot> = [],
     cargo: Option<ccn_core.CargoOptions> = .None,

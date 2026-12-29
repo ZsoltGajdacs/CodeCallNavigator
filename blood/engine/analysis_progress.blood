@@ -1,0 +1,117 @@
+namespace ccn_engine
+
+@derive(Copy, Eq)
+priv enum AnalysisPhase { Selection, Preparation, Normalization, Composition, Encoding, Verification, Publication, Complete, Cancelled, Failed }
+
+priv fn phase_name(phase: AnalysisPhase) -> str {
+    match phase {
+        .Selection => "selection", .Preparation => "preparation", .Normalization => "normalization",
+        .Composition => "composition", .Encoding => "encoding", .Verification => "verification",
+        .Publication => "publication", .Complete => "complete", .Cancelled => "cancelled", .Failed => "failed",
+    }
+}
+
+@derive(std.Json)
+priv struct StageCost { calls: u64 = 1, milliseconds: f64 }
+
+priv struct AnalysisRun {
+    channel: str
+    started: u64
+    last: u64
+    phase: AnalysisPhase = .Selection
+    stages: Map<str, StageCost> = Map.new()
+    sequence: u64 = 0
+}
+
+priv fn start_run(channel: str) -> AnalysisRun {
+    let now = std.perf.now_ns()
+    AnalysisRun { channel: channel.clone(), started: now, last: now }
+}
+
+priv fn next_phase(current: AnalysisPhase) -> Option<AnalysisPhase> {
+    match current {
+        .Selection => .Some(.Preparation), .Preparation => .Some(.Normalization),
+        .Normalization => .Some(.Composition), .Composition => .Some(.Encoding),
+        .Encoding => .Some(.Verification), .Verification => .Some(.Publication),
+        .Publication => .Some(.Complete), _ => .None,
+    }
+}
+
+priv fn transition(mut run: AnalysisRun, phase: AnalysisPhase) {
+    // All transitions are internal. No externally supplied phase is executed.
+    assert next_phase(run.phase).is_some()
+    assert phase == .Cancelled || phase == .Failed || next_phase(run.phase) == .Some(phase)
+    let now = std.perf.now_ns()
+    run.stages.insert(phase_name(run.phase), StageCost { milliseconds: (now - run.last).to_f64() / 1000000.0 })
+    run.phase = phase
+    run.last = now
+}
+
+priv fn analysis_metrics(run: AnalysisRun) -> str {
+    let complete = run.phase == .Complete
+    let elapsed = (run.last - run.started).to_f64() / 1000000.0
+    "{\"schema\":\"codecallnavigator.performance.v1\",\"complete\":$complete,\"elapsed_milliseconds\":$elapsed,\"stages\":${std.json.encode(run.stages)},\"counters\":{}}"
+}
+
+priv fn activity(mut run: AnalysisRun, fields: str) -> str {
+    run.sequence += 1
+    "{\"version\":1,\"sequence\":${run.sequence},\"kind\":\"activity\",\"activity\":{\"version\":1,\"runs_started\":1,\"run\":1,\"input_revision\":null,$fields}}"
+}
+
+priv fn progress(mut run: AnalysisRun, message: str) needs { std.sys.Stdio } fails { AnalysisError } {
+    if run.channel == "cli" { std.sys.Stdio.eprintln(message)
+        return }
+    let text = std.json.encode(message)
+    let line = if run.channel == "analysis_session" {
+        activity(mut run, "\"state\":\"running\",\"debounce_milliseconds\":0,\"wait_milliseconds\":0,\"progress_message\":$text")
+    } else { "{\"event\":\"progress\",\"message\":$text}" }
+    emit_line(line) ?? fail cancelled_analysis()
+}
+
+priv fn cancelled_analysis() -> AnalysisError { AnalysisError { code: "cancelled", message: "Analysis cancelled" } }
+
+priv fn attributed(move error: AnalysisError, target: ccn_core.BuildTarget, phase: str) -> AnalysisError {
+    if error.code == "failed" && !error.message.contains("cleanup unverified") {
+        error.target = .Some(ccn_core.build_identity(target))
+        error.phase = phase.clone()
+    }
+    error
+}
+
+priv fn failure_text(message: str) -> str {
+    let out = ""
+    let i = 0u64
+    for ch in message.chars() {
+        if i == 4096 { out.push(" … [truncated]")
+            break }
+        std.text.push_char(mut out, ch)
+        i += 1
+    }
+    out
+}
+
+priv fn failure_fields(error: AnalysisError, version: u64) -> str {
+    let out = ""
+    if version >= 1 && error.target is .Some(target) && error.code == "failed" {
+        out.push(",\"target\":{\"target\":${std.json.encode(target)},\"phase\":${std.json.encode(error.phase)}}")
+        if version >= 2 { out.push(",\"details\":{\"origin\":\"analysis_engine\"}") }
+    }
+    out
+}
+
+priv fn failure_event(error: AnalysisError, contract: u64) -> str {
+    let message = std.json.encode(failure_text(error.message))
+    let typed = if contract == 0 { "" } else { ",\"code\":${std.json.encode(error.code)}${failure_fields(error, contract)}" }
+    "{\"event\":\"failed\",\"message\":$message$typed}"
+}
+
+test "analysis phases end once and legacy failures omit typed target information" {
+    let run = start_run("cli")
+    transition(mut run, .Preparation)
+    transition(mut run, .Cancelled)
+    assert next_phase(run.phase).is_none() && run.stages.len() == 2
+    let error = AnalysisError { message: "failure", phase: "preparation", target: .Some(ccn_core.BuildIdentity { path: "target", kind: "typescript" }) }
+    assert !failure_event(error, 0).contains("target")
+    assert failure_event(error, 1).contains("target") && !failure_event(error, 1).contains("details")
+    assert failure_event(error, 2).contains("analysis_engine")
+}

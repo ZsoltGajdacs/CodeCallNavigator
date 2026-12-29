@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-28T20:39:12Z'
+updated_date: '2026-12-29T11:52:05Z'
 ---
 ## TASK-150 reference and restore
 
@@ -440,3 +440,9 @@ Apple Silicon from 643232f through the TASK-167 changes passed all 257 core case
 FlowQueries pairs the Blood CLI with Rust entrypoints/query/resources.rs and flow_expansion.rs. Ordinary results resolve selected checkout paths while expansions retain portable owners. The session lazily indexes a validated inventory, reports load time and a runtime-specific byte estimate, and releases only the requested generation and roots. The estimate covers stored payloads and index keys and does not measure RSS. Keep the explicit wire encoding until standard Blood serialization preserves Rust tags, omission rules and compact byte budgets.
 
 The Apple Silicon selector from 643232f passed all 264 Blood core cases and 369 Python integration cases. Seven paired flow cases cover saved source ownership, diagnostics, expansion choices and limits, an escaped 24 MiB response, unmapped secondary checkout, publication replacement, status, release, corruption and repair. QueryCancellation verifies termination while waiting for the real library lock. Cancellation is cooperative between processing steps and cannot interrupt an in-progress decompression. Final verification passed 72 of 75 stages including performance and cleanup. C# desktop, flow comparison and flow expansion acceptance still await an unlocked Mac.
+
+## TASK-169 Shared analysis lifecycle
+
+AnalysisPublication and AnalysisLifecycle exercise the command, serve-once v2 and initial analysis-session v1 attempt against the Rust session, composition and analysis entry point contracts. A real project-local TypeScript compiler produces the graph. Rust and Blood read the same published generation. Cases cover progress and stage costs, busy and stale leases, invalid and incomplete builds, input changes, split cancellation controls, retention and successful retry.
+
+The 0.0.26 Apple Silicon selector from 643232f passed 81 of 84 stages including all five lifecycle cases, 271 core tests, 374 Python integration cases, performance and cleanup. The locked desktop deferred C# desktop, saved comparison and expansion checks. Linux ARM64 passed all 13 cloud stages. Replace one-shot TypeScript extraction after worker reuse, crash recovery and diagnostics pass TASK-173. Explicit boundary configuration, continuous observation and Git retention remain with TASK-175 through TASK-177.

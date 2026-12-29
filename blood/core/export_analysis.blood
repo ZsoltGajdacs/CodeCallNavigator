@@ -1,0 +1,83 @@
+namespace ccn_core
+
+priv fn export_observations(mut out: str, name: str, inputs: [AnalysisInput]) {
+    wire_array(mut out, name)
+    for item in inputs {
+        wire_row(mut out)
+        wire_value(mut out, "path", item.path)
+        let kind = match item.kind { .File => "file", .Directory => "directory", .Missing => "missing" }
+        wire_value(mut out, "kind", kind)
+        wire_value(mut out, "hash", item.hash)
+        if !item.excluded_children.is_empty() { wire_value(mut out, "excluded_children", item.excluded_children) }
+        out.push("}")
+    }
+    out.push("]")
+}
+
+/// Both graph provenance and the catalog metadata omit unset Cargo options.
+pub fn export_selection(selection: SavedSelection) -> str {
+    let out = "{"
+    wire_value(mut out, "version", selection.version)
+    wire_value(mut out, "complete", selection.complete)
+    wire_array(mut out, "targets")
+    for item in selection.targets {
+        wire_row(mut out)
+        wire_value(mut out, "path", item.path)
+        wire_value(mut out, "kind", item.kind)
+        wire_value(mut out, "language", item.language)
+        if item.cargo is .Some(cargo) { wire_value(mut out, "cargo", cargo) }
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}
+
+priv fn export_refresh(mut out: str, refresh: RefreshInputs) {
+    wire_key(mut out, "refresh_inputs")
+    out.push("{")
+    wire_value(mut out, "version", refresh.version)
+    wire_value(mut out, "complete", refresh.complete)
+    if refresh.binding_policy is .Some(policy) { wire_value(mut out, "binding_policy", policy) }
+    wire_value(mut out, "owned_bytecode_directories", refresh.owned_bytecode_directories)
+    export_observations(mut out, "directories", refresh.directories)
+    out.push("}")
+}
+
+priv fn export_roles(mut out: str, roles: RoleDeclaration) {
+    wire_key(mut out, "functional_core")
+    out.push("{")
+    match roles {
+        .Invalid => wire_value(mut out, "status", "invalid"),
+        .Declared { core, shell } => {
+            wire_value(mut out, "status", "declared")
+            wire_value(mut out, "core", core)
+            wire_value(mut out, "shell", shell)
+        },
+    }
+    out.push("}")
+}
+
+priv fn export_analysis(mut out: str, analysis: Analysis) {
+    wire_key(mut out, "analysis")
+    out.push("{")
+    wire_value(mut out, "observation_policy", if analysis.observation_policy == .Legacy { "legacy" } else { "scoped_v1" })
+    wire_value(mut out, "version", analysis.version)
+    wire_value(mut out, "targets", analysis.targets)
+    if analysis.selection is .Some(selection) {
+        wire_key(mut out, "selection")
+        out.push(export_selection(selection))
+    }
+    if analysis.refresh_inputs is .Some(refresh) { export_refresh(mut out, refresh) }
+    if analysis.functional_core is .Some(roles) { export_roles(mut out, roles) }
+    wire_value(mut out, "roots", analysis.roots)
+    wire_value(mut out, "engine_versions", analysis.engine_versions)
+    export_observations(mut out, "inputs", analysis.inputs)
+    wire_array(mut out, "limitations")
+    for item in analysis.limitations {
+        wire_row(mut out)
+        wire_value(mut out, "code", item.code)
+        wire_value(mut out, "count", item.count)
+        out.push("}")
+    }
+    out.push("]}")
+}

@@ -1,6 +1,8 @@
 namespace ccn_engine
 
-pub struct StoreError { message: str }
+@derive(Copy, Eq)
+pub enum StoreFailure { Other, Busy, MissingGraph, GenerationChanged }
+pub struct StoreError { message: str, reason: StoreFailure = .Other }
 
 pub extern service Storage {
     fn dir(path: [u8], create: u64) -> i64 = "ccn_file_dir"
@@ -55,7 +57,8 @@ pub fn store_lock(path: str, exclusive: bool, wait: bool, cancelled: () -> bool)
     loop {
         if cancelled() { fail StoreError { message: "Cancelled waiting for $path" } }
         let fd = Storage.open(path, if exclusive { 2 } else { 1 })
-        if fd != -2 || !wait { return checked_file(fd, "lock", path)? }
+        if fd != -2 { return checked_file(fd, "lock", path)? }
+        if !wait { fail StoreError { message: "Graph lock busy: $path", reason: .Busy } }
     }
 }
 

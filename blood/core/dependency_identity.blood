@@ -1,0 +1,23 @@
+namespace ccn_core
+
+@derive(Eq)
+pub struct DependencyInput { path: str, hash: str }
+
+/// Match the Rust BTreeSet of (Path, hash) pairs. Compare paths before JSON
+/// escaping. Only project-owned dependencies are relative to the checkout.
+pub fn dependency_identity(project: str, move entries: Vec<DependencyInput>) -> str {
+    let prefix = directory_prefix(project)
+    for entry in mut entries {
+        if entry.path == project { entry.path = "" }
+        else if entry.path.starts_with(prefix) { entry.path = entry.path[prefix.len()..].clone() }
+    }
+    entries.sort_by { a, b => path_order(a.path, b.path).then(a.hash.cmp(b.hash)) }
+    entries.dedup()
+    let out = "["
+    for entry in entries {
+        if !out.ends_with("[") { out.push(",") }
+        out.push("[${std.json.encode(entry.path)},${std.json.encode(entry.hash)}]")
+    }
+    out.push("]")
+    graph_digest(out)
+}

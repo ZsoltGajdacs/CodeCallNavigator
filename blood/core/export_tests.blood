@@ -1,0 +1,93 @@
+namespace ccn_core
+
+test "portable export preserves selected targets, identities, sites and typed owner displays" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/checkout/app" }])?
+    let file = "/checkout/app/src/main.ts"
+    let build = "/checkout/app/tsconfig.json"
+    let target = BuildTarget { path: build.clone(), language: "typescript", kind: "typescript" }
+    let saved = build_selected([FileFingerprint { path: file.clone(), kind: .Missing, hash: "" }], [target], "{}", owners)?
+    saved.refresh_inputs = .Some(RefreshInputs { complete: true, binding_policy: .Some("direct.v1") })
+    saved.functional_core = .Some(.Declared { core: ["domain"], shell: ["ui"] })
+    let caller = Node { id: "compiler:1", project: "app:web", language: "typescript", build: build.clone(), file: file.clone(),
+        container: "src/main.ts", r#namespace: "src", label: "<callback:1>" }
+    let site = SourceSite { file: file.clone(), line: 1 }
+    let fact = RelationshipEvidence { rule: "r", version: 1, semantics: "reference", invocation: site.clone(),
+        registration: .Some(site), supporting_symbols: ["compiler:1"] }
+    let graph = GraphData { nodes: [caller], entry_points: .Some(EntryPoints { candidates: ["compiler:1"] }),
+        diagnostics: ["read $file"], roots: ["/checkout/app"],
+        edges: [Edge { source: 0, target: 0, count: 2, certainty: .Possible, evidence: [fact] }] }
+    graph.export_identities.insert("compiler:1", "literal key")
+    let wire = export_graph(graph, owners, saved)?
+    assert !wire.contains("/checkout") && !wire.contains("compiler:1")
+    assert !wire.contains("fingerprints") && !wire.contains("export_identities") && !wire.contains("\"cargo\":null")
+    let doc = artifact_document(wire)?
+    let value = decode_artifact(doc.root())?
+    let node = value.graph.nodes[0]
+    assert node.id == four_strings("typescript", "@repo/tsconfig.json", "@repo/src/main.ts", "literal key")
+    assert node.project == "@repo:web" && node.container == "@repo/src/main.ts" && node.r#namespace == "@repo/src"
+    assert value.graph.entry_points is .Some(entries) && entries.candidates[0] == node.id
+    assert value.graph.edges[0].evidence[0].supporting_symbols[0] == node.id
+    assert value.graph.edges[0].evidence[0].registration is .Some(reg) && reg.file == node.file
+    assert value.analysis is .Some(analysis) && analysis.selection == saved.selection && analysis.inputs == saved.inputs
+    assert value.analysis is .Some(provenance) && provenance.refresh_inputs is .Some(refresh) && refresh.complete
+    assert graph.nodes[0].id == "compiler:1"
+}
+
+test "portable flow rewrite relocates body ownership and targets but keeps source literals" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/checkout" }])?
+    let graph = hydrate_graph(PortableArtifact { graph: portable_query_flow()?, analysis: .None }, owners)?
+    if graph.architecture.take() is .Some(facts) {
+        facts.files[0].content = "/checkout/source"
+        graph.architecture = .Some(facts)
+    }
+    let wire = export_graph(graph, owners, Analysis {})?
+    let parts = split_artifact(wire)?
+    let doc = artifact_document(complete_artifact(parts.structure, parts.flows)?)?
+    let result = decode_artifact(doc.root())?
+    let table = symbol_table(graph, owners)?
+    let function = lookup_flow(result.graph, export_symbol(table, "a")?)?
+    assert function.file == "@repo/Main.java" && function.project == "@repo:api"
+    let calls = flow_calls(function)
+    assert calls[0].targets.len() == 2 && calls[0].targets[0].symbol != "b"
+    assert result.graph.architecture is .Some(facts) && facts.files[0].content == "/checkout/source"
+}
+
+test "export rejects semantic collisions and ownership outside configured roots" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/checkout" }])?
+    let graph = GraphData { nodes: [Node { id: "a" }, Node { id: "b" }] }
+    graph.export_identities.insert("a", "same")
+    graph.export_identities.insert("b", "same")
+    assert (try export_graph(graph, owners, Analysis {})).is_err()
+    let outside = GraphData { architecture: .Some(ArchitectureFacts { files: [FileFacts { file: "/outside/source" }] }) }
+    assert (try export_graph(outside, owners, Analysis {})).is_err()
+}
+
+test "canonical export follows routes and calls after graph reordering and retains Cargo choices" {
+    let owners = roots([LogicalRoot { name: "repo", path: "/app" }])?
+    let build = "/app/Cargo.toml"
+    let file = "/app/web.rs"
+    let target = BuildTarget { path: build.clone(), language: "rust", kind: "cargo",
+        cargo: .Some(CargoOptions { features: ["web"], no_default_features: true }) }
+    let saved = build_selected([], [target], "{}", owners)?
+    let site = SourceSite { file: file.clone(), line: 42 }
+    let route = RouteFact { symbol: .Some("a"), build: build.clone(), application: "api", framework: "axum",
+        kind: "http", path: .Some("/health"), site: site.clone() }
+    let usage = BoundaryUse { symbol: "z", build: build.clone(), application: "api", kind: "http",
+        path: "/health", site, rule: "client", flow: false }
+    let graph = GraphData { boundaries: .Some(BoundaryInventory { routes: [route], uses: [usage] }),
+        nodes: [Node { id: "z", build: build.clone(), file: file.clone(), language: "rust" },
+                Node { id: "a", build: build.clone(), file: file.clone(), language: "rust" }],
+        edges: [Edge { source: 0, target: 1, count: 1, certainty: .Direct }] }
+    let wire = export_graph(graph, owners, saved)?
+    graph.nodes.reverse()
+    graph.edges[0].source = 1
+    graph.edges[0].target = 0
+    assert export_graph(graph, owners, saved)? == wire
+    let doc = artifact_document(wire)?
+    let artifact = decode_artifact(doc.root())?
+    assert artifact.analysis is .Some(analysis) && analysis.selection == saved.selection
+    let edge = artifact.graph.edges[0]
+    assert artifact.graph.boundaries is .Some(b) && b.routes[0].symbol == .Some(artifact.graph.nodes[edge.target.to_u64()].id.clone())
+    assert artifact.graph.boundaries is .Some(c) && c.uses[0].symbol == artifact.graph.nodes[edge.source.to_u64()].id
+    assert artifact.graph.boundaries is .Some(d) && d.uses[0].site.file == "@repo/web.rs"
+}

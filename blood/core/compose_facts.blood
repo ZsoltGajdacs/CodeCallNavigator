@@ -1,0 +1,71 @@
+namespace ccn_core
+
+priv fn append_boundaries(mut state: GraphComposition, move inventory: BoundaryInventory) {
+    state.has_boundaries = true
+    for route in move inventory.routes {
+        unique_labels(mut route.methods)
+        unique_labels(mut route.restrictions)
+        let key = "{"
+        runtime_route(mut key, route)
+        key.push("}")
+        state.routes.insert(key, route)
+    }
+    for usage in move inventory.uses {
+        let key = "{"
+        runtime_usage(mut key, usage)
+        key.push("}")
+        state.uses.insert(key, usage)
+    }
+}
+
+priv fn composed_boundaries(move routes: Map<str, RouteFact>, move uses: Map<str, BoundaryUse>) -> BoundaryInventory {
+    let inventory = BoundaryInventory {}
+    let paths = routes.keys()
+    paths.sort()
+    for path in paths {
+        if routes.remove(path) is .Some(route) { inventory.routes.push(route) }
+    }
+    let keys = uses.keys()
+    keys.sort()
+    for key in keys {
+        if uses.remove(key) is .Some(usage) { inventory.uses.push(usage) }
+    }
+    inventory
+}
+
+priv fn file_owner_order(a: FileFacts, b: FileFacts) -> Ordering {
+    a.build.cmp(b.build).then(a.project.cmp(b.project)).then(a.language.cmp(b.language)).then(a.file.cmp(b.file))
+}
+
+priv fn same_compiler_facts(a: FileFacts, b: FileFacts) -> bool {
+    if a.content != b.content || a.is_test != b.is_test || a.is_interface != b.is_interface ||
+       a.application_module_open != b.application_module_open || a.namespaces != b.namespaces ||
+       a.names != b.names || a.kinds != b.kinds || a.annotations != b.annotations ||
+       a.method_annotations != b.method_annotations || a.base_types != b.base_types ||
+       a.annotated_interfaces != b.annotated_interfaces || a.package_annotations != b.package_annotations {
+        return false
+    }
+    let first = "{"
+    let second = "{"
+    runtime_declarations(mut first, a.type_declarations)
+    runtime_declarations(mut second, b.type_declarations)
+    first == second
+}
+
+priv fn composed_files(move files: Vec<FileFacts>) -> ArchitectureFacts fails { InputError } {
+    files.sort_by { a, b => file_owner_order(a, b) }
+    let facts = ArchitectureFacts {}
+    for file in move files {
+        if !facts.files.is_empty() {
+            let previous = facts.files[facts.files.len() - 1]
+            if file_owner_order(previous, file) == .Equal {
+                if !same_compiler_facts(previous, file) {
+                    fail InputError { message: "Architecture source facts changed between compile contexts: ${file.file}" }
+                }
+                continue
+            }
+        }
+        facts.files.push(file)
+    }
+    facts
+}

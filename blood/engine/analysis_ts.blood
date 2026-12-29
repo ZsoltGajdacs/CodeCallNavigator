@@ -1,0 +1,50 @@
+namespace ccn_engine
+
+priv struct TsPreparation {
+    target: ccn_core.BuildTarget
+    membership: ccn_core.TsMembership
+    owners: Map<str, str>
+    inputs: Vec<ccn_core.FileFingerprint>
+}
+
+priv fn ts_prepare_metadata(config: str, cancelled: () -> bool) -> ccn_core.TsMetadata
+    needs { Storage, Processes, std.sys.Env, std.sys.Process } fails { AnalysisError } {
+    let text = ts_adapter("prepare", config, cancelled)?
+    match try ccn_core.compiler_ts_metadata(text) {
+        .Ok(value) => value,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+}
+
+priv fn prepare_ts(target: ccn_core.BuildTarget, cancelled: () -> bool) -> TsPreparation
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let metadata = ts_prepare_metadata(target.path, cancelled)?
+    let inputs = capture_excluding_inputs(metadata.paths, [])?
+    inputs.append_move(capture_excluding_inputs(metadata.watch_roots, metadata.output_roots)?)
+    TsPreparation { target: target.clone(), membership: metadata.membership, owners: metadata.owners, inputs }
+}
+
+priv fn ts_same_inputs(prepared: TsPreparation, current: ccn_core.TsMetadata) -> bool {
+    if prepared.membership != current.membership || current.owners.len() != prepared.owners.len() { return false }
+    for file in prepared.owners.keys_view() {
+        if current.owners.lookup(file) != prepared.owners.lookup(file) { return false }
+    }
+    true
+}
+
+priv fn extract_ts(prepared: TsPreparation, cancelled: () -> bool) -> ccn_core.GraphData
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    verify_inputs(prepared.inputs)?
+    let text = ts_adapter("analyze", prepared.target.path, cancelled)?
+    // One-shot analysis creates its own compiler context. Re-enumerate the
+    // selected files as well as verifying the original content observations.
+    let current = ts_prepare_metadata(prepared.target.path, cancelled)?
+    if !ts_same_inputs(prepared, current) {
+        fail AnalysisError { message: "TypeScript preparation changed during extraction", code: "inputs_changed" }
+    }
+    verify_inputs(prepared.inputs)?
+    match try ccn_core.compiler_ts_graph(text, prepared.membership.versions) {
+        .Ok(value) => value,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+}

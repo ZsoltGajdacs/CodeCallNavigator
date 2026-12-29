@@ -1,0 +1,51 @@
+namespace ccn_engine
+
+priv fn ts_output(path: str) -> str needs { Storage } fails { StoreError } {
+    let fd = store_open(path)?
+    let result = try store_read(fd, 268435456)
+    store_close(fd)
+    match result { .Ok(bytes) => file_text(bytes)?, .Err(error) => fail error }
+}
+
+priv fn ts_run(job: CompilerJob, output: str, cancelled: () -> bool) -> str
+    needs { Processes, Storage } fails { AnalysisError } {
+    if (try run_compilers([job.clone()], false, cancelled)) is .Err(error) {
+        let code = if error.message == "Analysis cancelled" { "cancelled" }
+            else if error.message.contains("TypeScript input changed") { "inputs_changed" }
+            else { "failed" }
+        fail AnalysisError { message: error.message, code }
+    }
+    match try ts_output(output) {
+        .Ok(text) => text,
+        .Err(error) => fail AnalysisError { message: "Reading TypeScript compiler output: ${error.message}" },
+    }
+}
+
+priv fn ts_script() -> str needs { Storage, std.sys.Env, std.sys.Process } fails { StoreError } {
+    analyzer_path(discover_resources(engine_build())?, .TypeScript)?
+}
+
+priv fn ts_adapter(mode: str, config: str, cancelled: () -> bool) -> str
+    needs { Storage, Processes, std.sys.Env, std.sys.Process } fails { AnalysisError } {
+    let script = match try ts_script() {
+        .Ok(path) => path,
+        .Err(error) => fail AnalysisError { message: error.message },
+    }
+    let base = store_realpath(std.sys.Env.var("TMPDIR") ?? "/tmp") ??
+        fail AnalysisError { message: "Cannot resolve compiler temporary directory" }
+    let output = "$base/ccn-ts-${std.perf.now_ns()}.json"
+    let staging = "$output.tmp"
+    // The pinned adapter truncates staging, then renames it over output.
+    // Exclusively reserve both as private files before spawning Node.
+    store_reserve(output) ?? fail AnalysisError { message: "Cannot reserve TypeScript output" }
+    if (try store_reserve(staging)) is .Err(error) {
+        store_remove(output) ?? fail AnalysisError { message: "Cannot clean up TypeScript output" }
+        fail AnalysisError { message: error.message }
+    }
+    let job = CompilerJob { argv: ["node", script, mode.clone(), config.clone(), output.clone()] }
+    let result = try ts_run(job, output, cancelled)
+    let staged = try store_remove(staging)
+    let finished = try store_remove(output)
+    if staged.is_err() || finished.is_err() { fail AnalysisError { message: "Cannot clean up TypeScript output" } }
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}

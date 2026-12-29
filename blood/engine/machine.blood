@@ -16,15 +16,36 @@ priv fn perform_request(mut frames: Frames, move request: EngineRequest) -> str 
         let removed = project_clear_cache(request.project)?
         return "{\"event\":\"cache_cleared\",\"removed_files\":$removed}"
     }
-    if request.kind != "analysis_session" && cancellation_pending(mut frames) { fail CliError { message: "Analysis cancelled" } }
-    if request.kind == "analyze" || request.kind == "analysis_session" {
-        if (try ccn_core.configure_cargo(mut request.targets, request.cargo)) is .Err(problem) {
-            fail CliError { message: problem.message }
-        }
+    if cancellation_pending(mut frames) { fail CliError { message: "Analysis cancelled" } }
+    fail CliError { message: "Snapshot preparation unavailable in this engine build" }
+}
+
+priv fn analyze_command(cmd: Command) -> str needs { Processes, Storage, Database, Codec, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let request = EngineRequest { kind: "cli", project: cmd.project.clone(), roots: cmd.roots.clone(),
+        paths: cmd.targets.clone(), cargo: cmd.cargo.clone() }
+    let run = start_run("cli")
+    match try analyze(mut run, request, { => engine_cancelled() }) {
+        .Ok(product) => complete_event(mut run, product),
+        .Err(error) => {
+            transition(mut run, if error.code == "cancelled" { .Cancelled } else { .Failed })
+            fail CliError { message: error.message }
+        },
     }
-    let _ = project_canonical(request.project)?
-    if request.kind == "analysis_session" && session_stopped(mut frames)? { return "" }
-    fail CliError { message: "Analysis unavailable in this engine build" }
+}
+
+priv fn machine_attempt(mut frames: Frames, request: EngineRequest) -> u8 needs { Processes, Storage, Database, Codec, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let run = start_run(request.kind)
+    match try analyze(mut run, request, { => cancellation_pending(mut frames) }) {
+        .Ok(product) => {
+            emit_line(complete_event(mut run, product))?
+            0
+        },
+        .Err(error) => {
+            emit_line(analysis_failed(mut run, error, request.failure_version))?
+            if request.kind == "analysis_session" { return 0 }
+            fail CliError { message: error.message }
+        },
+    }
 }
 
 priv fn serve_failure(message: str, contract: u64) -> u8 needs { std.sys.Stdio } fails { CliError } {
@@ -34,13 +55,14 @@ priv fn serve_failure(message: str, contract: u64) -> u8 needs { std.sys.Stdio }
     fail CliError { message: message.clone() }
 }
 
-priv fn serve_once() -> u8 needs { std.sys.Stdio, Processes, Storage, std.sys.Env, std.sys.Fs } fails { CliError } {
+priv fn serve_once() -> u8 needs { std.sys.Stdio, Processes, Storage, Database, Codec, std.sys.Env, std.sys.Process, std.sys.Fs } fails { CliError } {
     emit_line("{\"event\":\"hello\",\"version\":2}")?
     let frames = Frames {}
     let request = match try initial_request(mut frames, false) {
         .Err(error) => return serve_failure(error.message, 0)?,
         .Ok(value) => value ?? return serve_failure("No engine request received", 0)?,
     }
+    if request.kind == "analyze" { return machine_attempt(mut frames, request)? }
     let contract = request.failure_version
     match try perform_request(mut frames, move request) {
         .Err(error) => serve_failure(error.message, contract)?,
@@ -51,17 +73,17 @@ priv fn serve_once() -> u8 needs { std.sys.Stdio, Processes, Storage, std.sys.En
     }
 }
 
-priv fn analysis_stream() -> u8 needs { std.sys.Stdio, Processes, Storage, std.sys.Env, std.sys.Fs } fails { CliError } {
-    let frames = Frames {}
+priv fn analysis_stream() -> u8 needs { std.sys.Stdio, Processes, Storage, Database, Codec, std.sys.Env, std.sys.Process, std.sys.Fs } fails { CliError } {
+    let frames = Frames { session: true }
     let message = match try initial_request(mut frames, true) {
         .Err(error) => error.message,
         .Ok(value) => {
             let request = value ?? return 0
-            match try perform_request(mut frames, move request) {
+            match try session_stopped(mut frames) {
                 .Err(error) => error.message,
-                .Ok(output) => {
-                    if !output.is_empty() { emit_line(output)? }
-                    return 0
+                .Ok(stopped) => {
+                    if stopped { return 0 }
+                    return machine_attempt(mut frames, request)?
                 },
             }
         },

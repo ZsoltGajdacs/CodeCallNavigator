@@ -1,4 +1,12 @@
+FROM node:24-trixie-slim AS compiler
+WORKDIR /opt/ts
+RUN npm install --ignore-scripts --no-audit --no-fund --save-exact \
+    typescript@6.0.3 react@19.3.1 react-dom@19.3.1 next@16.5.3
+
 FROM python:3.13-slim-trixie
+COPY --from=compiler /usr/local/bin/node /usr/local/bin/node
+COPY --from=compiler /opt/ts/node_modules /opt/ts/node_modules
+ENV CODECALLNAVIGATOR_TS_NODE_MODULES=/opt/ts/node_modules
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates clang curl git libc6-dev lsof procps \
     && rm -rf /var/lib/apt/lists/*

@@ -1,0 +1,122 @@
+namespace ccn_core
+
+priv struct GraphComposition {
+    graph: GraphData = GraphData { entry_points: .Some(EntryPoints {}) }
+    identities: Map<str, u32> = Map.new()
+    shared: Set<ComposedEdge> = Set.new()
+    files: Vec<FileFacts> = []
+    routes: Map<str, RouteFact> = Map.new()
+    uses: Map<str, BoundaryUse> = Map.new()
+    has_boundaries: bool = false
+}
+
+@derive(Eq, Hash)
+priv struct ComposedEdge {
+    source: u32, target: u32, count: u32, kind: str, certainty: str, provenance: str, evidence: str
+}
+
+// Evidence order and repeated supporting IDs do not change the meaning of
+// an edge. Normalize only the key. Retain the original emitted facts.
+priv fn composed_edge(edge: Edge) -> ComposedEdge fails { InputError } {
+    let facts = Vec.new<str>()
+    if !edge.evidence.is_empty() {
+        let copy = edge.clone()
+        for item in mut copy.evidence {
+            item.supporting_symbols.sort()
+            item.supporting_symbols.dedup()
+        }
+        let doc = artifact_document(runtime_evidence(copy)) ?? fail InputError { message: "Invalid relationship evidence" }
+        let array = doc.root()
+        let rows = array.elems()
+        while rows.next(array) is .Some(row) {
+            let text = canonical_object(row, .Evidence, GraphSlot {}) ?? fail InputError { message: "Invalid evidence qualifiers" }
+            facts.push(text)
+        }
+        facts.sort()
+        facts.dedup()
+    }
+    ComposedEdge { source: edge.source, target: edge.target, count: edge.count, kind: edge.kind.clone(),
+        certainty: certainty_tag(edge.certainty), provenance: edge.provenance.clone(), evidence: std.text.join(facts, "\0") }
+}
+
+priv fn append_nodes(mut state: GraphComposition, move nodes: Vec<Node>, language: str) -> Vec<u32> fails { InputError } {
+    let offsets = Vec.new<u32>()
+    for node in move nodes {
+        if node.language != language { fail InputError { message: "Foreign language symbol: ${node.id}" } }
+        if state.identities.lookup(node.id) is .Some(index) {
+            if language != "typescript" || runtime_node(node) != runtime_node(state.graph.nodes[index.to_u64()]) {
+                fail InputError { message: "Duplicate graph identity: ${node.id}" }
+            }
+            offsets.push(index)
+        } else {
+            if state.graph.nodes.len() >= std.u32.MAX.to_u64() { fail InputError { message: "Too many graph nodes" } }
+            let index = state.graph.nodes.len().to_u32()
+            state.identities.insert(node.id.clone(), index)
+            state.graph.nodes.push(node)
+            offsets.push(index)
+        }
+    }
+    offsets
+}
+
+priv fn append_entries(mut current: Option<EntryPoints>, move part: Option<EntryPoints>) {
+    let .Some(entries) = current.take() else { return }
+    let .Some(incoming) = part else { return }
+    entries.framework_entries.append_move(move incoming.framework_entries)
+    entries.candidates.append_move(move incoming.candidates)
+    entries.application_starts.append_move(move incoming.application_starts)
+    current = .Some(entries)
+}
+
+priv fn validate_part(graph: GraphData) fails { InputError } {
+    if (try validate_graph(graph)) is .Err(error) { fail InputError { message: error.message.clone() } }
+}
+
+priv fn append_target(mut state: GraphComposition, move part: GraphData, language: str) fails { InputError } {
+    validate_part(part)?
+    let offsets = append_nodes(mut state, move part.nodes, language)?
+    for edge in move part.edges {
+        edge.source = offsets[edge.source.to_u64()]
+        edge.target = offsets[edge.target.to_u64()]
+        if language != "typescript" || state.shared.insert(composed_edge(edge)?) {
+            state.graph.edges.push(edge)
+        }
+    }
+    for (id, semantic) in part.export_identities.into_entries() {
+        if state.graph.export_identities.get_view(id) is .Some(previous) && previous != semantic {
+            fail InputError { message: "Conflicting export identity: $id" }
+        }
+        state.graph.export_identities.insert(id.clone(), semantic.clone())
+    }
+    if part.architecture is .Some(facts) { state.files.append_move(move facts.files) }
+    if part.boundaries is .Some(inventory) { append_boundaries(mut state, move inventory) }
+    if (try merge_flow_inventory(mut state.graph.flow_inventory, move part.flow_inventory)) is .Err(error) {
+        fail InputError { message: error.message.clone() }
+    }
+    append_entries(mut state.graph.entry_points, move part.entry_points)
+    state.graph.diagnostics.append_move(move part.diagnostics)
+    state.graph.roots.append_move(move part.roots)
+    state.graph.identity_roots.append_move(move part.identity_roots)
+    state.graph.folder_project_builds.append_move(move part.folder_project_builds)
+}
+
+priv fn unique_labels(mut labels: Vec<str>) {
+    labels.sort()
+    labels.dedup()
+}
+
+priv fn finish_composition(move state: GraphComposition) -> GraphData fails { InputError } {
+    let graph = move state.graph
+    unique_labels(mut graph.identity_roots)
+    unique_labels(mut graph.folder_project_builds)
+    if graph.entry_points.take() is .Some(entries) {
+        unique_labels(mut entries.framework_entries)
+        unique_labels(mut entries.candidates)
+        unique_labels(mut entries.application_starts)
+        graph.entry_points = .Some(entries)
+    }
+    graph.architecture = .Some(composed_files(move state.files)?)
+    if state.has_boundaries { graph.boundaries = .Some(composed_boundaries(move state.routes, move state.uses)) }
+    validate_part(graph)?
+    graph
+}
