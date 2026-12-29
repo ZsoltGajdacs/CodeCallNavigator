@@ -68,6 +68,9 @@ class BloodSelection(unittest.TestCase):
 
     def assert_mcp_binding(self, steps, report, enabled):
         names = [step.name for step in steps]
+        if 'integration-compile-blood-mcp-package' in names:
+            self.assertEqual(sum(name in names for name in ('integration-compile-cli',
+                                                           'integration-compile-engine-reference')), 1)
         stage = 'integration-test-blood-mcp-consumers'
         self.assertEqual(stage in names, enabled)
         expected = sorted(row['id'] for row in self.inventory['tests']

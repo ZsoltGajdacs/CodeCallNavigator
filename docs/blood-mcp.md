@@ -40,3 +40,39 @@ python3 dist/BloodMcp/install.py --prefix "$HOME/.local/ccn-blood" --remove
 ```
 
 The adapter installer leaves the CLI, saved graphs and agent registrations alone.
+
+## Try Blood with an existing library
+
+Keep the Rust installation and the original graph library in place. Stop all
+writers, including desktop clients, watchers and agent servers. Copy the entire
+library to a fresh directory outside the original. Include the catalog,
+sidecars, objects and snapshots. Avoid hard links and keep the project checkout
+at the same path. On macOS, for example, with the default library location,
+
+```sh
+trial=$(mktemp -d) &&
+cp -R "$HOME/Library/Application Support/CodeCallNavigator/graphs/v1" "$trial/graphs" &&
+export CODECALLNAVIGATOR_GRAPH_LIBRARY="$trial/graphs"
+```
+
+Check that the copy succeeded. Set that same absolute library path in the
+agent server's environment and select the Blood adapter and CLI explicitly.
+Call `graph_status` before refreshing. Use the returned generation to query
+saved symbols and source. After a successful refresh, restart the server and
+check the new generation and any saved comparisons. A failed refresh should
+leave the last good generation readable. Check freshness separately because
+the files on disk may have changed.
+
+To roll back, stop the trial processes, restore the original library setting
+(unset it if using the default), and restart with the previous Rust paths.
+Changes made to the trial library stay there. Switching libraries does not
+undo edits in the project checkout.
+
+## Distribution
+
+These are development packages. Keep their licenses and notices with them.
+For redistribution, supply the matching project source, build scripts, patches
+and dependency sources required by the licenses. The frozen Blood lock and
+JSON-RPC notice identify the adapter inputs. The CLI carries its analyzer and
+native dependency notices separately. Neither package alone supplies the
+complete corresponding source.

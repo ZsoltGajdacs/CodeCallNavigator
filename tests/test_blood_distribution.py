@@ -140,6 +140,11 @@ class BloodDistribution(AnalysisFixture, unittest.TestCase):
                         for binary in (self.engine, package / 'bin/codecallnavigator-engine')]
         self.assertEqual(*capabilities)
         self.assertTrue(capabilities[0]['generation_binding'])
+        self.assertEqual(capabilities[0]['cargo_analysis'], {'version': 1})
+        (package / WORKER).unlink()
+        reduced = json.loads(subprocess.check_output([self.engine, 'capabilities'], cwd=self.root,
+                                                     env=self.env, timeout=30))
+        self.assertNotIn('cargo_analysis', reduced)
         generation = self.serve(self.base)[-1]['digest']
         self.workers_finished(package / ADAPTER)
         # A valid checkout override must never rescue a broken installation.

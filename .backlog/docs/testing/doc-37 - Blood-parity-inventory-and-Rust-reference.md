@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T18:27:14Z'
+updated_date: '2026-12-29T19:46:55Z'
 ---
 ## TASK-150 reference and restore
 
@@ -530,3 +530,20 @@ The shared OS bridge in blood/native/process.c is independently compiled into ea
 ## TASK-182 Installed agent integrations
 
 The focused macOS ARM64 selector passed 19 stages. StandaloneMcp and BloodMcpInstall relocate the package, exercise ownership checks, upgrade, removal, both plugin catalogs, project switching and skills in isolated directories. BloodMcpJourneys compares the ordered 22-tool catalog, initialization except server identity and real TypeScript and Cargo workflows with the Rust server. Four installed-pair Rust stdio cases and 14 mixed Rust CLI cases passed. Cargo analysis now requires a verified worker before the Blood CLI advertises it. The CLI supports flow expansion but neither MCP catalog offers it. Verify the direct CLI operation and MCP argument refusal together until the public contract changes. Authenticated host sessions remain in TASK-144.
+
+## TASK-183 Headless distribution and rollback
+
+BloodMcpMigration uses the Rust CLI to seed a two-file TypeScript project. After copying the closed library, only the packaged Blood CLI and MCP, Git and Node are on PATH. The adapter opens the original generation, reads source and flow, prepares a commit snapshot, refreshes edited work and restarts. A compiler failure leaves the last good manifest intact. Rust reads the same comparison from the upgraded library, then reopens the original generation in the original library. The project checkout is unchanged in location. See docs/blood-mcp.md for the rollback procedure.
+
+HeadlessNotices checks both project licenses, the SDK lock and notices, the exact JSON-RPC source pin and the CLI native notices. The distribution and standalone installer tests cover independent relocation. No release or global registration is implied. See doc-38 for the SDK review and TASK-144 for authenticated clients.
+
+BloodMcpMemory sampled the simultaneous RSS of the server, CLI and TypeScript compiler via ps with a 10 ms pause between samples. Cold starts a new server and empty library, then refreshes and requests status. Warm repeats the same calls without edits on that server. Neither phase clears OS caches. The CLI starts per operation. Adapter RSS is measured after status. Shared pages may be counted multiple times and brief peaks missed.
+
+| macOS ARM64, median of three runs | Total ms | Tree peak MiB (range) | Adapter MiB |
+| --- | ---: | ---: | ---: |
+| Blood cold | 1101 | 474.72 (474.47–486.11) | 4.59 |
+| Rust cold | 1148 | 463.03 (459.91–470.14) | 6.80 |
+| Blood warm | 1063 | 488.91 (483.70–490.30) | 5.53 |
+| Rust warm | 1073 | 487.64 (454.83–499.27) | 7.05 |
+
+These are observations from one focused and two cumulative runs, with Blood first and variable machine load. The adapter itself used less memory. The compiler dominated the combined peak and there was no consistent reduction across runs. Timing samples are too few to claim a general speedup. In the final offline Linux ARM64 run, Blood sampled 436.33 MiB cold and 436.85 MiB warm at 1291 and 1122 ms. The Rust MCP comparison runs on macOS only.

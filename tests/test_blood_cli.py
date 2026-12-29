@@ -75,12 +75,15 @@ class EngineCli(unittest.TestCase):
             help_text = usage.replace(b'codecallnavigator-engine ', name.encode() + b' ')
             for flags in ([], ['-h'], ['--help']):
                 self.assertEqual(self.invoke(binary, *flags), help_text)
-        # Match the worker bundled beside the cold development build.
-        worker = self.blood.with_name('codecallnavigator-rust-analyzer')
-        if worker.is_file():
-            self.env['CODECALLNAVIGATOR_RUST_WORKER'] = str(worker)
+        # Blood pins a private copy in the probe workspace. Give Rust the
+        # exact input to that copy without overriding Blood's pinned path.
+        self.env.pop('CODECALLNAVIGATOR_RUST_WORKER', None)
+        actual = json.loads(self.invoke(self.blood, 'capabilities'))
+        worker = Path(os.environ['CODECALLNAVIGATOR_TEST_RUST_WORKER']).resolve(strict=True)
+        self.env['CODECALLNAVIGATOR_RUST_WORKER'] = str(worker)
         reference = json.loads(self.invoke(self.rust, 'capabilities'))
-        self.assertEqual(json.loads(self.invoke(self.blood, 'capabilities')), reference)
+        self.assertEqual(reference['cargo_analysis'], {'version': 1})
+        self.assertEqual(actual, reference)
 
     def test_build_discovery(self):
         files = {

@@ -24690,6 +24690,67 @@
       "purpose": "Exercise both generated plugin registrations, isolated updates and removal against live adapter and CLI processes. Unit checks cannot prove launcher resolution."
     },
     {
+      "id": "tests/test_blood_mcp_headless.py::HeadlessNotices.test_paired_source_and_notices",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_headless.py",
+      "test_name": "test_blood_mcp_headless.HeadlessNotices.test_paired_source_and_notices",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Both installed archives must carry the reviewed project license, frozen SDK lock and native notices."
+    },
+    {
+      "id": "tests/test_blood_mcp_memory.py::BloodMcpMemory.test_session_memory",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_memory.py",
+      "test_name": "test_blood_mcp_memory.BloodMcpMemory.test_session_memory",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Measure simultaneous MCP, CLI and TypeScript compiler RSS during first and repeated refreshes."
+    },
+    {
+      "id": "tests/test_blood_mcp_migration.py::BloodMcpMigration.test_rust_library_upgrade_failure_recovery_and_isolated_rollback",
+      "runner": "python",
+      "file": "tests/test_blood_mcp_migration.py",
+      "test_name": "test_blood_mcp_migration.BloodMcpMigration.test_rust_library_upgrade_failure_recovery_and_isolated_rollback",
+      "ignored": false,
+      "component": "blood-mcp",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only real processes can prove migration, restart, comparison and rollback of an isolated Rust library."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

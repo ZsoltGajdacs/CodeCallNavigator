@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-29T10:19:17Z'
+updated_date: '2026-12-29T18:30:23Z'
 ---
 ## TASK-151 workspace
 
@@ -13,7 +13,7 @@ Use the Rust reference in doc-37 and the planning commit on develop. Keep the tw
 
 Use the official arm64 Blood 0.0.26 distribution with bundled standard store 33f2e756 and Clang 16 or newer. The reference compiler SHA-256 is 24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b and the bundled std-store/sysroot.k2 SHA-256 is c30f7b6f7afea9e9391b97c34fe57943b6229eb311d0a2fc84a59b415f92c873. The workspace pins the compiler. Core uses the first-party regex, yaml and xml packages from the v0.0.26 release with no capabilities or FFI. The lock pins the source commit and hashes. While online run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)` to populate and verify the external cache. Set BLOOD_PKG_CACHE before fetching if using a nondefault cache. The selector defaults to $HOME/.cache/blood/v1/pkgs and isolates compiler stores per run. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
 
-For a manual development build use a new directory per run. Substitute any of core, engine, desktop, mcp or ui for the member. The selector performs independent frozen builds in owned category scratch directories.
+For a manual development build use a new directory per run. Substitute core, desktop or ui for the member. The selector performs independent frozen builds in owned category scratch directories.
 
 ```sh
 cd blood
@@ -67,7 +67,7 @@ The engine collects absolute UTF-8 POSIX paths, file bytes and raw link targets.
 
 ### TASK-161 Canonical object encoding
 
-For engine builds, use the selector. The simple manual build above applies to packages without native libraries. The verification builder copies the engine into a temporary workspace and compiles the encoder there. Populate the locked Cargo cache before going offline. The builder checks the zstd-sys 2.1.3+zstd.1.5.7 archive checksum against the pinned value and builds only compression and common sources. Zstandard is copyright Meta Platforms, Inc. and affiliates. Include the BSD terms from zstd/LICENSE inside that archive in any redistribution of the linked library.
+For engine and MCP builds, use the selector to stage native archives separately for each package. The simple manual build above applies to packages without native libraries. The verification builder copies the engine into a temporary workspace and compiles the encoder there. Populate the locked Cargo cache before going offline. The builder checks the zstd-sys 2.1.3+zstd.1.5.7 archive checksum against the pinned value and builds only compression and common sources. Zstandard is copyright Meta Platforms, Inc. and affiliates. Include the BSD terms from zstd/LICENSE inside that archive in any redistribution of the linked library.
 
 The engine exposes two Zstandard symbols. Core owns the canonical split, BLAKE3, manifest validation, standard Zstandard decompression and round-trip checks. Blood 0.0.26 does not expose the required compression level and streaming frame settings through the standard encoder. Remove the adapter, build step and manifest exceptions together when ArtifactParity reproduces Rust level 9 bytes, both readers agree on manifests and payloads, and corrupted inputs fail at the same boundaries.
 
@@ -82,3 +82,14 @@ Keep schema, ownership, retention and recovery decisions in Blood. Update the ve
 Core builds with the frozen first-party XML, regex and YAML packages and the standard JSON, compression reader and BLAKE3 facilities. No UI, database, analyzer, MCP or process capability is required by core. Keep the glob translator, static discovery adapters and source diff until direct replacements pass layer rules, InputParity and ComparisonParity, including repeated-line alignment. The pure diff keeps native link permissions out of core. Keep the flow decoder loops and typed occurrence paths until the regression cases in doc-37 can use compiler-supported replacements.
 
 For this pin, the native verification builder targets macOS 15.0 to match the arm64 Blood linker. This does not certify execution on an older OS. The pinned encoder, SQLite and file adapters above still require byte identity, actual crash recovery and descriptor lifetime evidence before substitution. Process, Graphviz, Metal and UI decisions remain with their corresponding later milestones.
+
+## TASK-183 Headless replacement review
+
+Blood 0.0.26 SDK inspection for the paired distribution found no drop-in replacements for these remaining operations. This is a compatibility review. No rejected candidate was performance-qualified.
+
+- SQLite. The shipping bsqlite README excludes the FTS5 prefix option used by store_publish.blood (2, 3 and 4). Keep pinned SQLite and descriptor locks until StorageParity proves index and sidecar compatibility, interrupted publication, reader protection, eviction and link rejection.
+- Zstandard. The standard streaming reader is in use. The encoder signature lacks level selection. Keep the pinned level-9 writer without a pledged size until ArtifactParity reproduces canonical bytes, corruption handling and bounded memory.
+- Process ownership. spawn_io supports groups, timed reads and abort. It lacks detached descendant identity tracking before reaping the leader. Keep blood/native/process.c until the engine and MCP fault suites pass with blocked pipes, cancellation, dropped clients and TERM-resistant descendants.
+- Transport. Keep the frozen jsonrpc codec. The SDK MCP package upgrades the two legacy handshakes and its stdio runner uses blocking frame I/O. Require legacy echo, partial writes, cancellation, size limits and all installed Rust and Blood combinations before replacing the local session code.
+
+For each replacement run the same isolated library upgrade, failure recovery and cold and warm process-tree measurements as the shipping pair. Compare like platforms and workload sizes before removing the current implementation.

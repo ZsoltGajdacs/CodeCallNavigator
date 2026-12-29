@@ -230,7 +230,7 @@ only explicitly supplied linked roots, and keeps stdin open during analysis. Pro
 exactly one terminal event must be well formed. Success additionally requires a
 successful process exit. Completion is wrapped in a version-2 envelope with the
 publication digest as `generation` and the full completion event as `result`;
-failed analysis returns `analysis_failed` and preserves its original `cli_event`.
+failed analysis preserves the CLI failure code and the original `cli_event`.
 
 Each operation starts one CLI subprocess. Async reads/writes observe cancellation
 and deadlines, including blocked stdin writes. Requests are limited to 4 MiB,

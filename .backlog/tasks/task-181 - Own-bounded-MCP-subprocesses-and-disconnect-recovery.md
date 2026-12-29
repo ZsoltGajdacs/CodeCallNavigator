@@ -1,11 +1,11 @@
 ---
 id: TASK-181
 title: Own bounded MCP subprocesses and disconnect recovery
-status: In Progress
+status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:04:56Z'
-updated_date: '2026-12-29T18:14:05Z'
+updated_date: '2026-12-29T20:15:27Z'
 labels:
   - blood
   - 03-mcp
@@ -51,4 +51,12 @@ Blood 0.0.26 substitution review (TASK-221)
 Qualify mcp.stdio disconnect behavior and standard process facilities with blocked pipes, oversized frames, cancellation and orphan checks. Retain explicit child ownership where standard transport cannot guarantee cleanup.
 
 Doc-37 records the 16-stage macOS ARM64 adapter run including 14 Rust stdio clients, all eight fault cases and prior-generation preservation. Native child ownership is isolated in the neutral process bridge. Awaiting cumulative verification including the shared engine build from 5fb1c8d.
+
+Final verification from 5fb1c8d passed all 92 stages on macOS ARM64, including native C# desktop, flow comparison and flow expansion acceptance, packaging, performance and cleanup. Linux ARM64 cloud verification passed all 16 stages. See doc-37 and TASK-183.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added bounded CLI supervision, cancellation and disconnect recovery. All 14 mixed Rust client cases and eight process fault probes passed. See doc-37 for limits and replacement criteria.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-182
 title: Package and exercise both agent integrations
-status: In Progress
+status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:04:58Z'
-updated_date: '2026-12-29T18:27:15Z'
+updated_date: '2026-12-29T20:15:28Z'
 labels:
   - blood
   - 03-mcp
@@ -48,4 +48,12 @@ Create a standalone frozen Blood MCP distribution with matching install metadata
 
 <!-- SECTION:NOTES:BEGIN -->
 The focused macOS ARM64 run passed 19 stages including installation, all 22 tool definitions, mixed Rust clients and both installed agent journeys after fixing Cargo capability detection. See doc-37. Cumulative verification and desktop checks follow TASK-183.
+
+Final verification from 5fb1c8d passed all 92 stages on macOS ARM64, including native C# desktop, flow comparison and flow expansion acceptance, packaging, performance and cleanup. Linux ARM64 cloud verification passed all 16 stages. See doc-37 and TASK-183.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Shipped an optional standalone Blood adapter package and isolated installer. Verified both plugin catalogs, project switching, upgrades, removal, the installed pair and mixed versions. Authenticated host acceptance remains tracked in TASK-144.
+<!-- SECTION:FINAL_SUMMARY:END -->

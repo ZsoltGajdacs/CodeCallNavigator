@@ -44,7 +44,7 @@ def compilation_steps(context, rows):
         steps.append(Step('compile-blood-mcp-package', command, context.selection.timeout, context.environment()))
     # The full suite already builds the CLI. Blood-only runs must still work
     # without Rune or any other desktop dependency in the checkout.
-    if 'engine' in members and not any('cli' in row['requirements'] for row in rows):
+    if ('engine' in members or 'mcp' in members) and not any('cli' in row['requirements'] for row in rows):
         steps.append(Step('compile-engine-reference',
                           [sys.executable, '-m', 'verification.blood_build', 'engine-reference',
                            context.selection.profile], context.selection.timeout, context.environment()))

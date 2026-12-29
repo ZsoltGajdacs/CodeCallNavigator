@@ -41,6 +41,7 @@ def tools_for(requirements, runners):
         tools.add('otool' if sys.platform == 'darwin' else 'readelf')
     mapping = {'blood': ('blood',), 'git': ('git',), 'node': ('node',), 'dotnet': ('dotnet',),
                'java': ('java', 'javac'), 'jdk': ('java', 'javac'), 'maven': ('mvn',), 'graphviz': ('dot',),
+               'process-table': ('/bin/ps',),
                'native': ('/usr/sbin/screencapture', '/usr/bin/osascript'),
                'packaged': ('codesign', 'otool', 'install_name_tool'),
                'rust-reference': ('cargo', 'rustc'), 'rust-analyzer': ('cargo', 'rustc')}
