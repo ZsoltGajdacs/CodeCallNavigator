@@ -18,7 +18,7 @@ priv fn reason_wire(item: ccn_core.InputReason) -> str {
 
 // Bound serialized bytes including JSON escapes, commas and both brackets.
 // Core has already sorted blockers first and removed duplicate diagnostics.
-priv fn freshness_summary(report: ccn_core.VerificationReport) -> str {
+priv fn report_fields(report: ccn_core.VerificationReport) -> str {
     let reasons = "["
     let retained = 0u64
     for reason in report.reasons {
@@ -33,9 +33,13 @@ priv fn freshness_summary(report: ccn_core.VerificationReport) -> str {
     reasons.push("]")
     let status = match report.input_status { .Match => "match", .Stale => "stale", .Unverifiable => "unverifiable" }
     let total = report.reasons.len()
-    let result = "{\"version\":${report.version},\"contract_valid\":${report.contract_valid},\"input_status\":\"$status\""
-    result.push(",\"digest\":${std.json.encode(report.digest)},\"reasons\":$reasons,\"reasons_total\":$total,\"omitted_reasons\":${total - retained}}")
+    let result = "\"contract_valid\":${report.contract_valid},\"input_status\":\"$status\""
+    result.push(",\"reasons\":$reasons,\"reasons_total\":$total,\"omitted_reasons\":${total - retained}")
     result
+}
+
+priv fn freshness_summary(report: ccn_core.VerificationReport) -> str {
+    "{\"version\":${report.version},\"digest\":${std.json.encode(report.digest)},${report_fields(report)}}"
 }
 
 priv fn query_freshness(analysis: Option<ccn_core.Analysis>, roots: ccn_core.Roots,

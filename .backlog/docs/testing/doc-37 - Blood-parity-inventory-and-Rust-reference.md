@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T15:29:12Z'
+updated_date: '2026-12-29T15:31:51Z'
 ---
 ## TASK-150 reference and restore
 
@@ -482,3 +482,9 @@ Linux ARM64 passed 14/14 stages including 115 integrations. Native verification 
 DispatchInference and InferenceGraph compare paired compiler results for MediatR, DI, Spring, observers, Next, TypeScript to Java HTTP and callback references. Check changed policy, ambiguous and duplicate routes, deployment scope, source spans, malformed configuration and cache recovery. Retain the explicit deployment validation and inference cache identity while YAML decoding alone cannot enforce project-specific ambiguity, certainty or implementation invalidation.
 
 Linux ARM64 passed 14/14 stages including 118 integrations. Native verification remains open for the cumulative macOS selector from 643232f.
+
+## TASK-176 Automatic refresh and observation
+
+BloodObservation, Refresh, JavaRefresh, AnalysisLifecycle and EngineTransport exercise saved verification, bounded reason reporting, opt-in and initial sessions, edit coalescing, invalid builds and recovery, Java output-only re-extraction, cancellation, malformed input followed by EOF and coordinator release. A Linux ARM64 sample measured Rust and Blood respectively at 1.51 and 5.18 ms initial observation, 248.84 and 250.02 ms edit detection, 1798.58 and 1503.40 ms edit-to-ready and 9160 and 6388 KiB observer RSS. CPU rounded to zero in both five-second idle samples. Concurrent verification influenced timings. Retain verified polling. Use pkg/watch as a wake-up source only after recursive edit, denial, fallback, idle and latency parity.
+
+Linux ARM64 passed 14/14 stages including 126 integrations. Native verification remains open for the cumulative macOS selector from 643232f.

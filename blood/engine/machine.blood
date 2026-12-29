@@ -75,19 +75,11 @@ priv fn serve_once() -> u8 needs { std.sys.Stdio, Processes, Storage, Database, 
 
 priv fn analysis_stream() -> u8 needs { std.sys.Stdio, Processes, Storage, Database, Codec, std.sys.Env, std.sys.Process, std.sys.Fs } fails { CliError } {
     let frames = Frames { session: true }
-    let message = match try initial_request(mut frames, true) {
-        .Err(error) => error.message,
+    match try initial_request(mut frames, true) {
+        .Err(reason) => refresh_terminal(RefreshNotice {}, 0, reason.message)?,
         .Ok(value) => {
             let request = value ?? return 0
-            match try session_stopped(mut frames) {
-                .Err(error) => error.message,
-                .Ok(stopped) => {
-                    if stopped { return 0 }
-                    return machine_attempt(mut frames, request)?
-                },
-            }
+            refresh_session(mut frames, move request)?
         },
     }
-    emit_line("{\"version\":1,\"sequence\":1,\"kind\":\"failed\",\"error\":{\"code\":\"analysis_session_failed\",\"message\":${std.json.encode(message)}}}")?
-    2
 }

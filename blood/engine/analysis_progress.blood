@@ -15,6 +15,14 @@ priv fn phase_name(phase: AnalysisPhase) -> str {
 priv struct StageCost { calls: u64 = 1, milliseconds: f64 }
 
 priv struct AnalysisRun {
+    published_roots: Option<Vec<ccn_core.LogicalRoot>> = .None
+    human_progress: bool = false
+    retain: bool = false
+    retained: Vec<PreparedTarget> = []
+    notice: RefreshNotice = RefreshNotice {}
+    runs: u64 = 0
+    revision: Option<str> = .None
+    wait_ms: u64 = 0
     ts: TsSession = TsSession {}
     channel: str
     maven_sources: Map<str, Vec<ccn_core.FileFingerprint>> = Map.new()
@@ -56,19 +64,30 @@ priv fn analysis_metrics(run: AnalysisRun) -> str {
     "{\"schema\":\"codecallnavigator.performance.v1\",\"complete\":$complete,\"elapsed_milliseconds\":$elapsed,\"stages\":${std.json.encode(run.stages)},\"counters\":${std.json.encode(run.counters)}}"
 }
 
-priv fn activity(mut run: AnalysisRun, fields: str) -> str {
+priv fn activity_frame(mut run: AnalysisRun, fields: str) -> str {
     run.sequence += 1
-    "{\"version\":1,\"sequence\":${run.sequence},\"kind\":\"activity\",\"activity\":{\"version\":1,\"runs_started\":1,\"run\":1,\"input_revision\":null,$fields}}"
+    "{\"version\":1,\"sequence\":${run.sequence},\"kind\":\"activity\",\"activity\":{\"version\":1,\"runs_started\":${run.runs},$fields}}"
 }
 
-priv fn progress(mut run: AnalysisRun, message: str) needs { std.sys.Stdio } fails { AnalysisError } {
+priv fn activity(mut run: AnalysisRun, fields: str) -> str {
+    let details = "\"run\":${run.runs},\"input_revision\":${std.json.encode(run.revision)},$fields"
+    activity_frame(mut run, details)
+}
+
+priv fn progress(mut run: AnalysisRun, message: str) needs { std.sys.Stdio, Processes } fails { AnalysisError } {
     if run.channel == "cli" { std.sys.Stdio.eprintln(message)
         return }
-    let text = std.json.encode(message)
-    let line = if run.channel == "analysis_session" {
-        activity(mut run, "\"state\":\"running\",\"debounce_milliseconds\":0,\"wait_milliseconds\":0,\"progress_message\":$text")
-    } else { "{\"event\":\"progress\",\"message\":$text}" }
-    emit_line(line) ?? fail cancelled_analysis()
+    if run.channel == "analysis_session" {
+        let stage = stage_label(message)
+        if stage.is_empty() { return }
+        if run.human_progress { std.sys.Stdio.eprintln(stage) }
+        let text = std.json.encode(stage)
+        let fields = running_fields(run)
+        refresh_state(mut run, "$fields,\"progress_message\":$text")
+        if run.notice.closed { fail cancelled_analysis() }
+        return
+    }
+    emit_line("{\"event\":\"progress\",\"message\":${std.json.encode(message)}}") ?? fail cancelled_analysis()
 }
 
 priv fn cancelled_analysis() -> AnalysisError { AnalysisError { code: "cancelled", message: "Analysis cancelled" } }
@@ -121,4 +140,20 @@ test "analysis phases end once and legacy failures omit typed target information
     assert !failure_event(error, 0).contains("target")
     assert failure_event(error, 1).contains("target") && !failure_event(error, 1).contains("details")
     assert failure_event(error, 2).contains("analysis_engine")
+}
+
+priv fn stage_label(message: str) -> str {
+    let clean = ""
+    for ch in message.chars() {
+        if ch < 32 || (ch >= 127 && ch <= 159) { clean.push(" ") }
+        else { std.text.push_char(mut clean, ch) }
+    }
+    let stage = ""
+    let count = 0u64
+    for ch in clean.trim().chars() {
+        if count == 1024 { break }
+        std.text.push_char(mut stage, ch)
+        count += 1
+    }
+    stage
 }

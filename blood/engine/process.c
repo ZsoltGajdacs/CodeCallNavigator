@@ -227,7 +227,7 @@ int64_t ccn_proc_spawn(const uint8_t *argv, size_t n, const uint8_t *cwd, size_t
     return (int64_t)job->handle;
 }
 
-static ssize_t write_input(int fd, uint8_t *data, size_t n) {
+static ssize_t write_input(int fd, const uint8_t *data, size_t n) {
 #ifdef __APPLE__
     return write(fd, data, n);
 #else
@@ -250,6 +250,30 @@ static ssize_t write_input(int fd, uint8_t *data, size_t n) {
     errno = saved;
     return result;
 #endif
+}
+
+// Only streaming commands use this nonblocking writer. Restore the inherited
+// file description after each write (the caller may share stdout with us).
+// Empty writes check for a disconnected consumer without advancing a frame.
+int64_t ccn_proc_output(const uint8_t *data, size_t n) {
+    int fd = STDOUT_FILENO;
+    struct pollfd output = {.fd = fd, .events = POLLOUT};
+    int ready = poll(&output, 1, 0);
+    if (ready < 0) return errno == EINTR ? -1 : -2;
+    if (output.revents & (POLLERR | POLLHUP | POLLNVAL)) return -2;
+    if (!n) return 0;
+    if (!ready) return -1;
+    if (!data || n > INT_MAX) return -2;
+#ifdef __APPLE__
+    if (fcntl(fd, F_SETNOSIGPIPE, 1) < 0) return -2;
+#endif
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return -2;
+    ssize_t written = write_input(fd, data, n);
+    int err = errno;
+    if (fcntl(fd, F_SETFL, flags) < 0) return -2;
+    if (written >= 0) return written;
+    return err == EAGAIN || err == EINTR ? -1 : -2;
 }
 
 int64_t ccn_proc_io(uint64_t handle, uint64_t channel, uint8_t *data, size_t n) {

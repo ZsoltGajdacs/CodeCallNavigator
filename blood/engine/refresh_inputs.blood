@@ -1,0 +1,101 @@
+namespace ccn_engine
+
+priv struct RefreshEpoch {
+    inputs: Vec<ccn_core.FileFingerprint>
+    baseline: Option<str> = .None
+    failed: Option<Vec<ccn_core.FileFingerprint>> = .None
+    policy: ccn_core.RefreshPolicy = ccn_core.refresh_policy()
+}
+
+priv fn saved_epoch(move inputs: Vec<ccn_core.FileFingerprint>) -> RefreshEpoch {
+    let ordered = ccn_core.scheduling_inputs(move inputs)
+    let baseline = ccn_core.captured_revision(ordered)
+    RefreshEpoch { inputs: move ordered, baseline: .Some(baseline) }
+}
+
+priv fn refresh_candidates(request: EngineRequest) -> Vec<ccn_core.FileFingerprint>
+    needs { std.sys.Fs } fails { AnalysisError } {
+    let local = "${request.project}/.codecallnavigator"
+    let paths = Vec.new<str>()
+    for path in ["$local/boundaries.yml", "$local/layers.yml", "$local/functional-core.yml", "${request.project}/.interactive-review/layers.yml"] {
+        paths.push(path.clone())
+    }
+    let inputs = Vec.new<ccn_core.FileFingerprint>()
+    for target in request.targets {
+        let scopes = Vec.new<str>()
+        scopes.push(target.path.clone())
+        if target.language != "java" {
+            let folder = std.path.parent(target.path) ?? fail AnalysisError { message: "Invalid target path" }
+            scopes.push(folder.clone())
+            if target.language == "rust" {
+                for name in ["Cargo.lock", ".cargo/config", ".cargo/config.toml", "rust-toolchain", "rust-toolchain.toml"] {
+                    paths.push(std.path.join(folder, name))
+                }
+            }
+        }
+        let all = target.language != "rust" && target.language != "typescript"
+        for item in move build_inputs(scopes, [], all)? {
+            if item.path == target.path || ccn_core.scheduling_candidate(target.language, item) { inputs.push(move item) }
+        }
+    }
+    inputs.append_move(capture_excluding_inputs(paths, [])?)
+    ccn_core.scheduling_inputs(move inputs)
+}
+
+priv fn expanded_scope(epoch: RefreshEpoch, request: EngineRequest) -> Vec<ccn_core.FileFingerprint>
+    needs { std.sys.Fs } fails { AnalysisError } {
+    let inputs = epoch.inputs.clone()
+    let known = Set.new<str>()
+    for item in inputs { let _ = known.insert(item.path.clone()) }
+    for item in move refresh_candidates(request)? {
+        if known.insert(item.path.clone()) { inputs.push(move item) }
+    }
+    ccn_core.scheduling_inputs(move inputs)
+}
+
+priv fn refresh_gone(watch: bool) -> bool needs { Processes } {
+    engine_cancelled() || Processes.output([]) == -2 || (!watch && Processes.disconnected() != 0)
+}
+
+priv fn scope_revision(inputs: [ccn_core.FileFingerprint], watch: bool) -> str needs { Processes, std.sys.Fs } fails { AnalysisError } {
+    let state = RecordedInputs {}
+    for item in inputs {
+        capture_input(mut state, item.path, false, { => refresh_gone(watch) }) ??
+            fail AnalysisError { message: "Cannot observe ${item.path}" }
+    }
+    let tree = ccn_core.snapshot(state.entries) ?? fail AnalysisError { message: "Invalid scheduling scope" }
+    match try ccn_core.scheduling_revision(tree, inputs) {
+        .Ok(value) => value, .Err(error) => fail AnalysisError { message: error.message },
+    }
+}
+
+priv fn current_revision(epoch: RefreshEpoch, watch: bool) -> str needs { Processes, std.sys.Fs } fails { AnalysisError } {
+    if epoch.failed is .Some(expanded) { return scope_revision(expanded, watch)? }
+    scope_revision(epoch.inputs, watch)?
+}
+
+// Labels are descriptive. Match the complete selected language, path, kind
+// and Cargo features before following another writer's published generation.
+priv fn saved_binding(mut request: EngineRequest, library: str) -> RefreshEpoch
+    needs { Storage, Processes, Database } fails { AnalysisError } {
+    let capture = inspect_current(library, request.project, request.expected_generation) ??
+        fail AnalysisError { message: "Saved graph changed before the analysis session opened" }
+    defer release_capture(move capture)
+    let roots = analysis_roots(request.project, request.roots)?
+    let artifact = portable_query_graph(capture) ?? fail AnalysisError { message: "Cannot load saved graph" }
+    let analysis = artifact.analysis ?? fail AnalysisError { message: "Saved graph omitted input provenance" }
+    if analysis.observation_policy != .ScopedV1 {
+        fail AnalysisError { message: "Saved graph uses unsupported input observation rules" }
+    }
+    let bad = AnalysisError { message: "Saved graph build selection differs from the requested session" }
+    let targets = ccn_core.resolve_selection(analysis.selection, roots.owners) ?? fail bad.clone()
+    targets.sort_by { a, b => a.path.cmp(b.path).then(a.kind.cmp(b.kind)) }
+    if targets.len() != request.targets.len() { fail bad.clone() }
+    for i in 0..targets.len() {
+        let a = targets[i]
+        let b = request.targets[i]
+        if std.path.normalize(a.path) != std.path.normalize(b.path) || a.kind != b.kind || a.language != b.language || a.cargo != b.cargo { fail bad.clone() }
+    }
+    request.expected_generation = .Some(ccn_core.graph_digest(capture.manifest))
+    saved_epoch(ccn_core.local_inputs(analysis, roots.owners) ?? fail AnalysisError { message: "Missing input root" })
+}

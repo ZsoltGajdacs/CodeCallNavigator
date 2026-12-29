@@ -1,0 +1,40 @@
+namespace ccn_engine
+
+// Unlike structural queries, verify must also validate the entire independent
+// flow object. Preserve the catalog digest even when the object is corrupt.
+priv fn verify_saved(project: str, roots: ccn_core.Roots, library: str)
+    -> ccn_core.VerificationReport needs { Storage, Processes, Database, std.sys.Fs } fails { CliError } {
+    let digest = ""
+    let capture = match try inspect_generation(library, project, .None, mut digest, { => engine_cancelled() }) {
+        .Ok(value) => move value,
+        .Err(error) => {
+            let doc = std.json.Doc.parse(error.error) ?? fail CliError { message: "Graph unavailable" }
+            let message = query_string(doc.root(), "message") ?? "Graph unavailable"
+            if digest.is_empty() { fail CliError { message } }
+            return ccn_core.invalid_verification(digest, message)
+        },
+    }
+    defer release_capture(move capture)
+    let text = match try captured_complete(mut capture) {
+        .Ok(value) => move value,
+        .Err(error) => return ccn_core.invalid_verification(digest, error.message),
+    }
+    let doc = std.json.Doc.parse(text) ?? return ccn_core.invalid_verification(digest, "Invalid graph JSON")
+    let artifact = ccn_core.decode_artifact(doc.root()) ?? return ccn_core.invalid_verification(digest, "Invalid graph")
+    let tree = input_tree(artifact.analysis, roots, false, { => engine_cancelled() }) ??
+        fail CliError { message: "Cannot verify saved inputs" }
+    ccn_core.verify_inputs(tree, roots, artifact.analysis, artifact.graph.nodes, digest)
+}
+
+priv fn verify_command(cmd: Command) -> u8
+    needs { Storage, Processes, Database, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { CliError } {
+    let project = project_canonical(cmd.project)?
+    if !(store_is_dir(project) ?? false) { fail CliError { message: "Verification project must be a directory" } }
+    let roots = mapped_query_roots(project, cmd.roots.clone()) ?? fail CliError { message: "Invalid or duplicate logical root" }
+    let report = verify_saved(project, roots, project_library()?)?
+    let status = match report.input_status { .Match => "match", .Stale => "stale", .Unverifiable => "unverifiable" }
+    let text = "{\"version\":${report.version},\"contract_valid\":${report.contract_valid},\"input_status\":\"$status\""
+    text.push(",\"digest\":${std.json.encode(report.digest)},\"reasons\":${std.json.encode(report.reasons)}}")
+    emit_line(text)?
+    ccn_core.verification_exit_code(report).to_u8()
+}

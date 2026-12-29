@@ -8,6 +8,7 @@ pub extern service Processes {
     fn cpus() -> i64 = "ccn_proc_cpus"
     fn pause() = "ccn_proc_pause"
     fn interrupt(install: u64) -> i64 = "ccn_proc_interrupt"
+    fn output(bytes: [u8]) -> i64 = "ccn_proc_output"
     fn ready(timeout_ms: u64) -> i64 = "ccn_proc_ready"
     fn disconnected() -> i64 = "ccn_proc_disconnected"
 }

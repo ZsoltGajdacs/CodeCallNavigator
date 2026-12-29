@@ -1,0 +1,72 @@
+namespace ccn_engine
+
+priv struct SavedObservation {
+    json: str
+    key: str
+    legacy: str
+    generation: str
+    input_revision: Option<str>
+    complete: bool
+    project: str
+    roots: Vec<ccn_core.LogicalRoot>
+    report: ccn_core.VerificationReport
+}
+
+priv fn observation_wire(move live: ccn_core.InputObservation, started: u64,
+                         move project: str, move roots: Vec<ccn_core.LogicalRoot>) -> SavedObservation {
+    let generation = live.report.digest.clone()
+    let fields = report_fields(live.report)
+    let legacy = "{\"version\":${live.report.version},\"digest\":${std.json.encode(generation)},$fields}"
+    let key = "{\"version\":1,\"generation\":${std.json.encode(generation)},\"input_revision\":${std.json.encode(live.input_revision)},$fields"
+    key.push(",\"coverage\":{\"kind\":\"observed_inputs\",\"complete\":${live.complete},\"certifies_build\":false}")
+    key.push(r#", "mode":{"kind":"verified_polling","limited":true,"reconcile_milliseconds":250}"#)
+    let elapsed = (std.perf.now_ns() - started).to_f64() / 1000000.0
+    let json = "$key,\"verification_milliseconds\":$elapsed}"
+    SavedObservation { json, key, legacy, generation, input_revision: live.input_revision,
+        complete: live.complete, project, roots, report: live.report }
+}
+
+priv fn observe_generation(loaded: QueryGeneration, scheduling: bool, cancelled: () -> bool)
+    -> ccn_core.InputObservation needs { std.sys.Fs } fails { QueryReply } {
+    let tree = input_tree(loaded.analysis, loaded.roots, true, cancelled)?
+    let nodes = if loaded.portable is .Some(saved) { saved.graph.nodes.view_of() }
+                else if loaded.graph is .Some(graph) { graph.data.nodes.view_of() }
+                else { fail query_error("invalid_graph", "Missing structure") }
+    let result = if scheduling && loaded.analysis is .Some(analysis) {
+        try ccn_core.observe_refresh_trigger(tree, loaded.roots, analysis, nodes, loaded.digest)
+    } else {
+        try ccn_core.observe_inputs(tree, loaded.roots, loaded.analysis, nodes, loaded.digest)
+    }
+    check_observer(cancelled)?
+    match result {
+        .Ok(value) => move value,
+        .Err(error) => {
+            if scheduling { fail query_error("selection_unavailable", error.message) }
+            fail query_error("observation_failed", "Cannot observe saved inputs: ${error.message}")
+        },
+    }
+}
+
+// Capture the immutable generation before any filesystem observation. Reuse
+// portable data or a hydrated index without forcing flow loading or hydration.
+priv fn observe_saved(mut session: QuerySession, request: QueryEnvelope, cancelled: () -> bool)
+    -> SavedObservation needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    check_observer(cancelled)?
+    let project = project_canonical(request.project) ?? fail query_error("project_unavailable", "Cannot open project")
+    let mapping = query_mapping(project, request.roots)
+    let roots = mapped_query_roots(project, request.roots.clone())?
+    let library = project_library() ?? fail query_error("graph_unavailable", "Cannot open graph library")
+    let digest = ""
+    let capture = inspect_generation(library, project, request.expected, mut digest, cancelled)?
+    defer release_capture(move capture)
+    load_current(mut session, capture, move mapping, move roots)?
+    let .Some(loaded) = session.loaded else { fail query_error("invalid_graph", "Missing generation") }
+    let started = std.perf.now_ns()
+    let live = observe_generation(loaded, false, cancelled)?
+    let entries = Vec.new<ccn_core.LogicalRoot>()
+    for root in request.roots {
+        entries.push(ccn_core.LogicalRoot { name: root.name.clone(), path: analysis_path(project, root.path) })
+    }
+    entries.push(ccn_core.LogicalRoot { name: "repo", path: project.clone() })
+    observation_wire(move live, started, move project, move entries)
+}

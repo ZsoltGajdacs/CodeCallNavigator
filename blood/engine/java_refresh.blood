@@ -1,0 +1,105 @@
+namespace ccn_engine
+
+// Resolve existing ancestors even when a generated source root does not
+// exist yet. Its declared spelling alone cannot rule out aliasing classes.
+priv fn java_resolved_alias(path: str) -> str needs { Storage } fails { AnalysisError } {
+    let current = path.clone()
+    let suffix = Vec.new<str>()
+    let error = AnalysisError { message: "Cannot resolve Java build path $path" }
+    loop {
+        if (try store_realpath(current)) is .Ok(real) {
+            while suffix.try_pop() is .Some(part) { real = std.path.join(real, part) }
+            return real
+        }
+        let parent = std.path.parent(current) ?? fail error.clone()
+        if parent == current { fail error.clone() }
+        suffix.push(std.path.file_name(current) ?? fail error.clone())
+        current = move parent
+    }
+}
+
+priv fn java_aliases(mut values: Vec<str>, paths: [str]) needs { Storage } fails { AnalysisError } {
+    for path in paths {
+        values.push(path.clone())
+        let resolved = java_resolved_alias(path)?
+        if resolved != path { values.push(move resolved) }
+    }
+}
+
+priv fn java_output_roots(metadata: ccn_core.JavaBuildMetadata) -> Vec<str> needs { Storage } fails { AnalysisError } {
+    let paths = Vec.new<str>()
+    for source in metadata.source_sets { java_aliases(mut paths, source.class_dirs)? }
+    paths.sort()
+    paths.dedup()
+    paths
+}
+
+priv fn java_ownership(mut outputs: ccn_core.CompilerOutputs, metadata: ccn_core.JavaBuildMetadata)
+    needs { Storage } fails { AnalysisError } {
+    outputs.bytecode_directories.append_move(java_output_roots(metadata)?)
+    java_aliases(mut outputs.build_inputs, metadata.build_inputs)?
+    for source in metadata.source_sets {
+        if outputs.raw_bytecode_directories.take() is .Some(raw) && source.raw_class_dirs is .Some(paths) {
+            raw.append_move(paths.clone())
+            outputs.raw_bytecode_directories = .Some(move raw)
+        }
+        java_aliases(mut outputs.compile_classpath, source.compile_classpath)?
+        java_aliases(mut outputs.compile_classpath, source.classpath_aliases)?
+        java_aliases(mut outputs.source_roots, source.source_roots)?
+        java_aliases(mut outputs.source_roots, source.generated_roots)?
+        java_aliases(mut outputs.generated_source_directories, source.generated_roots)?
+        java_aliases(mut outputs.build_inputs, source.build_inputs)?
+    }
+}
+
+priv fn bind_java_refresh(mut analysis: ccn_core.Analysis, jobs: [PreparedTarget], roots: ccn_core.Roots)
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    let outputs = ccn_core.CompilerOutputs { raw_bytecode_directories: .Some([]) }
+    let count = 0u64
+    for prepared in jobs {
+        if prepared.data is .Java { job } {
+            count += 1
+            java_ownership(mut outputs, job.metadata)?
+        }
+    }
+    if count == 0 { return }
+    // Read each literal component, including links on branches not represented
+    // by any saved input. Parent listings are needed for direct child overrides.
+    let state = RecordedInputs {}
+    for output in outputs.bytecode_directories {
+        let _ = recorded_path(mut state, "/", output, 0)
+        if (try std.path.parent(output)) is .Ok(parent) {
+            record_input(mut state, parent, false) ?? fail AnalysisError { message: "Cannot observe $parent" }
+        }
+    }
+    let tree = ccn_core.snapshot(state.entries) ?? fail AnalysisError { message: "Cannot capture Java output ownership" }
+    let captured = match try ccn_core.capture_refresh(tree, analysis, outputs, count == jobs.len(), roots) {
+        .Ok(value) => value,
+        .Err(reason) => fail AnalysisError { code: "inputs_changed", message: reason.message },
+    }
+    verify_inputs(captured.validation)?
+    analysis.refresh_inputs = .Some(move captured.value)
+}
+
+// Only owned output changes can advance an extraction baseline. Producer
+// inputs, including generated Java and dependency classes, still invalidate it.
+priv fn java_reconcile(job: CompiledJava) -> Option<CompiledJava>
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    java_verify_membership(job.observed)?
+    verify_inputs(job.inputs)?
+    match try verify_inputs(job.outputs) {
+        .Ok(_) => return .None,
+        .Err(reason) => { if reason.code != "inputs_changed" { fail reason } },
+    }
+    let fresh = job.clone()
+    fresh.contexts = java_contexts(job.metadata)?
+    let owned = java_output_roots(job.metadata)?
+    let outputs = Vec.new<ccn_core.FileFingerprint>()
+    for file in java_output_snapshot(fresh.contexts)? {
+        if journal_beneath(file.path, owned) { outputs.push(file.clone()) }
+    }
+    fresh.outputs = move outputs
+    java_verify(fresh)?
+    fresh.observed.limit = .Some("Java outputs changed after the observed compiler attempt")
+    .Some(move fresh)
+}

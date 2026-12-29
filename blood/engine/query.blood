@@ -80,6 +80,10 @@ priv fn mapped_query_roots(project: str, move roots: Vec<ccn_core.LogicalRoot>) 
 }
 
 priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, query: std.json.DocNode) -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    if request.kind == "freshness" {
+        let current = observe_saved(mut session, request, { => engine_cancelled() })?
+        return query_result(std.json.encode(current.generation), current.legacy, current.json)
+    }
     let unavailable = query_error("unsupported_operation", "Query operation not available: ${request.kind}")
     // Saved revision and unbound live queries bypass the working catalog.
     match request.kind {

@@ -1,0 +1,104 @@
+namespace ccn_engine
+
+priv struct SavedRefreshPlan {
+    request: str
+    selection: str
+    complete: bool
+    incomplete: str
+}
+
+priv fn selection_problem(message: str) -> QueryReply { query_error("selection_unavailable", message) }
+
+priv fn describe_input(item: ccn_core.InputReason) -> str {
+    let details: Vec<str> = [item.code.clone()]
+    if item.path is .Some(path) { details.push(path.clone()) }
+    if item.operation is .Some(operation) { details.push(operation.clone()) }
+    if item.detail is .Some(detail) { details.push(detail.clone()) }
+    if item.recovery is .Some(recovery) { details.push(recovery.clone()) }
+    std.text.join(details, "\n")
+}
+
+priv fn incomplete_details(report: ccn_core.VerificationReport) -> str {
+    let message = "Automatic refresh is blocked because required input coverage is incomplete. The previous graph remains available.\n"
+    let omitted = 0u64
+    let retained = 0u64
+    for reason in report.reasons {
+        if !ccn_core.input_blocker(reason) || reason.code == "unmapped_input" { continue }
+        let detail = describe_input(reason)
+        if omitted != 0 || message.len() + detail.len() > 3400 {
+            omitted += 1
+        } else {
+            message.push("$detail\n")
+            retained += 1
+        }
+    }
+    if omitted != 0 {
+        message.push("$omitted further reasons omitted. Use CLI verify for the complete report.\n")
+    }
+    if retained + omitted == 0 {
+        message.push("The recorded input inventory or graph contract is incomplete. Perform a manual Refresh with a compatible engine to regenerate it.\n")
+    }
+    message.push("Retry freshness checks observation again; it does not rebuild the graph.")
+    message
+}
+
+// Rediscovery is shallow. Read label material only for the selected target,
+// preserving saved Cargo feature options and exact build-tool identity.
+priv fn exact_target(target: ccn_core.BuildTarget) -> ccn_core.BuildTarget needs { std.sys.Fs } fails { QueryReply } {
+    let state = RecordedInputs {}
+    let path = recorded_path(mut state, "/", target.path, 0) ?? fail selection_problem("Cannot open recorded target")
+    let index = recorded_entry(mut state, path)
+    if state.entries[index].kind == .Directory {
+        recorded_directory(mut state, path, false)?
+        if state.entries[index].listing_error is .Some(problem) { fail selection_problem(problem) }
+    }
+    for i in 0..state.entries.len() {
+        if state.entries[i].kind != .File { continue }
+        let file = state.entries[i].path.clone()
+        let name = std.path.file_name(file) ?? continue
+        if name == "pom.xml" || name == "settings.gradle" || name == "settings.gradle.kts" || name.ends_with(".csproj") {
+            state.entries[i].bytes = std.sys.Fs.read(file) ?? []
+        }
+    }
+    let tree = ccn_core.snapshot(state.entries) ?? fail selection_problem("Invalid target directory")
+    match try ccn_core.rediscover_exact(tree, target) {
+        .Ok(found) => move found,
+        .Err(error) => fail selection_problem(error.message),
+    }
+}
+
+priv fn refresh_plan(session: QuerySession, current: SavedObservation, cancelled: () -> bool)
+    -> SavedRefreshPlan needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let .Some(loaded) = session.loaded else { fail selection_problem("No observed graph generation") }
+    if loaded.digest != current.generation { fail selection_problem("Observed generation changed") }
+    let .Some(analysis) = loaded.analysis else {
+        fail selection_problem("Legacy graph has no exact build selection; run a manual refresh")
+    }
+    for reason in current.report.reasons {
+        if reason.code == "legacy_input_policy" { fail selection_problem(describe_input(reason)) }
+    }
+    let selected = match try ccn_core.resolve_selection(analysis.selection, loaded.roots) {
+        .Ok(targets) => move targets,
+        .Err(error) => fail selection_problem(error.message),
+    }
+    let .Some(saved) = analysis.selection else { fail selection_problem("Missing exact target selection") }
+    let targets = Vec.new<ccn_core.BuildTarget>()
+    let java = false
+    for item in selected {
+        check_observer(cancelled)?
+        targets.push(exact_target(item)?)
+        if item.language == "java" { java = true }
+    }
+    let request = "{\"version\":1,\"project\":${std.json.encode(current.project)},\"roots\":${root_wire(current.roots)}"
+    request.push(",\"targets\":${std.json.encode(targets)},\"infer_linked_roots\":false,\"expected_generation\":${std.json.encode(current.generation)}}")
+    let plan = SavedRefreshPlan { request, selection: ccn_core.graph_digest(ccn_core.export_selection(saved)),
+        complete: current.complete && current.report.contract_valid, incomplete: "" }
+    if java {
+        let trigger = observe_generation(loaded, true, cancelled)?
+        plan.complete = trigger.complete && current.report.contract_valid
+        if !plan.complete { plan.incomplete = incomplete_details(trigger.report) }
+    } else if !plan.complete {
+        plan.incomplete = incomplete_details(current.report)
+    }
+    plan
+}

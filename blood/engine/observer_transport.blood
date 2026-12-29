@@ -1,0 +1,109 @@
+namespace ccn_engine
+
+// Never abandon a partially written line. While the pipe is full retain
+// only the current frame and retry with the newest state on the next pass.
+priv struct ObserverOutput {
+    sequence: u64 = 0
+    bytes: Vec<u8> = []
+    sent: u64 = 0
+    last_key: Option<str> = .None
+    last_activity: str = ""
+    observed_at: u64 = 0
+    activity_at: u64 = 0
+}
+
+priv fn observer_disconnected() -> bool needs { Processes } {
+    engine_cancelled() || Processes.disconnected() != 0 || Processes.output([]) == -2
+}
+
+priv fn observer_flush(mut output: ObserverOutput) -> bool needs { Processes } {
+    if output.bytes.is_empty() { return true }
+    let n = Processes.output(output.bytes[output.sent..])
+    if n == -2 { return false }
+    if n > 0 { output.sent += n.to_u64() }
+    if output.sent == output.bytes.len() {
+        output.sent = 0
+        output.bytes.truncate(0)
+    }
+    true
+}
+
+priv fn observer_offer(mut output: ObserverOutput, kind: str, field: str, value: str) -> bool needs { Processes } {
+    if !observer_flush(mut output) || !output.bytes.is_empty() { return false }
+    output.sequence += 1
+    output.bytes.push_str("{\"version\":1,\"sequence\":${output.sequence},\"kind\":\"$kind\",\"$field\":")
+    output.bytes.push_str(value)
+    output.bytes.push_str("}\n")
+    observer_flush(mut output)
+}
+
+priv fn observer_failed(mut output: ObserverOutput, error: str) -> u8 needs { Processes } {
+    let start = std.perf.now_ns()
+    let offered = false
+    while (std.perf.now_ns() - start) / 1000000 < 250 {
+        if !observer_flush(mut output) { break }
+        if output.bytes.is_empty() {
+            if offered { break }
+            offered = observer_offer(mut output, "failed", "error", error)
+            if !offered || output.bytes.is_empty() { break }
+        }
+        Processes.pause()
+    }
+    2
+}
+
+priv fn observer_deliver(mut output: ObserverOutput, current: SavedObservation) needs { Processes } {
+    let now = std.perf.now_ns()
+    let kind = "initial"
+    if output.last_key is .Some(previous) {
+        kind = "change"
+        if previous == current.key {
+            if (now - output.observed_at) / 1000000 < 5000 { return }
+            kind = "heartbeat"
+        }
+    }
+    if observer_offer(mut output, kind, "observation", current.json) {
+        output.last_key = .Some(current.key.clone())
+        output.observed_at = now
+    }
+}
+
+priv fn observer_control(bytes: [u8], automatic: bool) -> bool fails { QueryReply } {
+    let line = std.bytes.to_str(bytes) ?? fail invalid_query("Invalid observation control encoding")
+    if line.trim().is_empty() { return false }
+    if !automatic || bytes.len() > 65536 { fail invalid_query("observe accepts one request; automatic controls are bounded") }
+    if !valid_control(line) { fail invalid_query("Unsupported automatic-refresh control") }
+    true
+}
+
+// Read at most one chunk per turn so a stream of controls cannot starve
+// output or the reconciliation deadline. Preserve split UTF-8 across reads.
+priv fn observer_commands(mut frames: Frames, automatic: bool, wait_ms: u64) -> bool
+    needs { Processes, std.sys.Stdio } fails { QueryReply } {
+    if frames.cursor == frames.pending.len() && !frames.eof {
+        let ready = Processes.ready(wait_ms)
+        if ready < 0 { fail invalid_query("Cannot poll observation input") }
+        if ready == 0 { return false }
+        let bytes = std.bytes.Bytes.new()
+        let count = std.sys.Stdio.read_in_max(mut bytes, 4096) ?? fail invalid_query("Cannot read observation input")
+        frames.pending.truncate(0)
+        frames.cursor = 0
+        frames.pending.push_bytes(bytes.view_of())
+        frames.eof = count == 0
+    }
+    let cancel = false
+    while frames.cursor < frames.pending.len() {
+        let byte = frames.pending[frames.cursor]
+        frames.cursor += 1
+        frames.control.push(byte)
+        if byte == 10 || frames.control.len() > 65536 {
+            if observer_control(frames.control, automatic)? { cancel = true }
+            frames.control.truncate(0)
+        }
+    }
+    if frames.eof && !frames.control.is_empty() {
+        if observer_control(frames.control, automatic)? { cancel = true }
+        frames.control.truncate(0)
+    }
+    cancel
+}

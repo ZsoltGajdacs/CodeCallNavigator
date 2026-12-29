@@ -27,7 +27,7 @@ priv fn check_expected(lease: ProjectLease, expected: Option<str>) needs { Stora
 priv fn analyze(mut run: AnalysisRun, request: EngineRequest, cancelled: () -> bool) -> Publication
     needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     let result = try analyze_attempt(mut run, request, cancelled)
-    ts_release(mut run.ts)?
+    if !run.retain { ts_release(mut run.ts)? }
     match result { .Ok(value) => value, .Err(error) => fail error }
 }
 
@@ -50,6 +50,15 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
     progress(mut run, "Preparing analysis inputs…")?
     let extra = application_inputs(project, targets)?
     let jobs = prepare_targets(mut run, targets, cancelled)?
+    let result = try publish_attempt(mut run, request, project, library, lease, mut roots, targets, extra, mut jobs, cancelled)
+    if run.retain { run.retained = move jobs }
+    match result { .Ok(value) => value, .Err(error) => fail error }
+}
+
+priv fn publish_attempt(mut run: AnalysisRun, request: EngineRequest, project: str, library: str, lease: ProjectLease,
+                        mut roots: AnalysisRoots, targets: [ccn_core.BuildTarget], extra: ApplicationInputs,
+                        mut jobs: Vec<PreparedTarget>, cancelled: () -> bool) -> Publication
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
     transition(mut run, .Normalization)
     let results = extract_targets(mut run, mut jobs, cancelled)?
     transition(mut run, .Composition)
@@ -60,7 +69,8 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
         .Ok(result) => result,
         .Err(error) => fail AnalysisError { message: error.message },
     }
-    combined.analysis.functional_core = move extra.roles
+    combined.analysis.functional_core = extra.roles.clone()
+    bind_java_refresh(mut combined.analysis, jobs, roots.owners)?
     let cache = resolve_relationships(mut run, library, project, mut combined.graph, extra.boundaries)?
     transition(mut run, .Encoding)
     check_attempt(cancelled)?
@@ -77,13 +87,10 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
     transition(mut run, .Verification)
     check_attempt(cancelled)?
     progress(mut run, "Validating analyzed inputs…")?
-    for prepared in jobs {
-        if prepared.data is .TypeScript { job } && (try ts_verify(mut run.ts, job, cancelled)) is .Err(reason) {
-            fail attributed(move reason, prepared.target, "extraction")
-        }
-    }
+    verify_targets(mut run.ts, jobs, cancelled)?
+    collect_ts_metrics(mut run)
     // A one-shot process must prove worker cleanup before changing the catalog.
-    ts_release(mut run.ts)?
+    if !run.retain { ts_release(mut run.ts)? }
     verify_inputs(combined.inputs)?
     check_expected(lease, request.expected_generation)?
     transition(mut run, .Publication)
@@ -95,6 +102,6 @@ priv fn analyze_attempt(mut run: AnalysisRun, request: EngineRequest, cancelled:
     }
     finish_inference(mut run, lease, move cache)
     transition(mut run, .Complete)
-    Publication { digest: ccn_core.generation_id(bundle), roots: move roots.entries,
+    Publication { digest: ccn_core.generation_id(bundle), roots: roots.entries.clone(),
         versions: move combined.graph.engine_versions, inputs: move combined.inputs }
 }

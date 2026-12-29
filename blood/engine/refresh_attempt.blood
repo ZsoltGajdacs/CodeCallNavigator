@@ -1,0 +1,58 @@
+namespace ccn_engine
+
+priv fn attempt_refresh(mut run: AnalysisRun, mut frames: Frames, mut request: EngineRequest, mut epoch: RefreshEpoch,
+                        library: str, current: str, now: u64)
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    run.phase = .Selection
+    run.started = std.perf.now_ns()
+    run.last = run.started
+    run.runs += 1
+    run.wait_ms = now - (epoch.policy.pending_since ?? now) - 300
+    run.stages = Map.new<str, StageCost>()
+    run.counters = Map.new<str, u64>()
+    let fields = running_fields(run)
+    refresh_state(mut run, fields)
+    let result = try analyze(mut run, request, { => cancellation_pending(mut frames) })
+    match move result {
+        .Ok(product) => {
+            let frame = complete_event(mut run, product)
+            request.expected_generation = .Some(product.digest.clone())
+            run.published_roots = .Some(move product.roots)
+            epoch = saved_epoch(move product.inputs)
+            send_notice(mut run, move frame, true)
+        },
+        .Err(reason) => {
+            if reason.message.contains("cleanup unverified") { fail reason }
+            if refresh_stop(mut frames)? { return }
+            if reason.code == "generation_changed" {
+                request.expected_generation = .None
+                let binding = request.clone()
+                if run.published_roots is .Some(roots) { binding.roots = roots.clone() }
+                epoch = saved_binding(mut binding, library)?
+                request.expected_generation = binding.expected_generation.clone()
+                idle_notice(mut run, "\"state\":\"watching\"")
+                return
+            }
+            if reason.code == "busy" {
+                let delay = epoch.policy.backoff_ms
+                ccn_core.refresh_busy(mut epoch.policy, refresh_clock())
+                refresh_state(mut run, "\"state\":\"busy\",\"retry_milliseconds\":$delay,\"wait_milliseconds\":0")
+                return
+            }
+            if frames.cancelled || reason.code == "cancelled" {
+                frames.cancelled = false
+                ccn_core.refresh_suppress(mut epoch.policy)
+                let frame = analysis_failed(mut run, cancelled_analysis(), 2)
+                send_notice(mut run, move frame, false)
+                return
+            }
+            let changed = reason.code == "inputs_changed" || current_revision(epoch, frames.watch)? != current
+            let expanded = expanded_scope(epoch, request)?
+            let settled = scope_revision(expanded, frames.watch)?
+            epoch.failed = .Some(move expanded)
+            ccn_core.refresh_failure(mut epoch.policy, current, settled, changed, refresh_clock())
+            let frame = analysis_failed(mut run, reason, 2)
+            send_notice(mut run, move frame, false)
+        },
+    }
+}

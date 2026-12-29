@@ -1,0 +1,94 @@
+namespace ccn_engine
+
+// Recheck compiler membership as well as file bytes. A new import or an
+// MSBuild glob can alter the compiler context without touching a known file.
+priv fn verify_preparation(mut ts: TsSession, prepared: PreparedTarget, cancelled: () -> bool)
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    check_attempt(cancelled)?
+    match prepared.data {
+        .Java { job } => java_verify(job)?,
+        .Rust { job } => {
+            if prepared.extracted is .Some(result) { verify_inputs(result.inputs)? }
+        },
+        .TypeScript { job } => ts_verify(mut ts, job, cancelled)?,
+        .CSharp { job } => {
+            let context = cs_context(job.dotnet, prepared.target)?
+            let result = try cs_verify(context, job.observed, cancelled)
+            cs_finish(context)?
+            if result is .Err(reason) { fail reason }
+        },
+    }
+}
+
+priv fn verify_targets(mut ts: TsSession, jobs: [PreparedTarget], cancelled: () -> bool)
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    for prepared in jobs {
+        if (try verify_preparation(mut ts, prepared, cancelled)) is .Err(reason) {
+            fail attributed(move reason, prepared.target, "validation")
+        }
+    }
+}
+
+priv fn reconcile_target(mut ts: TsSession, mut prepared: PreparedTarget, cancelled: () -> bool)
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    if prepared.data is .Java { job } {
+        if java_reconcile(job)? is .Some(replacement) {
+            prepared.data = .Java { job: move replacement }
+            prepared.extracted = .None
+        }
+    } else {
+        verify_preparation(mut ts, prepared, cancelled)?
+    }
+}
+
+priv fn retained_targets(mut run: AnalysisRun, targets: [ccn_core.BuildTarget], mut jobs: Vec<PreparedTarget>, cancelled: () -> bool)
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    while run.retained.try_pop() is .Some(prepared) {
+        let selected = false
+        for target in targets {
+            if target == prepared.target {
+                selected = true
+                break
+            }
+        }
+        if !selected { continue }
+        check_attempt(cancelled)?
+        if (try reconcile_target(mut run.ts, mut prepared, cancelled)) is .Err(reason) {
+            check_attempt(cancelled)?
+            // A stale compiler is reusable for an update. ts_epoch owns the
+            // Node process independently of this old preparation.
+            if reason.code == "inputs_changed" { continue }
+            fail attributed(move reason, prepared.target, "validation")
+        }
+        prepared.reused = true
+        jobs.push(move prepared)
+    }
+}
+
+priv fn prepared_for(jobs: [PreparedTarget], target: ccn_core.BuildTarget) -> bool {
+    for item in jobs { if item.target == target { return true } }
+    false
+}
+
+// A producer may generate frontend sources. Recheck retained TypeScript
+// contexts after the last producer before deciding whether to reuse them.
+priv fn after_producers(mut ts: TsSession, mut jobs: Vec<PreparedTarget>, cancelled: () -> bool)
+    needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
+    let stale = Set.new<str>()
+    for prepared in jobs {
+        if (try verify_preparation(mut ts, prepared, cancelled)) is .Err(reason) {
+            check_attempt(cancelled)?
+            if reason.code == "inputs_changed" && prepared.target.language == "typescript" {
+                let _ = stale.insert(prepared.target.path.clone())
+            } else {
+                fail attributed(move reason, prepared.target, "validation")
+            }
+        }
+    }
+    jobs.retain { job => !stale.contains(job.target.path) }
+}
+
+priv fn analysis_count(mut counters: Map<str, u64>, key: str, amount: u64) {
+    let count = counters.lookup(key) ?? 0
+    counters.insert(key.clone(), count + amount)
+}

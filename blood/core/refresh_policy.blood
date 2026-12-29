@@ -1,0 +1,76 @@
+namespace ccn_core
+
+// One policy covers one saved generation. Rebinding or successful publication
+// starts a new epoch even when all observed byte hashes stayed identical.
+pub struct RefreshPolicy {
+    priv current: Option<str> = .None
+    priv handled: Option<str> = .None
+    priv last_failure: Option<str> = .None
+    pending_since: Option<u64> = .None
+    retry_at: u64 = 0
+    backoff_ms: u64 = 1000
+}
+
+pub fn refresh_edit(mut policy: RefreshPolicy, revision: str, changed: bool, now: u64) {
+    if !changed { policy.pending_since = .None }
+    if policy.current == .Some(revision.clone()) { return }
+    policy.current = .Some(revision.clone())
+    policy.pending_since = if changed && policy.handled != policy.current { .Some(now) } else { .None }
+}
+
+pub fn refresh_due(policy: RefreshPolicy, now: u64) -> bool {
+    let .Some(since) = policy.pending_since else { return false }
+    now >= since + 300 && now >= policy.retry_at
+}
+
+pub fn refresh_suppress(mut policy: RefreshPolicy) {
+    policy.handled = policy.current.clone()
+    policy.pending_since = .None
+}
+
+pub fn refresh_busy(mut policy: RefreshPolicy, now: u64) {
+    policy.retry_at = now + policy.backoff_ms
+    policy.backoff_ms = if policy.backoff_ms >= 2500 { 5000 } else { policy.backoff_ms * 2 }
+}
+
+// Expanding the scan after a failure can discover additional candidates.
+// This alone is not an edit. Retry once for a distinct consumed/settled pair.
+pub fn refresh_failure(mut policy: RefreshPolicy, consumed: str, settled: str, changed: bool, now: u64) {
+    let pair = "$consumed\0$settled"
+    policy.current = .Some(settled.clone())
+    if changed && policy.last_failure != .Some(pair.clone()) {
+        policy.pending_since = .Some(now)
+        refresh_busy(mut policy, now)
+    } else { refresh_suppress(mut policy) }
+    policy.last_failure = .Some(pair)
+}
+
+test "saved revisions debounce, suppress cancellation and bound contention" {
+    let p = RefreshPolicy {}
+    refresh_edit(mut p, "a", true, 0)
+    refresh_edit(mut p, "b", true, 250)
+    assert !refresh_due(p, 549) && refresh_due(p, 550)
+    refresh_busy(mut p, 550)
+    assert !refresh_due(p, 1549) && refresh_due(p, 1550)
+    for i in 0..6 { refresh_busy(mut p, i + 2000) }
+    assert p.backoff_ms == 5000 && p.retry_at == 7005
+    refresh_suppress(mut p)
+    refresh_edit(mut p, "b", true, 8000)
+    assert !refresh_due(p, 9000)
+    refresh_edit(mut p, "c", true, 9000)
+    assert refresh_due(p, 9300)
+    refresh_edit(mut p, "saved", false, 9301)
+    assert !refresh_due(p, 9800)
+}
+
+test "a repeated failure pair cannot keep a session compiling forever" {
+    let p = RefreshPolicy {}
+    refresh_failure(mut p, "source", "expanded", true, 0)
+    assert refresh_due(p, 1000)
+    refresh_failure(mut p, "source", "expanded", true, 1000)
+    assert !refresh_due(p, 9000)
+    refresh_edit(mut p, "repair", true, 9100)
+    assert refresh_due(p, 9400)
+}
+
+pub fn refresh_policy() -> RefreshPolicy { RefreshPolicy {} }

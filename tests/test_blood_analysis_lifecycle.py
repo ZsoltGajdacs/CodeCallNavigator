@@ -101,9 +101,14 @@ class AnalysisLifecycle(AnalysisFixture, unittest.TestCase):
                     seq += 1
                     self.assertEqual((event['version'], event['sequence'], event['kind']), (1, seq, 'activity'))
                     activity = event['activity']
+                    if activity['state'] in ('watching', 'debouncing'):
+                        self.assertEqual(activity['runs_started'], 0)
+                        continue
                     self.assertEqual((activity['version'], activity['run'], activity['runs_started']), (1, 1, 1))
                     if activity['state'] != 'running':
                         break
+                    if 'progress_message' not in activity:
+                        continue
                     message = activity['progress_message']
                     progress.append(message)
                     # A split control must neither block preparation nor cancel

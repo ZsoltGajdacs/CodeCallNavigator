@@ -70,13 +70,18 @@ priv fn ts_worker_failure(n: std.json.DocNode, restart: bool) -> TsReply fails {
 // Sequence 0 is the unsolicited initial preparation. Only an analyze
 // request can yield a graph, tied to the metadata of that same epoch.
 pub fn ts_worker_reply(text: str, sequence: u64, analyze: bool) -> TsReply fails { ArtifactError } {
+    let affected: Option<u64> = .None
+    ts_measured_reply(text, sequence, analyze, mut affected)?
+}
+
+pub fn ts_measured_reply(text: str, sequence: u64, analyze: bool, mut affected: Option<u64>) -> TsReply fails { ArtifactError } {
     let doc = artifact_document(text)?
     let n = doc.root()
     ts_worker_fields(n, ["version", "sequence", "status", "metadata", "graph", "error", "affected"])?
     if saved_number(n, "version")? != 1 || saved_number(n, "sequence")? != sequence {
         fail ArtifactError { message: "TypeScript worker returned a different version or response sequence" }
     }
-    if present_field(n, "affected").is_some() { let _ = saved_number(n, "affected")? }
+    affected = if present_field(n, "affected").is_some() { .Some(saved_number(n, "affected")?) } else { .None }
     let status = saved_text(n, "status")?
     if status == "error" || status == "restart" {
         if present_field(n, "metadata") is .Some(previous) { let _ = ts_metadata_node(previous)? }

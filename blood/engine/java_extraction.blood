@@ -40,10 +40,10 @@ priv fn java_raw_output(output: str) -> str needs { Storage } fails { AnalysisEr
     real
 }
 
-priv fn java_analyze_context(runtime: JavaRuntime, build: ccn_core.BuildTarget, job: CompiledJava, context: JavaContext,
+priv fn java_analyze_context(mut counters: Map<str, u64>, runtime: JavaRuntime, build: ccn_core.BuildTarget, job: CompiledJava, context: JavaContext,
     folder: str, mut cache: Map<u64, ccn_core.JavaInventory>, cancelled: () -> bool) -> ccn_core.GraphData
     needs { Storage, Processes, std.sys.Fs } fails { AnalysisError } {
-    let staged = java_stage(runtime, context, job.metadata.source_sets[context.source], folder, cancelled)?
+    let staged = java_stage(mut counters, runtime, context, job.metadata.source_sets[context.source], folder, cancelled)?
     let output = "$folder/bytecode"
     let args: Vec<str> = [output.clone(), "25", "--project-inputs", std.text.join(staged.selected, ",")]
     args.append_move(staged.paths.clone())
@@ -56,6 +56,9 @@ priv fn java_analyze_context(runtime: JavaRuntime, build: ccn_core.BuildTarget, 
         if cache.get_view(index).is_none() {
             let item = java_inventory_for(runtime, job.metadata.source_sets[index], index, output, cancelled)?
             cache.insert(index, move item)
+            analysis_count(mut counters, "java.source_inventories", 1)
+        } else {
+            analysis_count(mut counters, "java.source_inventory_hits", 1)
         }
     }
     let files = Set.new<str>()
@@ -94,7 +97,7 @@ priv fn java_graph(mut run: AnalysisRun, runtime: JavaRuntime, build: ccn_core.B
         let source = job.metadata.source_sets[context.source]
         progress(mut run, "Reading Java context ${source.project} / ${source.source_set} (${i+1}/${job.contexts.len()})…")?
         let folder = "${runtime.scratch}/context-$i"
-        let part = java_analyze_context(runtime, build, job, context, folder, mut cache, cancelled)?
+        let part = java_analyze_context(mut run.counters, runtime, build, job, context, folder, mut cache, cancelled)?
         if (try ccn_core.java_append(mut state, move part)) is .Err(reason) { fail AnalysisError { message: reason.message } }
         std.sys.Fs.remove_tree(folder) ?? fail AnalysisError { message: "Cannot remove Java context" }
     }

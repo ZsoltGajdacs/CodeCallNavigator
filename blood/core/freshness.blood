@@ -121,11 +121,15 @@ priv fn checked_inputs(tree: Snapshot, owners: Roots, analysis: Option<Analysis>
 pub fn verify_inputs(tree: Snapshot, owners: Roots, analysis: Option<Analysis>, nodes: [Node], digest: str) -> VerificationReport {
     match try checked_inputs(tree, owners, analysis, nodes, digest, false) {
         .Ok(observed) => observed.report,
-        .Err(error) => VerificationReport { digest: digest.clone(), contract_valid: false, input_status: .Unverifiable,
-            reasons: [input_failure("invalid_contract", .None, "Validate saved graph contract and objects", error.message)] }
+        .Err(error) => invalid_verification(digest, error.message)
     }
 }
 
 pub fn observe_inputs(tree: Snapshot, owners: Roots, analysis: Option<Analysis>, nodes: [Node], digest: str) -> InputObservation fails { InputError } {
     checked_inputs(tree, owners, analysis, nodes, digest, true)?
+}
+
+pub fn invalid_verification(digest: str, message: str) -> VerificationReport {
+    VerificationReport { digest: digest.clone(), contract_valid: false, input_status: .Unverifiable,
+        reasons: [input_failure("invalid_contract", .None, "Validate saved graph contract and objects", message)] }
 }

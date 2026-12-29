@@ -3,7 +3,7 @@ namespace ccn_engine
 // One owner retains bytes after LF, including an incomplete UTF-8 scalar.
 // A frame budget includes its delimiter and is enforced before JSON parsing.
 priv const FRAME_BYTES: u64 = 4194304
-priv struct Frames { pending: Vec<u8> = [], cursor: u64 = 0, eof: bool = false, control: Vec<u8> = [], session: bool = false, cancelled: bool = false }
+priv struct Frames { watch: bool = false, invalid: bool = false, pending: Vec<u8> = [], cursor: u64 = 0, eof: bool = false, control: Vec<u8> = [], session: bool = false, cancelled: bool = false }
 
 priv fn emit_line(line: str) needs { std.sys.Stdio } fails { CliError } {
     std.sys.Stdio.write_out_no_sigpipe("$line\n") ?? fail CliError { message: "Cannot write engine response" }
@@ -73,15 +73,25 @@ priv fn cancellation_pending(mut frames: Frames) -> bool needs { Processes, std.
 
 priv fn poll_cancellation(mut frames: Frames) -> bool needs { Processes, std.sys.Stdio } {
     loop {
-        if engine_cancelled() || frames.eof { return true }
+        if engine_cancelled() || frames.eof || frames.invalid { return true }
+        if frames.session && Processes.output([]) < 0 { frames.eof = true
+            return true }
+        if frames.watch { return false }
         while frames.cursor < frames.pending.len() {
             let b = frames.pending[frames.cursor]
             frames.cursor += 1
             frames.control.push(b)
-            if frames.control.len() > FRAME_BYTES || (frames.session && frames.control.len() > 65536) { return true }
+            if frames.control.len() > FRAME_BYTES || (frames.session && frames.control.len() > 65536) { frames.invalid = true
+                return true }
             if b == 10 {
-                if cancel_control(std.bytes.to_str(frames.control) ?? return true, frames.session) { return true }
+                let text = std.bytes.to_str(frames.control) ?? "invalid"
                 frames.control.truncate(0)
+                if text.trim().is_empty() { continue }
+                if frames.session {
+                    frames.invalid = !valid_control(text)
+                    return true
+                }
+                if cancel_control(text, false) { return true }
             }
         }
         let ready = Processes.ready(0)
@@ -98,24 +108,9 @@ priv fn poll_cancellation(mut frames: Frames) -> bool needs { Processes, std.sys
     }
 }
 
-// Session EOF ends the stream normally. An explicit control addresses the
-// current refresh attempt and never masquerades as a new initial request.
-priv fn session_stopped(mut frames: Frames) -> bool needs { Processes, std.sys.Stdio } fails { CliError } {
-    while !frames.eof && !engine_cancelled() {
-        if frames.cursor == frames.pending.len() && Processes.ready(0) == 0 { return false }
-        let bytes = read_frame(mut frames, false, true)? ?? return true
-        let bad = CliError { message: "Invalid automatic-refresh control" }
-        if bytes.len() > 65536 { fail bad.clone() }
-        let text = std.bytes.to_str(bytes) ?? fail bad.clone()
-        if text.trim().is_empty() { continue }
-        let doc = std.json.Doc.parse(text) ?? fail bad.clone()
-        let n = doc.root()
-        request_fields(n, ["command","version"])?
-        if (query_string(n, "command") ?? "") != "cancel_refresh" || (query_number(n, "version") ?? 0) != 1 {
-            fail bad
-        }
-        frames.cancelled = true
-        return false
-    }
-    true
+priv fn valid_control(text: str) -> bool {
+    let doc = std.json.Doc.parse(text) ?? return false
+    let n = doc.root()
+    if (try request_fields(n, ["command","version"])) is .Err(_) { return false }
+    cancel_control(text, true)
 }

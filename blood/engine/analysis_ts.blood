@@ -12,7 +12,21 @@ priv struct TsEpoch { metadata: ccn_core.TsMetadata, graph: Option<ccn_core.Grap
 // Keep one compiler resident. An inactive target retains its observed inputs,
 // never an additional Node process. Startup must prove the same membership
 // when extraction resumes for a previously evicted target.
-priv struct TsSession { worker: Option<TsWorker> = .None }
+priv struct TsSession {
+    worker: Option<TsWorker> = .None
+    launches: u64 = 0
+    affected: Option<u64> = .None
+}
+
+priv fn collect_ts_metrics(mut run: AnalysisRun) {
+    if run.ts.launches > 0 {
+        analysis_count(mut run.counters, "worker_processes", run.ts.launches)
+        run.ts.launches = 0
+    }
+    if run.ts.affected.take() is .Some(count) {
+        analysis_count(mut run.counters, "typescript.affected_diagnostics", count)
+    }
+}
 
 priv fn ts_release(mut session: TsSession)
     needs { Storage, Processes, std.sys.Env, std.sys.Process, std.sys.Fs } fails { AnalysisError } {
@@ -33,6 +47,7 @@ priv fn ts_epoch(mut session: TsSession, config: str, action: str, cancelled: ()
             ts_release(mut session)?
             if command != "update" { fail ts_transport_error("TypeScript request without a prepared project") }
             session.worker = .Some(ts_open(config, cancelled)?)
+            session.launches += 1
             command = ""
         }
         let worker = session.worker.take() ?? fail ts_transport_error("Missing compiler process")
@@ -43,13 +58,15 @@ priv fn ts_epoch(mut session: TsSession, config: str, action: str, cancelled: ()
                 fail error
             },
         }
-        let reply = match try ccn_core.ts_worker_reply(text, worker.sequence, command == "analyze") {
+        let affected: Option<u64> = .None
+        let reply = match try ccn_core.ts_measured_reply(text, worker.sequence, command == "analyze", mut affected) {
             .Ok(value) => value,
             .Err(error) => {
                 ts_close(move worker)?
                 fail ts_transport_error("Invalid TypeScript worker response: ${error.message}")
             },
         }
+        if affected is .Some(count) { session.affected = .Some((session.affected ?? 0) + count) }
         match reply {
             .Success { metadata, graph } => {
                 session.worker = .Some(move worker)

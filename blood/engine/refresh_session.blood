@@ -1,0 +1,116 @@
+namespace ccn_engine
+
+priv fn refresh_clock() -> u64 { std.perf.now_ns() / 1000000 }
+
+priv fn refresh_terminal(move out: RefreshNotice, sequence: u64, message: str) -> u8 needs { Processes } fails { CliError } {
+    let code = if message.contains("cleanup unverified") { "cleanup_unconfirmed" } else { "analysis_session_failed" }
+    let text = std.json.encode(failure_text(message))
+    out.latest = .Some("{\"version\":1,\"sequence\":${sequence+1},\"kind\":\"failed\",\"error\":{\"code\":\"$code\",\"message\":$text}}")
+    let deadline = refresh_clock() + 250
+    while !out.closed && refresh_clock() < deadline {
+        flush_notice(mut out)
+        if out.cursor == out.sending.len() && out.latest.is_none() { break }
+        Processes.pause()
+    }
+    2
+}
+
+priv fn watch_command(cmd: Command) -> u8
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let frames = Frames { watch: true, session: true }
+    let request = EngineRequest { kind: "cli", project: cmd.project.clone(), roots: cmd.roots.clone(),
+        paths: cmd.targets.clone(), cargo: cmd.cargo.clone() }
+    refresh_session(mut frames, move request)?
+}
+
+priv fn refresh_session(mut frames: Frames, move request: EngineRequest) -> u8
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let run = start_run("analysis_session")
+    run.retain = true
+    run.human_progress = frames.watch
+    let result = try refresh_monitor(mut run, mut frames, mut request)
+    if (try ts_release(mut run.ts)) is .Err(reason) {
+        if frames.watch { fail CliError { message: reason.message } }
+        return refresh_terminal(move run.notice, run.sequence, "Compiler cleanup unverified. ${reason.message}")?
+    }
+    // Closing stdin after a malformed control must not hide a protocol failure.
+    if !frames.invalid && refresh_gone(frames.watch) { return 0 }
+    if result is .Err(reason) {
+        if frames.watch { fail CliError { message: reason.message } }
+        return refresh_terminal(move run.notice, run.sequence, reason.message)?
+    }
+    0
+}
+
+priv fn refresh_stop(mut frames: Frames) -> bool needs { Processes, std.sys.Stdio } fails { AnalysisError } {
+    // A previous cancellation must never hide a subsequent EOF while
+    // waiting for another refresh coordinator to release the lease.
+    if poll_cancellation(mut frames) { frames.cancelled = true }
+    if frames.invalid { fail AnalysisError { message: "Invalid automatic-refresh control" } }
+    frames.eof || engine_cancelled()
+}
+
+priv fn refresh_wait(mut run: AnalysisRun, mut frames: Frames, deadline: u64) -> bool
+    needs { Processes, std.sys.Stdio } fails { AnalysisError } {
+    loop {
+        flush_notice(mut run.notice)
+        if run.notice.closed || refresh_stop(mut frames)? { return false }
+        let now = refresh_clock()
+        if now >= deadline { return true }
+        if frames.watch || frames.cancelled { Processes.pause() }
+        else { let _ = Processes.ready(if deadline - now < 50 { deadline - now } else { 50 }) }
+    }
+}
+
+priv fn refresh_lease(mut run: AnalysisRun, mut frames: Frames, library: str, project: str) -> Option<u64>
+    needs { Storage, Processes, std.sys.Stdio } fails { AnalysisError } {
+    let folder = "$library/state/${ccn_core.graph_digest(project)}"
+    store_directory(folder, true) ?? fail AnalysisError { message: "Cannot open project state" }
+    let delay = 1000u64
+    while !refresh_stop(mut frames)? {
+        match try store_lock("$folder/refresh.lock", true, false, { => false }) {
+            .Ok(fd) => return .Some(fd),
+            .Err(error) => {
+                if error.reason != .Busy { fail storage_failure(error) }
+                idle_notice(mut run, "\"state\":\"unavailable\",\"error\":{\"code\":\"coordinator_busy\",\"message\":${std.json.encode(error.message)}}")
+            },
+        }
+        if !refresh_wait(mut run, mut frames, refresh_clock() + delay)? { break }
+        delay = if delay >= 2500 { 5000 } else { delay * 2 }
+    }
+    .None
+}
+
+priv fn refresh_monitor(mut run: AnalysisRun, mut frames: Frames, mut request: EngineRequest)
+    needs { Storage, Database, Codec, Processes, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { AnalysisError } {
+    request.project = project_canonical(request.project) ?? fail AnalysisError { message: "Cannot open project" }
+    let library = project_library() ?? fail AnalysisError { message: "Cannot open graph library" }
+    let lock = refresh_lease(mut run, mut frames, library, request.project)? ?? return
+    defer store_close(lock)
+    let selected = select_analysis(request.project, request)?
+    request.targets = move selected
+    request.cargo = .None
+    request.kind = "analysis_session"
+    let _ = analysis_roots(request.project, request.roots)?
+    let epoch = if request.expected_generation.is_some() { saved_binding(mut request, library)? }
+        else { RefreshEpoch { inputs: refresh_candidates(request)? } }
+    idle_notice(mut run, "\"state\":\"watching\"")
+    while !refresh_stop(mut frames)? {
+        let start = refresh_clock()
+        let current = current_revision(epoch, frames.watch)?
+        if refresh_stop(mut frames)? { return }
+        let now = refresh_clock()
+        ccn_core.refresh_edit(mut epoch.policy, current, epoch.baseline != .Some(current.clone()), now)
+        run.revision = .Some(current.clone())
+        if frames.cancelled {
+            frames.cancelled = false
+            ccn_core.refresh_suppress(mut epoch.policy)
+            idle_notice(mut run, "\"state\":\"cancelled\",\"run\":null,\"input_revision\":${std.json.encode(current)},\"reason\":\"user_cancelled\",\"analysis_milliseconds\":0")
+        } else if ccn_core.refresh_due(epoch.policy, now) {
+            attempt_refresh(mut run, mut frames, mut request, mut epoch, library, current, now)?
+        } else if epoch.policy.pending_since is .Some(changed) && now < changed + 300 {
+            idle_notice(mut run, "\"state\":\"debouncing\",\"input_revision\":${std.json.encode(current)},\"remaining_milliseconds\":${changed+300-now}")
+        }
+        if !refresh_wait(mut run, mut frames, start + 250)? { return }
+    }
+}

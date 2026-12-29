@@ -26,14 +26,14 @@ priv fn resolve_relationships(mut run: AnalysisRun, library: str, project: str, 
 
 // Publication has already committed. A disconnected progress listener and an
 // unavailable advisory cache cannot turn that success into a failed analysis.
-priv fn inference_notice(mut run: AnalysisRun, message: str) needs { std.sys.Stdio } {
+priv fn inference_notice(mut run: AnalysisRun, message: str) needs { std.sys.Stdio, Processes } {
     if run.channel == "analysis_session" { std.sys.Stdio.eprintln(message)
         return }
     let _ = try progress(mut run, message)
 }
 
 priv fn finish_inference(mut run: AnalysisRun, lease: ProjectLease, move cache: Option<ccn_core.DecisionCache>)
-    needs { Storage, Database, std.sys.Stdio } {
+    needs { Storage, Database, std.sys.Stdio, Processes } {
     let .Some(active) = move cache else { return }
     let started = std.perf.now_ns()
     commit_cache(lease, mut active)

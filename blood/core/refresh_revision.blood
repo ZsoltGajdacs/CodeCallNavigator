@@ -1,0 +1,57 @@
+namespace ccn_core
+
+pub fn scheduling_inputs(move items: Vec<FileFingerprint>) -> Vec<FileFingerprint> {
+    items.sort_by { a, b => path_order(a.path, b.path).then(std.text.join(a.excluded_children, "\0").cmp(std.text.join(b.excluded_children, "\0"))) }
+    items.dedup_by { a, b => a.path == b.path && a.excluded_children == b.excluded_children && a.kind == b.kind && a.hash == b.hash }
+    items
+}
+
+priv fn revision_part(mut bytes: Vec<u8>, path: str, kind: InputKind, hash: str) {
+    bytes.push_u64_le(path.len())
+    bytes.push_str(path)
+    bytes.push(match kind { .Missing => 0u8, .File => 1u8, .Directory => 2u8 })
+    bytes.push_u64_le(hash.len())
+    bytes.push_str(hash)
+}
+
+pub fn captured_revision(items: [FileFingerprint]) -> str {
+    let bytes = Vec.new<u8>()
+    for item in items { revision_part(mut bytes, item.path, item.kind, item.hash) }
+    input_digest(bytes)
+}
+
+pub fn scheduling_revision(tree: Snapshot, items: [FileFingerprint]) -> str fails { InputError } {
+    let bytes = Vec.new<u8>()
+    for item in items {
+        let current = reobserve(tree, item)?
+        revision_part(mut bytes, item.path, current.kind, current.hash)
+    }
+    input_digest(bytes)
+}
+
+pub fn scheduling_candidate(language: str, item: FileFingerprint) -> bool {
+    if item.kind == .Directory { return true }
+    let name = std.path.file_name(item.path) ?? return false
+    if language == "rust" {
+        return name.ends_with(".rs") || name == "Cargo.toml" || name == "Cargo.lock" ||
+               name == "rust-toolchain" || name == "rust-toolchain.toml"
+    }
+    if language == "typescript" {
+        for suffix in [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs", ".json"] {
+            if name.ends_with(suffix) { return true }
+        }
+        return name == "pnpm-lock.yaml" || name == "yarn.lock"
+    }
+    true
+}
+
+test "scheduling uses content and preserves distinct exclusions" {
+    let file = FileFingerprint { path: "/p/a.ts", kind: .File, hash: input_digest("x") }
+    let one = FileFingerprint { path: "/p", kind: .Directory, excluded_children: ["a"] }
+    let two = FileFingerprint { path: "/p", kind: .Directory, excluded_children: ["b"] }
+    let items = scheduling_inputs([two, file.clone(), one.clone(), one])
+    assert items.len() == 3 && items[0].excluded_children[0] == "a"
+    assert scheduling_candidate("typescript", file) && !scheduling_candidate("rust", file)
+    let tree = snapshot([SnapshotEntry { path: "/p/a.ts", kind: .File, bytes: [120] }])?
+    assert captured_revision([file.clone()]) == scheduling_revision(tree, [file])?
+}

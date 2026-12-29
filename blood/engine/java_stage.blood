@@ -68,19 +68,18 @@ priv fn java_owners(metadata: ccn_core.JavaBuildMetadata) -> Map<str, u64> needs
     owners
 }
 
-priv fn java_artifact_stats(folder: str) needs { Storage } fails { AnalysisError } {
+priv fn java_artifact_stats(mut counters: Map<str, u64>, folder: str) needs { Storage } fails { AnalysisError } {
     let stats = java_status("$folder/artifact-stats.properties")?
     for key in ["artifact_reads", "artifact_hits", "classes_indexed", "artifact_bytes_read",
                 "artifact_retained_bytes", "artifact_index_bytes", "staged_bytes"] {
         let value = stats.lookup(key) ?? ""
         let number: Option<u64> = try std.num.parse_u64(value)
-        if number.is_none() {
-            fail AnalysisError { message: "Invalid Java artifact statistic $key" }
-        }
+        let count = number ?? fail AnalysisError { message: "Invalid Java artifact statistic $key" }
+        analysis_count(mut counters, "java.$key", count)
     }
 }
 
-priv fn java_stage(runtime: JavaRuntime, context: JavaContext, owner: ccn_core.JavaSourceSet, folder: str, cancelled: () -> bool) -> JavaStaged
+priv fn java_stage(mut counters: Map<str, u64>, runtime: JavaRuntime, context: JavaContext, owner: ccn_core.JavaSourceSet, folder: str, cancelled: () -> bool) -> JavaStaged
     needs { Processes, Storage, std.sys.Fs } fails { AnalysisError } {
     std.sys.Fs.create_dir_mode(folder, 448u32) ?? fail AnalysisError { message: "Cannot reserve Java staging directory" }
     let existing = Vec.new<str>()
@@ -93,7 +92,7 @@ priv fn java_stage(runtime: JavaRuntime, context: JavaContext, owner: ccn_core.J
     let args: Vec<str> = [folder.clone(), "--project-inputs", std.text.join(projects, ","), "--artifact-cache", "${runtime.scratch}/artifacts"]
     args.append_move(existing.clone())
     java_launch(runtime, folder, "ContextStager", move args, cancelled)?
-    java_artifact_stats(folder)?
+    java_artifact_stats(mut counters, folder)?
     let staged = JavaStaged {}
     let manifest = java_read("$folder/inputs.tsv")?.lines()
     if manifest.is_empty() || manifest[0] != "original_path\tstaged_path" { fail AnalysisError { message: "Missing Java staging manifest" } }

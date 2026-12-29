@@ -32,10 +32,16 @@ priv fn query_result(generation: str, freshness: str, result: str) -> QueryReply
 }
 
 priv fn inspect_current(library: str, project: str, expected: Option<str>) -> Captured needs { Storage, Processes, Database } fails { QueryReply } {
-    let guard = match try query_reader(library) {
+    let digest = ""
+    inspect_generation(library, project, expected, mut digest, { => engine_cancelled() })?
+}
+
+priv fn inspect_generation(library: str, project: str, expected: Option<str>, mut digest: str, cancelled: () -> bool)
+    -> Captured needs { Storage, Processes, Database } fails { QueryReply } {
+    let guard = match try cancellable_reader(library, cancelled) {
         .Ok(fd) => fd,
         .Err(error) => {
-            if engine_cancelled() { fail query_error("cancelled", "Query cancelled") }
+            if cancelled() { fail query_error("cancelled", "Query cancelled") }
             fail catalog_problem(error.message)
         },
     }
@@ -46,7 +52,8 @@ priv fn inspect_current(library: str, project: str, expected: Option<str>) -> Ca
         .Ok(value) => value,
         .Err(error) => fail catalog_problem(error.message),
     }
-    if expected is .Some(wanted) && wanted != ccn_core.graph_digest(entry.manifest) {
+    digest = ccn_core.graph_digest(entry.manifest)
+    if expected is .Some(wanted) && wanted != digest {
         fail query_error("generation_mismatch", "The saved graph changed; reload before combining results")
     }
     match try history_capture(library, entry) {
@@ -84,10 +91,7 @@ priv fn prepare_query(mut loaded: QueryGeneration, capture: Captured, kind: str)
     loaded.graph = .Some(ccn_core.graph_index(move data) ?? fail query_error("invalid_graph", "Cannot index graph"))
 }
 
-priv fn saved_query(mut session: QuerySession, library: str, project: str, move mapping: str, move roots: ccn_core.Roots,
-                    expected: Option<str>, q: std.json.DocNode, kind: str) -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
-    let capture = inspect_current(library, project, expected)?
-    defer release_capture(move capture)
+priv fn load_current(mut session: QuerySession, capture: Captured, move mapping: str, move roots: ccn_core.Roots) needs { Storage } fails { QueryReply } {
     let digest = ccn_core.graph_digest(capture.manifest)
     let reuse = if session.loaded is .Some(previous) {
         previous.digest == digest && previous.mapping == mapping
@@ -97,6 +101,13 @@ priv fn saved_query(mut session: QuerySession, library: str, project: str, move 
         let analysis = artifact.analysis.take()
         session.loaded = .Some(QueryGeneration { digest, mapping, roots, analysis, portable: .Some(move artifact) })
     }
+}
+
+priv fn saved_query(mut session: QuerySession, library: str, project: str, move mapping: str, move roots: ccn_core.Roots,
+                    expected: Option<str>, q: std.json.DocNode, kind: str) -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let capture = inspect_current(library, project, expected)?
+    defer release_capture(move capture)
+    load_current(mut session, capture, move mapping, move roots)?
     let loaded = session.loaded.take() ?? fail query_error("invalid_graph", "Missing generation")
     let reply = try bound_query(mut loaded, project, capture, q, kind)
     session.loaded = .Some(move loaded)
@@ -136,8 +147,8 @@ priv fn bound_query(mut loaded: QueryGeneration, project: str, capture: Captured
     }
 }
 
-priv fn query_reader(root: str) -> u64 needs { Storage, Processes } fails { StoreError } {
-    store_lock(history_lock_path(root)?, false, true, { => engine_cancelled() })?
+priv fn cancellable_reader(root: str, cancelled: () -> bool) -> u64 needs { Storage } fails { StoreError } {
+    store_lock(history_lock_path(root)?, false, true, cancelled)?
 }
 
 priv fn catalog_problem(message: str) -> QueryReply {

@@ -5,12 +5,13 @@ namespace ccn_engine
 priv struct RecordedInputs {
     entries: Vec<ccn_core.SnapshotEntry> = []
     index: Map<str, u64> = Map.new()
+    children: Map<str, Vec<u64>> = Map.new()
     listed: Set<str> = Set.new()
 }
 
 priv struct ObservedFile { digest: ccn_core.ContentDigest, modified_ns: u64 }
 
-priv fn streamed_digest(path: str) -> ObservedFile needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn streamed_digest(path: str, cancelled: () -> bool) -> ObservedFile needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer close_query_file(move fd)
     let stat = std.sys.Fs.stat_fd(fd)?
@@ -19,6 +20,7 @@ priv fn streamed_digest(path: str) -> ObservedFile needs { std.sys.Fs } fails { 
     let content = std.hash.Blake3.new()
     let size = 0u64
     loop {
+        if cancelled() { fail std.sys.IoError { path: path.clone(), kind: .Invalid } }
         bytes.clear()
         let count = std.sys.Fs.read_some_max(fd, mut bytes, 65536)?
         if count == 0 { break }
@@ -100,7 +102,8 @@ priv fn recorded_directory(mut state: RecordedInputs, folder: str, markers: bool
     if !listing.invalid.is_empty() { fail query_error("verification_failed", "Non UTF-8 entry in $folder") }
     for file in listing.entries {
         let path = std.path.join(folder, file.name)
-        let _ = remember_entry(mut state, path, recorded_kind(file.kind))
+        let child = remember_entry(mut state, path, recorded_kind(file.kind))
+        state.children.push_entry(folder.clone(), child)
         if markers && file.kind == .Dir && (file.name == ".mvn" || file.name == ".codecallnavigator") {
             recorded_directory(mut state, path, false)?
         }
@@ -108,35 +111,91 @@ priv fn recorded_directory(mut state: RecordedInputs, folder: str, markers: bool
 }
 
 priv fn record_input(mut state: RecordedInputs, path: str, legacy: bool) needs { std.sys.Fs } fails { QueryReply } {
+    capture_input(mut state, path, legacy, { => false })?
+}
+
+priv fn check_observer(cancelled: () -> bool) fails { QueryReply } {
+    if cancelled() { fail query_error("cancelled", "Cannot observe saved inputs: Cancelled") }
+}
+
+priv fn capture_input(mut state: RecordedInputs, path: str, legacy: bool, cancelled: () -> bool) needs { std.sys.Fs } fails { QueryReply } {
+    check_observer(cancelled)?
     let actual = recorded_path(mut state, "/", path, 0) ?? return
     let index = recorded_entry(mut state, actual)
     if state.entries[index].kind == .Directory {
         recorded_directory(mut state, actual, legacy)?
     } else if state.entries[index].kind == .File && state.entries[index].content_digest.is_none() {
-        match try streamed_digest(actual) {
+        match try streamed_digest(actual, cancelled) {
             .Ok(file) => {
                 state.entries[index].modified_ns = file.modified_ns
                 state.entries[index].content_digest = .Some(file.digest)
             },
-            .Err(_) => { state.entries[index].kind = .Unreadable },
+            .Err(_) => {
+                check_observer(cancelled)?
+                state.entries[index].kind = .Unreadable
+            },
         }
     }
 }
 
 priv fn recorded_snapshot(analysis: Option<ccn_core.Analysis>, roots: ccn_core.Roots) -> ccn_core.Snapshot needs { std.sys.Fs } fails { QueryReply } {
+    input_tree(analysis, roots, false, { => false })?
+}
+
+priv fn input_tree(analysis: Option<ccn_core.Analysis>, roots: ccn_core.Roots, recursive: bool, cancelled: () -> bool) -> ccn_core.Snapshot needs { std.sys.Fs } fails { QueryReply } {
     let state = RecordedInputs {}
+    let visited = Set.new<str>()
     if analysis is .Some(saved) {
         for name in saved.roots {
             let path = ccn_core.local_path(roots, "@$name/") ?? continue
             let _ = recorded_path(mut state, "/", path, 0)
         }
+        // An output may have no recorded class files yet. A symlink in its
+        // parent chain still invalidates direct compiler-output ownership.
+        if recursive && saved.refresh_inputs is .Some(metadata) {
+            for output in metadata.owned_bytecode_directories {
+                check_observer(cancelled)?
+                let path = ccn_core.local_path(roots, output) ?? continue
+                let _ = recorded_path(mut state, "/", path, 0)
+            }
+        }
         for item in saved.inputs {
             let path = ccn_core.local_path(roots, item.path) ?? continue
-            record_input(mut state, path, saved.observation_policy == .Legacy)?
+            let legacy = saved.observation_policy == .Legacy
+            capture_input(mut state, path, legacy, cancelled)?
+            if recursive {
+                observe_descendants(mut state, mut visited, path, item.excluded_children, legacy, cancelled)?
+            }
         }
     }
+    check_observer(cancelled)?
     match try ccn_core.snapshot(state.entries) {
         .Ok(tree) => tree,
         .Err(error) => fail query_error("verification_failed", error.message),
+    }
+}
+
+// An excluded child can still be an independently recorded root. Only share
+// complete walks, and never descend through a link found during traversal.
+priv fn observe_descendants(mut state: RecordedInputs, mut visited: Set<str>, path: str,
+                            exclusions: [str], legacy: bool, cancelled: () -> bool) needs { std.sys.Fs } fails { QueryReply } {
+    let root = recorded_path(mut state, "/", path, 0) ?? return
+    let pending: Vec<str> = [root.clone()]
+    while pending.try_pop() is .Some(folder) {
+        check_observer(cancelled)?
+        let partial = folder == root && !exclusions.is_empty()
+        if visited.contains(folder) { continue }
+        if !partial { let _ = visited.insert(folder.clone()) }
+        let children = state.children.lookup(folder) ?? continue
+        for i in children {
+            if !legacy && ccn_core.incidental_entry(state.entries[i]) { continue }
+            let child = state.entries[i].path.clone()
+            let directory = state.entries[i].kind == .Directory
+            let name = std.path.file_name(child) ?? continue
+            if partial && query_allowed(name, exclusions) { continue }
+            if ccn_core.generated_graph_output(child) || (directory && ccn_core.excluded_directory(name)) { continue }
+            capture_input(mut state, child, legacy, cancelled)?
+            if directory { pending.push(move child) }
+        }
     }
 }

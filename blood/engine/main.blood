@@ -6,8 +6,9 @@ priv fn usage() -> str needs { std.sys.Env } {
     let program = if file == "ccnavigator" { "ccnavigator" } else { "codecallnavigator-engine" }
     let lines = Vec.new<str>()
     for command in ["--version", "capabilities", "query < request.json", "query-session < requests.ndjson",
-                    "discover PROJECT", "analyze --project PROJECT [--root NAME=PATH] TARGET...",
-                    "clear-cache --project PROJECT", "graph-path --project PROJECT"] {
+                    "observe [--auto-refresh] < observation-request.ndjson", "discover PROJECT", "analyze --project PROJECT [--root NAME=PATH] TARGET...",
+                    "watch --project PROJECT [--root NAME=PATH] TARGET...",
+                    "clear-cache --project PROJECT", "graph-path --project PROJECT", "verify --project PROJECT [--root NAME=PATH]"] {
         lines.push("$program $command")
     }
     std.text.join(lines, "\n")
@@ -15,7 +16,10 @@ priv fn usage() -> str needs { std.sys.Env } {
 
 priv fn capabilities() -> str {
     let version = ccn_core.query_version()
-    let operations = r#"["flow_resources","status","snapshot","inspect","live_source","architecture","search","entry_points","invocation_boundaries","architecture_boundaries","symbol","source","explorer","selection","render_selection","neighbors","flow","flow_expansion"]"#
+    let operations = r#"["flow_resources","status","snapshot","inspect","live_source","architecture","search","entry_points","invocation_boundaries","architecture_boundaries","symbol","source","explorer","selection","render_selection","neighbors","flow","flow_expansion","freshness"]"#
+    let freshness = r#"{"version":1,"streaming":true,"mode":"verified_polling","limited":true,"reconcile_milliseconds":250,"heartbeat_milliseconds":5000}"#
+    let automatic = r#"{"version":1,"activity_version":1,"observe_flag":"--auto-refresh","initial_session_version":1,"debounce_milliseconds":300,"cancel_command":"cancel_refresh"}"#
+    let session = r#"{"version":1,"command":"analysis-session","activity_version":1,"cancel_command":"cancel_refresh"}"#
     let entry_points = r#"{"version":1,"selections":["catalog","focus","search","overview"],"maximum_limit":200,"maximum_depth":64}"#
     let invocation_boundaries = r#"{"version":1,"selections":["catalog","detail","neighborhood","overview"],"maximum_catalog_limit":50,"maximum_detail_limit":200,"maximum_depth":64}"#
     let architecture_boundaries = r#"{"version":1,"selections":["overview","detail","evidence"],"styles":["build_modules","hexagonal","clean_onion","layered","vertical_slice","bounded_context","modular_monolith","functional_core_imperative_shell"],"maximum_detail_limit":200}"#
@@ -27,7 +31,7 @@ priv fn capabilities() -> str {
     let generation_required = r#"["entry_points","invocation_boundaries","architecture_boundaries","flow_resources","render_selection","inspect","flow_expansion"]"#
     let limits = "{\"nodes\":1500,\"edges\":6000,\"search\":50}"
     let maximum = "{\"nodes\":1500,\"edges\":6000,\"search\":200,\"diagnostics\":50,\"diagnostic_characters\":8192,\"freshness_reasons\":50,\"freshness_reason_bytes\":8192}"
-    "{\"query_version\":$version,\"operations\":$operations,\"entry_points\":$entry_points,\"invocation_boundaries\":$invocation_boundaries,\"architecture_boundaries\":$architecture_boundaries,\"flow_expansion\":$flow_expansion,\"flow_languages\":$flow_languages,\"source_origins\":$source_origins,\"generation_binding\":$generation_binding,\"flow_resources\":$flow_resources,\"generation_required\":$generation_required,\"analysis_failure_version\":2,\"default_limits\":$limits,\"maximum_limits\":$maximum}"
+    "{\"query_version\":$version,\"operations\":$operations,\"entry_points\":$entry_points,\"invocation_boundaries\":$invocation_boundaries,\"architecture_boundaries\":$architecture_boundaries,\"flow_expansion\":$flow_expansion,\"flow_languages\":$flow_languages,\"source_origins\":$source_origins,\"generation_binding\":$generation_binding,\"flow_resources\":$flow_resources,\"generation_required\":$generation_required,\"freshness\":$freshness,\"automatic_refresh\":$automatic,\"analysis_session\":$session,\"analysis_failure_version\":2,\"default_limits\":$limits,\"maximum_limits\":$maximum}"
 }
 
 priv fn dispatcher(cmd: Command) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, Storage, Database, Codec, Processes } fails { CliError } {
@@ -47,6 +51,9 @@ priv fn dispatcher(cmd: Command) -> u8 needs { std.sys.Stdio, std.sys.Env, std.s
             "Cleared inference cache ($removed files removed)"
         },
         .Analyze => analyze_command(cmd)?,
+        .Watch => return watch_command(cmd)?,
+        .Verify => return verify_command(cmd)?,
+        .Observe => return observe_stream(cmd.automatic)?,
         .Serve => return serve_once()?,
         .ServeAnalysisSession => return analysis_stream()?,
         _ => fail CliError { message: "Operation unavailable in this engine build" },

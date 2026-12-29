@@ -54,14 +54,7 @@ priv fn java_preflight(build: ccn_core.BuildTarget, mut modules: Map<str, str>, 
     let configuration = capture_excluding_inputs(paths, [])?
     let metadata = java_export(build, "", cancelled)?.metadata
     verify_inputs(configuration)?
-    for module in metadata.modules {
-        let path = store_realpath(module) ?? fail AnalysisError { message: "Cannot resolve Java module $module" }
-        if !java_directory(path) { fail AnalysisError { message: "Missing Java module $path" } }
-        if modules.lookup(path) is .Some(owner) {
-            fail AnalysisError { message: "Selected builds $owner and ${build.label} overlap at $path. Select only one owner." }
-        }
-        modules.insert(path, build.label.clone())
-    }
+    java_register_modules(metadata, build, mut modules)?
     let extra = Vec.new<str>()
     for path in metadata.configuration_inputs {
         if !paths.contains(path) { extra.push(path.clone()) }
@@ -111,13 +104,7 @@ priv fn java_compile(build: ccn_core.BuildTarget, before: JavaPreflight, cancell
     let watches = build_inputs(ccn_core.java_scheduling_roots(metadata, build.path), metadata.output_roots, true)?
     watches.append_move(observed.watches.clone())
     let contexts = java_contexts(metadata)?
-    let owned = Vec.new<str>()
-    for source in metadata.source_sets {
-        for root in source.class_dirs {
-            owned.push(root.clone())
-            if (try store_realpath(root)) is .Ok(real) { owned.push(real) }
-        }
-    }
+    let owned = java_output_roots(metadata)?
     // A composite dependency is an input even when it lives in the checkout.
     // Only the owning source sets can refresh their own bytecode in place.
     let outputs = Vec.new<ccn_core.FileFingerprint>()
@@ -128,4 +115,16 @@ priv fn java_compile(build: ccn_core.BuildTarget, before: JavaPreflight, cancell
     let job = CompiledJava { metadata, inputs, watches, outputs, contexts, observed }
     java_verify(job)?
     job
+}
+
+priv fn java_register_modules(metadata: ccn_core.JavaBuildMetadata, build: ccn_core.BuildTarget, mut modules: Map<str, str>)
+    needs { Storage, std.sys.Fs } fails { AnalysisError } {
+    for module in metadata.modules {
+        let path = store_realpath(module) ?? fail AnalysisError { message: "Cannot resolve Java module $module" }
+        if !java_directory(path) { fail AnalysisError { message: "Missing Java module $path" } }
+        if modules.lookup(path) is .Some(owner) {
+            fail AnalysisError { message: "Selected builds $owner and ${build.label} overlap at $path. Select only one owner." }
+        }
+        modules.insert(path, build.label.clone())
+    }
 }

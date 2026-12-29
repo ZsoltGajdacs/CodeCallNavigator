@@ -1,0 +1,50 @@
+namespace ccn_engine
+
+// Never drop a partial NDJSON line. A blocked client needs only the most
+// recent publication and activity after it. Shutdown still polls controls.
+priv struct RefreshNotice {
+    sending: Vec<u8> = []
+    cursor: u64 = 0
+    published: Option<str> = .None
+    latest: Option<str> = .None
+    closed: bool = false
+}
+
+priv fn flush_notice(mut notice: RefreshNotice) needs { Processes } {
+    while !notice.closed {
+        if notice.cursor == notice.sending.len() {
+            let frame = notice.published.take() ?? notice.latest.take() ?? return
+            notice.sending.truncate(0)
+            notice.sending.push_str(frame)
+            notice.sending.push(10)
+            notice.cursor = 0
+        }
+        let count = Processes.output(notice.sending[notice.cursor..])
+        if count == -1 { return }
+        if count <= 0 { notice.closed = true
+            return }
+        notice.cursor += count.to_u64()
+    }
+}
+
+priv fn send_notice(mut run: AnalysisRun, move text: str, publication: bool) needs { Processes } {
+    if publication {
+        run.notice.latest = .None
+        run.notice.published = .Some(move text)
+    } else { run.notice.latest = .Some(move text) }
+    flush_notice(mut run.notice)
+}
+
+priv fn refresh_state(mut run: AnalysisRun, fields: str) needs { Processes } {
+    let line = activity(mut run, fields)
+    send_notice(mut run, move line, false)
+}
+
+priv fn running_fields(run: AnalysisRun) -> str {
+    "\"state\":\"running\",\"debounce_milliseconds\":300,\"wait_milliseconds\":${run.wait_ms}"
+}
+
+priv fn idle_notice(mut run: AnalysisRun, fields: str) needs { Processes } {
+    let line = activity_frame(mut run, fields)
+    send_notice(mut run, move line, false)
+}

@@ -1,0 +1,176 @@
+namespace ccn_engine
+
+priv struct ObserverChild {
+    handle: u64
+    outgoing: Vec<u8>
+    sent: u64 = 0
+    cancel: bool = false
+    incoming: Vec<u8> = []
+    buffer: Vec<u8> = Vec.filled<u8>(65536, 0)
+    diagnostics: Vec<u8> = []
+    sequence: u64 = 0
+    runs: u64 = 0
+    ending: Option<u64> = .None
+}
+
+priv fn observer_spawn(request: str) -> ObserverChild needs { Processes, std.sys.Process } fails { QueryReply } {
+    let code = "analysis_session_start_failed"
+    if request.len() + 1 > FRAME_BYTES { fail query_error(code, "Analysis-session request exceeds 4 MiB") }
+    let exe = std.sys.Process.self_path() ?? fail query_error(code, "Cannot locate engine executable")
+    let handle = Processes.spawn("$exe\0analysis-session\0", "", 1, "")
+    if handle <= 0 { fail query_error(code, "Cannot launch analysis session ($handle)") }
+    let outgoing = Vec.new<u8>()
+    outgoing.push_str(request)
+    outgoing.push(10)
+    ObserverChild { handle: handle.to_u64(), outgoing }
+}
+
+priv fn observer_stop(mut monitor: ObserverMonitor) needs { Processes } fails { QueryReply } {
+    let .Some(child) = monitor.child.take() else { return }
+    let empty = Vec.new<u8>()
+    let _ = Processes.io(child.handle, 0, mut empty)
+    let started = std.perf.now_ns()
+    while (std.perf.now_ns() - started) / 1000000 < 5000 {
+        let status = Processes.poll(child.handle)
+        let n = Processes.io(child.handle, 1, mut child.buffer)
+        let err = Processes.io(child.handle, 2, mut child.buffer)
+        if status != -1 && n <= 0 { break }
+        if n <= 0 && err <= 0 { Processes.pause() }
+    }
+    if Processes.close(child.handle) != 0 {
+        fail query_error("cleanup_unconfirmed", "Analysis session descendant cleanup unverified")
+    }
+}
+
+priv fn observer_send(mut child: ObserverChild) needs { Processes } fails { QueryReply } {
+    if child.sent == child.outgoing.len() {
+        if !child.cancel { return }
+        child.outgoing.truncate(0)
+        child.outgoing.push_str("{\"version\":1,\"command\":\"cancel_refresh\"}\n")
+        child.sent = 0
+        child.cancel = false
+    }
+    let end = child.outgoing.len()
+    if end > child.sent + 65536 { end = child.sent + 65536 }
+    let bytes = child.outgoing.slice_mut(child.sent, end)
+    let written = Processes.io(child.handle, 0, mut bytes)
+    if written < -1 || written == 0 { fail query_error("analysis_session_control_failed", "Analysis session closed its request pipe") }
+    if written > 0 { child.sent += written.to_u64() }
+}
+
+priv fn session_frame_error(message: str) -> QueryReply { query_error("analysis_session_protocol", message) }
+
+priv fn observer_publication(node: std.json.DocNode) -> Vec<ccn_core.LogicalRoot> fails { QueryReply } {
+    let digest = query_string(node, "generation")?
+    if digest.len() != 64 { fail session_frame_error("Invalid publication generation") }
+    for i in 0..digest.len() {
+        let c = digest.byte(i)
+        if !(std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'f')) {
+            fail session_frame_error("Invalid publication generation")
+        }
+    }
+    if !query_field(node, "metrics")?.is_object() { fail session_frame_error("Invalid publication metrics") }
+    let roots = query_roots(node)?
+    let repo = false
+    for root in roots {
+        if root.name == "repo" { repo = true }
+        if !std.path.is_abs(root.path) { fail session_frame_error("Invalid publication root") }
+    }
+    if !repo || (try ccn_core.roots(roots)).is_err() { fail session_frame_error("Invalid publication roots") }
+    roots.retain { root => root.name != "repo" }
+    roots
+}
+
+// An analysis trigger may cover more than the public observer. Never expose
+// the private scheduling revision as proof of public input coverage.
+priv fn public_activity(node: std.json.DocNode, revision: Option<str>) -> str {
+    let text = "{"
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        if text.len() > 1 { text.push(",") }
+        let name = field.key_str()
+        text.push(std.json.encode(name))
+        text.push(":")
+        if name == "input_revision" { text.push(std.json.encode(revision)) }
+        else { text.push(field.value.encode()) }
+    }
+    text.push("}")
+    text
+}
+
+priv fn observer_event(mut child: ObserverChild, mut monitor: ObserverMonitor) fails { QueryReply } {
+    let text = std.bytes.to_str(child.incoming) ?? fail session_frame_error("Invalid analysis-session encoding")
+    let doc = std.json.Doc.parse(text) ?? fail session_frame_error("Malformed analysis-session event")
+    let event = doc.root()
+    let sequence = query_number(event, "sequence")?
+    if query_number(event, "version")? != 1 || sequence <= child.sequence || (child.sequence == 0 && sequence != 1) {
+        fail session_frame_error("Invalid analysis-session sequence or version")
+    }
+    child.sequence = sequence
+    let kind = query_string(event, "kind")?
+    if kind == "failed" {
+        let error = query_field(event, "error")?
+        fail query_error(query_string(error, "code")?, query_string(error, "message")?)
+    }
+    if kind != "activity" { fail session_frame_error("Unexpected analysis-session event") }
+    let activity = query_field(event, "activity")?
+    let runs = query_number(activity, "runs_started")?
+    if query_number(activity, "version")? != 1 || runs < child.runs {
+        fail session_frame_error("Invalid analysis-session activity")
+    }
+    child.runs = runs
+    monitor.runs = runs
+    let state = query_string(activity, "state")?
+    if !query_allowed(state, ["watching", "debouncing", "running", "busy", "published", "failed", "cancelled", "unavailable"]) {
+        fail session_frame_error("Invalid analysis-session state")
+    }
+    monitor.activity = public_activity(activity, monitor.revision)
+    if state == "published" {
+        let roots = observer_publication(activity)?
+        if monitor.explicit {
+            monitor.request = .Some(QueryEnvelope { project: monitor.project.clone(), roots, kind: "freshness" })
+        }
+        monitor.publication = .Some(monitor.activity.clone())
+    }
+}
+
+priv fn observer_receive(mut child: ObserverChild, mut monitor: ObserverMonitor) needs { Processes } fails { QueryReply } {
+    let status = Processes.poll(child.handle)
+    if status < -1 { fail query_error("analysis_session_failed", "Cannot confirm analysis-session ownership") }
+    let err = Processes.io(child.handle, 2, mut child.buffer)
+    if err > 0 { keep_tail(mut child.diagnostics, child.buffer[..err.to_u64()]) }
+    let n = Processes.io(child.handle, 1, mut child.buffer)
+    if n < -1 || err < -1 { fail query_error("analysis_session_failed", "Cannot read analysis-session pipes") }
+    if n > 0 {
+        for i in 0..n.to_u64() {
+            let byte = child.buffer[i]
+            child.incoming.push(byte)
+            if child.incoming.len() > 65536 { fail session_frame_error("Analysis-session event exceeds 64 KiB") }
+            if byte == 10 {
+                observer_event(mut child, mut monitor)?
+                child.incoming.truncate(0)
+            }
+        }
+    }
+    if n == 0 && status >= 0 {
+        if status > 0 || !child.incoming.is_empty() {
+            let detail = std.bytes.to_str(child.diagnostics) ?? ""
+            fail query_error("analysis_session_failed", "Analysis session failed ($status) $detail")
+        }
+        fail query_error("analysis_session_exited", "Analysis session ended while its observer was active")
+    }
+    if status >= 0 || n == 0 {
+        let now = std.perf.now_ns()
+        let started = child.ending ?? now
+        child.ending = .Some(started)
+        if (now - started) / 1000000 >= 5000 { fail session_frame_error("Analysis session did not close its event stream") }
+    } else { observer_send(mut child)? }
+}
+
+priv fn observer_poll(mut monitor: ObserverMonitor, cancel: bool) needs { Processes } fails { QueryReply } {
+    let .Some(child) = monitor.child.take() else { return }
+    if cancel { child.cancel = true }
+    let result = try observer_receive(mut child, mut monitor)
+    monitor.child = .Some(move child)
+    if result is .Err(error) { fail error }
+}

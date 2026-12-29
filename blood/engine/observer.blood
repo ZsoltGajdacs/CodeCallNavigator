@@ -1,0 +1,168 @@
+namespace ccn_engine
+
+priv struct ObserverMonitor {
+    automatic: bool
+    explicit: bool = false
+    project: str = ""
+    request: Option<QueryEnvelope> = .None
+    child: Option<ObserverChild> = .None
+    selection: Option<str> = .None
+    generation: Option<str> = .None
+    revision: Option<str> = .None
+    runs: u64 = 0
+    activity: str = r#"{"version":1,"runs_started":0,"state":"watching"}"#
+    publication: Option<str> = .None
+}
+
+priv fn observer_unavailable(mut monitor: ObserverMonitor, error: str) needs { Processes } fails { QueryReply } {
+    if monitor.child.is_some() {
+        monitor.selection = .None
+        monitor.generation = .None
+        observer_stop(mut monitor)?
+    }
+    monitor.activity = "{\"version\":1,\"runs_started\":${monitor.runs},\"state\":\"unavailable\",\"error\":$error}"
+}
+
+priv fn observer_start(mut monitor: ObserverMonitor, request: str) needs { Processes, std.sys.Process } fails { QueryReply } {
+    observer_stop(mut monitor)?
+    match try observer_spawn(request) {
+        .Ok(child) => { monitor.child = .Some(move child) },
+        .Err(reason) => observer_unavailable(mut monitor, reason.error)?,
+    }
+}
+
+priv fn observer_initial(mut monitor: ObserverMonitor, bytes: [u8]) needs { Processes, std.sys.Process } fails { QueryReply } {
+    if bytes.len() > FRAME_BYTES { fail invalid_query("Observation request exceeds 4 MiB") }
+    let text = std.bytes.to_str(bytes) ?? fail invalid_query("Invalid observation request encoding")
+    let doc = std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject }) ??
+        fail invalid_query("Invalid observation request")
+    let root = doc.root()
+    if root.get("session") is .Some(selected) {
+        request_fields(root, ["version", "session"]) ?? fail invalid_query("Invalid initial observation fields")
+        if !monitor.automatic || query_number(root, "version")? != 1 || query_number(selected, "version")? != 1 {
+            fail query_error("unsupported_capability", "Initial observation requires a supported automatic analysis session")
+        }
+        let line = selected.encode()
+        let request = machine_request(line, true) ?? fail invalid_query("Invalid analysis-session request")
+        if request.expected_generation.is_some() || request.targets.is_empty() {
+            fail invalid_query("Initial observation requires an unpinned selection of builds")
+        }
+        monitor.project = request.project
+        monitor.explicit = true
+        observer_start(mut monitor, line)?
+        return
+    }
+    let request = query_envelope(root)?
+    if monitor.automatic && request.expected.is_some() {
+        fail invalid_query("Automatic refresh requires an unpinned observation; omit expected_generation")
+    }
+    if request.kind != "freshness" { fail invalid_query("observe requires a freshness query") }
+    monitor.request = .Some(move request)
+}
+
+// A generation change requires revalidating the selection. A stable binding
+// retains its compiler preparation, including after its own publication.
+priv fn observer_bind(mut monitor: ObserverMonitor, session: QuerySession, current: SavedObservation)
+    needs { Processes, Storage, Database, std.sys.Env, std.sys.Process, std.sys.Fs } fails { QueryReply } {
+    monitor.revision = current.input_revision.clone()
+    if monitor.child.is_some() && monitor.generation == .Some(current.generation.clone()) { return }
+    let plan = match try refresh_plan(session, current, { => observer_disconnected() }) {
+        .Ok(value) => move value,
+        .Err(error) => {
+            observer_unavailable(mut monitor, error.error)?
+            return
+        },
+    }
+    if monitor.selection == .Some(plan.selection.clone()) {
+        monitor.generation = .Some(current.generation.clone())
+        return
+    }
+    if !plan.complete {
+        let reason = query_error("incomplete_observation", plan.incomplete)
+        observer_unavailable(mut monitor, reason.error)?
+        return
+    }
+    monitor.selection = .Some(plan.selection)
+    monitor.generation = .Some(current.generation.clone())
+    observer_start(mut monitor, plan.request)?
+}
+
+priv fn observer_activity(mut monitor: ObserverMonitor, mut output: ObserverOutput) needs { Processes } {
+    if !monitor.automatic || (monitor.request.is_some() && output.last_key.is_none()) { return }
+    let now = std.perf.now_ns()
+    if monitor.publication.is_none() && output.last_activity == monitor.activity && (now - output.activity_at) / 1000000 < 5000 { return }
+    let text = monitor.publication.clone() ?? monitor.activity.clone()
+    if output.last_activity == text && (now - output.activity_at) / 1000000 < 5000 {
+        monitor.publication = .None
+        return
+    }
+    if observer_offer(mut output, "activity", "activity", text) {
+        output.last_activity = text
+        output.activity_at = now
+        monitor.publication = .None
+    }
+}
+
+priv fn observer_loop(mut monitor: ObserverMonitor, mut input: Frames, mut output: ObserverOutput)
+    needs { std.sys.Stdio, Processes, Storage, Database, std.sys.Env, std.sys.Process, std.sys.Fs } fails { QueryReply } {
+    let session = QuerySession {}
+    let next = 0u64
+    while !input.eof && !engine_cancelled() {
+        if !observer_flush(mut output) || Processes.output([]) == -2 { break }
+        let cancel = observer_commands(mut input, monitor.automatic, 0)?
+        if input.eof { break }
+        observer_poll(mut monitor, cancel)?
+        let now = std.perf.now_ns()
+        if now >= next {
+            next = now + 250000000
+            if monitor.request is .Some(request) {
+                let current = observe_saved(mut session, request, { => observer_disconnected() })?
+                if observer_disconnected() { break }
+                observer_deliver(mut output, current)
+                if monitor.automatic && !monitor.explicit { observer_bind(mut monitor, session, current)? }
+            }
+            observer_activity(mut monitor, mut output)
+        } else if monitor.publication.is_none() {
+            // Forward live progress between reconciliations, but attempt a
+            // fresh read of a publication before announcing its generation.
+            observer_activity(mut monitor, mut output)
+        }
+        let after = std.perf.now_ns()
+        if after >= next { continue }
+        let wait_ms = (next - after) / 1000000 + 1
+        if wait_ms > 50 { wait_ms = 50 }
+        if monitor.child.is_some() || !output.bytes.is_empty() {
+            if wait_ms > 10 { wait_ms = 10 }
+        }
+        let control = observer_commands(mut input, monitor.automatic, wait_ms)?
+        if control && !input.eof { observer_poll(mut monitor, true)? }
+    }
+}
+
+priv fn observe_stream(automatic: bool) -> u8
+    needs { std.sys.Stdio, Processes, Storage, Database, std.sys.Env, std.sys.Process, std.sys.Fs } fails { CliError } {
+    let input = Frames {}
+    let output = ObserverOutput {}
+    let monitor = ObserverMonitor { automatic }
+    let first = match try read_frame(mut input, false, true) {
+        .Ok(value) => move value,
+        .Err(error) => {
+            if engine_cancelled() { return 0 }
+            return observer_failed(mut output, invalid_query(error.message).error)
+        },
+    }
+    let .Some(bytes) = move first else {
+        if automatic { return 0 }
+        return observer_failed(mut output, invalid_query("Observation request is empty").error)
+    }
+    if (try observer_initial(mut monitor, bytes)) is .Err(reason) {
+        return observer_failed(mut output, reason.error)
+    }
+    let outcome = try observer_loop(mut monitor, mut input, mut output)
+    if (try observer_stop(mut monitor)) is .Err(reason) { return observer_failed(mut output, reason.error) }
+    if outcome is .Err(error) {
+        if observer_disconnected() && error.error.contains("\"code\":\"cancelled\"") { return 0 }
+        return observer_failed(mut output, error.error)
+    }
+    0
+}

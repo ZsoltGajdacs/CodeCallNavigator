@@ -25401,6 +25401,132 @@
       "purpose": "Verify Next policy and route edits against warm, disabled, cleared and corrupt inference caches and retained generations."
     },
     {
+      "id": "tests/test_blood_observation.py::BloodObservation.test_revision_tracks_descendants_independently_of_recorded_membership",
+      "runner": "python",
+      "file": "tests/test_blood_observation.py",
+      "test_name": "test_blood_observation.BloodObservation.test_revision_tracks_descendants_independently_of_recorded_membership",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Verify recursive byte revisions independently of recorded membership using real files and the saved catalog."
+    },
+    {
+      "id": "tests/test_blood_observation.py::BloodObservation.test_verification_full_reasons_and_corrupt_manifest",
+      "runner": "python",
+      "file": "tests/test_blood_observation.py",
+      "test_name": "test_blood_observation.BloodObservation.test_verification_full_reasons_and_corrupt_manifest",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Compare full verification diagnostics and invalid saved manifests against Rust."
+    },
+    {
+      "id": "tests/test_blood_observation.py::BloodObservation.test_root_mapping_and_legacy_generation_binding",
+      "runner": "python",
+      "file": "tests/test_blood_observation.py",
+      "test_name": "test_blood_observation.BloodObservation.test_root_mapping_and_legacy_generation_binding",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference"
+      ],
+      "purpose": "Exercise missing root mappings, legacy policy and generation guards across real query processes."
+    },
+    {
+      "id": "tests/test_blood_refresh.py::Refresh.test_idle_and_detection",
+      "runner": "python",
+      "file": "tests/test_blood_refresh.py",
+      "test_name": "test_blood_refresh.Refresh.test_idle_and_detection",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "node",
+        "typescript",
+        "process-table"
+      ],
+      "purpose": "Compare passive polling startup, saved-edit detection and idle CPU and resident memory over the heartbeat interval."
+    },
+    {
+      "id": "tests/test_blood_refresh.py::Refresh.test_saved_opt_in",
+      "runner": "python",
+      "file": "tests/test_blood_refresh.py",
+      "test_name": "test_blood_refresh.Refresh.test_saved_opt_in",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "node",
+        "typescript",
+        "process-table"
+      ],
+      "purpose": "Compare saved graph authorization, edit burst coalescing, repair, compiler reuse and edit-to-ready latency with Rust."
+    },
+    {
+      "id": "tests/test_blood_refresh.py::Refresh.test_initial_session_and_watch",
+      "runner": "python",
+      "file": "tests/test_blood_refresh.py",
+      "test_name": "test_blood_refresh.Refresh.test_initial_session_and_watch",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "node",
+        "typescript",
+        "process-table"
+      ],
+      "purpose": "Exercise first analysis under automatic refresh, cancellation, watch signal shutdown and a subsequent edit."
+    },
+    {
+      "id": "tests/test_blood_java_refresh.py::JavaRefresh.test_owned_bytecode_and_source",
+      "runner": "python",
+      "file": "tests/test_blood_java_refresh.py",
+      "test_name": "test_blood_java_refresh.JavaRefresh.test_owned_bytecode_and_source",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "java",
+        "maven"
+      ],
+      "purpose": "Verify compiled Java output-only extraction, unchanged preparation reuse and source invalidation in a real Maven session."
+    },
+    {
+      "id": "tests/test_blood_refresh.py::Refresh.test_waiting_coordinator_detaches",
+      "runner": "python",
+      "file": "tests/test_blood_refresh.py",
+      "test_name": "test_blood_refresh.Refresh.test_waiting_coordinator_detaches",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "node",
+        "typescript",
+        "process-table"
+      ],
+      "purpose": "Prove EOF interrupts an analysis session after cancellation while another coordinator owns the project lease."
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",
