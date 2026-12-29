@@ -11,7 +11,7 @@ from test_blood_analysis import AnalysisFixture, wire
 from test_blood_analysis_lifecycle import EventStream
 
 
-class BloodSnapshots(AnalysisFixture, unittest.TestCase):
+class SnapshotFixture(AnalysisFixture):
     def setUp(self):
         super().setUp()
         self.env['CODECALLNAVIGATOR_RESOURCES'] = str(Path(__file__).resolve().parents[1])
@@ -73,6 +73,8 @@ class BloodSnapshots(AnalysisFixture, unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill()
 
+
+class BloodSnapshots(SnapshotFixture, unittest.TestCase):
     def test_packed_variants_linked_checkout_and_dirty_publication(self):
         # Shared catalog interoperability and checkout-specific working bindings
         # are invisible to tests of individual identity or selection functions.

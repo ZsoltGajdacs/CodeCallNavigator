@@ -120,14 +120,20 @@ int64_t ccn_file_size(uint64_t fd) {
     return fstat((int)fd, &info) ? -1 : info.st_size;
 }
 
-int64_t ccn_file_read(uint64_t fd, uint8_t *out, size_t n) {
+int64_t ccn_file_source_read(uint64_t fd, uint64_t start, uint8_t *out, size_t n) {
+    if (start > INT64_MAX || n > INT64_MAX - start) return -1;
     size_t offset = 0;
     while (offset < n) {
-        ssize_t size = pread((int)fd, out + offset, n - offset, (off_t)offset);
+        ssize_t size = pread((int)fd, out + offset, n - offset, (off_t)(start + offset));
         if (size < 0 && errno == EINTR) continue;
         if (size <= 0) return -1;
         offset += size;
     }
+    return 0;
+}
+
+int64_t ccn_file_read(uint64_t fd, uint8_t *out, size_t n) {
+    if (ccn_file_source_read(fd, 0, out, n) != 0) return -1;
     return ccn_file_size(fd) == (int64_t)n ? 0 : -1;
 }
 
@@ -210,4 +216,47 @@ int64_t ccn_file_ensure(const uint8_t *raw, size_t n, uint64_t op) {
     }
     close(dir);
     return result;
+}
+
+// Worktree files can be hard-linked and need not be UTF-8. Keep the final
+// open and readlink anchored to the same parent descriptor. Never follow a
+// component into another checkout and never block on a FIFO.
+static void source_number(uint8_t *out, uint64_t value) {
+    for (unsigned i = 0; i < 8; ++i) out[i] = (uint8_t)(value >> (8 * i));
+}
+
+int64_t ccn_file_source_open(const uint8_t *raw, size_t n, uint8_t *out, size_t cap) {
+    char path[PATH_MAX], *name;
+    int dir = parent_fd(raw, n, path, &name);
+    if (dir < 0) return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? -1 : -5;
+    int fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    int error = errno;
+    if (fd < 0 && error == ELOOP && cap > 8) {
+        ssize_t size = readlinkat(dir, name, (char *)out + 8, cap - 8);
+        close(dir);
+        if (size < 0 || (size_t)size == cap - 8) return -5;
+        source_number(out, (uint64_t)size);
+        return -4;
+    }
+    close(dir);
+    if (fd < 0) return error == ENOENT ? -1 : error == ENXIO ? -3 : -5;
+    struct stat info;
+    int status = fstat(fd, &info);
+    if (!status && S_ISREG(info.st_mode)) return fd;
+    close(fd);
+    return status ? -5 : S_ISDIR(info.st_mode) ? -2 : -3;
+}
+
+int64_t ccn_file_source_stamp(uint64_t fd, uint8_t *out, size_t cap) {
+    struct stat info;
+    if (cap != 64 || fstat((int)fd, &info) || !S_ISREG(info.st_mode)) return -1;
+#ifdef __APPLE__
+    struct timespec modified = info.st_mtimespec, changed = info.st_ctimespec;
+#else
+    struct timespec modified = info.st_mtim, changed = info.st_ctim;
+#endif
+    const uint64_t fields[] = {info.st_dev, info.st_ino, info.st_size, info.st_mode,
+        modified.tv_sec, modified.tv_nsec, changed.tv_sec, changed.tv_nsec};
+    for (size_t i = 0; i < 8; ++i) source_number(out + 8*i, fields[i]);
+    return 0;
 }

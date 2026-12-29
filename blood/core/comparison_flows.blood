@@ -36,7 +36,7 @@ priv fn flow_side(endpoint: FlowEndpoint, symbol: str, detail: bool) -> FlowSide
     let .Available { index } = endpoint else { return .Missing }
     if !index.nodes.contains(symbol) { return .Missing }
     if !detail {
-        let facts = try select_flow_input(index, symbol)
+        let facts = try select_flow_facts(index, symbol)
         if facts is .Err(problem) { return .Unavailable { error: problem } }
         return .Recorded
     }

@@ -1,0 +1,85 @@
+namespace ccn_engine
+
+priv fn source_race() -> QueryReply {
+    query_error("comparison_mismatch", "A compared file changed while reading source")
+}
+
+priv fn worktree_stamp(fd: u64) -> Vec<u8> needs { Storage } fails { QueryReply } {
+    let stamp = Vec.filled<u8>(64, 0)
+    if Storage.source_stamp(fd, mut stamp) != 0 { fail diff_problem("Cannot inspect source metadata") }
+    stamp
+}
+
+priv fn worktree_regular(fd: u64, change: ChangedPath, before: FileEvidence, mut budget: SourceBudget)
+    -> FileEvidence needs { Storage, Processes } fails { QueryReply } {
+    let stamp = worktree_stamp(fd)?
+    let size = std.bytes.load_u64_le(stamp, 16)
+    let executable = std.bytes.load_u64_le(stamp, 24) & 64 != 0
+    let mode = if regular_git_mode(change.new_mode) { change.new_mode.clone() }
+        else if executable { "100755" } else { "100644" }
+    let item = FileEvidence { mode, tag: "metadata", identity: std.hash.blake3(stamp).to_vec(),
+        reason: source_skip(size, budget.read) }
+    if item.reason.is_empty() {
+        // A tracked mode change needs a full digest. Untracked binary assets
+        // only need a metadata identity after the first NUL-containing block.
+        let full_hash = regular_git_mode(before.mode) && before.tag == "content"
+        let data = Vec.new<u8>()
+        let chunk = Vec.filled<u8>(65536, 0)
+        while data.len() < size {
+            git_query_running()?
+            if size - data.len() < chunk.len() { chunk = Vec.filled<u8>(size - data.len(), 0) }
+            if Storage.source_read(fd, data.len(), mut chunk) != 0 { fail source_race() }
+            data.push_bytes(chunk)
+            if !full_hash && std.bytes.find_byte_opt(chunk, 0).is_some() { break }
+        }
+        if data.len() < size {
+            budget.read -= data.len()
+            item.reason = if change.attribute.is_empty() { "binary_content" } else { change.attribute.clone() }
+        } else {
+            let full = capture_content(mut budget, data, change.attribute)
+            full.mode = item.mode.clone()
+            item = move full
+        }
+    }
+    if stamp != worktree_stamp(fd)? { fail source_race() }
+    item
+}
+
+priv fn checkout_content(directory: str, change: ChangedPath, before: FileEvidence, mut budget: SourceBudget)
+    -> FileEvidence needs { Storage, Processes } fails { QueryReply } {
+    if !change.untracked && change.status == "D" { return FileEvidence {} }
+    let full = std.bytes.of_str(directory)
+    let start = 0u64
+    while start <= change.path.len() {
+        let end = std.bytes.find_byte(change.path, start, change.path.len(), '/')
+        let part = change.path[start..end]
+        if part.is_empty() || std.bytes.cmp(part, ".") == .Equal || std.bytes.cmp(part, "..") == .Equal {
+            fail diff_problem("Invalid path in Git diff")
+        }
+        full.push('/')
+        full.push_bytes(part)
+        start = end + 1
+    }
+    let link = Vec.filled<u8>(8192, 0)
+    let result = Storage.source_open(full, mut link)
+    if result >= 0 {
+        let fd = result.to_u64()
+        defer store_close(fd)
+        return worktree_regular(fd, change, before, mut budget)?
+    }
+    if result == -1 { return FileEvidence {} }
+    if result == -2 {
+        if change.embedded { return FileEvidence { mode: "160000", reason: "embedded_repository" } }
+        if change.new_mode == "160000" {
+            return FileEvidence { mode: "160000", tag: "object", identity: std.bytes.of_str(change.new_object), reason: "submodule" }
+        }
+        return FileEvidence {}
+    }
+    if result == -3 { return FileEvidence { mode: "special", reason: "unsupported_file_type" } }
+    if result == -4 {
+        let size = std.bytes.load_u64_le(link, 0)
+        if size > link.len()-8 { fail diff_problem("Invalid symlink size") }
+        return FileEvidence { mode: "120000", tag: "content", identity: std.hash.blake3(link[8..8+size]).to_vec(), reason: "symlink" }
+    }
+    fail diff_problem("Cannot capture worktree path ${std.text.from_utf8_lossy(change.path)}")
+}

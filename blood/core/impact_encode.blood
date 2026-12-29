@@ -32,7 +32,7 @@ priv fn wire_impact_symbol(mut out: str, symbol: ImpactSymbol) {
 }
 
 // Use the same compact bytes for the record cap and the final wire reply.
-priv fn encode_impact_record(record: ImpactRecord) -> str {
+pub fn encode_impact_record(record: ImpactRecord) -> str {
     let out = "{"
     wire_value(mut out, "path", record.path)
     wire_value(mut out, "status", record.status)

@@ -68,32 +68,15 @@ class EngineCli(unittest.TestCase):
         expected = self.invoke(self.rust, '--version')
         for flag in ('-V', '--version'):
             self.assertEqual(self.invoke(self.blood, flag), expected)
-        # Blood intentionally advertises just the currently available subset.
-        exposed = {'--version', 'capabilities', 'query', 'query-session', 'discover',
-                   'analyze', 'clear-cache', 'graph-path', 'watch', 'observe', 'verify', 'snapshot-status', 'prepare-snapshot'}
-        lines = self.invoke(self.rust, '--help').decode().splitlines()
-        usage = [line.split(' ', 1)[1] for line in lines if line.split()[1] in exposed]
-        self.assertEqual({line.split()[0] for line in usage}, exposed)
+        usage = self.invoke(self.rust, '--help')
         alias = self.root / 'ccnavigator'
         alias.symlink_to(self.blood)
         for binary, name in ((self.blood, 'codecallnavigator-engine'), (alias, 'ccnavigator')):
-            help_text = ''.join(f'{name} {line}\n' for line in usage).encode()
+            help_text = usage.replace(b'codecallnavigator-engine ', name.encode() + b' ')
             for flags in ([], ['-h'], ['--help']):
                 self.assertEqual(self.invoke(binary, *flags), help_text)
         reference = json.loads(self.invoke(self.rust, 'capabilities'))
-        supported = ('query_version', 'analysis_failure_version', 'default_limits', 'maximum_limits')
-        features = {key: reference[key] for key in supported}
-        for kind in ('entry_points', 'invocation_boundaries', 'architecture_boundaries',
-                     'flow_expansion', 'flow_languages', 'source_origins', 'generation_binding',
-                     'flow_resources', 'generation_required', 'freshness', 'automatic_refresh', 'analysis_session', 'local_snapshots'):
-            features[kind] = reference[kind]
-        features['operations'] = (
-            'flow_resources status snapshot inspect live_source architecture search entry_points '
-            'invocation_boundaries architecture_boundaries symbol source explorer selection '
-            'render_selection neighbors flow flow_expansion freshness snapshot_status'
-        ).split()
-        self.assertTrue(set(features['operations']).issubset(reference['operations']))
-        self.assertEqual(json.loads(self.invoke(self.blood, 'capabilities')), features)
+        self.assertEqual(json.loads(self.invoke(self.blood, 'capabilities')), reference)
 
     def test_build_discovery(self):
         files = {

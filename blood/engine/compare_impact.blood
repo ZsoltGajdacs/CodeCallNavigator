@@ -1,0 +1,65 @@
+namespace ccn_engine
+
+priv fn impact_baseline(project: str, base: str, selected: Option<str>)
+    -> ComparisonSide needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    match try comparison_side(project, base, selected, true) {
+        .Ok(value) => move value,
+        .Err(reason) => {
+            if (try std.json.Doc.parse(reason.error)) is .Ok(doc) && (query_string(doc.root(), "code") ?? "") == "graph_missing" {
+                fail query_error("snapshot_missing", "No retained baseline for $base. Prepare a snapshot for this revision.")
+            }
+            fail reason
+        },
+    }
+}
+
+// The preview maps only old-side tracked ranges into a verified baseline.
+// A current graph, if any, is irrelevant to the source ranges and identity.
+priv fn impact_report(project: str, base: str, head: str, selected: Option<str>)
+    -> str needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let repo = diff_repository(project)?
+    let baseline = impact_baseline(project, base, selected)?
+    let commit = baseline.endpoint.commit ?? fail query_error("snapshot_unavailable", "Baseline snapshot is missing its commit")
+    let .Some(text) = baseline.artifact else { fail query_error("invalid_graph", "Baseline graph unavailable") }
+    let second: Option<str> = .None
+    if head != "WORKTREE" { second = .Some(diff_commit(repo, head)?) }
+    let changes = tracked_changes(repo, commit, second)?
+    let preview = match try ccn_core.preview_impact(text, changes.records) {
+        .Ok(value) => move value,
+        .Err(reason) => fail query_error("invalid_graph", reason.message),
+    }
+    let result = "{\"version\":1,\"base\":${ccn_core.encode_endpoint(baseline.endpoint)},\"head\":${source_endpoint(head, second)}"
+    result.push(",\"coverage\":{\"tracked_only\":true,\"changed_paths\":${changes.changed_paths},\"mapped_ranges\":${preview.mapped_ranges}")
+    result.push(",\"unmapped_ranges\":${preview.unmapped_ranges},\"truncated\":${changes.truncated || preview.truncated}},\"records\":[")
+    for i in 0..preview.records.len() {
+        if i != 0 { result.push(",") }
+        result.push(ccn_core.encode_impact_record(preview.records[i]))
+    }
+    result.push("]}")
+    if result.len() > 25165824 - 2048 { fail query_error("response_too_large", "Impact preview exceeds the response budget") }
+    result
+}
+
+priv fn impact_query(request: QueryEnvelope, query: std.json.DocNode)
+    -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let base = query_string(query, "base")?
+    let head = comparison_option(query, "head")? ?? "WORKTREE"
+    query_result("null", "null", impact_report(request.project, base, head, comparison_option(query, "base_snapshot")?)?)
+}
+
+priv fn impact_command(cmd: Command) -> str needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { CliError } {
+    let query = "{\"kind\":\"impact_preview\",\"base\":${std.json.encode(cmd.base)},\"head\":${std.json.encode(cmd.head)}"
+    query.push(",\"base_snapshot\":${std.json.encode(cmd.base_snapshot)}}")
+    let doc = std.json.Doc.parse(query) ?? fail CliError { message: "Invalid impact preview arguments" }
+    try {
+        query_revision_limits(doc.root(), "impact_preview", false)?
+        impact_report(cmd.project, cmd.base, cmd.head, cmd.base_snapshot)?
+    } catch {
+        QueryReply { error } => {
+            let failure = std.json.Doc.parse(error) ?? fail CliError { message: "Impact preview failed" }
+            let code = query_string(failure.root(), "code") ?? "invalid_request"
+            let message = query_string(failure.root(), "message") ?? "Impact preview failed"
+            fail CliError { message: "$code: $message" }
+        },
+    }
+}

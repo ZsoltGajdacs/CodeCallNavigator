@@ -1,0 +1,31 @@
+namespace ccn_core
+
+test "class presence stays unchanged when internal call counts change" {
+    let old = row_fixture()
+    let new = old.replace(r#""count":1"#, r#""count":3"#)
+    let rows = compare_rows(old, new)?
+    let id = rows.changes[0].id
+    let detail = compare_class_calls(old, new, id, 2)?.get()?
+    assert detail.nodes == 1 && detail.links == 0
+    assert detail.graph.contains(r#""before_within_class_calls":{"possible":1}"#)
+    assert detail.graph.contains(r#""after_within_class_calls":{"possible":3}"#)
+    assert detail.graph.contains(r#""status":"unchanged""#)
+    assert compare_class_preview(old, new, id, id, true, 1)?.get()?.contains(r#""kind":"excerpt""#)
+    assert compare_class_preview(old, new, id, "unknown", true, 1)?.is_none()
+}
+
+test "class excerpts cap lines and bytes without splitting UTF-8" {
+    let content = std.text.repeat("x", 4095)
+    assert limited_class_excerpt("${content}é") == content
+    let lines = std.text.repeat("first\r\n", 11)
+    assert limited_class_excerpt("${lines}last\r\noutside") == "${lines}last"
+}
+
+test "unrecorded source is not an empty saved file" {
+    let old = row_fixture().replace(r#""names":["P"]"#, r#""names":["P","Q"]"#)
+    let new = old.replace(r#","content":"abc""#, "").replace(r#""class""#, r#""interface""#)
+    let rows = compare_rows(old, new)?
+    let diff = saved_row_diff(rows, rows.changes[0].id).get()?
+    assert diff.status == .Unavailable && diff.reason == .Some("missing_saved_source")
+    assert diff.hunks.is_empty()
+}

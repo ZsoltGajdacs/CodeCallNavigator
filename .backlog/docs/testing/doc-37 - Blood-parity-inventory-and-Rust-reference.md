@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T15:32:19Z'
+updated_date: '2026-12-29T15:34:56Z'
 ---
 ## TASK-150 reference and restore
 
@@ -494,3 +494,9 @@ Linux ARM64 passed 14/14 stages including 126 integrations. Native verification 
 BloodSnapshots compares local status and preparation, packed tags, linked and dirty worktrees, variants, redirected targets, concurrent readers, cancellation, missing and committed Cargo locks, dependency links and live publication isolation. Submodule and symlink unit cases prevent false attribution. Keep the Git process adapter for packed objects, common-directory resolution, no-fetch semantics and detached worktree ownership. Revisit pkg/git once these fixtures and cleanup after cancellation pass without the process bridge.
 
 Linux ARM64 passed 14/14 stages including 130 integrations. Native verification remains open for the cumulative macOS selector from 643232f.
+
+## TASK-178 Revision comparison and impact
+
+Compare, BloodGitChanges, BloodClassComparison and FlowComparison exercise real saved endpoints, variants, CLI exits, stale tokens, partial availability, manual counterparts, directional class calls, previews and tracked impact. The tests compare Git changes from staged, unstaged, untracked, renamed, missing, binary and CRLF files. Keep the existing diffy-compatible hunk implementation until pkg/diff matches repeated-line alignment and source spans. Replace descriptor-relative reads and local Git commands only after pkg/git proves bounded bytes, attributes, symlink safety, complete identities and no checkout or fetch on the same fixtures.
+
+Linux ARM64 passed 14/14 stages including 136 integrations. Native verification remains open for the cumulative macOS selector from 643232f.

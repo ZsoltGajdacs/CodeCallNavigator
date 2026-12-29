@@ -1,0 +1,25 @@
+namespace ccn_engine
+
+test "impact ranges preserve old coordinates and escaped names even with embedded spaces" {
+    let patch = ":100644 100644 a b M\0space and\ttab\0\0diff --git \"a/space and\\011tab\" \"b/space and\\011tab\"\n@@ -3,2 +3 @@\n@@ -9 +7 @@\n@@ -10,0 +9 @@\n"
+    let changes = parse_impact(patch)?
+    assert !changes.truncated && changes.changed_paths == 1
+    assert changes.records.len() == 3 && changes.records[0].path == "space and\ttab"
+    assert changes.records[0].old_start == 3 && changes.records[0].old_count == 2
+    assert changes.records[1].old_start == 9 && changes.records[1].old_count == 1
+    assert changes.records[2].unresolved == .Some("insert_only")
+    assert (try patch_name("a/old b/new")).is_err()
+}
+
+test "impact limits preserve total counts and distinct unavailable reasons" {
+    let data = ":000000 100644 a b A\0added\0:100644 000000 a b D\0deleted\0"
+    for i in 0..63 { data.push(":100644 100755 a b M\0file$i\0") }
+    let changes = parse_impact(data)?
+    assert changes.truncated && changes.changed_paths == 65 && changes.records.len() == 64
+    assert changes.records[0].unresolved == .Some("no_baseline_file")
+    assert changes.records[1].unresolved == .Some("no_text_range")
+    let patch = ":100644 100644 a b M\0f\0\0diff --git a/f b/f\n"
+    for i in 1..258 { patch.push("@@ -$i +$i @@\n") }
+    let ranges = parse_impact(patch)?
+    assert ranges.truncated && ranges.records.len() == 256 && ranges.records[255].old_start == 256
+}

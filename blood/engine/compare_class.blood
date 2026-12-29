@@ -1,0 +1,43 @@
+namespace ccn_engine
+
+priv fn class_changes_query(pair: ComparisonPair, query: std.json.DocNode, request: QueryEnvelope) -> QueryReply needs { Storage, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let .Some(before) = pair.before.artifact else { fail query_error("invalid_graph", "Missing base graph") }
+    let .Some(after) = pair.after.artifact else { fail query_error("invalid_graph", "Missing head graph") }
+    let generation = std.json.encode(pair.after.endpoint.digest)
+    let header = "{\"version\":1,\"base\":${ccn_core.encode_endpoint(pair.before.endpoint)}"
+    header.push(",\"head\":${ccn_core.encode_endpoint(pair.after.endpoint)},\"comparison_id\":\"${pair.id}\"")
+    if request.kind == "comparison_changes" {
+        header.push("}")
+        let reply = RowReply { header, generation, freshness: pair.freshness.clone() }
+        return saved_change_rows(reply, before, after, query_field(query, "selection")?)?
+    }
+    let id = query_string(query, "id")?
+    let depth = query_page_number(query, "depth", 1)
+    if request.kind == "class_flow_comparison" {
+        let detail = match try ccn_core.compare_class_calls(before, after, id, depth) {
+            .Ok(value) => move value,
+            .Err(error) => fail query_error("comparison_failed", error.message),
+        }
+        let .Some(result) = detail else { fail query_error("selection_unavailable", "No such class in this comparison") }
+        if depth > 1 && (result.nodes > 1500 || result.links > 6000) {
+            fail query_error("response_too_large", "Class diagram exceeds the graph size limit. Choose a lower depth.")
+        }
+        header.push(",\"graph\":${result.graph}}")
+        let reply = query_result(generation, comparison_freshness(request, pair.after)?, header)
+        if reply.json.len() >= 25165824 { fail query_error("response_too_large", "Class flow comparison exceeds the response budget") }
+        return reply
+    }
+    let node = query_string(query, "node")?
+    let side = query_string(query, "side")?
+    let preview = match try ccn_core.compare_class_preview(before, after, id, node, side == "after", depth) {
+        .Ok(value) => move value,
+        .Err(error) => fail query_error("comparison_failed", error.message),
+    }
+    let .Some(source) = preview else {
+        fail query_error("selection_unavailable", "No such class in this side of the comparison graph")
+    }
+    header.push(",\"id\":${std.json.encode(id)},\"node\":${std.json.encode(node)},\"side\":\"$side\",\"source\":$source}")
+    let reply = query_result(generation, "null", header)
+    if reply.json.len() >= 25165824 { fail query_error("response_too_large", "The class source preview exceeds the 24 MiB response budget") }
+    reply
+}

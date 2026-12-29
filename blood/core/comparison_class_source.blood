@@ -1,0 +1,156 @@
+namespace ccn_core
+
+pub fn saved_row_diff(rows: ComparisonRows, id: str) -> Option<GitSourceDiff> {
+    let .Some(pair) = row_source(rows, id) else { return .None }
+    let result = GitSourceDiff { id: id.clone(), status: .Unavailable, file: pair.file.clone() }
+    if pair.before is .Some(old) && pair.after is .Some(new) {
+        if old.len() <= MAX_SOURCE_BYTES && new.len() <= MAX_SOURCE_BYTES {
+            result.status = .Ready
+            result.hunks = source_hunks(old, new)
+        } else { result.reason = .Some("saved_source_too_large") }
+    } else { result.reason = .Some("missing_saved_source") }
+    .Some(move result)
+}
+
+priv fn sole_class_owner(snapshot: ComparisonSnapshot, file: RowFile, key: RowClass) -> bool {
+    let .Some(owner) = single_row_class(snapshot, file) else { return false }
+    if !row_confirms(owner, key) { return false }
+    if snapshot.file_nodes.get_view(file) is .Some(ids) {
+        for i in ids {
+            let .Some(member) = row_class(snapshot.flows.graph.nodes[i.to_u64()]) else { return false }
+            if member != key { return false }
+        }
+    }
+    true
+}
+
+priv fn class_files(snapshot: ComparisonSnapshot, key: RowClass) -> Vec<RowFile> {
+    let files = Set.new<RowFile>()
+    for id in row_members(snapshot, key) {
+        let _ = files.insert(row_file(snapshot.flows.graph.nodes[id.to_u64()]))
+    }
+    if files.is_empty() {
+        for file in snapshot.files.keys() {
+            if sole_class_owner(snapshot, file, key) { let _ = files.insert(file.clone()) }
+        }
+    }
+    let ordered = files.items()
+    ordered.sort_by { a, b => row_file_order(a, b) }
+    ordered
+}
+
+priv fn owned_class_text(snapshot: ComparisonSnapshot, file: RowFile, key: RowClass) -> Option<str> {
+    if row_side(snapshot, file) is .Missing || sole_class_owner(snapshot, file, key) {
+        return row_text(snapshot, file)
+    }
+    .None
+}
+
+priv struct ClassSnippet { file: str, offset: u64, text: str }
+
+priv fn class_snippet(snapshot: ComparisonSnapshot, node: Node, expand: bool) -> Option<ClassSnippet> {
+    let .Some(flow) = row_flow(snapshot, node.id) else { return .None }
+    let .Some(facts) = snapshot.flows.graph.architecture else { return .None }
+    let content = facts.files[flow.source].content
+    let at = flow.span.start
+    if expand {
+        while at > 0 && content.byte(at-1) != 10 { at -= 1 }
+    }
+    .Some(ClassSnippet { file: node.file.clone(), offset: row_line_number(content, at)-1,
+        text: content[at..flow.span.end].clone() })
+}
+
+// In a shared file only compare spans belonging to the very same method.
+priv fn class_hunks(before: ComparisonSnapshot, after: ComparisonSnapshot, file: RowFile, key: RowClass) -> Vec<Hunk> {
+    if owned_class_text(before, file, key) is .Some(old) && owned_class_text(after, file, key) is .Some(new) {
+        if old.len() <= MAX_SOURCE_BYTES && new.len() <= MAX_SOURCE_BYTES { return source_hunks(old, new) }
+        return []
+    }
+    let result = Vec.new<Hunk>()
+    for i in row_members(before, key) {
+        let left = before.flows.graph.nodes[i.to_u64()]
+        if row_file(left) != file { continue }
+        let .Some(index) = after.symbols.lookup(left.id) else { continue }
+        let right = after.flows.graph.nodes[index.to_u64()]
+        let .Some(owner) = row_class(right) else { continue }
+        if owner != key || row_file(right) != file { continue }
+        let .Some(a) = class_snippet(before, left, false) else { continue }
+        let .Some(b) = class_snippet(after, right, false) else { continue }
+        for item in move source_hunks(a.text, b.text) {
+            item.before.start += a.offset
+            item.after.start += b.offset
+            result.push(move item)
+        }
+    }
+    result.sort_by { x, y => x.before.start.cmp(y.before.start).then(x.after.start.cmp(y.after.start)) }
+    result
+}
+
+priv fn first_class_excerpt(snapshot: ComparisonSnapshot, key: RowClass, files: [RowFile]) -> Option<ClassSnippet> {
+    let candidate: Option<ClassSnippet> = .None
+    for i in row_members(snapshot, key) {
+        let node = snapshot.flows.graph.nodes[i.to_u64()]
+        let expand = sole_class_owner(snapshot, row_file(node), key)
+        let .Some(item) = class_snippet(snapshot, node, expand) else { continue }
+        if candidate is .Some(old) {
+            if old.file < item.file || (old.file == item.file && old.offset <= item.offset) { continue }
+        }
+        candidate = .Some(item.clone())
+    }
+    if candidate.is_some() { return candidate }
+    for file in files {
+        if sole_class_owner(snapshot, file, key) && row_text(snapshot, file) is .Some(text) {
+            return .Some(ClassSnippet { file: file.file.clone(), offset: 0, text: text.clone() })
+        }
+    }
+    .None
+}
+
+priv fn limited_class_excerpt(text: str) -> str {
+    let end = 0u64
+    let lines = 0u64
+    while end < text.len() && end < 4096 && lines < 12 {
+        if text.byte(end) == 10 { lines += 1 }
+        end += 1
+    }
+    while end > 0 && end < text.len() && text.byte(end) >= 128 && text.byte(end) < 192 { end -= 1 }
+    while end > 0 && (text.byte(end-1) == 10 || text.byte(end-1) == 13) { end -= 1 }
+    text[..end].clone()
+}
+
+priv fn class_preview(before: ComparisonSnapshot, after: ComparisonSnapshot, hovered: ComparisonSnapshot,
+                      root: RowClass, key: RowClass, node: str, depth: u64) -> Option<str> {
+    if !class_region(hovered, root, depth).names.contains(node) { return .None }
+    let files = class_files(hovered, key)
+    let out = "{"
+    for file in files {
+        let hunks = class_hunks(before, after, file, key)
+        if hunks.is_empty() { continue }
+        wire_value(mut out, "kind", "diff")
+        wire_value(mut out, "file", row_display_path(file.file))
+        wire_key(mut out, "hunks")
+        out.push(encode_hunks(hunks))
+        out.push("}")
+        return .Some(move out)
+    }
+    if first_class_excerpt(hovered, key, files) is .Some(item) && !item.text.is_empty() {
+        wire_value(mut out, "kind", "excerpt")
+        wire_value(mut out, "file", row_display_path(item.file))
+        wire_value(mut out, "start", item.offset+1)
+        wire_value(mut out, "text", limited_class_excerpt(item.text))
+    } else {
+        wire_value(mut out, "kind", "unavailable")
+        wire_value(mut out, "reason", "No attributable saved source for this class")
+    }
+    out.push("}")
+    .Some(move out)
+}
+
+pub fn compare_class_preview(before: str, after: str, id: str, node: str, use_after: bool, depth: u64) -> Option<str> fails { ArtifactError } {
+    let a = comparison_snapshot(before)?
+    let b = comparison_snapshot(after)?
+    let .Some(root) = compared_class(a, b, id) else { return .None }
+    let .Some(key) = compared_class(a, b, node) else { return .None }
+    if use_after { return class_preview(a, b, b, root, key, node, depth) }
+    class_preview(a, b, a, root, key, node, depth)
+}

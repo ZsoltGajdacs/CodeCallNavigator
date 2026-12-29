@@ -1,0 +1,108 @@
+namespace ccn_engine
+
+priv fn source_field(mut digest: std.hash.Blake3, bytes: [u8]) {
+    let size = Vec.new<u8>()
+    size.push_u64_le(bytes.len())
+    digest.update(size)
+    digest.update(bytes)
+}
+
+priv fn source_binding(mut digest: std.hash.Blake3, side: FileEvidence) {
+    source_field(mut digest, side.mode)
+    source_field(mut digest, side.tag)
+    source_field(mut digest, side.identity)
+    source_field(mut digest, side.reason)
+}
+
+priv fn source_preview(move evidence: FileEvidence) -> ccn_core.SourceSide {
+    if !evidence.reason.is_empty() { return .Unavailable { reason: evidence.reason } }
+    if evidence.mode == "000000" { return .Absent }
+    .Text { value: evidence.text }
+}
+
+priv fn escaped_git_name(bytes: [u8]) -> str {
+    let name = Vec.new<u8>()
+    for byte in bytes {
+        match byte {
+            9 => name.push_str("\\t"),
+            10 => name.push_str("\\n"),
+            13 => name.push_str("\\r"),
+            34 | 39 | 92 => {
+                name.push(92)
+                name.push(byte)
+            },
+            _ => {
+                if byte >= 32 && byte < 127 { name.push(byte) }
+                else { name.push_str("\\x${std.enc.hex_str_in([byte], .Lower)}") }
+            },
+        }
+    }
+    name.into_str_lossy()
+}
+
+priv fn bind_source_change(mut digest: std.hash.Blake3, change: ChangedPath, move before: FileEvidence,
+                           move after: FileEvidence, retain: bool) -> Option<ccn_core.SourceFile> {
+    let same = before.tag != "metadata" && before.tag == after.tag && before.identity == after.identity
+    if same && before.mode == after.mode && after.mode != "160000" && after.mode != "special" { return .None }
+    let reason: Option<str> = .None
+    let name: Option<str> = try std.bytes.to_str(change.path)
+    if name.is_none() { reason = .Some("non_utf8_path") }
+    else if !change.attribute.is_empty() { reason = .Some(change.attribute.clone()) }
+    else if same && regular_git_mode(before.mode) && regular_git_mode(after.mode) {
+        reason = .Some("mode_only_change")
+    }
+    source_field(mut digest, change.path)
+    source_binding(mut digest, before)
+    source_binding(mut digest, after)
+    source_field(mut digest, reason ?? "")
+    if !retain { return .None }
+    let path = name ?? escaped_git_name(change.path)
+    .Some(ccn_core.SourceFile { id: "git-file-${ccn_core.graph_digest(change.path)}", path,
+        before: source_preview(move before), after: source_preview(move after), reason })
+}
+
+// Budget and bind tracked paths before untracked ones. Preserve the final
+// raw path ordering for graph enrichment, including duplicate attributions.
+priv fn capture_git_source(repo: GitRepository, base: str, head: Option<str>, retain: bool)
+    -> ccn_core.SourceChanges needs { Storage, Processes } fails { QueryReply } {
+    let directory = diff_project(repo)
+    let paths = git_candidates(directory, base, head)?
+    let budget = SourceBudget { retain }
+    let blobs = capture_blobs(repo, paths, head.is_some(), mut budget)?
+    let digest = std.hash.Blake3.new()
+    let rows = Map.new<u64, ccn_core.SourceFile>()
+    for tracked in [true, false] {
+        for i in 0..paths.len() {
+            let item = paths[i]
+            if tracked == item.status.is_empty() { continue }
+            git_query_running()?
+            let before = saved_git_content(blobs, item.old_mode, item.old_object)
+            let after = if head.is_some() { saved_git_content(blobs, item.new_mode, item.new_object) }
+                else { checkout_content(directory, item, before, mut budget)? }
+            if bind_source_change(mut digest, item, move before, move after, retain) is .Some(row) {
+                rows.insert(i, move row)
+            }
+        }
+    }
+    let files = Vec.new<ccn_core.SourceFile>()
+    for i in 0..paths.len() {
+        if rows.remove(i) is .Some(row) { files.push(move row) }
+    }
+    ccn_core.SourceChanges { digest: std.enc.hex_str_in(digest.finish(), .Lower), files }
+}
+
+priv fn git_source_changes(repo: GitRepository, base: str, head: Option<str>)
+    -> ccn_core.SourceChanges needs { Storage, Processes } fails { QueryReply } {
+    let changes = capture_git_source(repo, base, head, true)?
+    if head.is_none() && changes.digest != capture_git_source(repo, base, head, false)?.digest {
+        fail query_error("comparison_mismatch", "Worktree source changed while reading the comparison. Reload comparison.")
+    }
+    let digest = std.hash.Blake3.new()
+    source_field(mut digest, repo.root)
+    source_field(mut digest, repo.project)
+    source_field(mut digest, base)
+    source_field(mut digest, head ?? "WORKTREE")
+    source_field(mut digest, changes.digest)
+    changes.digest = std.enc.hex_str_in(digest.finish(), .Lower)
+    changes
+}

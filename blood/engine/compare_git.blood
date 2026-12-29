@@ -1,0 +1,80 @@
+namespace ccn_engine
+
+priv fn diff_repository(project: str) -> GitRepository
+    needs { Storage, Processes, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let path = project_canonical(project) ?? fail query_error("project_unavailable", "Cannot open project")
+    match try git_repository(path) {
+        .Ok(value) => move value,
+        .Err(reason) => fail query_error(reason.code, reason.message),
+    }
+}
+
+priv fn diff_commit(repo: GitRepository, revision: str) -> str needs { Processes } fails { QueryReply } {
+    match try git_resolve(repo, revision) {
+        .Ok(value) => move value,
+        .Err(reason) => fail query_error(reason.code, reason.message),
+    }
+}
+
+priv fn source_endpoint(requested: str, commit: Option<str>) -> str {
+    "{\"requested_ref\":${std.json.encode(requested)},\"commit\":${std.json.encode(commit)}}"
+}
+
+// Optional enrichment must not replace the source edit or change the ref
+// during the same request. Look up the already resolved commit by object ID.
+priv fn git_enrichment(project: str, requested: str, resolved: str, variant: Option<str>)
+    -> Option<ComparisonSide> needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } {
+    let side = comparison_side(project, resolved, variant, true) ?? return .None
+    side.endpoint.requested_ref = requested.clone()
+    .Some(move side)
+}
+
+priv fn enrichment_key(graph: Option<ComparisonSide>) -> str {
+    let .Some(side) = graph else { return "null" }
+    let id: Option<str> = .None
+    if side.endpoint.snapshot is .Some(record) { id = .Some(record.id.clone()) }
+    "[${std.json.encode(side.endpoint.digest)},${std.json.encode(id)}]"
+}
+
+priv fn git_changes_query(request: QueryEnvelope, query: std.json.DocNode)
+    -> QueryReply needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    if request.expected.is_some() { fail invalid_query("Use expected_comparison to bind a Git source comparison") }
+    let base = query_string(query, "base")?
+    let head = comparison_option(query, "head")? ?? "WORKTREE"
+    let variant = comparison_option(query, "head_snapshot")?
+    if head == "WORKTREE" && variant.is_some() { fail invalid_query("WORKTREE does not take a snapshot ID") }
+    let repo = diff_repository(request.project)?
+    let first = diff_commit(repo, base)?
+    let second: Option<str> = .None
+    if head != "WORKTREE" { second = .Some(diff_commit(repo, head)?) }
+    let source = git_source_changes(repo, first, second)?
+    let project = diff_project(repo)
+    let before = git_enrichment(project, base, first, comparison_option(query, "base_snapshot")?)
+    let after = git_enrichment(project, head, second ?? "WORKTREE", variant)
+    git_query_running()?
+    let binding = "[1,[\"git_comparison_changes\",1,\"${source.digest}\"],[${enrichment_key(before)},${enrichment_key(after)}]]"
+    let id = ccn_core.graph_digest(binding)
+    if comparison_option(query, "expected_comparison")? is .Some(expected) && expected != id {
+        fail query_error("comparison_mismatch", "Comparison endpoints changed; restart pagination")
+    }
+    let graph_id: Option<str> = .None
+    if before is .Some(left) && after is .Some(right) {
+        graph_id = .Some(ccn_core.comparison_id(left.endpoint, right.endpoint))
+    }
+    let header = "{\"version\":1,\"base\":${source_endpoint(base, .Some(first.clone()))},\"head\":${source_endpoint(head, second)}"
+    header.push(",\"comparison_id\":\"$id\",\"graph_comparison_id\":${std.json.encode(graph_id)}")
+    if after is .Some(current) && head == "WORKTREE" {
+        let fresh = comparison_freshness(request, current) ?? "null"
+        if fresh != "null" { header.push(",\"graph_freshness\":$fresh") }
+    }
+    header.push("}")
+    let old: Option<str> = .None
+    let new: Option<str> = .None
+    if before.take() is .Some(left) { old = left.artifact }
+    if after.take() is .Some(right) { new = right.artifact }
+    let rows = match try ccn_core.compare_git_changes(move source, old, new) {
+        .Ok(value) => move value,
+        .Err(reason) => fail query_error("comparison_failed", reason.message),
+    }
+    git_change_rows(rows, header, query_field(query, "selection")?)?
+}

@@ -84,7 +84,6 @@ priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, q
         let current = observe_saved(mut session, request, { => engine_cancelled() })?
         return query_result(std.json.encode(current.generation), current.legacy, current.json)
     }
-    let unavailable = query_error("unsupported_operation", "Query operation not available: ${request.kind}")
     // Saved revision and unbound live queries bypass the working catalog.
     match request.kind {
         "snapshot_status" => {
@@ -97,7 +96,12 @@ priv fn query_dispatch(mut session: QuerySession, move request: QueryEnvelope, q
         "impact_preview" | "compare" | "comparison_changes" | "git_comparison_changes" |
         "flow_comparison" | "class_flow_comparison" | "class_comparison_source" => {
             query_revision_limits(query, request.kind, request.expected.is_some())?
-            return unavailable
+            if request.kind == "impact_preview" { return impact_query(request, query)? }
+            if request.kind == "git_comparison_changes" { return git_changes_query(request, query)? }
+            let pair = comparison_pair(request, query)?
+            if request.kind == "compare" { return compare_difference(pair, query)? }
+            if request.kind == "flow_comparison" { return flow_changes_query(pair, query)? }
+            return class_changes_query(pair, query, request)?
         },
         _ => {},
     }

@@ -1,0 +1,28 @@
+namespace ccn_engine
+
+priv fn compare_difference(pair: ComparisonPair, query: std.json.DocNode) -> QueryReply fails { QueryReply } {
+    let .Some(before) = pair.before.artifact else { fail query_error("invalid_graph", "Missing base graph") }
+    let .Some(after) = pair.after.artifact else { fail query_error("invalid_graph", "Missing head graph") }
+    let diff = match try ccn_core.detailed_difference(before, after) {
+        .Ok(value) => move value,
+        .Err(reason) => fail query_error("comparison_failed", reason.message),
+    }
+    let generation = std.json.encode(pair.after.endpoint.digest)
+    let offset = query_page_number(query, "offset", 0)
+    let limit = query_page_number(query, "limit", 100)
+    let header = "{\"version\":1,\"base\":${ccn_core.encode_endpoint(pair.before.endpoint)}"
+    header.push(",\"head\":${ccn_core.encode_endpoint(pair.after.endpoint)},\"comparison_id\":\"${pair.id}\"")
+    header.push(",\"graph_equal\":${diff.graph_equal},\"metadata_equal\":${diff.metadata_equal}")
+    header.push(",\"summary\":${ccn_core.encode_summary(diff.summary)},\"offset\":$offset,\"limit\":$limit,\"total\":${diff.changes.len()}")
+    let empty = "$header,\"changes\":[],\"returned\":0,\"more\":false,\"next_offset\":null}"
+    let request = ccn_core.PageRequest { offset, limit, expected: comparison_option(query, "expected_comparison")?,
+        envelope_bytes: query_result(generation, pair.freshness, empty).json.len() }
+    let page = match try ccn_core.difference_page(diff, pair.before.endpoint, pair.after.endpoint, request) {
+        .Ok(value) => move value,
+        .Err(reason) => fail query_error("response_too_large", reason.message),
+    }
+    let changes = std.text.join(page.records, ",")
+    header.push(",\"changes\":[$changes],\"returned\":${page.records.len()},\"more\":${page.next_offset.is_some()}")
+    header.push(",\"next_offset\":${std.json.encode(page.next_offset)}}")
+    query_result(generation, pair.freshness, header)
+}

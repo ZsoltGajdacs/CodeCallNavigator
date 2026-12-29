@@ -1,0 +1,141 @@
+namespace ccn_engine
+
+priv struct SourceBudget { read: u64 = 268435456, text: u64 = 67108864, retain: bool }
+
+priv struct FileEvidence {
+    mode: str = "000000"
+    tag: str = "absent"
+    identity: Vec<u8> = []
+    reason: str = ""
+    text: str = ""
+}
+
+priv fn regular_git_mode(mode: str) -> bool { mode == "100644" || mode == "100755" }
+
+priv fn unsupported_mode(mode: str) -> str {
+    match mode {
+        "120000" => "symlink",
+        "160000" => "submodule",
+        _ => "unsupported_file_type",
+    }
+}
+
+priv fn source_skip(size: u64, remaining: u64) -> str {
+    if size > 16777216 { return "source_too_large" }
+    if size > remaining { return "source_capture_budget_exceeded" }
+    ""
+}
+
+// Digest the original bytes. CRLF normalization belongs to visual hunks only.
+priv fn capture_content(mut budget: SourceBudget, data: [u8], forced: str) -> FileEvidence {
+    budget.read -= data.len()
+    let item = FileEvidence { tag: "content", identity: std.hash.blake3(data).to_vec(), reason: forced.clone() }
+    if !forced.is_empty() { return item }
+    if std.bytes.find_byte_opt(data, 0).is_some() { item.reason = "binary_content"
+        return item }
+    if (try std.bytes.to_str(data)) is .Ok(text) {
+        if data.len() > budget.text { item.reason = "source_capture_budget_exceeded" }
+        else {
+            budget.text -= data.len()
+            if budget.retain { item.text = move text }
+        }
+    } else { item.reason = "binary_content" }
+    item
+}
+
+priv struct BlobList {
+    ids: Vec<str> = []
+    forced: Map<str, str> = Map.new()
+}
+
+priv fn source_blob(mut list: BlobList, mode: str, oid: str, attribute: str) fails { QueryReply } {
+    if !regular_git_mode(mode) && mode != "120000" { return }
+    if oid.is_empty() || oid.replace("0", "").is_empty() { return }
+    if !ccn_core.history_commit(oid) { fail query_error("revision_unavailable", "Invalid Git object identifier") }
+    let reason = if !attribute.is_empty() || regular_git_mode(mode) { attribute.clone() } else { unsupported_mode(mode) }
+    if list.forced.lookup(oid) is .Some(previous) {
+        if previous.is_empty() { return }
+    } else { list.ids.push(oid.clone()) }
+    list.forced.insert(oid.clone(), reason)
+}
+
+priv fn batch_header(data: [u8], mut cursor: u64, oid: str) -> u64 fails { QueryReply } {
+    let end = std.bytes.find_byte(data, cursor, data.len(), 10)
+    if end == data.len() { fail query_error("revision_unavailable", "Incomplete Git blob response") }
+    let line = std.bytes.to_str(data[cursor..end]) ?? fail query_error("revision_unavailable", "Invalid Git blob header")
+    let prefix = "$oid blob "
+    if !line.starts_with(prefix) { fail query_error("revision_unavailable", "Unexpected Git blob identity") }
+    cursor = end + 1
+    std.num.parse_u64(line[prefix.len()..]) ?? fail query_error("revision_unavailable", "Invalid Git object size")
+}
+
+priv struct BlobGroup {
+    ids: Vec<str> = []
+    sizes: Vec<u64> = []
+    size: u64 = 0
+}
+
+priv fn read_blob_group(repo: GitRepository, group: BlobGroup, list: BlobList, mut budget: SourceBudget,
+                        mut blobs: Map<str, FileEvidence>) needs { Processes } fails { QueryReply } {
+    if group.ids.is_empty() { return }
+    let input = Vec.new<u8>()
+    for id in group.ids { input.push_str("$id\n") }
+    let data = diff_output(repo.root, ["cat-file", "--batch"], move input, group.size + 129 * group.ids.len() + 1, false)?
+    let cursor = 0u64
+    for i in 0..group.ids.len() {
+        git_query_running()?
+        let id = group.ids[i]
+        let size = batch_header(data, mut cursor, id)?
+        if size != group.sizes[i] || size >= data.len()-cursor || data[cursor+size] != 10 {
+            fail query_error("revision_unavailable", "Git blob size disagrees with preflight")
+        }
+        let forced = list.forced.lookup(id) ?? ""
+        blobs.insert(id.clone(), capture_content(mut budget, data[cursor..cursor+size], forced))
+        cursor += size + 1
+    }
+    if cursor != data.len() { fail query_error("revision_unavailable", "Unexpected Git blob batch data") }
+}
+
+// Preflight sizes before requesting contents. Group the selected objects in
+// request order so peak buffering stays independent of repository size.
+priv fn capture_blobs(repo: GitRepository, paths: [ChangedPath], commits: bool, mut budget: SourceBudget)
+    -> Map<str, FileEvidence> needs { Processes } fails { QueryReply } {
+    let blobs = Map.new<str, FileEvidence>()
+    let list = BlobList {}
+    for item in paths {
+        source_blob(mut list, item.old_mode, item.old_object, item.attribute)?
+        if commits { source_blob(mut list, item.new_mode, item.new_object, item.attribute)? }
+    }
+    if list.ids.is_empty() { return blobs }
+    let input = Vec.new<u8>()
+    for id in list.ids { input.push_str("$id\n") }
+    let sizes = diff_output(repo.root, ["cat-file", "--batch-check"], move input, GIT_PATH_LIMIT, false)?
+    let group = BlobGroup {}
+    let cursor = 0u64
+    for id in list.ids {
+        let size = batch_header(sizes, mut cursor, id)?
+        let reason = source_skip(size, budget.read - group.size)
+        if !reason.is_empty() {
+            blobs.insert(id.clone(), FileEvidence { tag: "object", identity: std.bytes.of_str(id), reason })
+            continue
+        }
+        if group.size + size > 16777216 || group.ids.len() >= 4096 {
+            read_blob_group(repo, group, list, mut budget, mut blobs)?
+            group = BlobGroup {}
+        }
+        group.ids.push(id.clone())
+        group.sizes.push(size)
+        group.size += size
+    }
+    if cursor != sizes.len() { fail query_error("revision_unavailable", "Unexpected Git size batch data") }
+    read_blob_group(repo, group, list, mut budget, mut blobs)?
+    blobs
+}
+
+priv fn saved_git_content(blobs: Map<str, FileEvidence>, mode: str, id: str) -> FileEvidence {
+    if mode == "000000" { return FileEvidence {} }
+    let item = blobs.lookup(id) ?? FileEvidence { tag: "object", identity: std.bytes.of_str(id), reason: "git_blob_unavailable" }
+    item.mode = mode.clone()
+    if !regular_git_mode(mode) { item.reason = unsupported_mode(mode) }
+    item
+}

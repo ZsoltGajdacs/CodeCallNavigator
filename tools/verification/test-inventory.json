@@ -25595,6 +25595,102 @@
       "purpose": "Prove detached Cargo lock enforcement, cross-engine revision readability and isolation from local untracked inputs."
     },
     {
+      "id": "tests/test_blood_compare.py::Compare.test_graph_pages_and_cli_across_variants",
+      "runner": "python",
+      "file": "tests/test_blood_compare.py",
+      "test_name": "test_blood_compare.Compare.test_graph_pages_and_cli_across_variants",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "typescript"
+      ],
+      "purpose": "Compare exact retained variants, working pointer movement, stale pages, generation checks and equality, difference and failure exit codes."
+    },
+    {
+      "id": "tests/test_blood_flow_comparison.py::FlowComparison.test_catalog_manual_detail_and_failures",
+      "runner": "python",
+      "file": "tests/test_blood_flow_comparison.py",
+      "test_name": "test_blood_flow_comparison.FlowComparison.test_catalog_manual_detail_and_failures",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "typescript"
+      ],
+      "purpose": "Verify exact saved catalog, explicit counterpart, per-side failures and bound flow details."
+    },
+    {
+      "id": "tests/test_blood_flow_comparison.py::FlowComparison.test_invalid_selection_before_capture",
+      "runner": "python",
+      "file": "tests/test_blood_flow_comparison.py",
+      "test_name": "test_blood_flow_comparison.FlowComparison.test_invalid_selection_before_capture",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "typescript"
+      ],
+      "purpose": "Reject invalid flow comparison requests before touching graph storage."
+    },
+    {
+      "id": "tests/test_blood_class_comparison.py::BloodClassComparison.test_bound_changes_class_calls_and_saved_previews",
+      "runner": "python",
+      "file": "tests/test_blood_class_comparison.py",
+      "test_name": "test_blood_class_comparison.BloodClassComparison.test_bound_changes_class_calls_and_saved_previews",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "typescript"
+      ],
+      "purpose": "Verify bound saved class changes, directional calls, source previews and staleness across Rust and Blood."
+    },
+    {
+      "id": "tests/test_blood_git_changes.py::BloodGitChanges.test_worktree_binding_and_committed_object_capture",
+      "runner": "python",
+      "file": "tests/test_blood_git_changes.py",
+      "test_name": "test_blood_git_changes.BloodGitChanges.test_worktree_binding_and_committed_object_capture",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "typescript"
+      ],
+      "purpose": "Verify Git source binding across staged, unstaged, untracked, binary, renamed and committed files without requiring snapshots."
+    },
+    {
+      "id": "tests/test_blood_git_changes.py::BloodGitChanges.test_tracked_impact_and_saved_enrichment",
+      "runner": "python",
+      "file": "tests/test_blood_git_changes.py",
+      "test_name": "test_blood_git_changes.BloodGitChanges.test_tracked_impact_and_saved_enrichment",
+      "ignored": false,
+      "component": "blood-engine",
+      "category": "integration",
+      "requirements": [
+        "blood",
+        "rust-reference",
+        "git",
+        "typescript"
+      ],
+      "purpose": "Compare real compiler graph enrichment and tracked impact against the Rust engine."
+    },
+    {
       "id": "tests/test_blood_cli.py::EngineCli.test_parse_choices",
       "runner": "python",
       "file": "tests/test_blood_cli.py",

@@ -1,0 +1,142 @@
+namespace ccn_engine
+
+priv struct TrackedChanges {
+    records: Vec<ccn_core.ImpactChange> = []
+    changed_paths: u64
+    truncated: bool
+}
+
+priv struct OldLines { start: u32, count: u32 }
+
+priv fn unquote_patch(path: [u8]) -> Vec<u8> fails { QueryReply } {
+    let result = Vec.new<u8>()
+    let cursor = 0u64
+    let invalid = diff_problem("Invalid Git path escape")
+    while cursor < path.len() {
+        let c = path[cursor]
+        cursor += 1
+        if c != 92 { result.push(c)
+            continue }
+        if cursor == path.len() { fail invalid.clone() }
+        let escape = path[cursor]
+        cursor += 1
+        let byte: u8 = match escape {
+            'a' => 7, 'b' => 8, 't' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13,
+            92 | 34 => escape,
+            _ => {
+                if escape < '0' || escape > '3' || cursor+2 > path.len() { fail invalid.clone() }
+                let value = escape - '0'
+                for i in cursor..cursor+2 {
+                    if path[i] < '0' || path[i] > '7' { fail invalid.clone() }
+                    value = value * 8 + (path[i] - '0')
+                }
+                cursor += 2
+                value
+            },
+        }
+        result.push(byte)
+    }
+    result
+}
+
+// With renames disabled the two paths have equal byte lengths. The middle
+// space is the separator even if the filename itself contains spaces.
+priv fn patch_name(header: [u8]) -> Vec<u8> fails { QueryReply } {
+    let middle = header.len()/2
+    let invalid = diff_problem("Invalid same-path Git patch")
+    if header.len() % 2 == 0 || middle < 3 || header[middle] != 32 { fail invalid.clone() }
+    let old = header[..middle]
+    let new = header[middle+1..]
+    if std.bytes.starts_with(old, "\"a/") {
+        if middle < 5 || old[middle-1] != 34 || !std.bytes.starts_with(new, "\"b/") ||
+            std.bytes.cmp(old[3..], new[3..]) != .Equal { fail invalid.clone() }
+        return unquote_patch(old[3..middle-1])?
+    }
+    if !std.bytes.starts_with(old, "a/") || !std.bytes.starts_with(new, "b/") ||
+        std.bytes.cmp(old[2..], new[2..]) != .Equal { fail invalid }
+    old[2..].to_vec()
+}
+
+priv fn old_lines(header: [u8]) -> OldLines fails { QueryReply } {
+    let invalid = diff_problem("Invalid Git hunk header")
+    let end = std.bytes.find_byte_opt(header, 32) ?? fail invalid.clone()
+    let text = std.bytes.to_str(header[..end]) ?? fail invalid.clone()
+    let pair = text.split(",")
+    if pair.len() > 2 { fail invalid.clone() }
+    let start = std.num.parse_u32(pair[0]) ?? fail invalid.clone()
+    let count = if pair.len() == 1 { 1u32 } else { std.num.parse_u32(pair[1]) ?? fail invalid }
+    OldLines { start, count }
+}
+
+priv fn patch_ranges(data: [u8]) -> Map<Vec<u8>, Vec<OldLines>> fails { QueryReply } {
+    let ranges = Map.new<Vec<u8>, Vec<OldLines>>()
+    let path = Vec.new<u8>()
+    let cursor = 0u64
+    while cursor < data.len() {
+        let end = std.bytes.find_byte(data, cursor, data.len(), 10)
+        if end == data.len() { break }
+        let line = data[cursor..end]
+        if std.bytes.starts_with(line, "diff --git ") { path = patch_name(line[11..])? }
+        else if !path.is_empty() && std.bytes.starts_with(line, "@@ -") {
+            let count = if ranges.get_view(path) is .Some(group) { group.len() } else { 0u64 }
+            if count <= 256 { ranges.push_entry(path.clone(), old_lines(line[4..])?) }
+        }
+        cursor = end + 1
+    }
+    ranges
+}
+
+priv fn range_reason(change: ChangedPath) -> Option<str> {
+    if (try std.bytes.to_str(change.path)).is_err() { return .Some("non_utf8_path") }
+    if change.status == "A" { return .Some("no_baseline_file") }
+    if change.old_mode.starts_with("100") {
+        let regular = change.new_mode.starts_with("100")
+        if (change.status == "M" && regular) || (change.status == "D" && !regular) { return .None }
+    }
+    .Some("unsupported_change")
+}
+
+priv fn parse_impact(data: [u8]) -> TrackedChanges fails { QueryReply } {
+    let split = std.bytes.find(data, 0, data.len(), "\0\0")
+    let raw = if split < data.len() { split + 1 } else { data.len() }
+    let paths = raw_changes(data[..raw])?
+    let patch = if raw < data.len() { raw + 1 } else { raw }
+    let ranges = patch_ranges(data[patch..])?
+    let oversized = data.len() >= GIT_PATH_LIMIT
+    let result = TrackedChanges { changed_paths: paths.len(), truncated: oversized || paths.len() > 64 }
+    for i in 0..paths.len() {
+        if i >= 64 || result.records.len() >= 256 { result.truncated = true
+            break }
+        let item = paths[i]
+        let row = ccn_core.ImpactChange { path: std.text.from_utf8_lossy(item.path), status: item.status.clone(),
+            old_start: 0, old_count: 0, unresolved: range_reason(item) }
+        if row.unresolved.is_some() { result.records.push(move row)
+            continue }
+        let records = ranges.lookup(item.path) ?? []
+        if records.is_empty() {
+            row.unresolved = .Some(if oversized { "diff_truncated" } else { "no_text_range" })
+            result.records.push(move row)
+            continue
+        }
+        for lines in records {
+            if result.records.len() >= 256 { result.truncated = true
+                break }
+            row.old_start = lines.start
+            row.old_count = lines.count
+            row.unresolved = if lines.count == 0 { .Some("insert_only") } else { .None }
+            result.records.push(row.clone())
+        }
+    }
+    result
+}
+
+priv fn tracked_changes(repo: GitRepository, base: str, head: Option<str>)
+    -> TrackedChanges needs { Processes } fails { QueryReply } {
+    let args: Vec<str> = ["-c", "core.quotePath=false", "diff", "--raw", "-z", "--patch", "--unified=0",
+        "--inter-hunk-context=0", "--diff-algorithm=myers", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--no-color", "--relative", "--ignore-submodules=none", "--submodule=short", "--src-prefix=a/",
+        "--dst-prefix=b/", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= ", base.clone()]
+    if head is .Some(id) { args.push(id.clone()) }
+    args.push("--")
+    parse_impact(diff_output(diff_project(repo), args, [], GIT_PATH_LIMIT, true)?)?
+}

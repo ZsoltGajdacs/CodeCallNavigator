@@ -1,0 +1,139 @@
+namespace ccn_engine
+
+priv const GIT_PATH_LIMIT: u64 = 16777216
+
+priv struct ChangedPath {
+    path: Vec<u8>
+    status: str = ""
+    old_mode: str = "000000"
+    new_mode: str = "000000"
+    old_object: str = ""
+    new_object: str = ""
+    untracked: bool = false
+    embedded: bool = false
+    attribute: str = ""
+}
+
+priv fn diff_problem(message: str) -> QueryReply { query_error("diff_unavailable", message) }
+
+priv fn git_metadata_limit() -> QueryReply {
+    query_error("diff_too_large", "Git change metadata exceeds the source comparison path limit")
+}
+
+priv fn git_query_running() needs { Processes } fails { QueryReply } {
+    if engine_cancelled() { fail query_error("cancelled", "Source comparison cancelled") }
+}
+
+priv fn diff_output(directory: str, args: [str], move input: Vec<u8>, limit: u64, allow_partial: bool)
+    -> Vec<u8> needs { Processes } fails { QueryReply } {
+    let job = git_job(directory, args, 30000)
+    if !input.is_empty() { job.input = .Protocol { request: move input } }
+    let bytes = Vec.new<u8>()
+    let result = try process_job(job, false, { => false }, .Stream, { chunk =>
+        let count = if chunk.len() < limit - bytes.len() { chunk.len() } else { limit - bytes.len() }
+        bytes.push_bytes(chunk[..count])
+        bytes.len() < limit
+    })
+    if result is .Err(reason) {
+        git_query_running()?
+        if bytes.len() < limit || reason.message.contains("cleanup unverified") {
+            if args[0] == "cat-file" { fail query_error("revision_unavailable", reason.message) }
+            fail diff_problem(reason.message)
+        }
+        if !allow_partial { fail git_metadata_limit() }
+    }
+    bytes
+}
+
+// Git -z emits native bytes. Keep them intact for ordering, path IDs, safe
+// descriptor-relative opens and the binding even for non-UTF-8 names.
+priv fn git_field(data: [u8], mut cursor: u64) -> Option<Vec<u8>> {
+    let start = cursor
+    let end = std.bytes.find_byte(data, start, data.len(), 0)
+    if end == data.len() { return .None }
+    cursor = end + 1
+    .Some(data[start..end].to_vec())
+}
+
+priv fn raw_changes(data: [u8]) -> Vec<ChangedPath> fails { QueryReply } {
+    let cursor = 0u64
+    let changes = Vec.new<ChangedPath>()
+    while git_field(data, mut cursor) is .Some(header) {
+        let path = git_field(data, mut cursor) ?? break
+        let text = std.bytes.to_str(header) ?? fail diff_problem("Invalid Git diff header")
+        if !text.starts_with(":") { fail diff_problem("Invalid Git diff header") }
+        let fields = text[1..].clone().split(" ")
+        if fields.len() != 5 { fail diff_problem("Invalid Git raw diff record") }
+        changes.push(ChangedPath { path, old_mode: fields[0].clone(), new_mode: fields[1].clone(),
+            old_object: fields[2].clone(), new_object: fields[3].clone(), status: fields[4].clone() })
+    }
+    changes
+}
+
+priv fn diff_project(repo: GitRepository) -> str {
+    if repo.project.is_empty() { repo.root.clone() } else { std.path.join(repo.root, repo.project) }
+}
+
+priv fn git_attributes(directory: str, mut paths: Map<Vec<u8>, ChangedPath>, ordered: [Vec<u8>])
+    needs { Processes } fails { QueryReply } {
+    if ordered.is_empty() { return }
+    let input = Vec.new<u8>()
+    for path in ordered {
+        input.push_bytes(path)
+        input.push(0)
+    }
+    let data = diff_output(directory, ["check-attr", "-z", "--stdin", "filter", "working-tree-encoding", "diff"],
+        move input, GIT_PATH_LIMIT, false)?
+    let cursor = 0u64
+    let invalid = diff_problem("Invalid Git attribute response")
+    while cursor < data.len() {
+        let path = git_field(data, mut cursor) ?? fail invalid.clone()
+        let key = git_field(data, mut cursor) ?? fail invalid.clone()
+        let value = git_field(data, mut cursor) ?? fail invalid.clone()
+        let name = std.bytes.to_str(key) ?? fail invalid.clone()
+        let text = std.bytes.to_str(value) ?? ""
+        if name == "diff" && text == "unset" {
+            let item = paths.remove(path) ?? fail invalid.clone()
+            if item.attribute.is_empty() { item.attribute = "binary_content" }
+            paths.insert(move path, move item)
+        } else if (name == "filter" || name == "working-tree-encoding") && text != "unspecified" && text != "unset" {
+            let item = paths.remove(path) ?? fail invalid.clone()
+            item.attribute = "worktree_content_transformation"
+            paths.insert(move path, move item)
+        }
+    }
+}
+
+priv fn git_candidates(directory: str, base: str, head: Option<str>) -> Vec<ChangedPath> needs { Processes } fails { QueryReply } {
+    let args: Vec<str> = ["diff", "--raw", "-z", "--abbrev=64", "--no-ext-diff", "--no-textconv",
+        "--no-renames", "--relative", "--ignore-submodules=none", base.clone()]
+    if head is .Some(id) { args.push(id.clone()) }
+    args.push("--")
+    let raw = diff_output(directory, args, [], GIT_PATH_LIMIT, false)?
+    let paths = Map.new<Vec<u8>, ChangedPath>()
+    for change in move raw_changes(raw)? {
+        let key = change.path.clone()
+        paths.insert(move key, move change)
+    }
+    if head.is_none() {
+        let data = diff_output(directory, ["ls-files", "--others", "--exclude-standard", "-z", "--"], [], GIT_PATH_LIMIT, false)?
+        let cursor = 0u64
+        while cursor < data.len() {
+            let path = git_field(data, mut cursor) ?? fail diff_problem("Invalid Git path response")
+            let embedded = std.bytes.ends_with(path, "/")
+            if embedded { path.truncate(path.len()-1) }
+            let item = paths.remove(path) ?? ChangedPath { path: path.clone() }
+            item.untracked = true
+            item.embedded = embedded
+            paths.insert(move path, move item)
+        }
+    }
+    let ordered = paths.keys()
+    ordered.sort_by { a, b => std.bytes.cmp(a, b) }
+    if head.is_none() { git_attributes(directory, mut paths, ordered)? }
+    let result = Vec.new<ChangedPath>()
+    for path in ordered {
+        result.push(paths.remove(path) ?? fail diff_problem("Lost Git path"))
+    }
+    result
+}

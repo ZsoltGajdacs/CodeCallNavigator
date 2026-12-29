@@ -1,0 +1,92 @@
+namespace ccn_core
+
+pub struct ClassComparison { graph: str, nodes: u64, links: u64 }
+
+priv fn compared_region_presence(before: bool, after: bool) -> str {
+    if !before && after { return "added" }
+    if before && !after { return "removed" }
+    "unchanged"
+}
+
+priv fn compared_region_counts(area: ClassRegion, arc: ClassArc) -> str {
+    let .Some(counts) = area.calls.get_view(arc) else { return "{}" }
+    let out = "{"
+    for key in ["direct", "virtual_dispatch", "possible", "other"] {
+        if counts.lookup(key) is .Some(count) { wire_value(mut out, key, count) }
+    }
+    out.push("}")
+    out
+}
+
+priv fn compared_region_node(mut out: str, before: ClassRegion, after: ClassRegion, id: str) {
+    let old = before.names.lookup(id)
+    let new = after.names.lookup(id)
+    let .Some(details) = (if new.is_some() { new.clone() } else { old.clone() }) else { return }
+    wire_row(mut out)
+    wire_value(mut out, "id", id)
+    wire_value(mut out, "name", details.description)
+    wire_value(mut out, "short_name", details.label)
+    if old is .Some(a) && a.visibility is .Some(v) { wire_value(mut out, "before_visibility", row_visibility_tag(v)) }
+    if new is .Some(b) && b.visibility is .Some(v) { wire_value(mut out, "after_visibility", row_visibility_tag(v)) }
+    wire_value(mut out, "before", old.is_some())
+    wire_value(mut out, "after", new.is_some())
+    let arc = ClassArc { from: id.clone(), to: id.clone() }
+    if before.calls.contains(arc) {
+        wire_key(mut out, "before_within_class_calls")
+        out.push(compared_region_counts(before, arc))
+    }
+    if after.calls.contains(arc) {
+        wire_key(mut out, "after_within_class_calls")
+        out.push(compared_region_counts(after, arc))
+    }
+    wire_value(mut out, "status", compared_region_presence(old.is_some(), new.is_some()))
+    out.push("}")
+}
+
+priv fn compared_region_link(mut out: str, before: ClassRegion, after: ClassRegion, arc: ClassArc) {
+    let old = compared_region_counts(before, arc)
+    let new = compared_region_counts(after, arc)
+    let status = if old != "{}" && new != "{}" && old != new { "modified" }
+        else { compared_region_presence(old != "{}", new != "{}") }
+    wire_row(mut out)
+    wire_value(mut out, "from", arc.from)
+    wire_value(mut out, "to", arc.to)
+    wire_key(mut out, "before")
+    out.push(old)
+    wire_key(mut out, "after")
+    out.push(new)
+    wire_value(mut out, "status", status)
+    out.push("}")
+}
+
+pub fn compare_class_calls(before: str, after: str, id: str, depth: u64) -> Option<ClassComparison> fails { ArtifactError } {
+    let a = comparison_snapshot(before)?
+    let b = comparison_snapshot(after)?
+    let .Some(key) = compared_class(a, b, id) else { return .None }
+    let old = class_region(a, key, depth)
+    let new = class_region(b, key, depth)
+    let ids = old.names.keys()
+    for name in new.names.keys() {
+        if !old.names.contains(name) { ids.push(name.clone()) }
+    }
+    ids.sort()
+    let arcs = old.calls.keys()
+    for arc in new.calls.keys() {
+        if !old.calls.contains(arc) { arcs.push(arc.clone()) }
+    }
+    arcs.sort_by { x, y => x.from.cmp(y.from).then(x.to.cmp(y.to)) }
+    let graph = "{"
+    wire_value(mut graph, "root", id)
+    wire_array(mut graph, "nodes")
+    for name in ids { compared_region_node(mut graph, old, new, name) }
+    graph.push("]")
+    wire_array(mut graph, "links")
+    let links = 0u64
+    for arc in arcs {
+        if arc.from == arc.to { continue }
+        compared_region_link(mut graph, old, new, arc)
+        links += 1
+    }
+    graph.push("]}")
+    .Some(ClassComparison { graph, nodes: ids.len(), links })
+}

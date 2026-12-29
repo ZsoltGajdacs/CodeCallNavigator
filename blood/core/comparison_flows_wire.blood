@@ -1,0 +1,125 @@
+namespace ccn_core
+
+// Stay in portable path space. A comparison is independent of the current
+// session's hydrated graph and of any live source files.
+pub fn comparison_flow_endpoint(text: str) -> FlowEndpoint fails { FlowError } {
+    let invalid = FlowError { reason: .InvalidArtifact, message: "Invalid saved flow endpoint" }
+    let doc = artifact_document(text) ?? fail invalid.clone()
+    let graph = doc.root().get("graph") ?? fail invalid.clone()
+    let ids = Map.new<str, u32>()
+    let data = match try portable_structure(graph, mut ids) {
+        .Ok(value) => move value,
+        .Err(reason) => {
+            let code: FlowIssue = if reason.message == "Refresh to collect analyzed source for this declaration" {
+                .MissingSource
+            } else { .InvalidArtifact }
+            fail FlowError { reason: code, message: reason.message }
+        },
+    }
+    if present_field(graph, "flow_inventory") is .Some(inventory) {
+        data.flow_inventory = .Some(decode_flow_inventory(inventory)?)
+    }
+    .Available { index: flow_index(move data)? }
+}
+
+pub fn flow_issue_tag(reason: FlowIssue) -> str {
+    match reason {
+        .InvalidArtifact => "invalid_artifact", .MissingNode => "missing_node", .DuplicateNode => "duplicate_node",
+        .UnsupportedLanguage => "unsupported_language", .BodyUnavailable => "body_unavailable",
+        .MissingInventory => "missing_inventory", .InventoryVersion => "inventory_version",
+        .MissingFunction => "missing_function", .DuplicateFunction => "duplicate_function",
+        .FunctionOwnership => "function_ownership", .MissingSource => "missing_source",
+        .DuplicateSource => "duplicate_source", .InvalidSource => "invalid_source",
+        .InvalidFlow => "invalid_flow", .InvalidTarget => "invalid_target",
+    }
+}
+
+priv fn compared_node(mut out: str, index: FlowIndex, symbol: str) {
+    let position = index.nodes.lookup(symbol) ?? 0
+    if position == 0 {
+        out.push("null")
+        return
+    }
+    let node = index.graph.nodes[position-1]
+    out.push("{")
+    wire_value(mut out, "symbol", symbol)
+    wire_value(mut out, "label", node.label)
+    wire_value(mut out, "signature", node.signature)
+    if node.visibility is .Some(value) { wire_value(mut out, "visibility", store_visibility_tag(value)) }
+    wire_value(mut out, "line", node.line)
+    wire_value(mut out, "body_unavailable", node.body_unavailable)
+    wire_key(mut out, "owner")
+    out.push("{")
+    wire_value(mut out, "build", node.build)
+    wire_value(mut out, "project", node.project)
+    wire_value(mut out, "file", node.file)
+    wire_value(mut out, "language", node.language)
+    out.push("}}")
+}
+
+priv fn compared_ready(mut out: str, index: FlowIndex, flow: PreparedFlow) {
+    let .Some(inventory) = index.graph.flow_inventory else { return }
+    let .Some(facts) = index.graph.architecture else { return }
+    let node = index.graph.nodes[flow.node]
+    let function = inventory.functions[flow.function]
+    wire_key(mut out, "function")
+    wire_function(mut out, function, function.file, function.build, function.project)
+    wire_key(mut out, "chart")
+    wire_chart(mut out, flow.chart)
+    wire_key(mut out, "source")
+    out.push("{")
+    wire_value(mut out, "origin", "analyzed")
+    wire_value(mut out, "file", node.file)
+    wire_value(mut out, "symbol", node.id)
+    wire_value(mut out, "line", node.line)
+    wire_value(mut out, "content", facts.files[flow.source].content)
+    out.push("}")
+    wire_array(mut out, "targets")
+    for target in flow.targets {
+        if !out.ends_with("[") { out.push(",") }
+        compared_node(mut out, index, target)
+    }
+    out.push("]")
+}
+
+priv fn compared_failure(mut out: str, error: FlowError) {
+    wire_value(mut out, "reason", flow_issue_tag(error.reason))
+    wire_value(mut out, "message", error.message)
+}
+
+pub fn comparison_flow_side(endpoint: FlowEndpoint, symbol: str, side: FlowSide, detail: bool, failure: str) -> str {
+    if side is .Missing { return r#"{"status":"missing"}"# }
+    let out = "{"
+    if side is .Unknown { message } {
+        wire_value(mut out, "status", if detail { "unavailable" } else { "unknown" })
+        if detail {
+            wire_value(mut out, "membership", "unknown")
+            out.push(",\"node\":null")
+        }
+        wire_value(mut out, "reason", failure)
+        wire_value(mut out, "message", message)
+        out.push("}")
+        return out
+    }
+    let .Available { index } = endpoint else { return "null" }
+    if detail {
+        wire_value(mut out, "status", if side is .Ready { .. } { "ready" } else { "unavailable" })
+        wire_value(mut out, "membership", "present")
+    } else { wire_value(mut out, "status", "present") }
+    wire_key(mut out, "node")
+    compared_node(mut out, index, symbol)
+    if detail {
+        if side is .Ready { flow } { compared_ready(mut out, index, flow) }
+        if side is .Unavailable { error } { compared_failure(mut out, error) }
+    } else {
+        wire_key(mut out, "flow")
+        out.push("{")
+        if side is .Unavailable { error } {
+            wire_value(mut out, "status", "unavailable")
+            compared_failure(mut out, error)
+        } else { wire_value(mut out, "status", "recorded") }
+        out.push("}")
+    }
+    out.push("}")
+    out
+}

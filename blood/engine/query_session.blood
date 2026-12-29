@@ -38,20 +38,9 @@ priv fn inspect_current(library: str, project: str, expected: Option<str>) -> Ca
 
 priv fn inspect_generation(library: str, project: str, expected: Option<str>, mut digest: str, cancelled: () -> bool)
     -> Captured needs { Storage, Processes, Database } fails { QueryReply } {
-    let guard = match try cancellable_reader(library, cancelled) {
-        .Ok(fd) => fd,
-        .Err(error) => {
-            if cancelled() { fail query_error("cancelled", "Query cancelled") }
-            fail catalog_problem(error.message)
-        },
-    }
+    let guard = query_reader(library, cancelled)?
     defer store_close(guard)
-    let db = history_database(library, false) ?? fail query_error("graph_unavailable", "Cannot open catalog")
-    defer history_close(db)
-    let entry = match try history_working(db, ccn_core.graph_digest(project)) {
-        .Ok(value) => value,
-        .Err(error) => fail catalog_problem(error.message),
-    }
+    let entry = working_entry_for_query(library, project)?
     digest = ccn_core.graph_digest(entry.manifest)
     if expected is .Some(wanted) && wanted != digest {
         fail query_error("generation_mismatch", "The saved graph changed; reload before combining results")
@@ -156,4 +145,24 @@ priv fn catalog_problem(message: str) -> QueryReply {
         return query_error("graph_missing", "No saved working graph in the local library")
     }
     query_error("graph_unavailable", message)
+}
+
+priv fn query_reader(library: str, cancelled: () -> bool) -> u64 needs { Storage } fails { QueryReply } {
+    let guard = match try cancellable_reader(library, cancelled) {
+        .Ok(fd) => fd,
+        .Err(error) => {
+            if cancelled() { fail query_error("cancelled", "Query cancelled") }
+            fail catalog_problem(error.message)
+        },
+    }
+    guard
+}
+
+priv fn working_entry_for_query(library: str, project: str) -> ccn_core.CatalogEntry needs { Storage, Database } fails { QueryReply } {
+    let db = history_database(library, false) ?? fail query_error("graph_unavailable", "Cannot open catalog")
+    defer history_close(db)
+    match try history_working(db, ccn_core.graph_digest(project)) {
+        .Ok(value) => value,
+        .Err(error) => fail catalog_problem(error.message),
+    }
 }

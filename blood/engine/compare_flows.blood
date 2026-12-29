@@ -1,0 +1,107 @@
+namespace ccn_engine
+
+priv const FLOW_REPLY_BYTES: u64 = 25165824
+priv struct FlowView { endpoint: ccn_core.FlowEndpoint, reason: str = "" }
+
+priv fn flow_view(side: ComparisonSide) -> FlowView fails { QueryReply } {
+    if side.failure is .Some(problem) {
+        let doc = std.json.Doc.parse(problem.error) ?? fail problem.clone()
+        let message = query_string(doc.root(), "message")?
+        return FlowView { endpoint: .Unavailable { message }, reason: query_string(doc.root(), "code")? }
+    }
+    let .Some(text) = side.artifact else { fail query_error("invalid_graph", "Missing flow comparison endpoint") }
+    match try ccn_core.comparison_flow_endpoint(text) {
+        .Ok(endpoint) => FlowView { endpoint },
+        .Err(reason) => FlowView { endpoint: .Unavailable { message: reason.message }, reason: ccn_core.flow_issue_tag(reason.reason) },
+    }
+}
+
+priv fn flow_view_status(view: FlowView) -> str {
+    if view.endpoint is .Unavailable { message } {
+        return "{\"status\":\"unavailable\",\"reason\":${std.json.encode(view.reason)},\"message\":${std.json.encode(message)}}"
+    }
+    r#"{"status":"available"}"#
+}
+
+priv fn flow_comparison_budget() -> QueryReply {
+    query_error("response_too_large", "A complete flow comparison exceeds the 24 MiB response budget")
+}
+
+priv fn compared_record(before: FlowView, after: FlowView, row: ccn_core.FlowCatalogRow) -> str {
+    let membership = match row.membership {
+        .Added => "added", .Removed => "removed", .Both => "both", .Unknown => "unknown",
+    }
+    let out = "{\"symbol\":${std.json.encode(row.symbol)},\"membership\":\"$membership\",\"before\":"
+    out.push(ccn_core.comparison_flow_side(before.endpoint, row.symbol, row.before, false, before.reason))
+    out.push(",\"after\":")
+    out.push(ccn_core.comparison_flow_side(after.endpoint, row.symbol, row.after, false, after.reason))
+    out.push("}")
+    out
+}
+
+priv fn compared_catalog(mut out: str, selection: std.json.DocNode, before: FlowView, after: FlowView, overhead: u64)
+    fails { QueryReply } {
+    let offset = query_page_number(selection, "offset", 0)
+    let limit = query_page_number(selection, "limit", 50)
+    let text = query_string(selection, "text") ?? ""
+    let page = match try ccn_core.flow_catalog(before.endpoint, after.endpoint, text, offset, limit) {
+        .Ok(value) => move value,
+        .Err(reason) => fail invalid_query(reason.message),
+    }
+    out.push(",\"kind\":\"catalog\",\"complete\":${page.complete},\"endpoints\":{\"before\":${flow_view_status(before)},\"after\":${flow_view_status(after)}}")
+    out.push(",\"text\":${std.json.encode(text)},\"offset\":$offset,\"limit\":$limit,\"total\":${page.total},\"records\":[")
+    // Reserve the widest possible counters. A lone record gets a final
+    // attempt using actual counter lengths, including the stdin/stdout LF.
+    let reserve = "],\"returned\":$limit,\"more\":false,\"next_offset\":18446744073709551615}"
+    let used = overhead + out.len() + reserve.len()
+    if used > FLOW_REPLY_BYTES { fail flow_comparison_budget() }
+    let returned = 0u64
+    for row in page.rows {
+        let wire = compared_record(before, after, row)
+        used += wire.len() + 1
+        if used > FLOW_REPLY_BYTES && returned > 0 { break }
+        if returned > 0 { out.push(",") }
+        out.push(wire)
+        returned += 1
+        if used > FLOW_REPLY_BYTES { break }
+    }
+    let next = offset + returned
+    let more = next < page.total
+    let following = if more { "$next" } else { "null" }
+    out.push("],\"returned\":$returned,\"more\":$more,\"next_offset\":$following}")
+}
+
+priv fn compared_detail(mut out: str, selection: std.json.DocNode, before: FlowView, after: FlowView)
+    fails { QueryReply } {
+    let symbol = query_string(selection, "symbol")?
+    let counterpart = comparison_option(selection, "head_symbol")?
+    let flow = match try ccn_core.pair_flows(before.endpoint, after.endpoint, symbol, counterpart) {
+        .Ok(value) => move value,
+        .Err(reason) => fail invalid_query(reason.message),
+    }
+    let kind = if flow.manual { "manual" } else { "exact" }
+    out.push(",\"kind\":\"detail\",\"correspondence\":{\"kind\":\"$kind\",\"symbol\":${std.json.encode(flow.symbol)},\"head_symbol\":${std.json.encode(flow.head_symbol)}}")
+    out.push(",\"before\":")
+    out.push(ccn_core.comparison_flow_side(before.endpoint, flow.symbol, flow.before, true, before.reason))
+    if out.len() > FLOW_REPLY_BYTES { fail flow_comparison_budget() }
+    out.push(",\"after\":")
+    out.push(ccn_core.comparison_flow_side(after.endpoint, flow.head_symbol, flow.after, true, after.reason))
+    out.push("}")
+}
+
+priv fn flow_changes_query(pair: ComparisonPair, query: std.json.DocNode) -> QueryReply fails { QueryReply } {
+    let selection = query_field(query, "selection")?
+    let before = flow_view(pair.before)?
+    let after = flow_view(pair.after)?
+    let generation = std.json.encode(pair.after.endpoint.digest)
+    let overhead = query_result(generation, pair.freshness, "").json.len() + 1
+    let out = "{\"version\":1,\"base\":${ccn_core.encode_endpoint(pair.before.endpoint)}"
+    out.push(",\"head\":${ccn_core.encode_endpoint(pair.after.endpoint)},\"comparison_id\":\"${pair.id}\"")
+    if query_string(selection, "kind")? == "catalog" {
+        compared_catalog(mut out, selection, before, after, overhead)?
+    } else {
+        compared_detail(mut out, selection, before, after)?
+    }
+    if overhead + out.len() > FLOW_REPLY_BYTES { fail flow_comparison_budget() }
+    query_result(generation, pair.freshness, out)
+}

@@ -1,0 +1,73 @@
+namespace ccn_engine
+
+priv struct RowReply {
+    header: str
+    generation: str = "null"
+    freshness: str = "null"
+}
+
+priv fn row_budget_error() -> QueryReply {
+    query_error("response_too_large", "A complete comparison changes response exceeds the 24 MiB response budget")
+}
+
+priv fn row_page(reply: RowReply, rows: ccn_core.ComparisonRows, offset: u64, limit: u64,
+                 returned: u64, next: str, more: bool, changes: str) -> QueryReply {
+    let result = reply.header[..reply.header.len()-1].clone()
+    let complete = rows.entry_point_search_complete
+    result.push(",\"kind\":\"list\",\"coverage\":{\"entry_point_search_complete\":$complete}")
+    result.push(",\"changes\":[$changes],\"offset\":$offset,\"limit\":$limit,\"returned\":$returned")
+    result.push(",\"total\":${rows.changes.len()},\"more\":$more,\"next_offset\":$next}")
+    query_result(reply.generation, reply.freshness, result)
+}
+
+priv fn row_list(reply: RowReply, rows: ccn_core.ComparisonRows, selection: std.json.DocNode) -> QueryReply fails { QueryReply } {
+    let offset = query_page_number(selection, "offset", 0)
+    let limit = query_page_number(selection, "limit", 100)
+    // Reserve room for the largest counters before admitting complete records.
+    let used = row_page(reply, rows, offset, limit, limit, "18446744073709551615", false, "").json.len() + 1
+    if used > 25165824 { fail row_budget_error() }
+    let changes = ""
+    let next = offset
+    while next < rows.changes.len() && next - offset < limit {
+        let row = ccn_core.encode_row(rows.changes[next])
+        used += row.len() + 1
+        if used > 25165824 {
+            if next == offset { fail row_budget_error() }
+            break
+        }
+        if next > offset { changes.push(",") }
+        changes.push(row)
+        next += 1
+    }
+    let more = next < rows.changes.len()
+    row_page(reply, rows, offset, limit, next-offset, if more { "$next" } else { "null" }, more, changes)
+}
+
+priv fn row_diff(reply: RowReply, diff: Option<ccn_core.GitSourceDiff>) -> QueryReply fails { QueryReply } {
+    let .Some(value) = diff else { fail query_error("selection_unavailable", "No such change in this comparison") }
+    let result = reply.header[..reply.header.len()-1].clone()
+    let status = if value.status == .Ready { "ready" } else { "unavailable" }
+    result.push(",\"kind\":\"source_diff\",\"id\":${std.json.encode(value.id)},\"status\":\"$status\"")
+    result.push(",\"file\":${std.json.encode(value.file)},\"hunks\":")
+    result.push(ccn_core.encode_hunks(value.hunks))
+    if value.reason is .Some(reason) { result.push(",\"reason\":${std.json.encode(reason)}") }
+    result.push("}")
+    let response = query_result(reply.generation, reply.freshness, result)
+    if response.json.len() >= 25165824 { fail row_budget_error() }
+    response
+}
+
+priv fn git_change_rows(changes: ccn_core.GitComparison, header: str, selection: std.json.DocNode) -> QueryReply fails { QueryReply } {
+    let reply = RowReply { header: header.clone() }
+    if query_string(selection, "kind")? == "list" { return row_list(reply, changes.rows, selection)? }
+    row_diff(reply, ccn_core.git_source_diff(changes, query_string(selection, "id")?))?
+}
+
+priv fn saved_change_rows(reply: RowReply, before: str, after: str, selection: std.json.DocNode) -> QueryReply fails { QueryReply } {
+    let rows = match try ccn_core.compare_rows(before, after) {
+        .Ok(value) => value,
+        .Err(error) => fail query_error("comparison_failed", error.message),
+    }
+    if query_string(selection, "kind")? == "list" { return row_list(reply, rows, selection)? }
+    row_diff(reply, ccn_core.saved_row_diff(rows, query_string(selection, "id")?))?
+}

@@ -80,7 +80,7 @@ priv struct FlowInput {
     targets: Vec<str>
 }
 
-priv fn select_flow_input(index: FlowIndex, symbol: str) -> FlowInput fails { FlowError } {
+priv fn select_flow_facts(index: FlowIndex, symbol: str) -> FlowInput fails { FlowError } {
     let n = node_position(index, symbol, false)?
     let graph = index.graph
     let node = graph.nodes[n]
@@ -105,8 +105,18 @@ priv fn select_flow_input(index: FlowIndex, symbol: str) -> FlowInput fails { Fl
         fail FlowError { reason: .DuplicateSource, message: "Analyzed source has multiple owners for this build, project and file" }
     }
     let source = slot - 1
-    let targets = flow_targets(index, function)?
-    FlowInput { node: n, function: i, source, targets }
+    FlowInput { node: n, function: i, source, targets: [] }
+}
+
+// Catalog availability is based on recording and ownership only. Target
+// resolution belongs to consumers that actually open a function.
+priv fn select_flow_input(index: FlowIndex, symbol: str) -> FlowInput fails { FlowError } {
+    let input = select_flow_facts(index, symbol)?
+    let .Some(inventory) = index.graph.flow_inventory else {
+        fail FlowError { reason: .MissingInventory, message: INVENTORY_UNAVAILABLE }
+    }
+    input.targets = flow_targets(index, inventory.functions[input.function])?
+    input
 }
 
 pub fn prepare_flow(index: FlowIndex, symbol: str) -> PreparedFlow fails { FlowError } {

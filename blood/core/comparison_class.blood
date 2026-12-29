@@ -1,0 +1,107 @@
+namespace ccn_core
+
+@derive(Eq, Hash)
+priv struct ClassArc { from: str, to: str }
+
+priv struct ClassRegion {
+    names: Map<str, RowName> = Map.new()
+    calls: Map<ClassArc, Map<str, u64>> = Map.new()
+}
+
+priv fn row_class_for_id(snapshot: ComparisonSnapshot, id: str) -> Option<RowClass> {
+    for key in snapshot.classes.keys() {
+        if row_class_id(key) == id { return .Some(key.clone()) }
+    }
+    for key in snapshot.declarations.items() {
+        if row_class_id(key) == id { return .Some(key.clone()) }
+    }
+    .None
+}
+
+priv fn compared_class(before: ComparisonSnapshot, after: ComparisonSnapshot, id: str) -> Option<RowClass> {
+    if row_class_for_id(before, id) is .Some(key) { return .Some(key.clone()) }
+    row_class_for_id(after, id)
+}
+
+priv fn compared_region_name(mut area: ClassRegion, snapshot: ComparisonSnapshot, key: RowClass) {
+    let details = row_class_details(key, row_visibility(snapshot, key, row_members(snapshot, key)))
+    area.names.insert(row_class_id(key), move details)
+}
+
+// Directed walks stay separate. A caller's other callees are not in the
+// incoming chain, even at depths where an undirected walk would find them.
+priv fn compared_region_walk(calls: Map<ClassArc, Map<str, u64>>, root: str, depth: u64,
+                    incoming: bool, mut kept: Set<ClassArc>) {
+    let adjacent = Map.new<str, Vec<ClassArc>>()
+    for arc in calls.keys() {
+        if arc.from == arc.to { continue }
+        adjacent.push_entry(if incoming { arc.to.clone() } else { arc.from.clone() }, arc.clone())
+    }
+    let frontier = Vec.new<str>()
+    frontier.push(root.clone())
+    let seen = Set.new<str>()
+    let _ = seen.insert(root.clone())
+    for _ in 0..depth {
+        let next = Vec.new<str>()
+        for source in frontier {
+            let .Some(links) = adjacent.get_view(source) else { continue }
+            for arc in links {
+                let _ = kept.insert(arc.clone())
+                let target = if incoming { arc.from.clone() } else { arc.to.clone() }
+                if seen.insert(target.clone()) { next.push(move target) }
+            }
+        }
+        if next.is_empty() { break }
+        frontier = move next
+    }
+}
+
+priv fn class_region(snapshot: ComparisonSnapshot, root: RowClass, depth: u64) -> ClassRegion {
+    let result = ClassRegion {}
+    if row_has_class(snapshot, root) { compared_region_name(mut result, snapshot, root) }
+    if !snapshot.classes.contains(root) { return result }
+    let root_id = row_class_id(root)
+    let owners = Vec.filled<str>(snapshot.flows.graph.nodes.len(), "")
+    let keys = Map.new<str, RowClass>()
+    for key in snapshot.classes.keys() {
+        let id = row_class_id(key)
+        for i in row_members(snapshot, key) { owners[i.to_u64()] = id.clone() }
+        keys.insert(id.clone(), key.clone())
+    }
+    let calls = Map.new<ClassArc, Map<str, u64>>()
+    for edge in snapshot.flows.graph.edges {
+        let from = owners[edge.source.to_u64()]
+        let to = owners[edge.target.to_u64()]
+        if from.is_empty() || to.is_empty() { continue }
+        if depth == 1 && from != to && from != root_id && to != root_id { continue }
+        let relation = classification(edge)
+        if relation.kind != .Call { continue }
+        let resolution = match relation.resolution {
+            .Direct => "direct", .VirtualDispatch => "virtual_dispatch",
+            .Possible => "possible", .Other => "other",
+        }
+        let arc = ClassArc { from: from.clone(), to: to.clone() }
+        let counts = calls.take_or(arc, Map.new())
+        let old = counts.lookup(resolution) ?? 0
+        counts.insert(resolution.clone(), old + edge.count.to_u64())
+        calls.insert(move arc, move counts)
+    }
+    let kept = Set.new<ClassArc>()
+    if depth > 1 {
+        compared_region_walk(calls, root_id, depth, true, mut kept)
+        compared_region_walk(calls, root_id, depth, false, mut kept)
+    }
+    for arc in calls.keys() {
+        if arc.from == arc.to || (depth > 1 && !kept.contains(arc)) { continue }
+        for id in [arc.from.clone(), arc.to.clone()] {
+            if result.names.contains(id) { continue }
+            if keys.lookup(id) is .Some(key) { compared_region_name(mut result, snapshot, key) }
+        }
+        result.calls.insert(arc.clone(), calls.take_or(arc, Map.new()))
+    }
+    for id in result.names.keys() {
+        let arc = ClassArc { from: id.clone(), to: id.clone() }
+        if calls.contains(arc) { result.calls.insert(arc.clone(), calls.take_or(arc, Map.new())) }
+    }
+    result
+}

@@ -9,16 +9,26 @@ priv fn usage() -> str needs { std.sys.Env } {
                     "observe [--auto-refresh] < observation-request.ndjson", "discover PROJECT", "analyze --project PROJECT [--root NAME=PATH] TARGET...",
                     "watch --project PROJECT [--root NAME=PATH] TARGET...",
                     "clear-cache --project PROJECT", "graph-path --project PROJECT", "verify --project PROJECT [--root NAME=PATH]",
+                    "compare --project PROJECT --base REF --head REF|WORKTREE [--base-snapshot ID] [--head-snapshot ID]",
                     "snapshot-status --project PROJECT --revision REF",
-                    "prepare-snapshot --project PROJECT --revision REF [--target PATH]..."] {
+                    "prepare-snapshot --project PROJECT --revision REF [--target PATH]...",
+                    "impact-preview --project PROJECT --base REF [--head REF|WORKTREE] [--base-snapshot ID]"] {
         lines.push("$program $command")
     }
+    lines.push("Cargo options for analyze, watch, and prepare-snapshot: [--cargo-feature NAME]... [--cargo-no-default-features] [--cargo-target TRIPLE]")
     std.text.join(lines, "\n")
 }
 
 priv fn capabilities() -> str {
     let version = ccn_core.query_version()
-    let operations = r#"["flow_resources","status","snapshot","inspect","live_source","architecture","search","entry_points","invocation_boundaries","architecture_boundaries","symbol","source","explorer","selection","render_selection","neighbors","flow","flow_expansion","freshness","snapshot_status"]"#
+    let operations = r#"["flow_resources","status","freshness","snapshot","inspect","live_source","architecture","search","entry_points","invocation_boundaries","architecture_boundaries","symbol","source","explorer","selection","render_selection","neighbors","flow","compare","comparison_changes","git_comparison_changes","class_flow_comparison","class_comparison_source","flow_comparison","flow_expansion","snapshot_status","impact_preview"]"#
+    let impact_preview = r#"{"version":1}"#
+    let flow_comparison = r#"{"version":1,"selections":["catalog","detail"],"default_limit":50,"maximum_limit":500,"maximum_text_bytes":1024,"maximum_symbol_bytes":16384,"maximum_response_bytes":25165824,"maximum_source_bytes":16777216,"snapshot_binding":true,"correspondence":"exact_identity","manual_counterpart":true}"#
+    let comparison = r#"{"version":1,"default_limit":100,"maximum_limit":500,"maximum_response_bytes":25165824,"snapshot_binding":true}"#
+    let comparison_changes = r#"{"version":1,"selections":["list","source_diff"],"default_limit":100,"maximum_limit":500,"maximum_response_bytes":25165824,"snapshot_binding":true}"#
+    let git_comparison_changes = r#"{"version":1,"selections":["list","source_diff"],"default_limit":100,"maximum_limit":500,"maximum_response_bytes":25165824}"#
+    let class_flow_comparison = r#"{"version":1,"maximum_response_bytes":25165824,"snapshot_binding":true,"maximum_depth":64}"#
+    let class_comparison_source = r#"{"version":1,"maximum_response_bytes":25165824,"snapshot_binding":true,"maximum_depth":64}"#
     let snapshots = r#"{"version":1,"status_query":"snapshot_status","prepare_command":"prepare_snapshot","cancel_command":"cancel","exact_targets":true}"#
     let freshness = r#"{"version":1,"streaming":true,"mode":"verified_polling","limited":true,"reconcile_milliseconds":250,"heartbeat_milliseconds":5000}"#
     let automatic = r#"{"version":1,"activity_version":1,"observe_flag":"--auto-refresh","initial_session_version":1,"debounce_milliseconds":300,"cancel_command":"cancel_refresh"}"#
@@ -34,7 +44,7 @@ priv fn capabilities() -> str {
     let generation_required = r#"["entry_points","invocation_boundaries","architecture_boundaries","flow_resources","render_selection","inspect","flow_expansion"]"#
     let limits = "{\"nodes\":1500,\"edges\":6000,\"search\":50}"
     let maximum = "{\"nodes\":1500,\"edges\":6000,\"search\":200,\"diagnostics\":50,\"diagnostic_characters\":8192,\"freshness_reasons\":50,\"freshness_reason_bytes\":8192}"
-    "{\"query_version\":$version,\"operations\":$operations,\"entry_points\":$entry_points,\"invocation_boundaries\":$invocation_boundaries,\"architecture_boundaries\":$architecture_boundaries,\"flow_expansion\":$flow_expansion,\"flow_languages\":$flow_languages,\"source_origins\":$source_origins,\"generation_binding\":$generation_binding,\"flow_resources\":$flow_resources,\"generation_required\":$generation_required,\"local_snapshots\":$snapshots,\"freshness\":$freshness,\"automatic_refresh\":$automatic,\"analysis_session\":$session,\"analysis_failure_version\":2,\"default_limits\":$limits,\"maximum_limits\":$maximum}"
+    "{\"query_version\":$version,\"operations\":$operations,\"impact_preview\":$impact_preview,\"flow_comparison\":$flow_comparison,\"comparison\":$comparison,\"comparison_changes\":$comparison_changes,\"git_comparison_changes\":$git_comparison_changes,\"class_flow_comparison\":$class_flow_comparison,\"class_comparison_source\":$class_comparison_source,\"entry_points\":$entry_points,\"invocation_boundaries\":$invocation_boundaries,\"architecture_boundaries\":$architecture_boundaries,\"flow_expansion\":$flow_expansion,\"flow_languages\":$flow_languages,\"source_origins\":$source_origins,\"generation_binding\":$generation_binding,\"flow_resources\":$flow_resources,\"generation_required\":$generation_required,\"local_snapshots\":$snapshots,\"freshness\":$freshness,\"automatic_refresh\":$automatic,\"analysis_session\":$session,\"analysis_failure_version\":2,\"default_limits\":$limits,\"maximum_limits\":$maximum}"
 }
 
 priv fn dispatcher(cmd: Command) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, Storage, Database, Codec, Processes } fails { CliError } {
@@ -65,6 +75,8 @@ priv fn dispatcher(cmd: Command) -> u8 needs { std.sys.Stdio, std.sys.Env, std.s
         },
         .Watch => return watch_command(cmd)?,
         .Verify => return verify_command(cmd)?,
+        .Compare => return compare_command(cmd)?,
+        .ImpactPreview => impact_command(cmd)?,
         .Observe => return observe_stream(cmd.automatic)?,
         .Serve => return serve_once()?,
         .ServeAnalysisSession => return analysis_stream()?,

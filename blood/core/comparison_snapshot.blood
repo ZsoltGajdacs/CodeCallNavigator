@@ -60,7 +60,10 @@ priv fn comparison_snapshot(text: str) -> ComparisonSnapshot fails { ArtifactErr
     let artifact = decode_artifact(doc.root())?
     let search = row_search(artifact.graph)
     let calls = row_calls(artifact.graph)
+    // FlowIndex discards edges. Keep this snapshot’s original edge indices for class calls.
+    let edges = std.mem.replace(mut artifact.graph.edges, [])
     let flows = flow_index(move artifact.graph) ?? fail ArtifactError { message: "Invalid saved comparison graph" }
+    flows.graph.edges = move edges
     let side = ComparisonSnapshot { flows, calls, search, missing_source: row_missing_source(doc.root()) }
     if side.flows.graph.architecture is .Some(facts) {
         for i in 0..facts.files.len() {

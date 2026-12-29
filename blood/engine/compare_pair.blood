@@ -1,0 +1,52 @@
+namespace ccn_engine
+
+priv fn comparison_freshness(request: QueryEnvelope, side: ComparisonSide) -> str
+    needs { Storage, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    if side.endpoint.kind != .Worktree { return "null" }
+    let .Some(text) = side.artifact else { return "null" }
+    let project = project_canonical(request.project) ?? fail query_error("project_unavailable", "Cannot open project")
+    let roots = mapped_query_roots(project, request.roots.clone())?
+    let doc = std.json.Doc.parse(text) ?? fail query_error("invalid_graph", "Invalid graph JSON")
+    let saved = ccn_core.decode_artifact(doc.root()) ?? fail query_error("invalid_graph", "Invalid graph structure")
+    query_freshness(saved.analysis, roots, saved.graph.nodes, side.endpoint.digest)?
+}
+
+priv fn comparison_pair(request: QueryEnvelope, query: std.json.DocNode) -> ComparisonPair
+    needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let strict = request.kind != "flow_comparison"
+    let base = query_string(query, "base")?
+    let head = comparison_option(query, "head")? ?? "WORKTREE"
+    let before = comparison_side(request.project, base, comparison_option(query, "base_snapshot")?, strict)?
+    let after = comparison_side(request.project, head, comparison_option(query, "head_snapshot")?, strict)?
+    if request.expected is .Some(expected) && expected != after.endpoint.digest {
+        fail query_error("generation_mismatch", "The saved graph changed; reload before combining results")
+    }
+    let id = ccn_core.comparison_id(before.endpoint, after.endpoint)
+    if comparison_option(query, "expected_comparison")? is .Some(wanted) && wanted != id {
+        fail query_error("comparison_mismatch", "Comparison endpoints changed; restart pagination")
+    }
+    let freshness = if request.kind == "class_comparison_source" || request.kind == "class_flow_comparison" { "null" } else { comparison_freshness(request, after)? }
+    ComparisonPair { before: move before, after: move after, id, freshness }
+}
+
+priv fn compare_command_side(project: str, revision: str, snapshot: Option<str>) -> str
+    needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { CliError } {
+    match try comparison_side(project, revision, snapshot, true) {
+        .Err(reason) => {
+            let doc = std.json.Doc.parse(reason.error) ?? fail CliError { message: reason.error }
+            fail CliError { message: query_string(doc.root(), "message") ?? "Cannot read comparison endpoint" }
+        },
+        .Ok(side) => side.artifact ?? fail CliError { message: "Invalid saved graph" },
+    }
+}
+
+priv fn compare_command(cmd: Command) -> u8
+    needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let before = compare_command_side(cmd.project, cmd.base, cmd.base_snapshot)?
+    let after = compare_command_side(cmd.project, cmd.head, cmd.head_snapshot)?
+    let result = ccn_core.compare_artifacts(before, after) ?? fail CliError { message: "Cannot compare saved graphs" }
+    let doc = std.json.Doc.parse(result) ?? fail CliError { message: "Invalid comparison result" }
+    let equal = query_field(doc.root(), "equal") ?? fail CliError { message: "Missing comparison result" }
+    emit_line(result)?
+    if equal.as_bool() ?? false { 0 } else { 1 }
+}

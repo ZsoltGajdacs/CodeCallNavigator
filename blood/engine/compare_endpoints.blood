@@ -1,0 +1,108 @@
+namespace ccn_engine
+
+priv struct ComparisonSide {
+    endpoint: ccn_core.RevisionEndpoint
+    artifact: Option<str> = .None
+    failure: Option<QueryReply> = .None
+}
+
+priv struct ComparisonPair {
+    before: ComparisonSide
+    after: ComparisonSide
+    id: str
+    freshness: str = "null"
+}
+
+priv fn comparison_option(query: std.json.DocNode, key: str) -> Option<str> fails { QueryReply } {
+    if query_has(query, key) { return .Some(query_string(query, key)?) }
+    .None
+}
+
+priv fn comparison_record(records: [ccn_core.RevisionRecord], commit: str, selected: Option<str>)
+    -> ccn_core.RevisionRecord fails { QueryReply } {
+    if selected is .Some(id) {
+        for record in records { if record.id == id { return record.clone() } }
+        fail query_error("snapshot_missing", "Snapshot $id is unavailable for $commit")
+    }
+    if records.is_empty() {
+        fail query_error("graph_missing", "No verified graph in the library for $commit. Prepare a snapshot for this revision.")
+    }
+    if records.len() > 1 {
+        fail query_error("snapshot_ambiguous", "Multiple verified graphs exist for $commit. Select a snapshot ID.")
+    }
+    records[0].clone()
+}
+
+// The working pointer may share a retained bundle. The requested endpoint
+// still represents WORKTREE and must never acquire a commit identity.
+priv fn inspect_side(move captured: Captured, revision: str, snapshot: Option<ccn_core.RevisionRecord>, strict: bool)
+    -> ComparisonSide needs { Storage } fails { QueryReply } {
+    let endpoint = ccn_core.RevisionEndpoint { kind: .Worktree, requested_ref: revision.clone(), commit: .None,
+        path: captured.path.clone(), schema: "codecallnavigator.graph.v2", digest: ccn_core.graph_digest(captured.manifest) }
+    if snapshot is .Some(record) {
+        endpoint.kind = .Commit
+        endpoint.commit = .Some(record.identity.commit.clone())
+        endpoint.snapshot = .Some(record.clone())
+    }
+    let decoded = try captured_complete(mut captured)
+    if decoded is .Err(_) { endpoint.schema = ccn_core.MANIFEST_SCHEMA }
+    release_capture(move captured)
+    match move decoded {
+        .Ok(text) => ComparisonSide { endpoint: move endpoint, artifact: .Some(move text) },
+        .Err(reason) => {
+            let error = query_error("invalid_graph", reason.message)
+            if strict { fail error }
+            ComparisonSide { endpoint: move endpoint, failure: .Some(move error) }
+        },
+    }
+}
+
+priv fn comparison_side(project: str, revision: str, selected: Option<str>, strict: bool) -> ComparisonSide
+    needs { Storage, Processes, Database, std.sys.Env, std.sys.Fs } fails { QueryReply } {
+    let root = project_canonical(project) ?? fail query_error("project_unavailable", "Cannot open project")
+    let library = project_library() ?? fail query_error("snapshot_unavailable", "Cannot open graph library")
+    if revision == "WORKTREE" {
+        if selected.is_some() { fail invalid_query("WORKTREE does not take a snapshot ID") }
+        let guard = query_reader(library, { => engine_cancelled() })?
+        let entry = match try working_entry_for_query(library, root) {
+            .Ok(value) => move value,
+            .Err(error) => { store_close(guard); fail error },
+        }
+        let captured = try history_capture(library, entry)
+        store_close(guard)
+        let current = match move captured {
+            .Ok(value) => move value,
+            .Err(reason) => {
+                let error = query_error("invalid_graph", reason.message)
+                if strict { fail error }
+                // A missing object does not erase the working pointer or its binding.
+                let endpoint = ccn_core.RevisionEndpoint { kind: .Worktree, requested_ref: "WORKTREE",
+                    commit: .None, path: "$library/${entry.path}", schema: ccn_core.MANIFEST_SCHEMA,
+                    digest: ccn_core.graph_digest(entry.manifest) }
+                return ComparisonSide { endpoint: move endpoint, failure: .Some(move error) }
+            },
+        }
+        return inspect_side(move current, revision, .None, strict)?
+    }
+    let repo = match try git_repository(root) {
+        .Ok(value) => move value,
+        .Err(error) => fail query_error("revision_unavailable", error.message),
+    }
+    let commit = match try git_resolve(repo, revision) {
+        .Ok(value) => move value,
+        .Err(error) => {
+            if error.code == "invalid_request" { fail invalid_query(error.message) }
+            fail query_error("revision_unavailable", error.message)
+        },
+    }
+    let records = match try list_revisions(library, repo.common_dir, commit, repo.project) {
+        .Ok(value) => move value,
+        .Err(error) => fail query_error("snapshot_unavailable", error.message),
+    }
+    let record = comparison_record(records, commit, selected)?
+    let capture = match try capture_revision(library, repo.common_dir, record) {
+        .Ok(value) => move value,
+        .Err(error) => fail query_error("snapshot_unavailable", error.message),
+    }
+    inspect_side(move capture, revision, .Some(move record), strict)?
+}
