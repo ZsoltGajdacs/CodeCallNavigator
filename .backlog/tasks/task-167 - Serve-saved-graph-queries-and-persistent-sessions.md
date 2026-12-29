@@ -1,11 +1,11 @@
 ---
 id: TASK-167
 title: Serve saved graph queries and persistent sessions
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:31Z'
-updated_date: '2026-12-28T19:50:24Z'
+updated_date: '2026-12-29T17:38:42Z'
 labels:
   - blood
   - 02-engine
@@ -47,4 +47,12 @@ Use the tested TASK-166 CLI while its native desktop rerun remains pending. Exer
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented the 15 structural query operations and generation-scoped reuse. See doc-37 for paired cases and wire replacement criteria. Two first-run fixture assumptions about canonical order and class grouping were corrected. The rerun passed 7/7 development stages from 36cf53b, and 70/73 final stages from 643232f, including all 16 new integration cases. Setup 14.4s, compilation 562.8s, tests and gates 1089.8s, cleanup 10.0s, other 227.9s. The Mac was locked for C# desktop, flow comparison and flow expansion acceptance. Keep open and rerun from 643232f.
+
+On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added saved graph navigation and persistent queries. Doc-37 records the parity results and remaining implementation tradeoffs. All deferred desktop checks passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

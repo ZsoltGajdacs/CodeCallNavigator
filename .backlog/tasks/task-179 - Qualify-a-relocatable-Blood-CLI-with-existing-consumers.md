@@ -1,11 +1,11 @@
 ---
 id: TASK-179
 title: Qualify a relocatable Blood CLI with existing consumers
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:52Z'
-updated_date: '2026-12-29T16:58:58Z'
+updated_date: '2026-12-29T17:38:43Z'
 labels:
   - blood
   - 02-engine
@@ -49,4 +49,12 @@ Build a separate frozen CLI distribution with the same two public binary names, 
 
 <!-- SECTION:NOTES:BEGIN -->
 Doc-37 records the Rust reference cases and replacement conditions. Blood 0.0.26 changes on 80cd717 passed Mac development. Linux verification from d46288e included preceding changes. Setup 11.436 s, compilation 194.415 s, execution 605.597 s, cleanup 1.093 s. Linux ARM64 passed 15/15 stages including 138 integrations. Cumulative macOS ARM64 verification from 643232f passed 118 of 121 stages, including all 419 Python integrations, 13 headless Rust desktop and MCP consumer checks, packaging, performance and cleanup. The locked Mac deferred windowed C#, flow comparison and flow expansion acceptance. These three checks remain open for TASK-166 through TASK-179. Final Mac setup 17.190 s, compilation 648.726 s, execution 1659.278 s, cleanup 49.455 s, other stages 193.829 s. Doc-39 describes the standalone distribution and handoff.
+
+On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Qualified the relocatable Blood CLI with existing Rust desktop and MCP consumers. Rust remains the release default. Doc-37 records the parity results and remaining implementation tradeoffs. All deferred desktop checks passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T16:58:58Z'
+updated_date: '2026-12-29T17:38:43Z'
 ---
 ## TASK-150 reference and restore
 
@@ -509,4 +509,8 @@ One Apple Silicon TypeScript sample with the same adapter inputs measured Rust a
 
 Retain the process and filesystem bridges pending equivalent verified descendant cleanup, bounded duplex I/O, no-follow relative opens, cancellation and ownership tests. Keep the compiler adapters and pinned storage codecs until the paired language, byte and recovery checks pass with replacements. The standalone build is an opt-in qualification path. Release packaging still uses Rust.
 
-Linux ARM64 passed 15/15 stages including 138 integrations. Cumulative macOS ARM64 verification from 643232f passed 118 of 121 stages, including all 419 Python integrations, 13 headless Rust desktop and MCP consumer checks, packaging, performance and cleanup. The locked Mac deferred windowed C#, flow comparison and flow expansion acceptance. These three checks remain open for TASK-166 through TASK-179.
+Linux ARM64 passed 15/15 stages including 138 integrations. Cumulative macOS ARM64 verification from 643232f passed 118 of 121 stages, including all 419 Python integrations, 13 headless Rust desktop and MCP consumer checks, packaging, performance and cleanup. The locked Mac deferred windowed C#, flow comparison and flow expansion acceptance.
+
+## Engine desktop verification for TASK-166 through TASK-179
+
+On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.

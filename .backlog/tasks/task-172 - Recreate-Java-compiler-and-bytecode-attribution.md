@@ -1,11 +1,11 @@
 ---
 id: TASK-172
 title: Recreate Java compiler and bytecode attribution
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:39Z'
-updated_date: '2026-12-29T14:34:10Z'
+updated_date: '2026-12-29T17:38:43Z'
 labels:
   - blood
   - 02-engine
@@ -46,4 +46,12 @@ Use TASK-171 compiled contexts, real JDK 25 ContextStager, Analyzer and SourceIn
 
 <!-- SECTION:NOTES:BEGIN -->
 Doc-37 records JavaGraph and the helper replacement test. Blood 0.0.26 changes on 70f5275 passed development 7/7. Mac setup 15.686 s, compilation 714.705 s, execution 1435.845 s, cleanup 52.778 s, other stages 288.752 s. Linux from f5c8916 included the preceding changes. Setup 13.640 s, compilation 124.697 s, execution 264.612 s, cleanup 0.742 s. Keep open pending native acceptance.
+
+On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added Java compiler and bytecode attribution. Doc-37 records the parity results and remaining implementation tradeoffs. All deferred desktop checks passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-169
 title: Build one analysis lifecycle for commands and sessions
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:34Z'
-updated_date: '2026-12-29T11:52:05Z'
+updated_date: '2026-12-29T17:38:42Z'
 labels:
   - blood
   - 02-engine
@@ -48,4 +48,12 @@ Share selection, project lease, expected generation, stage progress, preparation
 
 <!-- SECTION:NOTES:BEGIN -->
 Doc-37 records the paired publication and lifecycle evidence. The 0.0.26 upgrade verified these working changes before the upgrade commit. macOS development passed 7/7. Final compilation 582.950 s, setup 13.823 s, tests 1054.241 s, cleanup 48.713 s and other stages 188.618 s. Linux ARM64 passed 13/13. Keep open pending the three desktop checks from 643232f. The TASK-221 waiver applied only to the upgrade.
+
+On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Unified command and session analysis publication and cancellation. Doc-37 records the parity results and remaining implementation tradeoffs. All deferred desktop checks passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

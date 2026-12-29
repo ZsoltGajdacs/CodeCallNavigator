@@ -1,11 +1,11 @@
 ---
 id: TASK-170
 title: Port C# build preparation and CallAtlas integration
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:36Z'
-updated_date: '2026-12-29T13:04:14Z'
+updated_date: '2026-12-29T17:38:42Z'
 labels:
   - blood
   - 02-engine
@@ -47,4 +47,12 @@ Use the shared TASK-169 lifecycle. Evaluate MSBuild with the selected SDK and ru
 
 <!-- SECTION:NOTES:BEGIN -->
 Doc-37 links CSharpAnalysis to the reference cases. Tested changes on f5c8916 with Blood 0.0.26. Linux setup 7.513 s, compilation 91.580 s, execution 182.281 s, cleanup 0.381 s. Apple Silicon development passed 7/7. Final setup 16.858 s, compilation 761.800 s, execution 1309.100 s, cleanup 52.461 s, other stages 195.830 s. All four C# comparisons passed. Keep open pending the locked desktop gates from 643232f.
+
+On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Integrated C# preparation and the patched CallAtlas adapter. Doc-37 records the parity results and remaining implementation tradeoffs. All deferred desktop checks passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

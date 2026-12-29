@@ -1,11 +1,11 @@
 ---
 id: TASK-171
 title: Port Gradle and Maven preparation for Java
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:37Z'
-updated_date: '2026-12-29T13:47:38Z'
+updated_date: '2026-12-29T17:38:42Z'
 labels:
   - blood
   - 02-engine
@@ -47,4 +47,12 @@ Preflight native Gradle and Maven metadata for every Java target before compilin
 
 <!-- SECTION:NOTES:BEGIN -->
 Doc-37 links JavaPreparation and replacement conditions. Tested changes on 0c1fba1 with Blood 0.0.26. Linux verification based on f5c8916 included TASK-170. Setup 10.839 s, compilation 87.399 s, execution 206.693 s, cleanup 0.381 s. Apple Silicon development passed 7/7. Final setup 15.225 s, compilation 708.871 s, execution 1397.267 s, cleanup 53.353 s, other stages 209.891 s. All three Java comparisons passed. Keep open pending the locked desktop gates from 643232f.
+
+On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Implemented Gradle and Maven project preparation. Doc-37 records the parity results and remaining implementation tradeoffs. All deferred desktop checks passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
