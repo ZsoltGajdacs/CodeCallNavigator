@@ -1,0 +1,43 @@
+namespace ccn_ui
+
+@derive(Copy, Eq)
+priv enum GraphBackend { Standard, Mesh, Metal }
+
+// This owner is scoped to one window. A Metal pass must be detached
+// before closing the host. A failed attachment keeps ordinary SDK painting.
+priv struct GraphRenderer {
+    backend:GraphBackend = .Standard
+    handle:u64 = 0
+    batch:MetalBatch = MetalBatch {}
+}
+
+priv fn open_renderer(host:u64,requested:GraphBackend) -> GraphRenderer needs { GraphMetal } {
+    if requested != .Metal { return GraphRenderer { backend:requested } }
+    let handle = GraphMetal.attach(host)
+    if handle == 0 { return GraphRenderer {} }
+    GraphRenderer { backend:.Metal,handle }
+}
+
+priv fn close_renderer(mut renderer:GraphRenderer) needs { GraphMetal } {
+    if renderer.handle != 0 { let _ = GraphMetal.detach(renderer.handle) }
+    renderer = GraphRenderer {}
+}
+
+priv fn upload_edges(mut renderer:GraphRenderer,scene:ccn_desktop.VisibleScene,
+    offset:ccn_desktop.Point,viewport:ui.Rect,p:Palette,styles:[EdgePaint]) -> bool needs { GraphMetal } {
+    if renderer.backend != .Metal { return true }
+    prepare_metal(mut renderer.batch,scene,offset,viewport,ink(p.canvas),styles) &&
+        GraphMetal.upload(renderer.handle,renderer.batch.data) == 1
+}
+
+// The Metal pass uses destination alpha. Leave the graph and its ancestors
+// transparent behind the cards. SDK overlays remain above all graph marks.
+priv fn graph_layer<Msg>(mut v:ui.View<Msg>,p:Palette,backend:GraphBackend,
+    scene:ccn_desktop.VisibleScene,offset:ccn_desktop.Point,size:ui.Size,styles:[EdgePaint],
+    cards:|mut ui.View<Msg>| -> ()) {
+    let style = v.style(ui.Style { bg:if backend == .Metal { .None } else { .Some(ink(p.canvas)) },clip_children:true })
+    v.stack("graph",ui.Box { style,w:ui.Sizing.fixed(size.w),h:ui.Sizing.fixed(size.h) }) { mut v =>
+        if backend != .Metal { graph_edges(mut v,scene,offset,size,styles,backend == .Mesh) }
+        v.stack("cards",ui.Box.fill(),cards)
+    }
+}

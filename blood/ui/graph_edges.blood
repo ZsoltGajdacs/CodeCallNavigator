@@ -1,0 +1,101 @@
+namespace ccn_ui
+
+@derive(Copy)
+priv struct EdgePaint { ink:ui.Color, width:f32 }
+
+// Desktop has already clipped and dashed the routes. Apply the residual
+// camera translation once, before converting logical points to SDK precision.
+priv fn edge_point(p:ccn_desktop.Point, offset:ccn_desktop.Point) -> ui.canvas.Pt {
+    ui.canvas.Pt.new((p.x+offset.x).to_f32(),(p.y+offset.y).to_f32())
+}
+
+priv fn analytic_edges<Msg>(mut v:ui.View<Msg>, lines:[ccn_desktop.SceneStroke],
+    offset:ccn_desktop.Point, size:ui.Size, styles:[EdgePaint]) {
+    let first = 0u64
+    while first < lines.len() {
+        let end = std.num.min(lines.len(),first+ui.canvas.CTX_STROKES)
+        v.canvas_static("lines-$first",size) { mut canvas =>
+            for i in first..end {
+                let line = lines[i]
+                if line.edge >= styles.len() { continue }
+                let paint = styles[line.edge]
+                canvas.line(edge_point(line.start,offset),edge_point(line.end,offset),
+                    ui.canvas.StrokeStyle { width:paint.width,ink:paint.ink })
+            }
+        }
+        first = end
+    }
+}
+
+// The shared diagonal uses exact top-left coverage on both triangles.
+// Leave all outer edges antialiased and the line ends flat as on the canvas.
+priv fn edge_strip(mut batch:Vec<ui.engine.TriInst>, line:ccn_desktop.SceneStroke,
+    offset:ccn_desktop.Point, paint:EdgePaint) {
+    let a = edge_point(line.start,offset)
+    let b = edge_point(line.end,offset)
+    let dx = line.end.x-line.start.x
+    let dy = line.end.y-line.start.y
+    let length = std.f64.sqrt(dx*dx+dy*dy)
+    if length <= 0.0 { return }
+    let factor = paint.width.to_f64()*0.5/length
+    let x = (-dy*factor).to_f32()
+    let y = (dx*factor).to_f32()
+    batch.push(ui.engine.tri_solid(a.x+x,a.y+y, a.x-x,a.y-y, b.x-x,b.y-y,
+        paint.ink,1.0,ui.engine.NO_CLIP,ui.engine.TRI_SHARP_CA))
+    batch.push(ui.engine.tri_solid(a.x+x,a.y+y, b.x-x,b.y-y, b.x+x,b.y+y,
+        paint.ink,1.0,ui.engine.NO_CLIP,ui.engine.TRI_SHARP_AB))
+}
+
+priv fn edge_triangles<Msg>(mut v:ui.View<Msg>, scene:ccn_desktop.VisibleScene,
+    offset:ccn_desktop.Point, styles:[EdgePaint], mesh:bool) {
+    // Bound staging space independently of the visible edge count. View.tris
+    // appends directly to the owning box without the canvas triangle limit.
+    let count = scene.arrows.len() + (if mesh { scene.strokes.len()*2 } else { 0u64 })
+    let batch = Vec.with_capacity<ui.engine.TriInst>(std.num.min(count,512))
+    if mesh {
+        for line in scene.strokes {
+            if line.edge >= styles.len() { continue }
+            edge_strip(mut batch,line,offset,styles[line.edge])
+            if batch.len() == 512 { v.tris(batch); batch.clear() }
+        }
+    }
+    for arrow in scene.arrows {
+        if arrow.edge >= styles.len() { continue }
+        let a = edge_point(arrow.tip,offset)
+        let b = edge_point(arrow.left,offset)
+        let c = edge_point(arrow.right,offset)
+        batch.push(ui.engine.tri_solid(a.x,a.y,b.x,b.y,c.x,c.y,styles[arrow.edge].ink,
+            1.0,ui.engine.NO_CLIP,0))
+        if batch.len() == 512 { v.tris(batch); batch.clear() }
+    }
+    v.tris(batch)
+}
+
+priv fn graph_edges<Msg>(mut v:ui.View<Msg>, scene:ccn_desktop.VisibleScene,
+    offset:ccn_desktop.Point, size:ui.Size, styles:[EdgePaint], mesh:bool) {
+    let clip = v.style(ui.Style { clip_children:true })
+    v.stack("edges",ui.Box { style:clip,w:ui.Sizing.fixed(size.w),h:ui.Sizing.fixed(size.h) }) { mut v =>
+        v.decorative()
+        if !mesh { analytic_edges(mut v,scene.strokes,offset,size,styles) }
+        // A separate node keeps arrowheads above every analytic canvas.
+        if mesh || !scene.arrows.is_empty() {
+            v.stack("triangles",ui.Box.fill()) { mut v =>
+                edge_triangles(mut v,scene,offset,styles,mesh)
+            }
+        }
+    }
+}
+
+// For an isolated edge declaration. Check before GPU clipping, which may
+// legitimately cull geometry from the desktop's padded visibility window.
+priv fn graph_edges_complete<Msg>(v:ui.View<Msg>, scene:ccn_desktop.VisibleScene, mesh:bool) -> bool {
+    let strokes = if mesh { 0u64 } else { scene.strokes.len() }
+    let triangles = scene.arrows.len() + (scene.strokes.len()-strokes)*2
+    if v.decl.strokes.len() != strokes || v.decl.tris.len() != triangles { return false }
+    let covered = 0u64
+    for canvas in v.decl.canvases {
+        if canvas.dropped != 0 || canvas.from.to_u64() != covered || canvas.to <= canvas.from { return false }
+        covered = canvas.to.to_u64()
+    }
+    covered == strokes
+}

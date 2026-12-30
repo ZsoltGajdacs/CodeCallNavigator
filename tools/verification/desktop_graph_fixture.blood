@@ -1,0 +1,52 @@
+namespace ccn_desktop
+
+// Staged only for GPU qualification. Rune supplies its actual laid-out
+// graph, never a project path. Visibility and dash sampling stay in desktop.
+@derive(std.Json)
+pub struct FixtureCard { x:f64,y:f64,width:f64,height:f64,label:str,detail:str,selected:bool,cyclic:bool,entry:bool }
+@derive(std.Json)
+pub struct FixturePoint { x:f64,y:f64 }
+@derive(std.Json)
+pub struct FixtureEdge {
+    source:u64,target:u64,dashed:bool,callback:bool,count:u64,points:Vec<FixturePoint>
+}
+@derive(std.Json)
+pub struct RenderInput {
+    cards:Vec<FixtureCard>,edges:Vec<FixtureEdge>
+    x:f64,y:f64,zoom:f64,width:f64,height:f64
+}
+
+pub struct RenderFixture {
+    input:RenderInput
+    camera:Camera
+    visible:VisibleScene = VisibleScene {}
+    priv scene:Scene
+    priv index:SceneIndex
+}
+
+pub fn render_fixture(bytes:[u8]) -> Option<RenderFixture> {
+    let input = std.json.decode_bytes<RenderInput>(bytes) ?? return .None
+    if input.width <= 0.0 || input.height <= 0.0 || input.zoom <= 0.0 { return .None }
+    let scene = Scene {}
+    for c in input.cards {
+        scene.world.cards.push(Rect { x:c.x,y:c.y,width:c.width,height:c.height })
+    }
+    for e in input.edges {
+        if e.source >= input.cards.len() || e.target >= input.cards.len() { return .None }
+        scene.edges.push(SceneEdge { key:"",source:e.source,target:e.target,dashed:e.dashed })
+        let route = Vec.new<Point>()
+        for p in e.points { route.push(Point { x:p.x,y:p.y }) }
+        scene.world.routes.push(move route)
+    }
+    let index = index_scene(scene.world,input.zoom)
+    let camera = Camera { x:input.x,y:input.y,zoom:input.zoom }
+    .Some(RenderFixture { input:move input,camera,scene:move scene,index:move index })
+}
+
+pub fn RenderFixture.pan(mut fixture:RenderFixture,frame:u64,scale:u64) {
+    let angle = frame.to_f64()*0.2
+    fixture.camera.x = fixture.input.x+std.f64.sin(angle)*180.0
+    fixture.camera.y = fixture.input.y+std.f64.cos(angle)*90.0
+    let viewport = Viewport { width:fixture.input.width,height:fixture.input.height,scale:scale.to_f64() }
+    fixture.visible = visible_scene(fixture.index,fixture.scene,fixture.scene.world,fixture.camera,viewport)
+}

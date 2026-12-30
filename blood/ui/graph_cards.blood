@@ -1,0 +1,72 @@
+namespace ccn_ui
+
+priv fn edge_paint(p:Palette,dashed:bool,callback:bool,count:u64) -> EdgePaint {
+    let color = if callback { ink(p.callback) } else if dashed { ink(p.uncertain) }
+        else { ink(p.text_muted).with_alpha(0.7) }
+    EdgePaint { ink:color,width:std.f32.min(2.4,1.2+std.f64.ln(count.to_f64()+1.0).to_f32()*0.12) }
+}
+
+priv fn graph_title(zoom:f32,selected:bool) -> ui.Font {
+    let size = std.f32.max(8.0,zoom*if selected { 18.0 } else { 14.0 })
+    ui.Font { size_pt:size,line_height:size*1.2,..font(.Heading) }
+}
+
+// Two pitches activate the SDK's wrapped CoreText path. Leave the actual
+// line break to the shaper so it can keep composed glyphs together.
+priv fn graph_title_height<Msg>(mut v:ui.View<Msg>,title:str,face:ui.Font,width:f32) -> f32 {
+    if v.measure_text(title,face) > width { 2.0*face.line_height } else { face.line_height }
+}
+
+priv fn graph_detail(zoom:f32) -> ui.Font {
+    ui.Font { size_pt:std.f32.max(7.0,zoom*11.0),line_height:0.0,..font(.Body) }
+}
+
+@derive(Copy)
+priv struct CardPaint { selected:bool,cyclic:bool,entry:bool }
+
+// Flat marks need no per-card render target. The desktop supplies
+// visibility, position and content, including the sampled motion frame.
+priv fn paint_graph_card<Msg>(mut v:ui.View<Msg>,p:Palette,at:ui.Rect,zoom:f32,
+    title:str,detail:str,card:CardPaint) -> bool {
+    let selected = card.selected
+    let border = if card.cyclic { ink(p.uncertain) } else if selected { ink(p.text_accent) } else { ink(p.text_muted).with_alpha(0.3) }
+    let fill = if selected { ink(p.selected_card) } else if card.entry { ink(p.text_accent).with_alpha(0.10) }
+        else { ink(p.card) }
+    // Keep each fill before its own text. The parent stack locates the clip
+    // without moving the fill or allocating a texture for the card.
+    let left = ui.nonneg_f32(at.x)
+    let top = ui.nonneg_f32(at.y)
+    let pad = ui.Insets { left,top,right:0.0,bottom:0.0 }
+    let index = v.decl.len()
+    let placement = v.open_stack_ix(index,ui.Box { pad,h:.Fill })
+    defer v.end(move placement)
+    if !v.paint_rect(ui.PaintRect { at,fill,radius:11.0,border_color:border,border_w:if selected { 2.0 } else { 1.0 } }) {
+        return false
+    }
+    let padding = 12.0*zoom
+    let width = at.w-2.0*padding
+    let dx = at.x-left
+    let dy = at.y-top
+    if width <= 0.0 || at.w+dx <= 0.0 || at.h+dy <= 0.0 { return true }
+    // Preserve the text origin when a card starts outside the viewport.
+    // A cut edge must not acquire an extra pair of rounded corners.
+    let radii = ui.CornerRadii {
+        tl:if dx == 0.0 && dy == 0.0 { 11.0 } else { 0.0 }
+        tr:if dy == 0.0 { 11.0 } else { 0.0 }
+        bl:if dx == 0.0 { 11.0 } else { 0.0 }
+        br:11.0
+    }
+    let style = v.style(ui.Style { radii:.Some(radii),clip_children:true })
+    let clip = v.open_stack("labels",ui.Box { style,w:ui.Sizing.fixed(at.w+dx),h:ui.Sizing.fixed(at.h+dy) })
+    defer v.end(move clip)
+    let heading = graph_title(zoom,selected)
+    let secondary = graph_detail(zoom)
+    let gap = 3.0*zoom
+    let h = graph_title_height(mut v,title,heading,width)
+    let sub = secondary.size_pt*1.2
+    let y = dy+padding+(60.0*zoom-h-gap-sub)*0.5
+    let line = ui.Rect { x:dx+padding,y,w:width,h }
+    if !title.is_empty() && !v.paint_text(title,ui.PaintText { at:line,font:heading,color:ink(p.text_base) }) { return false }
+    let extra = ui.Rect { y:y+h+gap,h:sub,..line }
+    detail.is_empty() || v.paint_text(detail,ui.PaintText { at:extra,font:secondary,color:ink(p.text_muted) })
+}

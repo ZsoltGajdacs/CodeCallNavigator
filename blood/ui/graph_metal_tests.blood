@@ -1,0 +1,18 @@
+namespace ccn_ui
+
+test "Metal receives viewport, translated stroke and arrow in paint order, then replaces all geometry" {
+    let batch = MetalBatch {}
+    let scene = edge_sample(1)
+    let viewport = ui.Rect.new(5.0,12.0,400.0,250.0)
+    let offset = ccn_desktop.Point { x:1.0,y:-4.0 }
+    let bg = ui.Color.from_rgb(0x223344,1.0)
+    let styles = [EdgePaint { ink:bg.with_alpha(0.7),width:2.5 }]
+    assert prepare_metal(mut batch,scene,offset,viewport,bg,styles)
+    assert batch.data.len() == 32 && batch.data[0] == 5.0 && batch.data[3] == 250.0
+    assert batch.data[8] == 11.0 && batch.data[9] == 12.0
+    assert batch.data[14] == 2.5 && batch.data[15] == 0.0 && batch.data[19] == 0.7
+    assert batch.data[20] == 61.0 && batch.data[27] == 1.0
+    assert !prepare_metal(mut batch,scene,offset,viewport,bg,[])
+    assert prepare_metal(mut batch,ccn_desktop.VisibleScene {},offset,viewport,bg,styles)
+    assert batch.data.len() == 8
+}

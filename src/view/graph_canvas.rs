@@ -10,6 +10,8 @@ use rune_kit::Kit;
 mod bundles;
 mod call_map;
 mod cards;
+#[cfg(test)]
+pub(crate) use cards::node_detail;
 pub(super) use cards::preview_card;
 
 pub fn graph_canvas(state: &State, cx: &mut Cx<State>, k: &Kit) -> El {

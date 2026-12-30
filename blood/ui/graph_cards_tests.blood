@@ -1,0 +1,46 @@
+namespace ccn_ui
+
+test "graph headers choose one or two pitches from measured width and keep detail single line" {
+    let v = ui.View.new<u64>(128,320.0,240.0)
+    let face = graph_title(0.2,false)
+    let label = "Workflow"
+    let width = v.measure_text(label,face)
+    let pitch = face.size_pt*1.2
+    assert graph_title_height(mut v,label,face,width) == pitch
+    assert graph_title_height(mut v,label,face,width-1.0) == 2.0*pitch
+    assert graph_title_height(mut v,label,face,1.0) == 2.0*pitch
+    assert ui.engine.text_run_is_wrapped(0,face.size_pt,2.0*pitch)
+    assert !ui.engine.text_run_is_wrapped(0,face.size_pt,pitch)
+}
+
+test "graph labels share a local clip per card even at the viewport edge" {
+    let v = ui.View.new<u64>(128,320.0,240.0)
+    let group = v.open_stack("cards",ui.Box.fill())
+    let card = CardPaint { selected:false,cyclic:false,entry:false }
+    for x in [-4.0f32,35.0f32] {
+        assert paint_graph_card(mut v,palette(true),ui.Rect.new(x,10.0,30.0,18.0),0.2,"Workflow","data",card)
+    }
+    v.end(move group)
+    assert v.decl.paints.len() == 2 && v.decl.paint_texts.len() == 4
+    assert v.decl.paint_texts[0].node == v.decl.paint_texts[1].node
+    assert v.decl.paint_texts[0].node != v.decl.paint_texts[2].node
+    assert v.decl.paint_texts[2].node == v.decl.paint_texts[3].node
+}
+
+test "graph labels follow Rune point size floors without backing scale multiplication" {
+    let a = graph_title(0.2,false)
+    assert a.size_pt == 8.0 && a.face == SEMIBOLD
+    assert graph_title(1.0,true).size_pt == 18.0
+    assert graph_title(1.25,false).size_pt == 17.5
+    assert graph_detail(0.2).size_pt == 7.0
+    assert graph_detail(1.0).size_pt == 11.0
+}
+
+test "connector opacity and stroke width match direct and unresolved calls" {
+    let p = palette(true)
+    let direct = edge_paint(p,false,false,1)
+    assert direct.width > 1.283 && direct.width < 1.284
+    assert direct.ink.a == 0.7
+    assert edge_paint(p,true,false,100000).width == 2.4
+    assert edge_paint(p,true,true,1).ink.a == ink(p.callback).a
+}

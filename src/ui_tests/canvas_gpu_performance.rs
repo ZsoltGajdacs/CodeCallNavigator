@@ -1,5 +1,11 @@
 //! Synchronous GPU-complete throughput; intentionally separate from displayed FPS.
 use crate::{app, canvas_fixture, jobs, view};
+use rune::text::pixel_compare::Image;
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 #[test]
 #[ignore = "release GPU throughput benchmark; requires Metal access and an explicit copied CODECALLNAVIGATOR_DATA_DIR"]
@@ -30,6 +36,7 @@ fn measure(gpu: &rune::render::Gpu, name: &str, scale: f32) -> anyhow::Result<()
     use rune::render::{KIND_SEGMENT, OFFSCREEN_FORMAT, Offscreen, Renderer};
     use std::time::Instant;
     let mut rt = runtime(name, scale)?;
+    let scene = graph_input(&rt)?;
     let origin = rt.state.nav.camera.pan;
     let zoom = rt.state.nav.camera.zoom;
     let nodes = rt.state.graph_view.nodes.len();
@@ -49,6 +56,7 @@ fn measure(gpu: &rune::render::Gpu, name: &str, scale: f32) -> anyhow::Result<()
     let mut segments = Vec::new();
     let mut instances = Vec::new();
     let mut renderer_diagnostic = serde_json::Value::Null;
+    let mut reference = None;
     for frame in 0..40 {
         let began = Instant::now();
         rt.state.nav.camera.pan = [
@@ -76,6 +84,14 @@ fn measure(gpu: &rune::render::Gpu, name: &str, scale: f32) -> anyhow::Result<()
         let encoded_ms = began.elapsed().as_secs_f64() * 1000.0;
         gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         let complete_ms = began.elapsed().as_secs_f64() * 1000.0;
+        // Preserve the actual frame, including shell overlays. As in the
+        // Blood replay, the capture readback is outside the timing interval.
+        if frame == 10 {
+            let mut copy = gpu.device.create_command_encoder(&Default::default());
+            target.copy(&mut copy);
+            gpu.queue.submit([copy.finish()]);
+            reference = Some(target.read(&gpu.device));
+        }
         if frame >= 10 {
             update.push(update_ms);
             encode.push(encoded_ms - update_ms);
@@ -91,8 +107,406 @@ fn measure(gpu: &rune::render::Gpu, name: &str, scale: f32) -> anyhow::Result<()
     }
     println!(
         "{}",
-        serde_json::json!({"workload":name,"scale":scale,"renderer":renderer_diagnostic,"size_px":[size.0,size.1],"nodes":nodes,"edges":edges,"zoom":zoom,"warmup":10,"frames":30,"update_ms":stats(update),"upload_encode_ms":stats(encode),"gpu_complete_frame_ms":stats(complete),"mean_segments":segments.iter().sum::<usize>()/segments.len(),"mean_instances":instances.iter().sum::<usize>()/instances.len()})
+        serde_json::json!({"workload":name,"scale":scale,"scope":"rune-full-window","renderer":renderer_diagnostic,"size_px":[size.0,size.1],"nodes":nodes,"edges":edges,"zoom":zoom,"warmup":10,"frames":30,"update_ms":stats(update),"upload_encode_ms":stats(encode),"gpu_complete_frame_ms":stats(complete),"mean_segments":segments.iter().sum::<usize>()/segments.len(),"mean_instances":instances.iter().sum::<usize>()/instances.len()})
     );
+    let full = Image {
+        width: size.0,
+        height: size.1,
+        rgb: reference
+            .expect("frame 10")
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect(),
+    };
+    let crop = scene.crop(&full, scene.origin, scale, &format!("rune-{name}-{scale}x"))?;
+    compare_blood(name, scale, scene, crop)
+}
+
+struct GraphInput {
+    bytes: Vec<u8>,
+    origin: [f32; 2],
+    viewport: [f32; 2],
+    nodes: usize,
+    edges: usize,
+    zoom: f32,
+}
+
+impl GraphInput {
+    fn crop(
+        &self,
+        image: &Image,
+        origin: [f32; 2],
+        scale: f32,
+        name: &str,
+    ) -> anyhow::Result<Image> {
+        let [x, y] = origin.map(|v| (v * scale).round() as u32);
+        let [width, height] = self.viewport.map(|v| (v * scale).floor() as u32);
+        anyhow::ensure!(
+            width > 0 && height > 0 && x + width <= image.width && y + height <= image.height,
+            "Viewport outside {name} capture ({}x{})",
+            image.width,
+            image.height
+        );
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for row in y..y + height {
+            let at = ((row * image.width + x) * 3) as usize;
+            rgb.extend_from_slice(&image.rgb[at..at + (width * 3) as usize]);
+        }
+        let crop = Image { width, height, rgb };
+        if let Some(dir) = std::env::var_os("CODECALLNAVIGATOR_FIDELITY_CAPTURES") {
+            std::fs::create_dir_all(&dir)?;
+            crop.write_png(&Path::new(&dir).join(format!("{name}.png")))?;
+        }
+        anyhow::ensure!(
+            crop.rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|p| p != &crop.rgb[..3]),
+            "Blank {name} canvas"
+        );
+        Ok(crop)
+    }
+}
+
+// These are observations, not a pass threshold. Rune also composites the
+// floating toolbar over the bottom of the graph and uses a different atlas.
+fn compare_pixels(reference: &Image, blood: &Image) -> serde_json::Value {
+    let mut different = 0u64;
+    let mut total = 0u64;
+    let mut maximum = 0u8;
+    for (a, b) in reference
+        .rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(blood.rgb.as_chunks::<3>().0.iter())
+    {
+        if a != b {
+            different += 1;
+        }
+        for (&left, &right) in a.iter().zip(b) {
+            let delta = left.abs_diff(right);
+            total += u64::from(delta);
+            maximum = maximum.max(delta);
+        }
+    }
+    serde_json::json!({"size_px":[blood.width,blood.height],"different_pixels":different,
+        "max_channel_delta":maximum,"mean_absolute_channel_delta":total as f64/blood.rgb.len() as f64})
+}
+
+// Serialize once, outside both timing loops. The child receives only the
+// settled projection and camera, never a workspace or the analyzer inputs.
+fn graph_input(rt: &rune::Runtime<app::State>) -> anyhow::Result<GraphInput> {
+    let [left, top, width, height] = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("graph-canvas"))
+        .ok_or_else(|| anyhow::anyhow!("No settled graph viewport"))?
+        .rect;
+    anyhow::ensure!(width > 0.0 && height > 0.0, "Empty graph viewport");
+    let graph = &rt.state.graph_view;
+    let kit = crate::theme::kit(true);
+    let [x, y] = rt.state.nav.camera.pan;
+    let zoom = rt.state.nav.camera.zoom;
+    let emphasis = rt.state.canvas_emphasis();
+    let cards: Vec<_> = graph
+        .nodes
+        .iter()
+        .enumerate().map(|(index,card)| {
+            let [x, y] = card.position;
+            let [width, height] = card.size;
+            serde_json::json!({
+                "x": x, "y": y, "width": width, "height": height,
+                "label": card.label, "detail": view::node_detail(card),
+                "selected":emphasis.is_anchor(index),"cyclic":card.cyclic,
+                "entry":card.application_start || card.entry_root || card.boundary_gateway.is_some() || card.architecture_entry
+            })
+        })
+        .collect();
+    let edges: Vec<_> = graph
+        .edges
+        .iter()
+        .map(|edge| {
+            let (_, dashed) = crate::edges::appearance(edge.classification, &kit);
+            let callback = edge.classification.kind
+                == codecallnavigator::model::RelationshipKind::FunctionReference;
+            let points: Vec<_> = edge
+                .points
+                .iter()
+                .map(|[x, y]| serde_json::json!({"x":x,"y":y}))
+                .collect();
+            serde_json::json!({
+                "source": edge.from, "target": edge.to, "count": edge.count,
+                "callback": callback, "dashed": dashed, "points": points
+            })
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "cards":cards,"edges":edges,"x":x,"y":y,"zoom":zoom,"width":width,"height":height
+    }))?;
+    Ok(GraphInput {
+        bytes,
+        origin: [left, top],
+        viewport: [width, height],
+        nodes: cards.len(),
+        edges: edges.len(),
+        zoom,
+    })
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct BloodSample {
+    update_ns: u64,
+    complete_ns: u64,
+    strokes: u64,
+    arrows: u64,
+    cards: u64,
+    encoded_strokes: u64,
+    encoded_tris: u64,
+    encoded_quads: u64,
+    encoded_runs: u64,
+}
+
+#[derive(serde::Deserialize)]
+struct BloodFrames {
+    mesh: bool,
+    metal: bool,
+    frames: Vec<BloodSample>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+enum Backend {
+    Standard,
+    Mesh,
+    Metal,
+}
+
+impl Backend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Mesh => "mesh",
+            Self::Metal => "metal",
+        }
+    }
+
+    fn validate(self, frame: &BloodSample) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            frame.complete_ns >= frame.update_ns && frame.update_ns > 0,
+            "Invalid Blood {self:?} frame timing"
+        );
+        // The SDK culls padded geometry against the viewport. The Metal
+        // pass submits one instance per input and clips on the GPU.
+        let edges = match self {
+            Self::Standard => {
+                frame.encoded_strokes <= frame.strokes && frame.encoded_tris <= frame.arrows
+            }
+            Self::Mesh => {
+                frame.encoded_strokes == 0 && frame.encoded_tris <= frame.arrows + 2 * frame.strokes
+            }
+            Self::Metal => {
+                frame.encoded_strokes == frame.strokes && frame.encoded_tris == frame.arrows
+            }
+        };
+        anyhow::ensure!(
+            edges
+                && frame.encoded_quads <= frame.cards + 1
+                && frame.encoded_runs <= frame.cards * 2,
+            "Invalid {self:?} geometry: {frame:?}"
+        );
+        Ok(())
+    }
+}
+
+fn compare_blood(
+    name: &str,
+    scale: f32,
+    scene: GraphInput,
+    reference: Image,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let reports = run_blood(name, scale, &scene, temp.path())?;
+    let standard = &reports[&Backend::Standard];
+    for (&backend, frames) in &reports {
+        for (index, (a, b)) in standard.iter().zip(frames).enumerate() {
+            anyhow::ensure!(
+                (a.strokes, a.arrows, a.cards) == (b.strokes, b.arrows, b.cards),
+                "{name} {scale}x {backend:?} frame {}: renderer primitive totals differ",
+                index + 10
+            );
+        }
+        let renderer = backend.name();
+        let capture = temp.path().join(format!("{renderer}.png"));
+        let full = Image::read_png(&capture).map_err(anyhow::Error::msg)?;
+        let crop = scene.crop(
+            &full,
+            [0., 0.],
+            scale,
+            &format!("blood-{name}-{renderer}-{scale}x"),
+        )?;
+        let pixels = compare_pixels(&reference, &crop);
+        report_blood(name, scale, &scene, backend, frames, pixels)?;
+    }
+    Ok(())
+}
+
+fn run_blood(
+    name: &str,
+    scale: f32,
+    scene: &GraphInput,
+    path: &Path,
+) -> anyhow::Result<std::collections::BTreeMap<Backend, Vec<BloodSample>>> {
+    let binary = std::path::PathBuf::from(
+        std::env::var_os("CARGO_TARGET_DIR")
+            .ok_or_else(|| anyhow::anyhow!("Missing isolated benchmark target"))?,
+    )
+    .join("ui-graph");
+    let mut child = Command::new(binary)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/rune/crates/rune/assets"))
+        .arg(scale.to_string())
+        .arg(path)
+        .env("BLOOD_UI_METAL_TRACE", "10")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let write = child
+        .stdin
+        .take()
+        .expect("piped graph input")
+        .write_all(&scene.bytes);
+    // Reap the child even if it rejected the scene before draining stdin.
+    let output = child.wait_with_output()?;
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    anyhow::ensure!(
+        output.status.success(),
+        "Blood {name} {scale}x: {} {diagnostic}",
+        output.status
+    );
+    write?;
+    check_trace(name, scale, &diagnostic)?;
+    let mut reports = std::collections::BTreeMap::new();
+    for line in std::str::from_utf8(&output.stdout)?.lines() {
+        let report: BloodFrames = serde_json::from_str(line)?;
+        let backend = match (report.mesh, report.metal) {
+            (false, false) => Backend::Standard,
+            (true, false) => Backend::Mesh,
+            (false, true) => Backend::Metal,
+            (true, true) => anyhow::bail!("Conflicting Blood backend flags"),
+        };
+        anyhow::ensure!(
+            report.frames.len() == 30,
+            "Missing measured {backend:?} frames for {name} {scale}x"
+        );
+        anyhow::ensure!(
+            reports.insert(backend, report.frames).is_none(),
+            "Duplicate Blood renderer {backend:?}"
+        );
+    }
+    anyhow::ensure!(
+        reports.len() == 3,
+        "Expected all three Blood graph renderers for {name} {scale}x"
+    );
+    Ok(reports)
+}
+
+fn check_trace(name: &str, scale: f32, diagnostic: &str) -> anyhow::Result<()> {
+    let mut traced = 0u64;
+    let mut glyphs = 0u64;
+    for line in diagnostic.lines() {
+        anyhow::ensure!(
+            !line.contains("glyph cache or raster limit reached")
+                && !line.contains("could not allocate frame storage")
+                && !line.contains("offscreen frame timed out"),
+            "Blood {name} {scale}x renderer failure: {line}"
+        );
+        if line.starts_with("ui metal trace:") {
+            anyhow::ensure!(
+                line.split_whitespace().any(|f| f == "drops=0"),
+                "Blood {name} {scale}x: {line}"
+            );
+            if line.split_whitespace().any(|f| f == "offscreen=1") {
+                let count = line
+                    .split_whitespace()
+                    .find_map(|f| f.strip_prefix("n="))
+                    .ok_or_else(|| anyhow::anyhow!("Missing Metal trace frame count"))?;
+                traced += count.parse::<u64>()?;
+                let emitted = line
+                    .split_whitespace()
+                    .find_map(|f| f.strip_prefix("emitted_glyphs="))
+                    .ok_or_else(|| anyhow::anyhow!("Missing Metal glyph trace"))?
+                    .parse::<u64>()?;
+                let runs = line
+                    .split_whitespace()
+                    .find_map(|f| f.strip_prefix("base_runs="))
+                    .ok_or_else(|| anyhow::anyhow!("Missing Metal text run trace"))?
+                    .parse::<u64>()?;
+                anyhow::ensure!(
+                    runs == 0 || emitted > 0,
+                    "No glyphs from {runs} runs: {line}"
+                );
+                glyphs += emitted;
+            }
+            println!("{line}");
+        }
+    }
+    anyhow::ensure!(
+        traced >= 3 * (10 + 30) && glyphs > 0,
+        "Incomplete native Metal drop diagnostics for {name} at {scale}x: {traced} frames"
+    );
+    Ok(())
+}
+
+fn report_blood(
+    name: &str,
+    scale: f32,
+    scene: &GraphInput,
+    backend: Backend,
+    frames: &[BloodSample],
+    pixels: serde_json::Value,
+) -> anyhow::Result<()> {
+    let renderer = backend.name();
+    let mut encoded = [0u64; 4];
+    let mut complete = Vec::new();
+    let mut update = Vec::new();
+    let (mut strokes, mut arrows, mut cards) = (0u64, 0u64, 0u64);
+    for frame in frames {
+        backend.validate(frame)?;
+        encoded[0] += frame.encoded_strokes;
+        encoded[1] += frame.encoded_tris;
+        encoded[2] += frame.encoded_quads;
+        encoded[3] += frame.encoded_runs;
+        update.push(frame.update_ns as f64 / 1e6);
+        complete.push(frame.complete_ns as f64 / 1e6);
+        strokes += frame.strokes;
+        arrows += frame.arrows;
+        cards += frame.cards;
+    }
+    anyhow::ensure!(
+        strokes > 0
+            && arrows > 0
+            && cards > 0
+            && (backend == Backend::Mesh || encoded[0] > 0)
+            && encoded[1] > 0
+            && encoded[2] > 30
+            && encoded[3] > 0,
+        "Empty Blood {renderer} {name} workload"
+    );
+    println!(
+        "{}",
+        serde_json::json!({
+            "workload":name,"scale":scale,"renderer":format!("blood-{renderer}"),
+            "scope":"blood-graph-only","frame_10_vs_rune_crop":pixels,
+            "mean_encoded":{"strokes":encoded[0]/30,"triangles":encoded[1]/30,"quads":encoded[2]/30,"runs":encoded[3]/30},
+            "canvas_pt":scene.viewport,"nodes":scene.nodes,"edges":scene.edges,"zoom":scene.zoom,
+            "warmup":10,"frames":30,"update_ms":stats(update),"gpu_complete_frame_ms":stats(complete),
+            "mean_segments":strokes/30,"mean_arrows":arrows/30,"mean_cards":cards/30
+        })
+    );
+
     Ok(())
 }
 

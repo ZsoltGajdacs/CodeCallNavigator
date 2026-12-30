@@ -1,0 +1,164 @@
+namespace ccn_ui
+
+@derive(std.Json)
+priv struct Sample {
+    update_ns:u64,complete_ns:u64,strokes:u64,arrows:u64,cards:u64
+    encoded_strokes:u64,encoded_tris:u64,encoded_quads:u64,encoded_runs:u64
+}
+@derive(std.Json)
+priv struct Measurements { mesh:bool,metal:bool,frames:Vec<Sample> = [] }
+
+priv struct Drawing {
+    fixture:ccn_desktop.RenderFixture
+    styles:Vec<EdgePaint> = []
+    backend:GraphBackend = .Standard
+}
+
+priv fn draw_fixture(s:Drawing,mut v:ui.View<u64>) {
+    let p = palette(true)
+    let size = ui.Size { w:s.fixture.input.width.to_f32(),h:s.fixture.input.height.to_f32() }
+    let camera = s.fixture.camera
+    let offset = ccn_desktop.Point { x:0.0,y:0.0 }
+    graph_layer(mut v,p,s.backend,s.fixture.visible,offset,size,s.styles) { mut v =>
+        for i in s.fixture.visible.cards {
+            let c = s.fixture.input.cards[i]
+            let pos = ccn_desktop.screen_point(camera,ccn_desktop.Point { x:c.x,y:c.y })
+            let rect = ui.Rect { x:pos.x.to_f32(),y:pos.y.to_f32(),
+                w:(camera.zoom*c.width).to_f32(),h:(camera.zoom*c.height).to_f32() }
+            let painted = paint_graph_card(mut v,p,rect,camera.zoom.to_f32(),c.label,c.detail,CardPaint { selected:c.selected,cyclic:c.cyclic,entry:c.entry })
+            assert painted
+        }
+    }
+    if s.backend != .Metal { assert graph_edges_complete(v,s.fixture.visible,s.backend == .Mesh) }
+}
+
+// The desktop pads visibility for line caps. Verify that only primitives
+// outside the actual viewport were culled, after the timed submission.
+priv fn verify_encoding(v:ui.View<u64>,sh:ui.Window,width:f64,height:f64) -> bool {
+    let clip = ui.Rect { x:0.0,y:0.0,w:width.to_f32(),h:height.to_f32() }
+    let strokes = 0u64
+    let triangles = 0u64
+    for line in v.decl.strokes {
+        if ui.canvas.in_clip(line,0.0,0.0,clip) { strokes += 1 }
+    }
+    for item in v.decl.tris {
+        if ui.canvas.tri_in_clip(item.tri,0.0,0.0,clip) { triangles += 1 }
+    }
+    sh.core.fb.strokes.len() == strokes && sh.core.fb.tris.len() == triangles &&
+        sh.core.fb.images.is_empty()
+}
+
+priv fn submit_edges(mut renderer:GraphRenderer,drawing:Drawing) -> bool needs { GraphMetal } {
+    let area = ui.Rect.new(0.0,0.0,drawing.fixture.input.width.to_f32(),drawing.fixture.input.height.to_f32())
+    let offset = ccn_desktop.Point { x:0.0,y:0.0 }
+    upload_edges(mut renderer,drawing.fixture.visible,offset,area,palette(true),drawing.styles)
+}
+
+// Exercise replacement on the same host after sampling. A host owns the
+// font and texture caches. Rebinding and resizing must not retain old runs.
+priv fn verify_replacement(mut sh:ui.Window,mut drawing:Drawing,fonts:str,scale:u64,mut renderer:GraphRenderer) -> bool needs { ui.WindowHost,GraphMetal } {
+    let labels = measure(sh,"Method119",font(.Medium)) ?? return false
+    sh.set_logical_size(640,480)
+    let size = sh.pixel_size()
+    if size.w.to_u64() != 640*scale || size.h.to_u64() != 480*scale { return false }
+    if !sh.font(SEMIBOLD,"$fonts/Inter-Regular.ttf",0) { return false }
+    let scene = ui.Scene.new<u64>(640.0,480.0)
+    drawing.fixture.visible = ccn_desktop.VisibleScene {}
+    if !submit_edges(mut renderer,drawing) { return false }
+    let empty = scene.step_host_with(drawing,mut sh,draw_fixture)
+    let _ = sh.present_offscreen(mut scene,empty,false)
+    if renderer.handle != 0 && GraphMetal.count(renderer.handle) != 0 { return false }
+    if !sh.core.fb.runs.is_empty() || !sh.core.fb.strokes.is_empty() || !sh.core.fb.tris.is_empty() { return false }
+    if !install_fonts(mut sh,fonts) { return false }
+    let restored = measure(sh,"Method119",font(.Medium)) ?? return false
+    if restored.width != labels.width { return false }
+    drawing.fixture.pan(10,scale)
+    if !submit_edges(mut renderer,drawing) { return false }
+    scene.invalidate()
+    let kind = scene.step_host_with(drawing,mut sh,draw_fixture)
+    let _ = sh.present_offscreen(mut scene,kind,false)
+    scene.slab.v.decl.paints.len() == drawing.fixture.visible.cards.len()
+}
+
+priv fn measure_graph(mut drawing:Drawing,fonts:str,scale:u64,path:str) -> u8 needs { ui.WindowHost,std.sys.Stdio,GraphMetal } {
+    let mode = ui.SurfaceMode.Headless { scale:if scale == 1 { .Scale1x } else { .Retina2x } }
+    let sh = ui.Window.open(1900.0,1100.0,"Graph",.Dark,mode)
+    if !sh.is_open() { return 10 }
+    defer sh.close()
+    if !install_fonts(mut sh,fonts) { return 11 }
+    let scene = ui.Scene.new<u64>(1900.0,1100.0)
+    scene.reserve_paint(drawing.fixture.input.cards.len())
+    scene.reserve_paint_text(2*drawing.fixture.input.cards.len())
+    let renderer = open_renderer(sh.host_handle(),drawing.backend)
+    defer close_renderer(mut renderer)
+    if renderer.backend != drawing.backend { return 16 }
+    let result = Measurements { mesh:drawing.backend == .Mesh,metal:drawing.backend == .Metal }
+    for i in 0u64..40 {
+        let start = std.perf.now_ns()
+        drawing.fixture.pan(i,scale)
+        scene.invalidate()
+        let kind = scene.step_host_with_deferred(drawing,mut sh,draw_fixture)
+        let updated = std.perf.now_ns()
+        if !submit_edges(mut renderer,drawing) { return 17 }
+        sh.encode(scene,kind)
+        let _ = sh.present_offscreen(mut scene,kind,false)
+        let done = std.perf.now_ns()
+        if !verify_encoding(scene.slab.v,sh,drawing.fixture.input.width,drawing.fixture.input.height) { return 14 }
+        let lines = drawing.fixture.visible.strokes.len()
+        let tips = drawing.fixture.visible.arrows.len()
+        if result.metal && GraphMetal.count(renderer.handle) != lines+tips { return 18 }
+        if i >= 10 {
+            result.frames.push(Sample { update_ns:updated-start,complete_ns:done-start,
+                strokes:drawing.fixture.visible.strokes.len(),arrows:drawing.fixture.visible.arrows.len(),
+                cards:drawing.fixture.visible.cards.len(),
+                encoded_strokes:if result.metal { lines } else { sh.core.fb.strokes.len() },
+                encoded_tris:if result.metal { tips } else { sh.core.fb.tris.len() },
+                encoded_quads:sh.core.fb.quads.len(),encoded_runs:sh.core.fb.runs.len() })
+        }
+        if i == 10 && !sh.screenshot(path) { return 12 }
+    }
+    if !verify_replacement(mut sh,mut drawing,fonts,scale,mut renderer) { return 15 }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n") ?? return 13
+    0
+}
+
+priv fn graph_probe() -> u8 needs { std.sys.Stdio,std.sys.Env,ui.WindowHost,GraphMetal } {
+    let fonts = std.sys.Env.arg(0) ?? return 2
+    let scale = std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? return 2
+    let out = std.sys.Env.arg(2) ?? return 2
+    if scale != 1 && scale != 2 { return 2 }
+    let bytes = Vec.new<u8>()
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut chunk,32768) ?? return 3
+        if n == 0 { break }
+        if bytes.len()+n > 67108864 { return 4 }
+        for b in chunk.view_of() { bytes.push(b) }
+    }
+    let fixture = ccn_desktop.render_fixture(bytes) ?? return 5
+    let drawing = Drawing { fixture:move fixture }
+    let p = palette(true)
+    for e in drawing.fixture.input.edges { drawing.styles.push(edge_paint(p,e.dashed,e.callback,e.count)) }
+    let code = measure_graph(mut drawing,fonts,scale,"$out/standard.png")
+    if code != 0 { return code }
+    drawing.backend = .Mesh
+    let mesh = measure_graph(mut drawing,fonts,scale,"$out/mesh.png")
+    if mesh != 0 { return mesh }
+    drawing.backend = .Metal
+    measure_graph(mut drawing,fonts,scale,"$out/metal.png")
+}
+
+test "replay rejects dangling graph endpoints and submits visible cards with text at both scales" {
+    let c = ccn_desktop.FixtureCard { x:10.0,y:20.0,width:150.0,height:90.0,label:"Entry",detail:"Project",selected:false,cyclic:false,entry:false }
+    let input = ccn_desktop.RenderInput { cards:[c],edges:[],width:400.0,height:300.0,x:0.0,y:0.0,zoom:1.0 }
+    let .Some(fixture) = ccn_desktop.render_fixture(std.bytes.of_str(std.json.encode(input))) else { assert false; return }
+    let state = Drawing { fixture:move fixture }
+    for scale in [1u64,2u64,1u64] {
+        state.fixture.pan(0,scale)
+        let v = ui.View.new<u64>(128,400.0,300.0)
+        draw_fixture(state,mut v)
+        assert v.decl.paints.len() == 1 && v.decl.paint_texts.len() == 2
+    }
+    input.edges.push(ccn_desktop.FixtureEdge { source:0,target:1,count:1,callback:false,dashed:false,points:[] })
+    assert ccn_desktop.render_fixture(std.bytes.of_str(std.json.encode(input))).is_none()
+}

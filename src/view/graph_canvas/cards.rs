@@ -310,7 +310,7 @@ fn method_list(node: &ViewNode, scale: f32, k: &Kit) -> El {
         .scroll_bar(k)
 }
 
-fn node_detail(node: &ViewNode) -> String {
+pub(crate) fn node_detail(node: &ViewNode) -> String {
     match node.member {
         None if node.count > 0 && !node.within_class.counts.is_empty() => {
             format!("{} symbols", node.count)

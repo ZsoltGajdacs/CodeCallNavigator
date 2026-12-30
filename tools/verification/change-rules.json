@@ -286,7 +286,13 @@
         "src/presentation*",
         "src/pan_profile*",
         "src/graph_emphasis*",
-        "src/ui_tests/*performance.rs"
+        "src/ui_tests/*performance.rs",
+        "blood/ui/graph_edges.blood",
+        "blood/ui/graph_cards.blood",
+        "blood/ui/graph_renderer.blood",
+        "blood/ui/graph_metal.blood",
+        "tools/verification/desktop_graph_fixture.blood",
+        "tools/verification/ui_graph_probe.blood"
       ],
       "performance": [
         "ui"

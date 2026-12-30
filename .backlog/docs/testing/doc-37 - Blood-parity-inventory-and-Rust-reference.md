@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T18:40:40Z'
+updated_date: '2026-12-30T20:12:13Z'
 ---
 ## TASK-150 reference and restore
 
@@ -687,3 +687,18 @@ The shell, panes and cached workspace cases passed from 268d5a6. Compare the emp
 On macOS changes-2c0qd8bt passed 69 stages and deferred four while locked. Changes-uhu_246w passed all four on the same packages, including the native Blood window, menu and accessibility checks, resize, full screen and return, keyboard routing and focus restoration. The window probe mounts the production view with controlled state. The independent real SQLite restart test covers saved pane widths and visibility using both CLIs. Linux arm64 passed both phases. See TASK-196 for timing and doc-38 for the titlebar, appearance and motion adapters.
 
 Review the lighter text, platform icon substitutions and shadow differences again in TASK-208. Project, filter, search and activity content belongs to the feature cases that follow. The native shell result does not qualify project loading or canvas interaction.
+
+## TASK-199 · Dense and saved canvas qualification
+
+The dense-canvas and saved-canvas cases replay the settled Rust geometry and camera from the copied profiling workspace. The 300-card, 6,000-edge scene and a smaller saved scene run through Rune and all three Blood consumers. Each run uses ten warm-up frames followed by thirty GPU-complete samples. Times below are median / p95 milliseconds from macOS changes-1l8lchb8. Rune includes its controls. Blood times cover the graph alone, so these rows cannot establish a full application speedup or displayed FPS.
+
+| Scene | Scale | Rune | Blood standard | Blood mesh | Blood Metal |
+| --- | --- | --- | --- | --- | --- |
+| Dense | 1× | 9.38 / 12.00 | 28.05 / 32.21 | 41.93 / 50.45 | 4.48 / 4.80 |
+| Dense | 2× | 12.34 / 13.25 | 69.58 / 73.42 | 105.77 / 111.53 | 4.98 / 6.40 |
+| Saved | 1× | 1.34 / 1.43 | 0.36 / 1.01 | 0.35 / 0.41 | 0.35 / 0.56 |
+| Saved | 2× | 3.18 / 3.41 | 1.04 / 1.50 | 1.00 / 1.07 | 0.55 / 1.35 |
+
+Blood consumers agreed on every submitted primitive count. Dense mean segments were 56,816 with Blood desktop precision and 56,768 with Rune. A separate diagnostic replay using Rune precision matched 56,768 on both scales. Preserve desktop precision. Frame 10 dense crop mean absolute RGB channel differences against Rune were 3.23 and 2.75 for Metal, including Rune controls. Crops are diagnostic, not pixel identity. Tests cover empty and replacement uploads, frame reuse, resize and font rebind. Each backing scale needs a separate SDK surface. TASK-215 owns substitution, independent geometry and memory evidence. TASK-200 owns production mounting. See doc-38 for the adapter contract.
+
+The full Mac run passed 73 stages and deferred four while locked. The unchanged build passed all four in desktop-only changes-dwk9jrrg, including full screen and return after one transient window size mismatch. Both Linux phases passed. See TASK-199 for run identifiers, revisions and timings.

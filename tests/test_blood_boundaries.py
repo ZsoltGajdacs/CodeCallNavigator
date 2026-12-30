@@ -22,9 +22,9 @@ def manifest(member, dependency='', extra=''):
         }'''
     if member == 'ui':
         native = '''ffi: Ffi {
-        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset"]
-        macos: Link { c_sources: ["appearance.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
-        linux: Link { c_sources: ["appearance_linux.c"] }
+        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
+        macos: Link { c_sources: ["appearance.m", "graph_metal.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Metal"] }
+        linux: Link { c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
     }'''
         dep = f'Dep {{ name: "ccn_{dependency}", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }}'
         dep += ', Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }'

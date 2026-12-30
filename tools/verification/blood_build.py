@@ -26,6 +26,9 @@ def compilation_steps(context, rows):
     components = {row['component'] for row in rows if row['category'] == 'integration'}
     members = [name for name in BLOOD_PACKAGES if 'blood-' + name in components]
     native = [build_step(context, 'controls', [])] if 'native-ui' in components else []
+    if any(row['category'] == 'performance' and row['file'] == 'src/ui_tests/canvas_gpu_performance.rs'
+           for row in rows):
+        native.append(build_step(context, 'graph', []))
     if not members:
         return native
     # Desktop integration compares the real CLI and the saved-query probe.
@@ -227,6 +230,15 @@ def stage_desktop(workspace: Path, *, optimize=True):
     stage_sqlite(workspace / 'desktop', optimize=optimize)
 
 
+def stage_graph_fixture(workspace, *, executable=False):
+    shutil.copyfile(ROOT / 'tools/verification/desktop_graph_fixture.blood', workspace / 'desktop/graph_fixture.blood')
+    probe = ROOT / 'tools/verification/ui_graph_probe.blood'
+    shutil.copyfile(probe, workspace / 'ui/graph_probe.blood')
+    if executable:
+        (workspace / 'ui/main.blood').write_text('namespace ccn_ui\n\n'
+            'pub fn main() -> u8 needs { std.sys.Stdio,std.sys.Env } { provide { ui.WindowHost,GraphMetal } { graph_probe() } }\n')
+
+
 def stage_desktop_command(source: Path, workspace: Path):
     # Blood 0.0.28 requires a main with services to be a root. As for the
     # engine command, reuse the exact library sources and native archives.
@@ -385,7 +397,14 @@ def compile_blood(build, mode, members):
 
 
 if __name__ == '__main__':
-    if sys.argv[1] == 'controls':
+    if sys.argv[1] == 'graph':
+        scratch = Path(os.environ['TMPDIR'])
+        workspace = scratch / 'graph-workspace'
+        stage_desktop(workspace)
+        stage_graph_fixture(workspace, executable=True)
+        build_entry(workspace, 'ccn_ui.main', Path(os.environ['CARGO_TARGET_DIR']) / 'ui-graph',
+                    scratch / 'stores/graph')
+    elif sys.argv[1] == 'controls':
         scratch = Path(os.environ['TMPDIR'])
         workspace = scratch / 'control-workspace'
         stage_desktop(workspace)
@@ -394,8 +413,8 @@ if __name__ == '__main__':
         shutil.copyfile(ROOT / 'tools/verification/ui_access.m', workspace / 'ui/ui_access.m')
         manifest = workspace / 'ui/package.blood'
         manifest.write_text(manifest.read_text().replace(
-            '["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset"]', '["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_probe_appearance", "ccn_probe_controls", "ccn_probe_shell"]'
-        ).replace('["appearance.m"]', '["appearance.m", "ui_access.m"]'))
+            '"ccn_system_dark"', '"ccn_system_dark", "ccn_probe_appearance", "ccn_probe_controls", "ccn_probe_shell"'
+        ).replace('"appearance.m"', '"appearance.m", "ui_access.m"'))
         from blood_controls_desktop_acceptance import retain
         probe = Path(os.environ['CARGO_TARGET_DIR']) / 'ui-controls'
         build_entry(workspace, 'ccn_ui.main', probe, scratch / 'stores/controls')

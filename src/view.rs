@@ -11,6 +11,8 @@ mod drawer;
 mod explorer;
 mod freshness_diagnostics;
 mod graph_canvas;
+#[cfg(test)]
+pub(crate) use graph_canvas::node_detail;
 mod graph_controls;
 pub(crate) use graph_controls::{CameraAction, CameraControls, camera_controls, depth_select};
 pub(crate) mod pane_controls;

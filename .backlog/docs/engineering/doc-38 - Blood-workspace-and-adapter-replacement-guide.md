@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-30T16:15:51Z'
+updated_date: '2026-12-30T19:59:46Z'
 ---
 ## TASK-151 workspace
 
@@ -124,3 +124,11 @@ ccn_ui.main opens the Blood standard window. For a development build pass the CL
 Retain the standard SDK menus, input and clipboard routing, scrollers, full screen and live resize. Recheck the AppKit bridge when the window API exposes reduced motion, titlebar safe area and a draggable identity strip. The small Linux fallback exists for headless builds. Replacement requires the same AppKit and paired layout cases, including no inset during full screen and a restored inset afterward. The UI owns drag capture. Desktop owns widths, history isolation, visibility and constraints. The 48 pt allowance belongs only to the width budget. The reference has no extra vertical strip.
 
 Wire each subsequent feature into its own view and route. TASK-197 owns folder choice, project and analysis popovers. TASK-200 owns the rendered scene and graph controls. TASK-202 fills Files, Inspector and symbol search. TASK-207 owns the comparison workspace. Empty containers are shell coverage only.
+
+## TASK-199 · Graph drawing adapter
+
+Use graph_renderer.blood for presentation. Open a renderer once per window and dispose it before the window closes. The standard path remains available when the native host cannot attach. Keep the two standard consumers for qualification. The custom Metal pass exists because dense standard drawing and a single batched triangle mesh both exceeded the frame budget at each scale in doc-37.
+
+Keep graph ancestors transparent behind the SDK cards and controls. The native pass clips to the graph viewport and places round line segments and arrowheads behind the existing alpha using reverse paint order, then supplies the opaque canvas background. Apply the prepared paint offset once and keep the viewport origin distinct. Upload only on a changed scene or paint transform. The adapter owns GPU resources and drawing. The desktop retains scene, routes, navigation, labels and hit testing.
+
+Remove this path when a standard consumer passes TASK-215 for counts, ordering, caps, clip, text bounds, hit targets, resource lifetime and memory with both fixtures. Require matched visual quality and GPU-complete dense median and p95 within 16.67 ms at both 1× and 2×. Rerun the same release selector after an SDK upgrade. A successful build or an improved saved-scene average alone is insufficient.

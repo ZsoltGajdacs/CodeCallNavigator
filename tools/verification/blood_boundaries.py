@@ -41,9 +41,9 @@ def _package_spec(member):
         }'''
     if member == 'ui':
         fields += ''' ffi: Ffi {
-        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset"]
-        macos: Link { c_sources: ["appearance.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
-        linux: Link { c_sources: ["appearance_linux.c"] }
+        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
+        macos: Link { c_sources: ["appearance.m", "graph_metal.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Metal"] }
+        linux: Link { c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
     }'''
         dep = 'Dep { name: "ccn_desktop", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }'
         dep += ', Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }'
@@ -74,12 +74,18 @@ def check_source(member, text):
     # Blood names public definitions by qualified namespace. Test files and
     # string interpolation can reference the same definitions as production.
     if member == 'ui':
-        # The appearance reader is the sole reviewed presentation binding.
+        # Allow only these two exact presentation service declarations.
         # Treat its complete declaration as a unit, including its link name.
         text = text.replace('''priv extern service Appearance {
     fn dark() -> u64 = "ccn_system_dark"
     fn reduced() -> u64 = "ccn_reduced_motion"
     fn inset() -> u64 = "ccn_titlebar_inset"
+}''', '', 1)
+        text = text.replace('''priv extern service GraphMetal {
+    fn attach(host:u64) -> u64 = "ccn_graph_attach"
+    fn upload(handle:u64,items:[f32]) -> u64 = "ccn_graph_upload"
+    fn count(handle:u64) -> u64 = "ccn_graph_count"
+    fn detach(handle:u64) -> u64 = "ccn_graph_detach"
 }''', '', 1)
     check_view_source(member, text)
     allowed = {member, DEPENDENCY[member]}
@@ -127,7 +133,8 @@ def _local_sources(root):
     _require_local(root)
     for path in root.rglob('*'):
         _require_local(path)
-        if path in {root / 'ui/appearance.m', root / 'ui/appearance_linux.c'}:
+        if path in {root / 'ui/appearance.m', root / 'ui/appearance_linux.c',
+                    root / 'ui/graph_metal.m', root / 'ui/graph_metal_linux.c'}:
             continue
         if path.parent == root / 'engine' and path.name in {'codec.c', 'storage.c'}:
             continue

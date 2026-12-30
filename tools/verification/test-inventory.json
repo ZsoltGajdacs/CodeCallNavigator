@@ -13889,9 +13889,10 @@
         "native",
         "profile",
         "release",
-        "cli"
+        "cli",
+        "blood"
       ],
-      "purpose": "canvas gpu frame completion Guard constant compositor layer count during dense graph pan to prevent per-card offscreen targets.",
+      "purpose": "Guard constant compositor layer count and compare GPU-complete Rune and Blood submissions on identical dense and copied saved geometry. Only native profiling can detect frame drops and glyph buffer overflow.",
       "serial_group": "profiling-machine"
     },
     {

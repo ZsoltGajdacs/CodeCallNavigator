@@ -1,0 +1,55 @@
+namespace ccn_ui
+
+priv extern service GraphMetal {
+    fn attach(host:u64) -> u64 = "ccn_graph_attach"
+    fn upload(handle:u64,items:[f32]) -> u64 = "ccn_graph_upload"
+    fn count(handle:u64) -> u64 = "ccn_graph_count"
+    fn detach(handle:u64) -> u64 = "ccn_graph_detach"
+}
+
+// All points stay local to the graph. The native pass applies the viewport
+// origin and backing scale. It has no graph IDs or access to desktop state.
+priv struct MetalBatch { data:Vec<f32> = [] }
+
+priv fn metal_color(mut batch:MetalBatch,c:ui.Color) {
+    batch.data.push(c.r)
+    batch.data.push(c.g)
+    batch.data.push(c.b)
+    batch.data.push(c.a)
+}
+
+priv fn metal_point(mut batch:MetalBatch,p:ccn_desktop.Point,offset:ccn_desktop.Point) {
+    batch.data.push((p.x+offset.x).to_f32())
+    batch.data.push((p.y+offset.y).to_f32())
+}
+
+priv fn prepare_metal(mut batch:MetalBatch,scene:ccn_desktop.VisibleScene,offset:ccn_desktop.Point,
+    viewport:ui.Rect,bg:ui.Color,styles:[EdgePaint]) -> bool {
+    batch.data.clear()
+    batch.data.push(viewport.x)
+    batch.data.push(viewport.y)
+    batch.data.push(viewport.w)
+    batch.data.push(viewport.h)
+    metal_color(mut batch,bg)
+    for line in scene.strokes {
+        if line.edge >= styles.len() { return false }
+        let paint = styles[line.edge]
+        metal_point(mut batch,line.start,offset)
+        metal_point(mut batch,line.end,offset)
+        batch.data.push(0.0)
+        batch.data.push(0.0)
+        batch.data.push(paint.width)
+        batch.data.push(0.0)
+        metal_color(mut batch,paint.ink)
+    }
+    for arrow in scene.arrows {
+        if arrow.edge >= styles.len() { return false }
+        metal_point(mut batch,arrow.tip,offset)
+        metal_point(mut batch,arrow.left,offset)
+        metal_point(mut batch,arrow.right,offset)
+        batch.data.push(0.0)
+        batch.data.push(1.0)
+        metal_color(mut batch,styles[arrow.edge].ink)
+    }
+    true
+}
