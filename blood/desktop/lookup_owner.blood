@@ -1,0 +1,179 @@
+namespace ccn_desktop
+
+pub enum LookupAction {
+    Query(str, LookupTab), Step(bool), Choose(u64), Activate(u64), Close, Retry, File(str)
+    InspectPage(InspectorSection, bool), Neighbor(InspectorSection, u64), RetryInspector
+    Source(Origin), Flow
+}
+
+priv struct LookupState {
+    epoch: u64 = 0
+    serial: u64 = 0
+    search_id: u64 = 0
+    inspector_id: u64 = 0
+    filter: str = ""
+    changing: bool = false
+    search: SearchView = SearchView {}
+    inspector: InspectorView = InspectorView {}
+    facts: Option<Inspection> = .None
+    reveal: Option<RevealRequest> = .None
+}
+
+priv fn lookup_search(state: LookupState) -> SearchView { state.search.clone() }
+priv fn lookup_inspector(state: LookupState) -> InspectorView { state.inspector.clone() }
+
+priv fn lookup_request(desk: Desktop) -> SearchRequest {
+    let search = desk.lookup.search
+    SearchRequest { serial: desk.lookup.search_id, text: search.text.clone(), tab: search.tab, page: search.page,
+        filter: desk.navigation.filter.clone() }
+}
+
+priv fn lookup_submit(mut desk: Desktop, text: str, tab: LookupTab, page: u64) {
+    lookup_cancel_reveal(mut desk)
+    desk.lookup.serial += 1
+    desk.lookup.search_id = desk.lookup.serial
+    desk.lookup.search = SearchView { open: true, text: text.clone(), tab, page }
+    if desk.loaded.is_none() || ccn_core.search_query(text).is_empty() {
+        cancel_browse(mut desk,.Search)
+        return
+    }
+    desk.lookup.search.loading = true
+    let request = lookup_request(desk)
+    queue_browse(mut desk,.Search(move request))
+}
+
+priv fn lookup_close(mut desk: Desktop) {
+    lookup_cancel_reveal(mut desk)
+    if desk.lookup.search.loading { cancel_browse(mut desk,.Search) }
+    desk.lookup.search.loading = false
+    desk.lookup.search.open = false
+    desk.lookup.search_id = 0
+}
+
+priv fn lookup_inspect(mut desk: Desktop) {
+    desk.lookup.facts = .None
+    desk.lookup.inspector_id = 0
+    let .Some(loaded) = desk.loaded else {
+        desk.lookup.inspector = InspectorView {}
+        cancel_browse(mut desk,.Inspect)
+        return
+    }
+    desk.lookup.inspector = inspector_summary(loaded.graph,desk.selection)
+    let .Some(id) = desk.lookup.inspector.symbol else {
+        cancel_browse(mut desk,.Inspect)
+        return
+    }
+    desk.lookup.serial += 1
+    desk.lookup.inspector_id = desk.lookup.serial
+    desk.lookup.inspector.loading = true
+    let request = InspectRequest { serial: desk.lookup.inspector_id, symbol: id.clone(), filter: desk.navigation.filter.clone() }
+    queue_browse(mut desk,.Inspect(move request))
+}
+
+priv fn lookup_selection(mut desk: Desktop) {
+    if desk.lookup.changing { return }
+    lookup_cancel_reveal(mut desk)
+    let filter = filter_json(desk.navigation.filter)
+    let changed = desk.lookup.epoch != desk.epoch || desk.lookup.filter != filter
+    desk.lookup.epoch = desk.epoch
+    desk.lookup.filter = move filter
+    if changed {
+        if desk.lookup.search.open {
+            let text = desk.lookup.search.text.clone()
+            let tab = desk.lookup.search.tab
+            lookup_submit(mut desk,text,tab,0)
+        } else {
+            desk.lookup.search = SearchView {}
+        }
+    }
+    if changed || desk.lookup.inspector.symbol != desk.selection { lookup_inspect(mut desk) }
+}
+
+priv fn lookup_action(mut desk: Desktop, command: LookupAction) -> bool {
+    match command {
+        .Query(text,tab) => {
+            if !desk.lookup.search.open { let _ = dispatch(mut desk,.Source(.Close)) }
+            lookup_submit(mut desk,text,tab,0)
+        },
+        .Step(forward) => {
+            let search = desk.lookup.search
+            if !search.open || search.loading || (forward && !search.more) || (!forward && search.page == 0) { return false }
+            let page = if forward { search.page+1 } else { search.page-1 }
+            let text = search.text.clone()
+            let tab = search.tab
+            lookup_submit(mut desk,text,tab,page)
+        },
+        .Choose(index) => {
+            if !desk.lookup.search.open || index >= desk.lookup.search.rows.len() { return false }
+            desk.lookup.search.selected = index
+        },
+        .Activate(index) => return lookup_activate(mut desk,index),
+        .Close => {
+            if !desk.lookup.search.open && !desk.lookup.search.revealing { return false }
+            lookup_close(mut desk)
+        },
+        .Retry => {
+            if !desk.lookup.search.open || desk.lookup.search.problem.is_none() { return false }
+            let current = lookup_request(desk)
+            lookup_submit(mut desk,current.text,current.tab,current.page)
+        },
+        .File(path) => return lookup_file(mut desk,path),
+        .InspectPage(section,forward) => return lookup_page(mut desk,section,forward),
+        .Neighbor(section,index) => return lookup_neighbor(mut desk,section,index),
+        .RetryInspector => {
+            if desk.lookup.inspector.problem.is_none() { return false }
+            lookup_inspect(mut desk)
+        },
+        .Source(origin) => {
+            if !desk.lookup.inspector.can_source { return false }
+            let id = desk.lookup.inspector.symbol.clone() ?? return false
+            return dispatch(mut desk,.Source(.Open(.Symbol(move id,origin))))
+        },
+        .Flow => {
+            if !desk.lookup.inspector.can_flow { return false }
+            let id = desk.lookup.inspector.symbol.clone() ?? return false
+            return dispatch(mut desk,.ShowFlow(move id))
+        },
+    }
+    true
+}
+
+priv fn deliver_lookup(mut desk: Desktop, request: BrowseWork, move output: Result<BrowseOutput,ClientError>) -> bool {
+    match request {
+        .Search(query) => {
+            if !desk.lookup.search.loading || query.serial != desk.lookup.search_id { return false }
+            desk.lookup.search.loading = false
+            match output {
+                .Ok(.Search(page)) => desk.lookup.search = move page,
+                .Err(reason) => desk.lookup.search.problem = .Some(move reason),
+                _ => return false,
+            }
+        },
+        .Inspect(query) => {
+            if !desk.lookup.inspector.loading || query.serial != desk.lookup.inspector_id ||
+                desk.selection != .Some(query.symbol.clone()) { return false }
+            desk.lookup.inspector.loading = false
+            match output {
+                .Ok(.Inspect(data)) => {
+                    desk.lookup.inspector = move data.view
+                    desk.lookup.facts = .Some(move data.facts)
+                },
+                .Err(reason) => desk.lookup.inspector.problem = .Some(move reason),
+                _ => return false,
+            }
+        },
+        .Reveal(query) => {
+            let .Some(pending) = desk.lookup.reveal else { return false }
+            if pending.serial != query.serial { return false }
+            desk.lookup.reveal = .None
+            desk.lookup.search.revealing = false
+            match output {
+                .Ok(.Reveal(result)) => return lookup_apply(mut desk,result),
+                .Err(reason) => desk.lookup.search.problem = .Some(move reason),
+                _ => return false,
+            }
+        },
+        _ => return false,
+    }
+    true
+}

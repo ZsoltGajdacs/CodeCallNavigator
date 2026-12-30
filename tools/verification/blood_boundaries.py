@@ -32,7 +32,7 @@ def _package_spec(member):
     fields = f'name: "{name}" entry: "{name}.main" caps: {caps}'
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
     if member == 'desktop':
-        dep += ', Dep { name: "motion", source: .Blood }'
+        dep += ', Dep { name: "motion", source: .Blood }, Dep { name: "syntax", source: .Blood }'
         fields += ''' ffi: Ffi {
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
                       "ccn_proc_close", "ccn_proc_pause", "ccn_sql_open", "ccn_sql_close",
@@ -53,7 +53,8 @@ def _package_spec(member):
         dep = 'Dep { name: "jsonrpc", source: .Blood }'
     if member == 'core' and not dependency:
         dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }'
-    return f'Package {{ {fields} deps: [{dep}] }}'
+    tests = 'test_deps: [Dep { name: "fuzzy", source: .Blood }]' if member == 'desktop' else ''
+    return f'Package {{ {fields} deps: [{dep}] {tests} }}'
 
 
 def check_manifest(member, text):

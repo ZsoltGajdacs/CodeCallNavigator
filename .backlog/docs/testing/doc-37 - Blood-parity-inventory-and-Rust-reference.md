@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T09:00:27Z'
+updated_date: '2026-12-30T09:19:11Z'
 ---
 ## TASK-150 reference and restore
 
@@ -616,3 +616,11 @@ The Rust projection example uses src/projection/geometry.rs and geometry_dot.rs.
 Blood now uses the 0.0.26 SDK motion.sample spring with Rune's independent settling thresholds and explicit frame time. Tests cover interrupted transitions, port anchoring, ghosts, reduced motion, file bounds, cursor zoom, measured label changes, preserved geometry after timeout and stale worker rejection. SceneIndex tests cover zoom limits, 300 cards and 6,000 edges, overlapping targets, padded clipping, dash phase, arrow tangents, and pan without rebuilding the index. Replace custom route/index code only with matching cubic, clipping and hit results. Frame publication still copies scene values pending TASK-214.
 
 Blood 0.0.26 macOS arm64 focused final changes-nlzp496t passed 19 stages with 112 desktop units and 33 integration cases. Setup 11.23 s, compilation 160.42 s, tests 104.28 s, cleanup 2.58 s, other 0.24 s. The Linux image now provisions Graphviz from the existing checked release source. Full native and cloud verification remain at the phase boundary.
+
+## TASK-191 explorer, lookup, inspection and source
+
+DesktopBrowse and DesktopLookup exercise the Rust and Blood CLIs on the same saved graphs. Against src/explorer, search.rs, inspector.rs and source_popup, verified lazy child loading, symlink leaves, root and generation changes, directory retry, 64 same-name results across three pages, filter widening and undo, file and class activation, reciprocal reveal, linked roots, neighbor paging and parallel relationships with original edge offsets. The source worker retains analyzed CRLF and live normalized content separately. Byte and line tests cover Unicode, invalid locations, selection direction, copy, syntax, cancellation, delayed hover and stale close. Clipboard and color mapping remain with UI.
+
+Blood 0.0.26 macOS arm64 focused final changes-v__b9vy2 passed 18 stages with 130 desktop units and 36 integration cases. Setup 10.96 s, compilation 160.61 s, tests 105.87 s, cleanup 2.59 s, other 0.20 s. Native and cloud checks remain at the phase boundary.
+
+For 10,000 candidates the worker substring sample took 0.104 ms for Blood indexed symbol lookup after a 1.512 ms index build, 0.718 ms for loaded explorer filtering, 0.271 ms for SDK fuzzy and 0.200 ms for SDK exact. These are single in-process samples of the Rust-compatible paths, excluding IPC. Both SDK modes changed equal-name order and Unicode final sigma matching. Keep fuzzy test-only until all six cases preserve offsets. The SDK lexer covers Rust and TypeScript. Retain the Java and C# scanner and TSX masking until standard support passes multiline and exact byte tests. Native styling remains unverified.

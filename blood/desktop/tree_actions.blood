@@ -1,0 +1,154 @@
+namespace ccn_desktop
+
+pub enum ExplorerAction {
+    Root(str,u64), Tick(u64), Refresh, Toggle(str), Select(str),
+    Activate(str), Open(str), Retry(str), Filter(str), Revealed,
+}
+
+// Store all missing directories locally. The shared worker holds only the
+// next request, so expanding another folder never supersedes a sibling.
+priv fn tree_update(mut desk: Desktop) {
+    tree_rebuild(mut desk.tree)
+    if desk.tree.active.is_some() || desk.tree.queue.is_empty() { return }
+    let path = desk.tree.queue.remove(0) ?? return
+    let request = DirectoryRequest { root: desk.tree.root.clone(), generation: desk.tree.generation, path }
+    desk.tree.active = .Some(request.clone())
+    queue_browse(mut desk,.Directory(move request))
+}
+
+priv fn tree_reset(mut desk: Desktop, draft: str) {
+    lookup_cancel_reveal(mut desk)
+    if desk.source.address is .Some(.File(_)) || desk.hover.address is .Some(.File(_)) {
+        close_preview(mut desk)
+    }
+    cancel_browse(mut desk,.Directory)
+    let generation = desk.tree.generation+1
+    let serial = desk.tree.serial+1
+    let filter = desk.tree.filter.clone()
+    desk.tree = TreeState { draft: draft.clone(), generation, serial, filter }
+}
+
+priv fn tree_refresh(mut desk: Desktop) {
+    cancel_browse(mut desk,.Directory)
+    desk.tree.generation += 1
+    desk.tree.active = .None
+    desk.tree.queue.clear()
+    desk.tree.directories.clear()
+    desk.tree.revealing = true
+    tree_update(mut desk)
+}
+
+priv fn explorer_open(mut desk: Desktop) {
+    let path = if desk.settings.root.trim().is_empty() { desk.project.clone() } else { project_identity(desk.settings.root) }
+    if path != desk.tree.root {
+        tree_reset(mut desk,path)
+        desk.tree.root = path
+    } else { desk.tree.token = .None }
+    tree_refresh(mut desk)
+    explorer_selection(mut desk)
+}
+
+priv fn deliver_directory(mut desk: Desktop, request: DirectoryRequest,
+    move output: Result<DirectoryResult,ClientError>) -> bool {
+    let .Some(current) = desk.tree.active else { return false }
+    if current != request || request.generation != desk.tree.generation || request.root != desk.tree.root { return false }
+    desk.tree.active = .None
+    let root = request.path == request.root
+    let canonical = ""
+    let folder = match move output {
+        .Ok(result) => {
+            if root { canonical = move result.canonical }
+            tree_prune(mut desk.tree,request.path,result.entries)
+            TreeDirectory.Ready(move result.entries)
+        },
+        .Err(reason) => TreeDirectory.Failed(move reason.message),
+    }
+    desk.tree.directories.insert(request.path.clone(),move folder)
+    if root && desk.tree.canonical != canonical {
+        desk.tree.canonical = move canonical
+        desk.tree.token = .None
+        explorer_selection(mut desk)
+    } else { tree_update(mut desk) }
+    true
+}
+
+priv fn tree_has_file(state: TreeState, path: str) -> bool {
+    for row in state.rows {
+        if row.path == path && (row.kind == .File || row.kind == .Symlink) { return true }
+    }
+    false
+}
+
+priv fn tree_select(mut state: TreeState, path: str) {
+    state.selected = [path.clone()]
+    state.revealing = false
+    state.reveal = .None
+    for i in 0..state.rows.len() {
+        let selected = state.rows[i].path == path
+        state.rows[i].selected = selected
+    }
+    state.serial += 1
+}
+
+priv fn explorer_action(mut desk: Desktop, command: ExplorerAction) -> bool {
+    match command {
+        .Root(raw,now) => {
+            let path = project_identity(raw)
+            if path == desk.tree.draft { return false }
+            tree_reset(mut desk,path)
+            if !path.is_empty() { desk.tree.deadline = .Some(now+150) }
+        },
+        .Tick(now) => {
+            let deadline = desk.tree.deadline ?? return false
+            if now < deadline { return false }
+            desk.tree.deadline = .None
+            desk.tree.root = desk.tree.draft.clone()
+            tree_update(mut desk)
+            explorer_selection(mut desk)
+        },
+        .Refresh => {
+            if desk.tree.root.is_empty() { return false }
+            tree_refresh(mut desk)
+        },
+        .Toggle(path) => {
+            let directory = false
+            for row in desk.tree.rows {
+                if row.path == path && row.kind == .Directory { directory = true }
+            }
+            if !directory { return false }
+            if !desk.tree.expanded.remove(path) { desk.tree.expanded.insert(path.clone()) }
+            tree_update(mut desk)
+        },
+        .Select(path) => {
+            if !tree_has_file(desk.tree,path) { return false }
+            tree_select(mut desk.tree,path)
+        },
+        .Activate(path) => {
+            if !tree_has_file(desk.tree,path) { return false }
+            let file = if desk.tree.canonical.is_empty() { path.clone() }
+                else { tree_translate(path,desk.tree.root,desk.tree.canonical) }
+            return lookup_file(mut desk,file)
+        },
+        .Open(path) => {
+            if !tree_has_file(desk.tree,path) { return false }
+            return dispatch(mut desk,.Source(.Open(.File(path.clone()))))
+        },
+        .Retry(path) => {
+            if !(desk.tree.directories.get_view(path) is .Some(.Failed(_))) { return false }
+            let _ = desk.tree.directories.remove(path)
+            tree_update(mut desk)
+        },
+        .Filter(text) => {
+            if desk.tree.filter == text { return false }
+            desk.tree.filter = text.clone()
+            tree_update(mut desk)
+        },
+        .Revealed => {
+            if desk.tree.reveal.is_none() { return false }
+            desk.tree.revealing = false
+            desk.tree.reveal = .None
+            desk.tree.serial += 1
+        },
+    }
+    true
+}

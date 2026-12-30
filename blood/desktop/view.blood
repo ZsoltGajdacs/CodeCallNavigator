@@ -1,6 +1,10 @@
 namespace ccn_desktop
 
 pub struct Prepared {
+    explorer: ExplorerView
+    search: SearchView
+    inspector: InspectorView
+    source: SourcePreview
     canvas: CanvasFrame
     connection: Option<ConnectionPage>
     projection: Option<Projection>
@@ -55,7 +59,9 @@ pub fn publish(desk: Desktop, frame: Frame, metrics: TextMetrics) -> std.sync.Sh
     nav.camera = desk.camera
     let connection = if desk.connection.is_some() { desk.connection.clone() } else { desk.canvas.previous_connection.clone() }
     let projection = if desk.projection.is_some() { desk.projection.clone() } else { desk.canvas.previous.clone() }
-    std.sync.Shared.new(Prepared { canvas: canvas_frame(desk.canvas), connection, projection, projection_error: desk.projection_error.clone(), grouping: desk.grouping,
+    std.sync.Shared.new(Prepared {
+        explorer: explorer_view(desk.tree), search: lookup_search(desk.lookup),
+        inspector: lookup_inspector(desk.lookup), source: desk.source.clone(), canvas: canvas_frame(desk.canvas), connection, projection, projection_error: desk.projection_error.clone(), grouping: desk.grouping,
         builds: build_view(desk), refresh: refresh_view(desk), settings: desk.settings.clone(), navigation: nav,
         saving: storage_busy(desk.store), retained: desk.store.marker.is_some(), storage_error: desk.store.error.clone(),
         preview_file, layout: desk.layout, epoch: desk.epoch, camera: desk.camera, revision: desk.revision, project: desk.project.clone(),

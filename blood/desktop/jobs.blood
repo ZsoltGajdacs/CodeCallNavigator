@@ -3,7 +3,7 @@ namespace ccn_desktop
 @derive(Copy)
 pub struct Camera { x: f64 = 24.0, y: f64 = 24.0, zoom: f64 = 1.0 }
 priv struct Loaded { descriptor: Descriptor, inventory: NavigationInventory, graph: ccn_core.GraphIndex, report: Option<AnalysisReport> = .None }
-priv enum Work { Connections(ConnectionRequest), Project(ProjectionRequest), Discover(str), ClearCache, Open, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str) }
+priv enum Work { Browse(BrowseWork), Connections(ConnectionRequest), Project(ProjectionRequest), Discover(str), ClearCache, Open, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str) }
 priv struct Job {
     id: u64
     epoch: u64
@@ -14,13 +14,17 @@ priv struct Job {
     work: Work
     metrics: LayoutMetrics = LayoutMetrics {}
 }
-priv enum Output { Connected(ConnectionPage, Scene), Projected(Projection, Scene), Discovered(str, Vec<ccn_core.BuildTarget>), Cleared(str), Adopt(Loaded), Preview(SourceText) }
+priv enum Output { Browsed(BrowseOutput), Connected(ConnectionPage, Scene), Projected(Projection, Scene), Discovered(str, Vec<ccn_core.BuildTarget>), Cleared(str), Adopt(Loaded), Preview(SourceText) }
 priv struct Completion { job: Job, result: Result<Output, ClientError> }
 
 priv fn schedule(mut desk: Desktop, engine: str, descriptor: Descriptor, work: Work) -> Job fails { ClientError } {
     if desk.closing || engine.is_empty() { fail protocol("Desktop unavailable") }
     let id = desk.sequence + 1
     match work {
+        .Browse(request) => {
+            desk.browse.id = id
+            desk.browse.active = .Some(browse_kind(request))
+        },
         .Connections(_) | .Project(_) | .Preview(_) => {
             if desk.saved != .Some(descriptor.clone()) { fail protocol("Inactive project") }
             if work is .Project(_) || work is .Connections(_) { desk.projection_id = id }
@@ -121,6 +125,7 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
     desk.preview = .None
     reset_scene(mut desk)
     desk.epoch += 1
+    reset_browse(mut desk)
     desk.revision += 1
     true
 }
@@ -129,6 +134,14 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
     let Completion { job, result } = move done
     if desk.closing || desk.epoch != job.epoch || desk.saved != job.binding { return false }
     match job.work {
+        .Browse(work) => {
+            if job.id != desk.browse.id { return false }
+            let value: Result<BrowseOutput,ClientError> = match result {
+                .Ok(.Browsed(data)) => .Ok(move data), .Err(e) => .Err(move e),
+                _ => .Err(protocol("Expected a browser reply")),
+            }
+            if !finish_browse(mut desk,work,move value) { return false }
+        },
         .Project(_) | .Connections(_) => {
             if job.id != desk.projection_id { return false }
             desk.projection_id = 0
@@ -147,6 +160,7 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
                 .Err(reason) => reject_scene(mut desk, move reason),
                 _ => return false,
             }
+            explorer_selection(mut desk)
         },
         .Preview(_) => {
             if job.id != desk.preview_id { return false }

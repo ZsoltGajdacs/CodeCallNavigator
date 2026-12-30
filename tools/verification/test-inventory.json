@@ -25258,6 +25258,69 @@
       "purpose": "Compare projected self-loop, parallel and disconnected dot geometry with the real Rust desktop and prove process timeout and recovery."
     },
     {
+      "id": "tests/test_blood_desktop_lookup.py::DesktopLookup.test_paged_search_reveal_and_inspect_linked_snapshot",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_lookup.py",
+      "test_name": "test_blood_desktop_lookup.DesktopLookup.test_paged_search_reveal_and_inspect_linked_snapshot",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Prove linked-root search and inspector identities across CLI pages and filtered graph activation."
+    },
+    {
+      "id": "tests/test_blood_desktop_browse.py::DesktopBrowse.test_lazy_tree_and_superseded_source",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_browse.py",
+      "test_name": "test_blood_desktop_browse.DesktopBrowse.test_lazy_tree_and_superseded_source",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Resolve real symlink leaves and live and immutable source using both engines during stale deliveries."
+    },
+    {
+      "id": "tests/test_blood_desktop_browse.py::DesktopBrowse.test_compare_sdk_rankings",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_browse.py",
+      "test_name": "test_blood_desktop_browse.DesktopBrowse.test_compare_sdk_rankings",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Compare the real SDK matcher with indexed symbol search and project filtering on identical inputs."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

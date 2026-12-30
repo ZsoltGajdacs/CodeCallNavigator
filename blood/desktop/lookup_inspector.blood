@@ -1,0 +1,161 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum InspectorSection { Callers, Callees, Relationships }
+
+pub struct InspectorNeighbor {
+    symbol: str
+    label: str
+    signature: str
+    file: str
+    line: u32
+}
+pub struct InspectorEdge {
+    index: u32
+    edge: BoundaryEdge
+    source: str
+    target: str
+}
+pub struct InspectorView {
+    symbol: Option<str> = .None
+    label: str = ""
+    signature: str = ""
+    language: str = ""
+    kind: str = ""
+    file: str = ""
+    line: u32 = 0
+    body_unavailable: bool = false
+    framework_entry: bool = false
+    can_source: bool = false
+    can_flow: bool = false
+    incoming: Vec<InspectorNeighbor> = []
+    outgoing: Vec<InspectorNeighbor> = []
+    relationships: Vec<InspectorEdge> = []
+    caller_count: u64 = 0
+    callee_count: u64 = 0
+    relationship_count: u64 = 0
+    caller_page: u64 = 0
+    callee_page: u64 = 0
+    relationship_page: u64 = 0
+    roots: Vec<str> = []
+    diagnostics: Vec<str> = []
+    provenance: str = ""
+    loading: bool = false
+    problem: Option<ClientError> = .None
+}
+
+priv struct InspectRequest { serial: u64, symbol: str, filter: SavedFilter }
+priv struct InspectorData { view: InspectorView, facts: Inspection }
+
+// Keep only offsets and CLI classifications for subsequent pages. In
+// particular, no incident edge or source evidence is copied into every frame.
+priv fn inspector_neighbors(graph: ccn_core.GraphIndex, indices: [u32], page: u64) -> Vec<InspectorNeighbor> {
+    let rows = Vec.new<InspectorNeighbor>()
+    let first = page*LOOKUP_LIMIT
+    let end = std.num.min(indices.len(), first+LOOKUP_LIMIT)
+    for i in first..end {
+        let n = graph.data.nodes[indices[i].to_u64()]
+        rows.push(InspectorNeighbor { symbol: n.id.clone(), label: n.label.clone(), signature: n.signature.clone(),
+            file: n.file.clone(), line: n.line })
+    }
+    rows
+}
+
+priv fn inspector_page(mut view: InspectorView, graph: ccn_core.GraphIndex, facts: Inspection) fails { ClientError } {
+    view.caller_count = facts.incoming.len()
+    view.callee_count = facts.outgoing.len()
+    view.relationship_count = facts.relationships.len()
+    view.incoming = inspector_neighbors(graph, facts.incoming, view.caller_page)
+    view.outgoing = inspector_neighbors(graph, facts.outgoing, view.callee_page)
+    view.relationships.clear()
+    let first = view.relationship_page*LOOKUP_LIMIT
+    let end = std.num.min(facts.relationships.len(), first+LOOKUP_LIMIT)
+    for i in first..end {
+        let index = facts.relationships[i]
+        let label = facts.classifications.lookup(index) ?? fail protocol("Missing inspector classification")
+        let row = connection_evidence(graph, index)?
+        let relation = relation_count(label, row.count.to_u64())
+        row.classification = BoundaryClass { kind: saved_relationship(relation.kind), resolution: saved_resolution(relation.resolution) }
+        let edge = graph.data.edges[index.to_u64()]
+        view.relationships.push(InspectorEdge { index, edge: move row,
+            source: graph.data.nodes[edge.source.to_u64()].label.clone(),
+            target: graph.data.nodes[edge.target.to_u64()].label.clone() })
+    }
+}
+
+priv fn inspector_summary(graph: ccn_core.GraphIndex, symbol: Option<str>) -> InspectorView {
+    let view = InspectorView { roots: graph.data.roots.clone(), diagnostics: graph.data.diagnostics.clone(),
+        provenance: graph.data.engine_versions.clone() }
+    let id = symbol ?? return view
+    let index = ccn_core.node_index(graph,id) ?? return view
+    let node = graph.data.nodes[index.to_u64()]
+    view.symbol = .Some(id.clone())
+    view.label = node.label.clone()
+    view.signature = node.signature.clone()
+    view.language = node.language.clone()
+    view.kind = node.kind.clone()
+    view.file = node.file.clone()
+    view.line = node.line
+    view.body_unavailable = node.body_unavailable
+    if graph.data.entry_points is .Some(entries) { view.framework_entry = entries.framework_entries.contains(id) }
+    view
+}
+
+priv fn query_inspector(mut client: QueryClient, request: InspectRequest, cancelled: () -> bool)
+    -> InspectorData needs { Processes } fails { ClientError } {
+    let fields = "{\"symbol\":${std.json.encode(request.symbol)},\"filter\":${filter_json(request.filter)}}"
+    let reply = query_cli(mut client, .Inspect, fields, cancelled)?
+    let .Inspect(facts) = reply.answer else { fail protocol("Expected inspector facts") }
+    let .Some(graph) = client.graph else { fail protocol("Missing inspector snapshot") }
+    let view = inspector_summary(graph, .Some(request.symbol.clone()))
+    if client.capabilities is .Some(caps) {
+        view.can_flow = available(caps,.Flow) && caps.flow_languages.contains(view.language) && !view.body_unavailable
+        view.can_source = !view.file.is_empty() && available(caps,.Source)
+    }
+    inspector_page(mut view, graph, facts)?
+    InspectorData { view, facts: move facts }
+}
+
+priv fn inspector_step(mut page: u64, count: u64, forward: bool) -> bool {
+    if forward {
+        if (page+1)*LOOKUP_LIMIT >= count { return false }
+        page += 1
+    } else {
+        if page == 0 { return false }
+        page -= 1
+    }
+    true
+}
+
+priv fn lookup_page(mut desk: Desktop, section: InspectorSection, forward: bool) -> bool {
+    let .Some(loaded) = desk.loaded else { return false }
+    let .Some(facts) = desk.lookup.facts else { return false }
+    let view = desk.lookup.inspector.clone()
+    let changed = match section {
+        .Callers => inspector_step(mut view.caller_page,view.caller_count,forward),
+        .Callees => inspector_step(mut view.callee_page,view.callee_count,forward),
+        .Relationships => inspector_step(mut view.relationship_page,view.relationship_count,forward),
+    }
+    if !changed { return false }
+    match try inspector_page(mut view,loaded.graph,facts) {
+        .Ok(_) => desk.lookup.inspector = move view,
+        .Err(reason) => desk.lookup.inspector.problem = .Some(move reason),
+    }
+    true
+}
+
+priv fn lookup_neighbor(mut desk: Desktop, section: InspectorSection, index: u64) -> bool {
+    let view = desk.lookup.inspector
+    let symbol = match section {
+        .Callers => {
+            if index >= view.incoming.len() { return false }
+            view.incoming[index].symbol.clone()
+        },
+        .Callees => {
+            if index >= view.outgoing.len() { return false }
+            view.outgoing[index].symbol.clone()
+        },
+        .Relationships => return false,
+    }
+    dispatch(mut desk,.Inspect(move symbol))
+}

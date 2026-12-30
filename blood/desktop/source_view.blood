@@ -1,0 +1,118 @@
+namespace ccn_desktop
+
+// Byte offsets are absolute, half-open UTF-8 ranges in content. The LF is
+// outside a line, and only display_end trims CR. Selection uses the original
+// bytes, including CRLF in generation-bound source.
+@derive(Copy, Eq)
+pub enum SourceRole { Keyword, Type, Number, Comment, String, Function, Property, Punctuation, Parameter, Operator, Variable }
+
+@derive(Copy)
+pub struct SourceHighlight { start: u64, end: u64, role: SourceRole }
+
+@derive(Copy)
+pub struct SourceLine { start: u64, end: u64, display_end: u64, first: u64 = 0, count: u64 = 0 }
+
+pub struct SourceView {
+    file: str = ""
+    origin: Origin = .Analyzed
+    symbol: Option<str> = .None
+    content: str = ""
+    lines: Vec<SourceLine> = []
+    spans: Vec<SourceHighlight> = []
+    max_columns: u64 = 0
+    target: u64 = 0
+    warning: Option<str> = .None
+}
+
+priv fn source_slice(view: SourceView, start: u64, end: u64) -> str fails { ClientError } {
+    if start > end || end > view.content.len() || !std.text.is_char_boundary(view.content, start) ||
+        !std.text.is_char_boundary(view.content, end) { fail protocol("Invalid UTF-8 source selection") }
+    view.content[start..end].clone()
+}
+
+// LF belongs to the preceding line. EOF belongs to the last line even
+// when the file ends with a newline and that line is empty.
+priv fn source_line_index(view: SourceView, offset: u64) -> u64 fails { ClientError } {
+    if offset > view.content.len() || !std.text.is_char_boundary(view.content, offset) || view.lines.is_empty() {
+        fail protocol("Invalid source position")
+    }
+    let low = 0u64
+    let high = view.lines.len()
+    while high-low > 1 {
+        let mid = low+(high-low)/2
+        if view.lines[mid].start <= offset { low = mid } else { high = mid }
+    }
+    low
+}
+
+priv fn source_line(text: str, start: u64, end: u64) -> SourceLine {
+    let display = end
+    while display > start && text.byte(display-1) == 13 { display -= 1 }
+    SourceLine { start, end, display_end: display }
+}
+
+priv fn source_lines(mut view: SourceView, text: str, cancelled: () -> bool) fails { ClientError } {
+    let start = 0u64
+    let width = 0u64
+    let poll = 0u64
+    for scalar in std.text.char_indices(text) {
+        let i = scalar.0
+        if i >= poll {
+            if cancelled() { fail job_stopped() }
+            poll = i+4096
+        }
+        let b = text.byte(i)
+        if b == 10 {
+            view.lines.push(source_line(text, start, i))
+            view.max_columns = std.num.max(view.max_columns, width)
+            start = i+1
+            width = 0
+        } else if b == 9 { width += 4 }
+        else if b < 128 { width += 1 }
+        else { width += 2 }
+    }
+    view.lines.push(source_line(text, start, text.len()))
+    view.max_columns = std.num.max(view.max_columns, width)
+}
+
+priv fn prepare_source(text: SourceText, cancelled: () -> bool) -> SourceView fails { ClientError } {
+    if cancelled() { fail job_stopped() }
+    let origin: Origin = match text.origin {
+        "live" => .Live, "analyzed" => .Analyzed, _ => fail protocol("Invalid source origin"),
+    }
+    if text.content.len() > ccn_core.MAX_SOURCE_BYTES {
+        fail ClientError { kind: .Limit, message: "Source exceeds the 16 MiB preview limit" }
+    }
+    let view = SourceView { file: text.file.clone(), symbol: text.symbol.clone(), origin }
+    source_lines(mut view, text.content, cancelled)?
+    if text.line is .Some(requested) {
+        if requested == 0 || requested > view.lines.len() {
+            view.warning = .Some("The recorded method line is unavailable in this file; showing its beginning.")
+        } else { view.target = requested-1 }
+    }
+    source_highlight(mut view, text.file, text.content, cancelled)?
+    view.content = text.content.clone()
+    view
+}
+
+priv fn query_source(mut client: QueryClient, request: SourceAddress, cancelled: () -> bool)
+    -> SourceView needs { Processes } fails { ClientError } {
+    let reply = match request {
+        .File(path) => query_cli(mut client, .LiveSource, "{\"path\":${std.json.encode(path)}}", cancelled)?,
+        .Symbol(symbol, origin) => {
+            let tag = if origin == .Analyzed { "analyzed" } else { "live" }
+            let fields = "{\"symbol\":${std.json.encode(symbol)},\"origin\":\"$tag\"}"
+            query_cli(mut client, .Source, fields, cancelled)?
+        },
+    }
+    let .Source(text) = reply.answer else { fail protocol("Expected source content") }
+    if request is .Symbol(symbol, origin) {
+        let .Some(graph) = client.graph else { fail protocol("Missing source snapshot") }
+        let index = ccn_core.node_index(graph, symbol) ?? fail protocol("Unknown source symbol")
+        let node = graph.data.nodes[index.to_u64()]
+        if text.line != .Some(node.line.to_u64()) || (origin == .Analyzed && text.file != node.file) {
+            fail protocol("Source location does not match the saved declaration")
+        }
+    } else if text.symbol.is_some() || text.line.is_some() { fail protocol("Unexpected symbol for live file") }
+    prepare_source(text, cancelled)?
+}

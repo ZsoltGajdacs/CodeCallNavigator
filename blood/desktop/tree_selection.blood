@@ -1,0 +1,84 @@
+namespace ccn_desktop
+
+@derive(Eq)
+priv struct TreeSelection {
+    epoch: u64
+    visual: Option<str>
+    member: Option<str>
+    focus: Option<SavedFocus>
+    files: Vec<str>
+}
+
+priv fn tree_member_file(desk: Desktop, member: u32, mut paths: Set<str>) {
+    let .Some(loaded) = desk.loaded else { return }
+    if member.to_u64() >= loaded.graph.data.nodes.len() { return }
+    let file = loaded.graph.data.nodes[member.to_u64()].file
+    if !file.is_empty() { let _ = paths.insert(std.path.normalize(file)) }
+}
+
+priv fn tree_card_files(desk: Desktop, card: Card, mut paths: Set<str>) {
+    for file in card.files {
+        if !file.path.is_empty() { let _ = paths.insert(std.path.normalize(file.path)) }
+    }
+    if card.member is .Some(member) { tree_member_file(desk,member,mut paths) }
+}
+
+priv fn tree_visual_files(desk: Desktop, projection: Projection, visual: str, mut paths: Set<str>) {
+    for card in projection.nodes {
+        if card.key == visual { tree_card_files(desk,card,mut paths) }
+    }
+}
+
+priv fn tree_selected_files(desk: Desktop, visual: Option<str>) -> Vec<str> {
+    let paths = Set.new<str>()
+    if visual is .Some(key) {
+        if desk.connection is .Some(page) { tree_visual_files(desk,page.canvas.projection,key,mut paths) }
+        else if desk.projection is .Some(view) { tree_visual_files(desk,view,key,mut paths) }
+    }
+    if paths.is_empty() && desk.selection is .Some(symbol) && desk.loaded is .Some(loaded) {
+        if ccn_core.node_index(loaded.graph,symbol) is .Some(id) { tree_member_file(desk,id,mut paths) }
+    }
+    if paths.is_empty() && desk.navigation.focus_target is .Some(focus) {
+        if focus is .FileClasses(file) { let _ = paths.insert(std.path.normalize(file)) }
+        else if desk.projection is .Some(view) {
+            for card in view.nodes {
+                if view.focus_keys.contains(card.key) { tree_card_files(desk,card,mut paths) }
+            }
+        }
+    }
+    let files = paths.items()
+    files.sort()
+    files
+}
+
+priv fn tree_highlight(mut state: TreeState, files: [str]) {
+    state.selected.clear()
+    for file in files {
+        let path = if state.canonical.is_empty() || tree_under(file,state.root) { file.clone() }
+            else { tree_translate(file,state.canonical,state.root) }
+        if !tree_under(path,state.root) || path == state.root || state.selected.contains(path) { continue }
+        state.selected.push(path.clone())
+        let ancestor = path
+        while (try std.path.parent(ancestor)) is .Ok(parent) {
+            if parent == state.root || !tree_under(parent,state.root) { break }
+            state.expanded.insert(parent.clone())
+            ancestor = parent
+        }
+    }
+    state.selected.sort()
+    state.revealing = !state.selected.is_empty()
+}
+
+// A manual tree click does not edit graph navigation. A later layout
+// completion with the same selection and file set must not undo the click.
+priv fn explorer_selection(mut desk: Desktop) {
+    if desk.tree.root.is_empty() { return }
+    let visual: Option<str> = if desk.here.mode == .Project { .None } else { desk.connections.selected.clone() }
+    let files = tree_selected_files(desk,visual)
+    let token = TreeSelection { epoch: desk.epoch, visual, member: desk.selection.clone(),
+        focus: desk.navigation.focus_target.clone(), files }
+    if desk.tree.token is .Some(old) && old == token { return }
+    tree_highlight(mut desk.tree,token.files)
+    desk.tree.token = .Some(move token)
+    tree_update(mut desk)
+}

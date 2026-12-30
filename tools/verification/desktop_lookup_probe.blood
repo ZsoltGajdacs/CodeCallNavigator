@@ -1,0 +1,160 @@
+namespace ccn_desktop
+
+// Staged only in desktop-probe. Every accepted transition and all queried
+// facts go through the normal owner, bounded queue and real CLI workers.
+@derive(std.Json)
+priv struct LookupReport {
+    generation: str
+    symbols: Vec<str> = []
+    hidden: Vec<str> = []
+    pages: Vec<u64> = []
+    entry: Vec<str> = []
+    linked: str = ""
+    incoming: Vec<str> = []
+    outgoing: Vec<str> = []
+    offsets: Vec<u32> = []
+    sites: Vec<str> = []
+    parallel: Vec<BoundaryEdge> = []
+}
+
+priv fn probe_lookup_step(mut desk: Desktop, workers: Workers, engine: str, action: Action)
+    needs { Processes } fails { ClientError } {
+    if !dispatch(mut desk,action) { fail protocol("Lookup command rejected") }
+    drain_browse(mut desk,workers,engine)?
+    if desk.lookup.search.problem is .Some(e) { fail e.clone() }
+    if desk.lookup.inspector.problem is .Some(e) { fail e.clone() }
+    if desk.lookup.search.loading || desk.lookup.search.revealing || desk.lookup.inspector.loading {
+        fail protocol("Lookup remained pending")
+    }
+}
+
+priv fn probe_lookup_pages(mut desk: Desktop, workers: Workers, engine: str, mut report: LookupReport)
+    needs { Processes } fails { ClientError } {
+    if !dispatch(mut desk,.Lookup(.Query("discard",.All))) { fail protocol("Cannot queue first search") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Query("clone",.Methods)))?
+    loop {
+        let view = lookup_search(desk.lookup)
+        if view.page != report.pages.len() || view.page > 2 { fail protocol("Wrong method page") }
+        report.pages.push(view.rows.len())
+        for row in view.rows {
+            let .Method(id) = row.target else { fail protocol("Expected a method") }
+            report.symbols.push(id.clone())
+            if row.hidden { report.hidden.push(id.clone()) }
+        }
+        if !view.more { break }
+        probe_lookup_step(mut desk,workers,engine,.Lookup(.Step(true)))?
+    }
+    if dispatch(mut desk,.Lookup(.Step(true))) { fail protocol("Advanced past the last page") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Step(false)))?
+    if desk.lookup.search.page != 1 || desk.lookup.search.rows.len() != 30 { fail protocol("Lost middle search page") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Query("HiddenMethod",.Methods)))?
+    if desk.lookup.search.rows.len() != 1 || !desk.lookup.search.rows[0].hidden { fail protocol("Lost hidden method") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Activate(0)))?
+    if desk.selection != .Some("hidden") || !desk.navigation.filter.include_tests ||
+        desk.navigation.filter.include_generated { fail protocol("Incorrect hidden method visibility") }
+    probe_lookup_step(mut desk,workers,engine,.Back)?
+}
+
+priv fn probe_lookup_reveals(mut desk: Desktop, workers: Workers, engine: str, linked: str, mut report: LookupReport)
+    needs { Processes } fails { ClientError } {
+    let history = desk.past.len()
+    let path = "${desk.project}/hidden.rs"
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.File(path.clone())))?
+    if desk.lookup.search.message != "Current filters hide the classes in this file" || desk.past.len() != history {
+        fail protocol("Filtered file changed navigation")
+    }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Query("HiddenContainer",.Classes)))?
+    if desk.lookup.search.rows.len() != 1 || !desk.lookup.search.rows[0].hidden { fail protocol("Lost hidden class") }
+    let .Class { identity, count, .. } = desk.lookup.search.rows[0].target else { fail protocol("Expected class hit") }
+    let key = class_key(identity)
+    if count != 2 { fail protocol("Incomplete class") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Activate(0)))?
+    if desk.navigation.focus_target != .Some(.Group(key)) || !desk.navigation.filter.include_tests ||
+        !desk.navigation.filter.include_generated || desk.navigation.filter.include_unavailable {
+        fail protocol("Class reveal did not include both hidden members")
+    }
+    probe_lookup_step(mut desk,workers,engine,.Back)?
+    let file = "$linked/linked.rs"
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.File(file.clone())))?
+    if desk.navigation.focus_target != .Some(.FileClasses(file.clone())) { fail protocol("Linked file focus missing") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Query("LinkedMethod",.Methods)))?
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Activate(0)))?
+    report.linked = desk.lookup.inspector.file.clone()
+    if desk.lookup.inspector.symbol != .Some("b") || !desk.lookup.inspector.can_source {
+        fail protocol("Missing linked symbol")
+    }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Query("External",.EntryPoints)))?
+    if desk.lookup.search.rows.len() != 1 { fail protocol("Expected a reverse entry match") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Activate(0)))?
+    if desk.here.mode != .EntryPoints || desk.navigation.entry_point != .Some("a") { fail protocol("Entry activation failed") }
+    report.entry = desk.navigation.entry_witness.clone()
+    if !desk.lookup.inspector.framework_entry || desk.lookup.inspector.symbol != .Some("a") {
+        fail protocol("Incorrect framework entry inspector")
+    }
+}
+
+priv fn probe_lookup_inspector(mut desk: Desktop, mut report: LookupReport) fails { ClientError } {
+    for section in [InspectorSection.Callers, InspectorSection.Callees, InspectorSection.Relationships] {
+        let page = 0u64
+        loop {
+            let view = lookup_inspector(desk.lookup)
+            if view.problem.is_some() || page > 5 { fail protocol("Malformed inspector page") }
+            match section {
+                .Callers => {
+                    for row in view.incoming { report.incoming.push(row.symbol.clone()) }
+                },
+                .Callees => {
+                    for row in view.outgoing { report.outgoing.push(row.symbol.clone()) }
+                },
+                .Relationships => {
+                    for row in view.relationships {
+                        report.offsets.push(row.index)
+                        report.sites.push(row.edge.provenance.clone())
+                        if row.edge.to == "b" { report.parallel.push(row.edge.clone()) }
+                    }
+                },
+            }
+            if !dispatch(mut desk,.Lookup(.InspectPage(section,true))) { break }
+            page += 1
+        }
+        while page > 0 {
+            if !dispatch(mut desk,.Lookup(.InspectPage(section,false))) { fail protocol("Missing previous inspector page") }
+            page -= 1
+        }
+    }
+}
+
+priv fn probe_lookup_case(workers: Workers, engine: str, project: str, linked: str)
+    -> str needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    let context = descriptor_for(project,[RootPath { name: "lib", path: linked.clone() }],.None)?
+    probe_submit(workers.foreground,schedule(mut desk,engine,context,.Open)?)?
+    let done = probe_success(workers.foreground)?
+    if !receive_job(mut desk,workers,move done) || desk.roots != context.roots { fail protocol("Linked open rejected") }
+    let report = LookupReport { generation: desk.generation.clone() }
+    probe_lookup_pages(mut desk,workers,engine,mut report)?
+    probe_lookup_reveals(mut desk,workers,engine,linked,mut report)?
+    probe_lookup_inspector(mut desk,mut report)?
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Neighbor(.Callees,0)))?
+    if report.outgoing.is_empty() || desk.lookup.inspector.symbol != .Some(report.outgoing[0].clone()) {
+        fail protocol("Inspector neighbor activation failed")
+    }
+    close_workspace(mut desk,workers)
+    std.json.encode(report)
+}
+
+priv fn lookup_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let project = std.sys.Env.arg(2) ?? return 2
+    let linked = std.sys.Env.arg(3) ?? return 2
+    with_workers({ workers =>
+        let outcome = try probe_lookup_case(workers,engine,project,linked)
+        stop_workers(workers)
+        let text = match outcome { .Ok(value) => value, .Err(error) => probe_error(error) }
+        let status: u8 = if outcome.is_err() { 1 } else { 0 }
+        match try std.sys.Stdio.write_out_no_sigpipe("$text\n") {
+            .Ok(_) => status,
+            .Err(_) => 3,
+        }
+    })
+}

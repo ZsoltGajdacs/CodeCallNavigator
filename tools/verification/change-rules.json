@@ -134,6 +134,9 @@
         "tools/verification/desktop_observe_probe.blood",
         "tools/verification/desktop_session_probe.blood",
         "tools/verification/desktop_jobs_probe.blood",
+        "tools/verification/desktop_browse_probe.blood",
+        "tools/verification/desktop_lookup_probe.blood",
+        "tools/verification/desktop_fuzzy_probe.blood",
         "tools/verification/desktop_projection_reference.rs",
         "tools/verification/desktop_projection_probe.blood",
         "tools/verification/desktop_probe.blood"

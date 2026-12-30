@@ -1,0 +1,117 @@
+namespace ccn_desktop
+
+priv const LOOKUP_LIMIT: u64 = 30
+
+@derive(Copy, Eq)
+pub enum LookupTab { All, Classes, Methods, EntryPoints }
+
+pub enum LookupTarget {
+    Method(str)
+    Class { identity: SavedClass, count: u64, file_container: bool }
+    Entry(EntryMatch)
+}
+
+pub struct LookupRow {
+    name: str
+    detail: str
+    target: LookupTarget
+    hidden: bool = false
+}
+
+pub struct SearchView {
+    open: bool = false
+    text: str = ""
+    tab: LookupTab = .All
+    page: u64 = 0
+    selected: u64 = 0
+    rows: Vec<LookupRow> = []
+    more: bool = false
+    complete: bool = true
+    loading: bool = false
+    revealing: bool = false
+    message: str = ""
+    problem: Option<ClientError> = .None
+}
+
+priv struct SearchRequest {
+    serial: u64
+    text: str
+    tab: LookupTab
+    page: u64
+    filter: SavedFilter
+}
+
+// Annotate complete-index rows without changing the engine's ordering. A
+// class may span files, and same-named classes can belong to distinct builds.
+priv fn lookup_rows(graph: ccn_core.GraphIndex, matches: [MatchRow], filter: SavedFilter, cancelled: () -> bool)
+    -> Vec<LookupRow> fails { ClientError } {
+    let rows = Vec.new<LookupRow>()
+    let classes = Map.new<ccn_core.ClassIdentity,u64>()
+    let containers = Set.new<str>()
+    let counts = Vec.filled<u64>(matches.len(),0)
+    let visible = arch_nodes(filter)
+    for hit in matches {
+        let hidden = true
+        let target: LookupTarget = match hit.target {
+            .Method(symbol) => {
+                let id = connection_method(graph, symbol)?
+                hidden = !ccn_core.visible(graph, id, visible)
+                .Method(symbol.clone())
+            },
+            .Class { build, project, container, count, file_container } => {
+                let owner = ccn_core.ClassIdentity { build: build.clone(), project: project.clone(), container: container.clone() }
+                if count == 0 || classes.contains(owner) { fail protocol("Invalid class search hit") }
+                let _ = containers.insert(container.clone())
+                classes.insert(owner.clone(), rows.len())
+                .Class { identity: saved_class(owner), count, file_container }
+            },
+        }
+        rows.push(LookupRow { name: hit.name.clone(), detail: hit.detail.clone(), target, hidden })
+    }
+    if classes.len() == 0 { return rows }
+    for i in 0..graph.data.nodes.len() {
+        if i%1024 == 0 && cancelled() { fail job_stopped() }
+        if !containers.contains(graph.data.nodes[i].container) { continue }
+        let owner = ccn_core.class_identity(graph.data.nodes[i])
+        if classes.lookup(owner) is .Some(j) {
+            counts[j] += 1
+            if ccn_core.visible(graph,i.to_u32(),visible) { rows[j].hidden = false }
+        }
+    }
+    for i in 0..rows.len() {
+        if rows[i].target is .Class { count, .. } && counts[i] != count { fail protocol("Class size differs from snapshot") }
+    }
+    rows
+}
+
+priv fn query_search(mut client: QueryClient, request: SearchRequest, cancelled: () -> bool)
+    -> SearchView needs { Processes } fails { ClientError } {
+    if request.page > std.u64.MAX/LOOKUP_LIMIT { fail protocol("Invalid search page") }
+    let offset = request.page*LOOKUP_LIMIT
+    let page = SearchView { open: true, text: request.text.clone(), tab: request.tab, page: request.page }
+    if request.tab == .EntryPoints {
+        let selection = "{\"kind\":\"search\",\"text\":${std.json.encode(request.text)},\"offset\":$offset,\"limit\":30}"
+        let answer = connection_query(mut client,.EntryPoints,selection,request.filter,cancelled)?
+        let .EntrySearch(entries) = answer else { fail protocol("Expected entry matches") }
+        let .Some(graph) = client.graph else { fail protocol("Missing lookup snapshot") }
+        if entries.hits.len() > LOOKUP_LIMIT || (entries.more && entries.hits.is_empty()) {
+            fail protocol("Invalid entry point search page")
+        }
+        page.more = entries.more
+        page.complete = entries.complete
+        if !entries.metadata_available { page.message = entry_missing(false) }
+        for hit in entries.hits {
+            let item = entry_match(graph,hit)?
+            page.rows.push(LookupRow { name: item.name.clone(), detail: item.detail.clone(), target: .Entry(move item) })
+        }
+    } else {
+        let category = match request.tab { .Classes => "classes", .Methods => "methods", _ => "all" }
+        let fields = "{\"text\":${std.json.encode(request.text)},\"category\":\"$category\",\"offset\":$offset,\"limit\":30}"
+        let reply = query_cli(mut client,.Search,fields,cancelled)?
+        let .Search { rows, more, .. } = reply.answer else { fail protocol("Expected search matches") }
+        let .Some(graph) = client.graph else { fail protocol("Missing lookup snapshot") }
+        page.rows = lookup_rows(graph,rows,request.filter,cancelled)?
+        page.more = more
+    }
+    page
+}

@@ -1,0 +1,55 @@
+namespace ccn_desktop
+
+test "hover waits for a stable source target and an idle pointer before dismissal" {
+    let desk = desktop()
+    install_example(mut desk, job_context("/a","seed")?)?
+    assert dispatch(mut desk,.Source(.Hover(.File("/a/a"),10)))
+    assert dispatch(mut desk,.Source(.Hover(.File("/a/b"),300)))
+    assert !dispatch(mut desk,.Source(.Tick(699)))
+    assert dispatch(mut desk,.Source(.Tick(700)))
+    assert desk.source.address == .Some(.File("/a/b"))
+    assert desk.source.loading
+    assert dispatch(mut desk,.Source(.Interaction(true)))
+    assert dispatch(mut desk,.Source(.Leave(800)))
+    assert !dispatch(mut desk,.Source(.Tick(1100)))
+    assert dispatch(mut desk,.Source(.Interaction(false)))
+    assert dispatch(mut desk,.Source(.Tick(1101)))
+    assert desk.source.address.is_none()
+    assert desk.browse.queue.len() == 1
+}
+
+test "source copy respects byte boundaries and stale results cannot enter flow" {
+    let desk = desktop()
+    let context = job_context("/a","seed")?
+    install_example(mut desk,context)?
+    assert dispatch(mut desk,.ShowSource("method",.Analyzed))
+    let work = BrowseWork.Source(.Symbol("method",.Analyzed))
+    let job = schedule(mut desk,"cli",context,.Browse(work.clone()))?
+    assert deliver(mut desk,Completion { job, result: .Ok(.Browsed(.Source(SourceView { content:"xπ\r\n" }))) })
+    assert !dispatch(mut desk,.Source(.Select(0,2)))
+    assert dispatch(mut desk,.Source(.Select(5,1)))
+    assert dispatch(mut desk,.Source(.Copy))
+    assert desk.source.copy == .Some("π\r\n")
+    let stale = schedule(mut desk,"cli",context,.Browse(work.clone()))?
+    assert dispatch(mut desk,.ShowFlow("method"))
+    assert !deliver(mut desk,Completion { job: stale, result: .Err(protocol("late")) })
+    assert desk.source.address.is_none() && desk.pane == .Flow("method")
+}
+
+test "session restoration highlights the saved symbol and browses the draft independently" {
+    let desk = desktop()
+    let context = job_context("/active","old")?
+    let session = current_session(desk)
+    session.context = .Some(context.clone())
+    session.settings.root = "/draft"
+    session.navigation.selection = .Some("a")
+    assert restore_session(mut desk,Restored { session, loaded:.Some(loaded_example(context)?) })
+    assert desk.lookup.inspector.symbol == .Some("a") && desk.tree.root == "/draft"
+    assert desk.browse.queue.len() == 2
+    assert dispatch(mut desk,.Source(.Open(.File("/draft/main.rs"))))
+    assert dispatch(mut desk,.Lookup(.File("/draft/main.rs")))
+    assert dispatch(mut desk,.Explorer(.Root("/different",5)))
+    assert desk.lookup.reveal.is_none()
+    assert desk.source.address.is_none() && desk.browse.queue.len() == 1
+    assert desk.lookup.inspector.symbol == .Some("a")
+}

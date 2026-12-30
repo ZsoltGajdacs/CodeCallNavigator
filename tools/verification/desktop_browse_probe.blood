@@ -1,0 +1,77 @@
+namespace ccn_desktop
+
+priv fn drain_browse(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    let start = std.perf.now_ns()
+    while desk.browse.id != 0 || !desk.browse.queue.is_empty() {
+        pump_browse(mut desk,workers,engine)
+        if std.perf.now_ns()-start > 30000000000 { fail protocol("Browse deadline expired") }
+        if desk.browse.id != 0 { Processes.pause() }
+    }
+}
+
+priv fn check_preview(desk: Desktop, origin: Origin, expected: str) fails { ClientError } {
+    if desk.source.problem is .Some(reason) { fail reason.clone() }
+    let .Some(view) = desk.source.view else { fail protocol("No source") }
+    if view.origin != origin || view.content != expected || view.spans.is_empty() { fail protocol("Wrong source, origin or syntax") }
+}
+
+priv fn browse_case(workers: Workers, engine: str, project: str) needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    let file = "$project/main.rs"
+    let folder = "$project/sub"
+    if !dispatch(mut desk,.Explorer(.Root(project.clone(),0))) || !dispatch(mut desk,.Explorer(.Tick(150))) {
+        fail protocol("Cannot start explorer")
+    }
+    drain_browse(mut desk,workers,engine)?
+    let link = false
+    for row in desk.tree.rows {
+        if row.kind == .Symlink && row.label == "alias" { link = true }
+        if row.depth != 0 { fail protocol("Eagerly expanded directory") }
+    }
+    if !link || dispatch(mut desk,.Explorer(.Toggle("$project/alias"))) ||
+        !dispatch(mut desk,.Explorer(.Toggle(folder.clone()))) { fail protocol("Invalid explorer folder") }
+    drain_browse(mut desk,workers,engine)?
+    if !tree_has_file(desk.tree,"$folder/child") || !dispatch(mut desk,.Explorer(.Open(file.clone()))) {
+        fail protocol("Missing file")
+    }
+    drain_browse(mut desk,workers,engine)?
+    check_preview(desk,.Live,"fn live() {}\n")?
+    probe_open(mut desk,workers,engine,project)?
+    drain_browse(mut desk,workers,engine)?
+    if !dispatch(mut desk,.Source(.Hover(.File(file.clone()),10))) || !dispatch(mut desk,.Source(.Tick(410))) {
+        fail protocol("Cannot start hover")
+    }
+    pump_browse(mut desk,workers,engine)
+    let late = probe_success(workers.preview)?
+    if !dispatch(mut desk,.ShowSource("a",.Analyzed)) || receive_job(mut desk,workers,move late) {
+        fail protocol("Stale hover was accepted")
+    }
+    drain_browse(mut desk,workers,engine)?
+    check_preview(desk,.Analyzed,"fn π() {}\r\n")?
+    if !dispatch(mut desk,.Source(.Select(3,5))) || !dispatch(mut desk,.Source(.Copy)) ||
+        desk.source.copy != .Some("π") { fail protocol("Wrong copy range") }
+    if !dispatch(mut desk,.ShowSource("a",.Live)) { fail protocol("Live symbol unavailable") }
+    drain_browse(mut desk,workers,engine)?
+    check_preview(desk,.Live,"fn live() {}\n")?
+    if !dispatch(mut desk,.Source(.Open(.File("$project/missing")))) { fail protocol("Missing file rejected") }
+    drain_browse(mut desk,workers,engine)?
+    if !desk.source.can_retry || !dispatch(mut desk,.Source(.Retry)) { fail protocol("Missing file is not retryable") }
+    pump_browse(mut desk,workers,engine)
+    if !dispatch(mut desk,.Source(.Close)) { fail protocol("Cannot close") }
+    pump_browse(mut desk,workers,engine)
+    if desk.source.address.is_some() || desk.browse.id != 0 || desk.source.problem.is_some() { fail protocol("Preview reopened") }
+}
+
+priv fn browse_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let project = std.sys.Env.arg(2) ?? return 2
+    with_workers({ workers =>
+        let outcome = try browse_case(workers,engine,project)
+        stop_workers(workers)
+        if outcome is .Err(reason) {
+            let _ = try std.sys.Stdio.write_out_no_sigpipe(probe_error(reason))
+            return 1
+        }
+        0
+    })
+}

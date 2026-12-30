@@ -220,14 +220,22 @@ def stage_desktop_probe(source: Path, workspace: Path):
     # and test scheduler grant out of both production binaries.
     stage_desktop_command(source, workspace)
     desktop = workspace / 'desktop'
-    for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood', 'desktop_session_probe.blood',
+    for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood', 'desktop_browse_probe.blood', 'desktop_fuzzy_probe.blood',
+                  'desktop_lookup_probe.blood', 'desktop_session_probe.blood',
                   'desktop_workflow_probe.blood', 'desktop_observe_probe.blood', 'desktop_projection_probe.blood'):
         shutil.copyfile(ROOT / 'tools/verification' / probe, desktop / probe)
     manifest = desktop / 'package.blood'
     manifest.write_text(manifest.read_text().replace('caps: [.Stdio, .Env, .Fs]', 'caps: [.Stdio, .Env, .Fs, .Scheduler]'))
+    # Only the benchmark executable imports the test-only fuzzy matcher.
+    manifest.write_text(manifest.read_text().replace(']\n    test_deps: [Dep { name: "fuzzy"', ', Dep { name: "fuzzy"'))
+    lock = workspace / 'package.lock'
+    lock.write_text(lock.read_text().replace('path: "pkg/fuzzy"\n      test_only: true', 'path: "pkg/fuzzy"'))
     main = desktop / 'main.blood'
     entry = """provide { Processes, SessionDb, std.tasks.PoolTasks } {
         match std.sys.Env.arg(0) {
+            .Some("browse") => browse_probe(),
+            .Some("lookup") => lookup_probe(),
+            .Some("fuzzy") => fuzzy_probe(),
             .Some("jobs") => jobs_probe(),
             .Some("workspace") => workspace_probe(),
             .Some("workflow") => workflow_probe(),

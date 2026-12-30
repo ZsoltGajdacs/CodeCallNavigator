@@ -94,6 +94,7 @@ priv fn restore_session(mut desk: Desktop, move restored: Restored) -> bool {
     desk.auto_fit = false
     desk.past.clear()
     desk.future.clear()
+    reset_browse(mut desk)
     true
 }
 

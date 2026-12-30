@@ -1,0 +1,135 @@
+namespace ccn_desktop
+
+@derive(Eq)
+pub enum SourceAddress {
+    Symbol(str, Origin)
+    File(str)
+}
+pub enum SourceAction {
+    Open(SourceAddress), Hover(SourceAddress, u64), Leave(u64), Tick(u64), Close, Pin(bool),
+    Interaction(bool), Select(u64, u64), Copy, Scroll(Point), Retry,
+}
+priv enum BrowseWork {
+    Source(SourceAddress)
+    Search(SearchRequest)
+    Inspect(InspectRequest)
+    Reveal(RevealRequest)
+    Directory(DirectoryRequest)
+}
+priv enum BrowseOutput {
+    Source(SourceView)
+    Search(SearchView)
+    Inspect(InspectorData)
+    Reveal(RevealResult)
+    Directory(DirectoryResult)
+}
+
+@derive(Copy, Eq)
+priv enum BrowseKind { Source, Search, Inspect, Reveal, Directory }
+priv struct BrowseState {
+    queue: Vec<BrowseWork> = []
+    active: Option<BrowseKind> = .None
+    id: u64 = 0
+}
+
+priv fn reset_browse(mut desk: Desktop) {
+    desk.browse = BrowseState {}
+    desk.lookup = LookupState {}
+    close_preview(mut desk)
+    explorer_open(mut desk)
+    lookup_selection(mut desk)
+}
+
+priv fn browse_kind(work: BrowseWork) -> BrowseKind {
+    match work {
+        .Source(_) => .Source, .Search(_) => .Search, .Inspect(_) => .Inspect,
+        .Reveal(_) => .Reveal, .Directory(_) => .Directory,
+    }
+}
+
+// One pending operation per purpose. Superseding a hover never loses a
+// partially loaded directory or a search in progress.
+priv fn cancel_browse(mut desk: Desktop, kind: BrowseKind) {
+    if desk.browse.active == .Some(kind) {
+        desk.browse.active = .None
+        desk.browse.id = 0
+    }
+    for i in 0..desk.browse.queue.len() {
+        if browse_kind(desk.browse.queue[i]) == kind {
+            let _ = try desk.browse.queue.remove(i)
+            break
+        }
+    }
+}
+
+priv fn queue_browse(mut desk: Desktop, move work: BrowseWork) {
+    cancel_browse(mut desk,browse_kind(work))
+    desk.browse.queue.push(move work)
+}
+
+priv fn browse_context(desk: Desktop, work: BrowseWork) -> Descriptor fails { ClientError } {
+    let path = match work {
+        .Directory(req) => req.root.clone(),
+        .Source(.File(_)) => desk.tree.root.clone(),
+        _ => return desk.saved.clone() ?? fail protocol("Open a saved graph first"),
+    }
+    if desk.saved.is_some() && (path == desk.project || path.is_empty() || desk.settings.active_folder == .Some(path.clone())) {
+        return descriptor_for(desk.project,desk.roots,.None)?
+    }
+    descriptor_for(path,[],.None)?
+}
+
+priv fn browse_query(mut client: QueryClient, work: BrowseWork, cancelled: () -> bool)
+    -> BrowseOutput needs { Processes } fails { ClientError } {
+    if !(work is .Directory(_)) && !(work is .Source(.File(_))) && client.graph.is_none() {
+        let _ = query_cli(mut client,.Snapshot,"{}",cancelled)?
+    }
+    match work {
+        .Directory(req) => .Directory(query_directory(mut client,req,cancelled)?),
+        .Source(req) => .Source(query_source(mut client,req,cancelled)?),
+        .Search(req) => .Search(query_search(mut client,req,cancelled)?),
+        .Inspect(req) => .Inspect(query_inspector(mut client,req,cancelled)?),
+        .Reveal(req) => .Reveal(query_reveal(mut client,req,cancelled)?),
+    }
+}
+
+priv fn finish_browse(mut desk: Desktop, work: BrowseWork, move output: Result<BrowseOutput,ClientError>) -> bool {
+    desk.browse.id = 0
+    desk.browse.active = .None
+    if work is .Directory(req) {
+        let value: Result<DirectoryResult,ClientError> = match output {
+            .Ok(.Directory(data)) => .Ok(move data), .Err(e) => .Err(move e),
+            _ => .Err(protocol("Expected a directory")),
+        }
+        return deliver_directory(mut desk,req,move value)
+    }
+    if work is .Source(address) {
+        if desk.source.address != .Some(address.clone()) { return false }
+        desk.source.loading = false
+        match output {
+            .Ok(.Source(view)) => desk.source.view = .Some(move view),
+            .Err(e) => desk.source.problem = .Some(move e),
+            _ => desk.source.problem = .Some(protocol("Expected source")),
+        }
+        desk.source.can_retry = desk.source.problem.is_some()
+        return true
+    }
+    deliver_lookup(mut desk,work,move output)
+}
+
+priv fn submit_browse(mut desk: Desktop, lane: WorkerLane, engine: str, work: BrowseWork) fails { ClientError } {
+    let context = browse_context(desk,work)?
+    let job = schedule(mut desk,engine,context,.Browse(work.clone()))?
+    if !submit(lane,move job) { fail transport_error("Preview worker stopped") }
+}
+
+priv fn pump_browse(mut desk: Desktop, workers: Workers, engine: str) {
+    if desk.closing { return }
+    if desk.browse.id == 0 && desk.preview_id == 0 && lane_busy(workers.preview) { invalidate(workers.preview) }
+    if poll(workers.preview) is .Some(reply) { let _ = receive_job(mut desk,workers,move reply) }
+    if desk.browse.id != 0 || desk.preview_id != 0 { return }
+    let work = desk.browse.queue.remove(0) ?? return
+    if (try submit_browse(mut desk,workers.preview,engine,work)) is .Err(reason) {
+        if finish_browse(mut desk,work,.Err(move reason)) { desk.revision += 1 }
+    }
+}

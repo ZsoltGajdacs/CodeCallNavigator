@@ -1,0 +1,134 @@
+namespace ccn_desktop
+
+priv fn lookup_fixture() -> ccn_core.GraphIndex fails { ccn_core.InvalidGraph } {
+    let graph = ccn_core.GraphData {
+        nodes: [
+            ccn_core.Node { id: "z", label: "run", container: "T", project: "one", file: "/root/t", is_test: true },
+            ccn_core.Node { id: "a", label: "run", container: "T", project: "two", file: "/root/a" },
+            ccn_core.Node { id: "g", label: "run", container: "T", project: "one", file: "/root/t", is_generated: true }
+        ]
+    }
+    ccn_core.graph_index(move graph)?
+}
+
+test "lookup retains exact engine ordering and scopes hidden classes to one project" {
+    let graph = lookup_fixture()?
+    let matches: Vec<MatchRow> = [
+        MatchRow { name: "run", detail: "test", target: .Method("z") },
+        MatchRow { name: "run", detail: "main", target: .Method("a") },
+        MatchRow { name: "T", detail: "one", target: .Class { build: "", project: "one", container: "T",
+            count: 2, file_container: false } }
+    ]
+    let rows = lookup_rows(graph, matches, SavedFilter {}, { => false })?
+    assert rows.len() == 3 && rows[0].hidden && !rows[1].hidden && rows[2].hidden
+    assert rows[0].detail == "test" && rows[1].detail == "main"
+    let owner = SavedClass { build: "", project: "one", container: "T" }
+    let target = RevealTarget.Class(owner.clone(), 2)
+    let revealed = lookup_revealed(graph, target, [2,0])?
+    assert revealed.include_tests && revealed.include_generated && !revealed.include_unavailable
+    assert revealed.focus == .Some(.Group(class_key(owner)))
+    assert (try lookup_revealed(graph, target, [1,2])).is_err()
+    assert (try lookup_revealed(graph, target, [0,0])).is_err()
+    assert (try lookup_revealed(graph, target, [0])).is_err()
+}
+
+test "file preflight preserves filters and distinguishes absent from hidden before navigation" {
+    let graph = lookup_fixture()?
+    let hidden = lookup_revealed(graph, .File("/root/t"), [])?
+    let missing = lookup_revealed(graph, .File("/root/z"), [])?
+    assert hidden.focus.is_none() && hidden.message == "Current filters hide the classes in this file"
+    assert missing.focus.is_none() && missing.message == "No analyzed classes for this file"
+    let visible = lookup_revealed(graph, .File("/root/a"), [1])?
+    assert visible.focus == .Some(.FileClasses("/root/a"))
+    assert (try lookup_revealed(graph, .File("/root/a"), [0])).is_err()
+}
+
+test "lookup close, superseded search and intervening graph selection reject stale results" {
+    let desk = desktop()
+    install_example(mut desk, job_context("/demo", "A")?)?
+    assert dispatch(mut desk, .Lookup(.Query("a", .Methods)))
+    let prior = lookup_request(desk)
+    assert dispatch(mut desk, .Lookup(.Query("z", .All)))
+    assert !deliver_lookup(mut desk, .Search(prior), .Err(protocol("late")))
+    assert desk.lookup.search.loading && desk.lookup.search.problem.is_none()
+    let second = lookup_request(desk)
+    assert dispatch(mut desk, .Lookup(.Close))
+    assert !deliver_lookup(mut desk, .Search(second), .Err(protocol("closed")))
+    assert dispatch(mut desk, .Lookup(.File("/demo/file")))
+    let request = desk.lookup.reveal.clone() ?? fail protocol("Expected preflight")
+    assert dispatch(mut desk, .Inspect("z"))
+    assert !deliver_lookup(mut desk, .Reveal(request), .Err(protocol("ignored")))
+    assert desk.selection == .Some("z")
+}
+
+test "lookup activation of a method is one history step and reaches the inspector" {
+    let desk = desktop()
+    install_example(mut desk, job_context("/demo", "A")?)?
+    assert dispatch(mut desk, .Navigate(.Boundaries))
+    let count = desk.past.len()
+    assert dispatch(mut desk, .Lookup(.Query("a", .Methods)))
+    let rows = lookup_rows(navigation_graph()?, [MatchRow { name: "method", detail: "", target: .Method("a") }],
+        SavedFilter {}, { => false })?
+    let request = lookup_request(desk)
+    assert deliver_lookup(mut desk, .Search(request), .Ok(.Search(SearchView { open: true, rows })))
+    assert dispatch(mut desk, .Lookup(.Activate(0)))
+    assert desk.selection == .Some("a") && desk.here.mode == .Project && desk.past.len() == count+1
+    assert desk.lookup.inspector.symbol == .Some("a")
+    assert !desk.lookup.search.open && dispatch(mut desk, .Back)
+    assert desk.here.mode == .Boundaries
+}
+
+test "class activation widens only necessary filters and undo recovers the prior visibility" {
+    let desk = desktop()
+    let context = job_context("/demo","A")?
+    let job = schedule(mut desk,"cli",context,.Open)?
+    let graph = lookup_fixture()?
+    let result = lookup_revealed(graph,.Class(SavedClass { build: "", project: "one", container: "T" },2),[0,2])?
+    let loaded = Loaded { descriptor: context, inventory: navigation_inventory(graph), graph }
+    assert deliver(mut desk,Completion { job, result: .Ok(.Adopt(move loaded)) })
+    assert lookup_apply(mut desk,result)
+    assert desk.navigation.focus_target == result.focus && desk.navigation.filter.include_generated
+    assert desk.navigation.filter.include_tests && !desk.navigation.filter.include_unavailable
+    assert dispatch(mut desk,.Back)
+    assert !desk.navigation.filter.include_tests && !desk.navigation.filter.include_generated
+}
+
+test "inspector rejects an earlier request for the same symbol after a selection round trip" {
+    let desk = desktop()
+    install_example(mut desk, job_context("/demo","A")?)?
+    assert dispatch(mut desk,.Inspect("z"))
+    let old = InspectRequest { symbol: "z", serial: desk.lookup.inspector_id, filter: SavedFilter {} }
+    assert dispatch(mut desk,.Inspect("a"))
+    assert dispatch(mut desk,.Inspect("z"))
+    assert !deliver_lookup(mut desk,.Inspect(old),.Err(protocol("old inspector")))
+    assert desk.lookup.inspector.loading && desk.lookup.inspector.problem.is_none()
+}
+
+test "inspector keeps parallel edges, original indices and evidence across page boundaries" {
+    let data = ccn_core.GraphData {
+        nodes: [ccn_core.Node { id: "a", label: "entry" }, ccn_core.Node { id: "b", label: "neighbor" }]
+    }
+    for i in 0..31 {
+        data.edges.push(ccn_core.Edge { source: 0, target: 1, count: 1, certainty: .Possible,
+            provenance: "edge-${i}", evidence: [ccn_core.RelationshipEvidence {
+                rule: "rule", version: 1, invocation: ccn_core.SourceSite { file: "a", line: 12 }, semantics: "possible-invocation"
+            }] })
+    }
+    let graph = ccn_core.graph_index(move data)?
+    let facts = Inspection { incoming: [], outgoing: [1], relationships: [],
+        classifications: Map.new<u32,ccn_core.RelationshipClassification>() }
+    for i in 0..31 {
+        let id = (30u64-i).to_u32()
+        facts.relationships.push(id)
+        facts.classifications.insert(id, graph.classifications[id.to_u64()])
+    }
+    let view = InspectorView {}
+    inspector_page(mut view, graph, facts)?
+    assert view.outgoing.len() == 1 && view.outgoing[0].symbol == "b" && view.relationships.len() == 30
+    assert view.relationship_count == 31 && view.relationships[0].index == 30
+    view.relationship_page = 1
+    inspector_page(mut view, graph, facts)?
+    assert view.relationships.len() == 1 && view.relationships[0].index == 0
+    assert view.relationships[0].edge.provenance == "edge-0"
+    assert view.relationships[0].edge.evidence[0].invocation.line == 12
+}

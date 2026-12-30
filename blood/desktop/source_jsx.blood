@@ -1,0 +1,128 @@
+namespace ccn_desktop
+
+// WebScript understands closing tags, but an apostrophe in JSX prose can
+// begin a string. Mask prose with one space per byte before lexing. Keep the
+// original bytes for line numbering, selections, copy and displayed content.
+priv fn jsx_expression(text: str, at: u64, regex: bool) -> bool {
+    let i = at
+    while i > 0 && std.text.is_ascii_space(text.byte(i-1)) { i -= 1 }
+    if i == 0 { return true }
+    let b = text.byte(i-1)
+    if b == '=' || b == '>' || b == '(' || b == '[' || b == ',' || b == '?' || b == ':' ||
+        b == ';' || b == '{' || b == '!' || b == '&' || b == '|' { return true }
+    let end = i
+    while i > 0 && std.text.is_ascii_alpha(text.byte(i-1)) { i -= 1 }
+    if i == end || end-i > 6 { return false }
+    let word = text[i..end]
+    word == "return" || word == "yield" || (regex && (word == "throw" || word == "case" || word == "await"))
+}
+
+priv fn jsx_regex(text: str, at: u64) -> Option<u64> {
+    if text.byte(at) != '/' || !jsx_expression(text, at, true) { return .None }
+    let bracket = false
+    let i = at+1
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 10 || b == 13 { return .None }
+        if b == '/' && !bracket { return .Some(i+1) }
+        if b == '[' { bracket = true }
+        if b == ']' { bracket = false }
+        if b == 92 { i += 1 }
+        i += 1
+    }
+    .None
+}
+
+priv fn jsx_delimited(text: str, start: u64, params: bool) -> Option<u64> {
+    let i = start
+    let depth = 0u64
+    while i < text.len() {
+        if source_literal(text, i, false, true) is .Some(end) {
+            i = end
+            continue
+        }
+        let b = text.byte(i)
+        if depth == 0 && ((params && b == ')') || (!params && b == '>')) { return .Some(i+1) }
+        if (params && b == '(') || (!params && b == '{') { depth += 1 }
+        if depth > 0 && ((params && b == ')') || (!params && b == '}')) { depth -= 1 }
+        i += 1
+    }
+    .None
+}
+
+priv fn jsx_arrow(text: str, start: u64) -> bool {
+    let i = start
+    while i < text.len() && std.text.is_ascii_space(text.byte(i)) { i += 1 }
+    if i >= text.len() || text.byte(i) != '(' { return false }
+    i = jsx_delimited(text, i+1, true) ?? return false
+    while i < text.len() && std.text.is_ascii_space(text.byte(i)) { i += 1 }
+    i+1 < text.len() && text.byte(i) == '=' && text.byte(i+1) == '>'
+}
+
+priv fn jsx_tag(text: str, at: u64, mut stack: Vec<u64>) -> Option<u64> {
+    let i = at+1
+    let closing = i < text.len() && text.byte(i) == '/'
+    if closing { i += 1 }
+    if i >= text.len() { return .None }
+    if text.byte(i) != '>' {
+        if !std.text.is_alphabetic(std.text.decode_char_bounded(text, i, text.len()).c) { return .None }
+        while i < text.len() {
+            let b = text.byte(i)
+            let next = std.text.decode_char_bounded(text, i, text.len())
+            if b == '>' || b == '/' || std.text.is_whitespace(next.c) { break }
+            if b != '_' && b != '.' && b != ':' && b != '-' && !std.text.is_alphanumeric(next.c) { return .None }
+            i += next.len
+        }
+    }
+    let end = jsx_delimited(text, i, false) ?? return .None
+    if jsx_arrow(text, end) { return .None }
+    if closing { let _ = try stack.pop() }
+    else if text.byte(end-2) != '/' { stack.push(0) }
+    .Some(end)
+}
+
+priv fn source_jsx(text: str, cancelled: () -> bool) -> str fails { ClientError } {
+    let masked = Vec.new<u8>()
+    masked.push_str(text)
+    // A zero frame is element prose. Positive frames hold nested expression
+    // brace depth so that JSX inside a ternary can return to its expression.
+    let stack = Vec.new<u64>()
+    let i = 0u64
+    let poll = 0u64
+    while i < text.len() {
+        if i >= poll {
+            if cancelled() { fail job_stopped() }
+            poll = i+4096
+        }
+        let b = text.byte(i)
+        let n = stack.len()
+        let prose = n > 0 && stack[n-1] == 0
+        if b == '<' && (prose || jsx_expression(text, i, false)) {
+            if jsx_tag(text, i, mut stack) is .Some(end) {
+                i = end
+                continue
+            }
+        }
+        if prose {
+            if b == '{' { stack.push(1) }
+            else if b != 10 && b != 13 { masked[i] = 32 }
+        } else if source_comment(text, i) is .Some(end) {
+            i = end
+            continue
+        } else if source_literal(text, i, false, true) is .Some(end) {
+            i = end
+            continue
+        } else if jsx_regex(text, i) is .Some(end) {
+            i = end
+            continue
+        } else if n > 0 {
+            if b == '{' { stack[n-1] += 1 }
+            if b == '}' {
+                stack[n-1] -= 1
+                if stack[n-1] == 0 { let _ = try stack.pop() }
+            }
+        }
+        i += 1
+    }
+    std.bytes.to_str(masked) ?? fail protocol("Invalid JSX boundaries")
+}

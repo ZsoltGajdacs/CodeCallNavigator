@@ -1,0 +1,62 @@
+namespace ccn_desktop
+
+// The standard lexer supplies Rust and TypeScript roles. The extension
+// switch is intentionally narrower than syntax.lang_from_name: files outside
+// the five supported source languages are still selectable plain text.
+priv fn source_tone(tone: syntax.Tone) -> Option<SourceRole> {
+    match tone {
+        .Keyword => .Some(.Keyword), .StringLit => .Some(.String), .Comment => .Some(.Comment),
+        .Number | .Constant => .Some(.Number), .Type => .Some(.Type), .Function => .Some(.Function),
+        .Property => .Some(.Property), .Parameter => .Some(.Parameter), .Variable => .Some(.Variable),
+        .Operator => .Some(.Operator), .Punctuation => .Some(.Punctuation), _ => .None,
+    }
+}
+
+priv fn source_mark(mut view: SourceView, index: u64, start: u64, end: u64, role: SourceRole) {
+    if start >= end { return }
+    let n = view.spans.len()
+    if view.lines[index].count > 0 && view.spans[n-1].end == start && view.spans[n-1].role == role {
+        view.spans[n-1].end = end
+        return
+    }
+    view.lines[index].count += 1
+    view.spans.push(SourceHighlight { start, end, role })
+}
+
+priv fn source_standard(mut view: SourceView, text: str, language: str, cancelled: () -> bool) fails { ClientError } {
+    let lexer = syntax.start(language)
+    let tokens = Vec.new<syntax.Span>()
+    for i in 0..view.lines.len() {
+        if cancelled() { fail job_stopped() }
+        let line = view.lines[i]
+        syntax.lex_line(mut lexer, text[line.start..line.end], mut tokens)
+        for token in tokens {
+            let role = source_tone(token.tone) ?? continue
+            let start = line.start+token.start
+            let end = line.start+token.end
+            if end > line.end || !std.text.is_char_boundary(text, start) || !std.text.is_char_boundary(text, end) {
+                fail protocol("Invalid syntax range")
+            }
+            source_mark(mut view, i, start, end, role)
+        }
+    }
+}
+
+priv fn source_highlight(mut view: SourceView, file: str, text: str, cancelled: () -> bool) fails { ClientError } {
+    let extension = std.text.ascii_lower_str(std.path.extension(file) ?? "")
+    match extension {
+        "java" | "cs" => source_clike(mut view, text, extension == "cs", cancelled)?,
+        "rs" | "ts" | "mts" | "cts" => source_standard(mut view, text, extension, cancelled)?,
+        "tsx" => {
+            let masked = source_jsx(text, cancelled)?
+            source_standard(mut view, masked, extension, cancelled)?
+        },
+        _ => {},
+    }
+    let next = 0u64
+    for i in 0..view.lines.len() {
+        view.lines[i].first = next
+        next += view.lines[i].count
+    }
+    if cancelled() { fail job_stopped() }
+}

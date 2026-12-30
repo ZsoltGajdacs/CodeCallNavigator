@@ -1,0 +1,127 @@
+namespace ccn_desktop
+
+priv fn tree_fixture(folder: str, entries: [FileRow]) -> DirectoryResult fails { ClientError } {
+    let result = DirectoryResult {}
+    let page = DirectoryPage { path: folder.clone(), origin: "live", total: entries.len(), offset: 0,
+        limit: 10000, more: false, entries: entries.to_vec() }
+    tree_page(mut result,folder,page)?
+    result
+}
+
+priv fn tree_file(path: str, kind: str) -> FileRow {
+    FileRow { path: path.clone(), kind: kind.clone(), label: std.path.file_name(path) ?? "" }
+}
+
+priv fn tree_current(desk: Desktop) -> DirectoryRequest fails { ClientError } {
+    desk.tree.active.clone() ?? fail protocol("Expected directory request")
+}
+
+test "explorer maps only immediate canonical children and rejects changing directory pages" {
+    let result = DirectoryResult {}
+    let first = DirectoryPage { path: "/canonical", origin: "live", total: 2, offset: 0, limit: 1,
+        more: true, entries: [tree_file("/canonical/lib","directory")] }
+    tree_page(mut result,"/alias",first)?
+    assert result.entries[0].path == "/alias/lib"
+    let last = DirectoryPage { path: "/canonical", origin: "live", total: 2, offset: 1, limit: 1,
+        more: false, entries: [tree_file("/canonical/test","symlink")] }
+    let changed = last.clone()
+    changed.path = "/another"
+    assert (try tree_page(mut result,"/alias",changed)).is_err()
+    tree_page(mut result,"/alias",last)?
+    assert result.entries[1].kind == .Symlink && result.entries[1].path == "/alias/test"
+    for path in ["/canonical-extra/x","/canonical/../x","/canonical/nested/x","/canonical/.."] {
+        assert (try tree_fixture("/canonical",[tree_file(path,"file")])).is_err()
+    }
+    assert (try tree_fixture("/canonical",[tree_file("/canonical/x","other")])).is_err()
+}
+
+test "explorer debounce and retry keep symlinks as leaves and filter loaded rows only" {
+    let desk = desktop()
+    assert explorer_action(mut desk,.Root("/old",0))
+    assert !explorer_action(mut desk,.Tick(149))
+    assert explorer_action(mut desk,.Tick(150))
+    let old = tree_current(desk)?
+    assert explorer_action(mut desk,.Root("/repo",160))
+    assert !deliver_directory(mut desk,old,.Err(protocol("late")))
+    assert explorer_action(mut desk,.Tick(310))
+    let root = tree_current(desk)?
+    let loaded = tree_fixture("/repo",[tree_file("/repo/lib","directory"),tree_file("/repo/alias","symlink")])?
+    assert deliver_directory(mut desk,root,.Ok(move loaded))
+    assert !explorer_action(mut desk,.Toggle("/repo/alias"))
+    assert explorer_action(mut desk,.Select("/repo/alias"))
+    assert desk.selection.is_none() && desk.tree.selected == ["/repo/alias"]
+    assert explorer_action(mut desk,.Filter("unknown"))
+    assert desk.tree.rows.len() == 1 && desk.tree.rows[0].kind == .Empty && desk.tree.active.is_none()
+    assert explorer_action(mut desk,.Filter(""))
+    assert explorer_action(mut desk,.Toggle("/repo/lib"))
+    let folder = tree_current(desk)?
+    assert deliver_directory(mut desk,folder,.Err(protocol("denied")))
+    assert desk.tree.rows[1].kind == .Error
+    assert explorer_action(mut desk,.Retry("/repo/lib"))
+    let retry = tree_current(desk)?
+    let children = tree_fixture("/repo/lib",[tree_file("/repo/lib/Aλ.rs","file")])?
+    assert deliver_directory(mut desk,retry,.Ok(move children))
+    assert explorer_action(mut desk,.Filter("Λ"))
+    assert desk.tree.rows.len() == 2 && desk.tree.rows[1].depth == 1
+    assert desk.tree.rows[0].path == "/repo/lib" && desk.tree.rows[1].label == "Aλ.rs"
+}
+
+test "graph reveal follows aliases through lazy ancestors, refresh prunes removed selections" {
+    let desk = desktop()
+    desk.settings.root = "/alias"
+    desk.navigation.focus_target = .Some(.FileClasses("/real/lib/deep/source.ts"))
+    explorer_open(mut desk)
+    let root = tree_current(desk)?
+    let result = DirectoryResult {}
+    tree_page(mut result,"/alias",DirectoryPage { path: "/real", origin: "live", total: 1,
+        offset: 0, limit: 10000, more: false, entries: [tree_file("/real/lib","directory")] })?
+    assert deliver_directory(mut desk,root,.Ok(move result))
+    let lib = tree_current(desk)?
+    assert lib.path == "/alias/lib" && desk.tree.reveal.is_none()
+    let nested = tree_fixture("/alias/lib",[tree_file("/alias/lib/deep","directory")])?
+    assert deliver_directory(mut desk,lib,.Ok(move nested))
+    let deep = tree_current(desk)?
+    let source = tree_fixture("/alias/lib/deep",[tree_file("/alias/lib/deep/source.ts","file")])?
+    assert deliver_directory(mut desk,deep,.Ok(move source))
+    assert desk.tree.reveal == .Some("/alias/lib/deep/source.ts")
+    assert explorer_action(mut desk,.Revealed)
+    assert explorer_action(mut desk,.Refresh)
+    let fresh = tree_current(desk)?
+    assert deliver_directory(mut desk,fresh,.Ok(tree_fixture("/real",[])?))
+    assert desk.tree.selected.is_empty() && desk.tree.expanded.is_empty()
+    assert desk.tree.rows[0].kind == .Empty
+}
+
+test "group reveal waits for all lazy siblings and a layout update preserves manual selection" {
+    let desk = desktop()
+    desk.settings.root = "/repo"
+    desk.navigation.focus_target = .Some(.Group("group"))
+    let card = Card { key: "group", files: [
+        SourcePath { label: "a.rs", path: "/repo/src/a.rs", language: "rust" },
+        SourcePath { label: "b.rs", path: "/repo/test/b.rs", language: "rust" },
+        SourcePath { label: "c.rs", path: "/repo/c.rs", language: "rust" },
+        SourcePath { label: "d.rs", path: "/repo-other/d.rs", language: "rust" }] }
+    desk.projection = .Some(Projection { nodes: [card], focus_keys: ["group"] })
+    explorer_open(mut desk)
+    let root = tree_current(desk)?
+    let loaded = tree_fixture("/repo",[tree_file("/repo/src","directory"),tree_file("/repo/test","directory"),
+        tree_file("/repo/c.rs","file"),tree_file("/repo/manual","file")])?
+    assert deliver_directory(mut desk,root,.Ok(move loaded))
+    assert desk.tree.selected.len() == 3 && desk.tree.reveal.is_none()
+    let src = tree_current(desk)?
+    assert src.path == "/repo/src"
+    assert explorer_action(mut desk,.Filter("c.rs"))
+    assert desk.tree.reveal.is_none()
+    let a = tree_fixture("/repo/src",[tree_file("/repo/src/a.rs","file")])?
+    assert deliver_directory(mut desk,src,.Ok(move a))
+    assert desk.tree.reveal.is_none()
+    let tests = tree_current(desk)?
+    assert tests.path == "/repo/test"
+    assert explorer_action(mut desk,.Filter(""))
+    let b = tree_fixture("/repo/test",[tree_file("/repo/test/b.rs","file")])?
+    assert deliver_directory(mut desk,tests,.Ok(move b))
+    assert desk.tree.reveal == .Some("/repo/src/a.rs")
+    assert explorer_action(mut desk,.Select("/repo/manual"))
+    explorer_selection(mut desk)
+    assert desk.tree.selected == ["/repo/manual"] && desk.tree.reveal.is_none()
+}

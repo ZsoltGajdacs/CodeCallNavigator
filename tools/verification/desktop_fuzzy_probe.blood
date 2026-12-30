@@ -1,0 +1,92 @@
+namespace ccn_desktop
+
+// Staged only for verification. The inputs intentionally contain no compiler
+// aliases, so every matcher sees the same candidate names. Report original
+// offsets instead of labels to distinguish equal-name methods across builds.
+@derive(std.Json)
+priv struct FuzzyComparison {
+    name: str
+    query: str
+    symbols: Vec<u64> = []
+    projects: Vec<u64> = []
+    fuzzy: Vec<u64> = []
+    exact: Vec<u64> = []
+    symbol_ns: u64 = 0
+    project_ns: u64 = 0
+    fuzzy_ns: u64 = 0
+    exact_ns: u64 = 0
+}
+
+@derive(std.Json)
+priv struct FuzzyReport {
+    size: u64
+    index_ns: u64
+    cases: Vec<FuzzyComparison> = []
+}
+
+priv fn fuzzy_candidates() -> Vec<str> {
+    let labels: Vec<str> = ["ZuluService","AlphaService","Service","ServiceWorker",
+        "SameName","SameName","İstanbul","istanbul","ΟΣ","Οσ","CallGraphNavigator",
+        "CalcGroupNode","CGN","Graph","GraphReader","graph","ArchiveService"]
+    for index in labels.len()..10000 {
+        labels.push("Worker${20000-index}")
+    }
+    labels
+}
+
+priv fn fuzzy_compare(mut matcher: fuzzy.Matcher, index: ccn_core.NameSearchIndex,
+    labels: [str], rows: [ExplorerRow], name: str, query: str) -> FuzzyComparison {
+    let result = FuzzyComparison { name: name.clone(), query: query.clone() }
+    let request = ccn_core.NameSearchQuery { text: query.clone(), category: .Methods, limit: 30 }
+    let start = std.perf.now_ns()
+    let page = ccn_core.name_search(index,request)
+    result.symbol_ns = std.perf.now_ns()-start
+    for hit in page.hits {
+        if hit.target is .Method { member, .. } { result.symbols.push(member.to_u64()) }
+    }
+
+    // Rust explorer::filtered_rows filters loaded labels in tree order and
+    // retains their ancestors. Use the same single-level tree for every case.
+    let loaded = rows.to_vec()
+    start = std.perf.now_ns()
+    tree_filter(mut loaded,"/project",query)
+    result.project_ns = std.perf.now_ns()-start
+    for row in loaded {
+        if row.kind != .File { continue }
+        let offset = std.num.parse_u64(std.path.file_name(row.path) ?? "") ?? continue
+        result.projects.push(offset)
+        if result.projects.len() == 30 { break }
+    }
+
+    start = std.perf.now_ns()
+    let ranked = matcher.rank_lines(query,labels,30,.Fuzzy)
+    result.fuzzy_ns = std.perf.now_ns()-start
+    for hit in ranked { result.fuzzy.push(hit.index) }
+    start = std.perf.now_ns()
+    let literal = matcher.rank_lines(query,labels,30,.Exact)
+    result.exact_ns = std.perf.now_ns()-start
+    for hit in literal { result.exact.push(hit.index) }
+    result
+}
+
+priv fn fuzzy_probe() -> u8 needs { std.sys.Stdio } {
+    let labels = fuzzy_candidates()
+    let graph = ccn_core.GraphData {}
+    let rows = Vec.new<ExplorerRow>()
+    for i in 0..labels.len() {
+        let id = if i == 4 { "z-build" } else if i == 5 { "a-build" } else { "method-$i" }
+        graph.nodes.push(ccn_core.Node { id: id.clone(), build: id, label: labels[i].clone() })
+        rows.push(ExplorerRow { kind: .File, path: "/project/$i", label: labels[i].clone() })
+    }
+    let start = std.perf.now_ns()
+    let index = ccn_core.name_index(graph)
+    let report = FuzzyReport { size: labels.len(), index_ns: std.perf.now_ns()-start }
+    let matcher = fuzzy.Matcher.new(.Insensitive)
+    for pair in [("exact","service"),("ties","samename"),("unicode","ος"),
+        ("substring","raph"),("scattered","cgn"),("large","worker")] {
+        report.cases.push(fuzzy_compare(mut matcher,index,labels,rows,pair.0,pair.1))
+    }
+    let text = std.json.encode(report)
+    std.sys.Stdio.write_out_no_sigpipe("$text\n") ?? return 7
+    0
+}

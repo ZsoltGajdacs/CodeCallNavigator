@@ -1,0 +1,74 @@
+namespace ccn_desktop
+
+@derive(Eq)
+priv struct DirectoryRequest { root: str, path: str, generation: u64 }
+
+priv struct DirectoryResult {
+    canonical: str = ""
+    entries: Vec<ExplorerRow> = []
+    total: u64 = 0
+}
+
+priv fn tree_prefix(path: str) -> str { if path == "/" { "/" } else { "$path/" } }
+
+priv fn tree_under(path: str, root: str) -> bool {
+    !root.is_empty() && (path == root || path.starts_with(tree_prefix(root)))
+}
+
+priv fn tree_translate(path: str, from_root: str, to_root: str) -> str {
+    if path == from_root { return to_root.clone() }
+    let rest = path.strip_prefix(tree_prefix(from_root)) ?? return path.clone()
+    std.path.join(to_root,rest)
+}
+
+// Directory pages describe canonical children. Rebase exactly one component
+// onto the selected alias, never a path supplied independently of the label.
+priv fn tree_page(mut result: DirectoryResult, logical: str, page: DirectoryPage) fails { ClientError } {
+    if page.origin != "live" || !std.path.is_abs(page.path) || std.path.normalize(page.path) != page.path ||
+        page.offset != result.entries.len() || page.offset > page.total || page.limit == 0 ||
+        page.entries.len() > page.limit || page.entries.len() > page.total-page.offset ||
+        page.more != (page.entries.len() < page.total-page.offset) || (page.more && page.entries.is_empty()) {
+        fail protocol("Invalid explorer page")
+    }
+    if page.offset == 0 {
+        result.canonical = page.path.clone()
+        result.total = page.total
+    } else if page.path != result.canonical || result.total != page.total {
+        fail protocol("Directory changed while paging")
+    }
+    for entry in page.entries {
+        if entry.label.is_empty() || entry.label == "." || entry.label == ".." ||
+            entry.label.contains("/") || entry.label.contains("\0") || std.path.join(page.path,entry.label) != entry.path {
+            fail protocol("Invalid explorer child path")
+        }
+        let kind: ExplorerKind = match entry.kind {
+            "directory" => .Directory, "symlink" => .Symlink, "file" => .File,
+            _ => fail protocol("Unknown explorer entry kind"),
+        }
+        let n = result.entries.len()
+        if n > 0 {
+            let previous = result.entries[n-1]
+            if ((previous.kind == .Directory) == (kind == .Directory) && previous.label.cmp(entry.label) != .Less) ||
+                (previous.kind != .Directory && kind == .Directory) {
+                fail protocol("Directory entries changed while paging")
+            }
+        }
+        result.entries.push(ExplorerRow { path: std.path.join(logical,entry.label), label: entry.label.clone(), kind })
+    }
+}
+
+priv fn query_directory(mut client: QueryClient, request: DirectoryRequest, cancelled: () -> bool)
+    -> DirectoryResult needs { Processes } fails { ClientError } {
+    if !tree_under(request.path,request.root) || std.path.normalize(request.path) != request.path {
+        fail protocol("Directory is outside the explorer root")
+    }
+    let result = DirectoryResult {}
+    loop {
+        if cancelled() { fail job_stopped() }
+        let fields = "{\"path\":${std.json.encode(request.path)},\"offset\":${result.entries.len()},\"limit\":10000}"
+        let reply = query_cli(mut client,.Explorer,fields,cancelled)?
+        let .Explorer(page) = reply.answer else { fail protocol("Missing directory response") }
+        tree_page(mut result,request.path,page)?
+        if !page.more { return result }
+    }
+}

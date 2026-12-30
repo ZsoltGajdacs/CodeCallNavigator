@@ -1,0 +1,101 @@
+namespace ccn_desktop
+
+pub struct SourcePreview {
+    address: Option<SourceAddress> = .None
+    view: Option<SourceView> = .None
+    problem: Option<ClientError> = .None
+    loading: bool = false
+    pinned: bool = false
+    interacting: bool = false
+    anchor: u64 = 0
+    caret: u64 = 0
+    scroll: Point = Point { x:0.0, y:0.0 }
+    copy: Option<str> = .None
+    can_copy: bool = false
+    can_retry: bool = false
+}
+priv struct HoverState {
+    address: Option<SourceAddress> = .None
+    started: u64 = 0
+    left: Option<u64> = .None
+}
+
+priv fn close_preview(mut desk: Desktop) {
+    cancel_browse(mut desk,.Source)
+    desk.source = SourcePreview {}
+    desk.hover = HoverState {}
+    if desk.pane is .Source(_,_) { desk.pane = .Graph }
+}
+
+priv fn open_preview(mut desk: Desktop, address: SourceAddress, pinned: bool) -> bool {
+    match address {
+        .File(path) => if !path.starts_with("/") || path.contains("\0") { return false },
+        .Symbol(id,_) => if desk.saved.is_none() || id.is_empty() { return false },
+    }
+    desk.hover = HoverState {}
+    if pinned { lookup_cancel_reveal(mut desk) }
+    desk.source = SourcePreview { address:.Some(address.clone()),loading:true,pinned }
+    queue_browse(mut desk,.Source(address.clone()))
+    true
+}
+
+priv fn preview_action(mut desk: Desktop, action: SourceAction) -> bool {
+    match action {
+        .Close => close_preview(mut desk),
+        .Open(address) => return open_preview(mut desk,address,true),
+        .Hover(address,now) => {
+            if desk.source.pinned || desk.source.interacting { return false }
+            if desk.source.address == .Some(address.clone()) {
+                desk.hover = HoverState {}
+            } else if desk.hover.address != .Some(address.clone()) {
+                close_preview(mut desk)
+                desk.hover = HoverState { address:.Some(address.clone()),started:now }
+            } else { return false }
+        },
+        .Leave(now) => {
+            desk.hover = HoverState { left:.Some(now) }
+        },
+        .Tick(now) => {
+            if desk.source.pinned || desk.source.interacting { return false }
+            if desk.hover.address is .Some(target) && now >= desk.hover.started && now-desk.hover.started >= 400 {
+                let address = target.clone()
+                return open_preview(mut desk,address,false)
+            }
+            if desk.hover.left is .Some(t) && now >= t && now-t >= 300 { close_preview(mut desk) }
+            else { return false }
+        },
+        .Pin(pin) => {
+            if desk.source.address.is_none() { return false }
+            desk.source.pinned = pin
+        },
+        .Interaction(active) => desk.source.interacting = active,
+        .Retry => {
+            if desk.source.problem.is_none() { return false }
+            let address = desk.source.address.clone() ?? return false
+            let pinned = desk.source.pinned
+            return open_preview(mut desk,address,pinned)
+        },
+        .Scroll(point) => {
+            if !point.x.is_finite() || !point.y.is_finite() || point.x < 0.0 || point.y < 0.0 { return false }
+            desk.source.scroll = point
+        },
+        .Select(anchor,caret) => {
+            let .Some(view) = desk.source.view else { return false }
+            if anchor > view.content.len() || caret > view.content.len() ||
+                !std.text.is_char_boundary(view.content,anchor) || !std.text.is_char_boundary(view.content,caret) { return false }
+            desk.source.anchor = anchor
+            desk.source.caret = caret
+            desk.source.can_copy = anchor != caret
+            desk.source.copy = .None
+        },
+        .Copy => {
+            if !desk.source.can_copy { return false }
+            let .Some(view) = desk.source.view else { return false }
+            let a = desk.source.anchor
+            let b = desk.source.caret
+            let content = source_slice(view,std.num.min(a,b),std.num.max(a,b)) ?? return false
+            desk.source.copy = .Some(move content)
+        },
+    }
+    true
+}

@@ -8,5 +8,7 @@ Package {
             "ccn_sql_run", "ccn_sql_read", "ccn_sql_free"]
         common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite"] }
     }
-    deps: [Dep { name: "ccn_core" }, Dep { name: "motion", source: .Blood }]
+    deps: [Dep { name: "ccn_core" }, Dep { name: "motion", source: .Blood },
+        Dep { name: "syntax", source: .Blood }]
+    test_deps: [Dep { name: "fuzzy", source: .Blood }]
 }

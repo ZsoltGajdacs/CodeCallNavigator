@@ -1,0 +1,140 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum ExplorerKind { Directory, File, Symlink, Loading, Empty, Error }
+
+pub struct ExplorerRow {
+    path: str
+    label: str
+    kind: ExplorerKind
+    depth: u64 = 0
+    selected: bool = false
+    expanded: bool = false
+}
+
+pub struct ExplorerView {
+    root: str = ""
+    filter: str = ""
+    rows: Vec<ExplorerRow> = []
+    selected: Vec<str> = []
+    reveal: Option<str> = .None
+    loading: bool = false
+    serial: u64 = 0
+}
+
+priv enum TreeDirectory { Loading, Ready(Vec<ExplorerRow>), Failed(str) }
+
+priv struct TreeState {
+    root: str = ""
+    canonical: str = ""
+    draft: str = ""
+    deadline: Option<u64> = .None
+    generation: u64 = 0
+    serial: u64 = 0
+    filter: str = ""
+    rows: Vec<ExplorerRow> = []
+    expanded: Set<str> = Set.new()
+    selected: Vec<str> = []
+    token: Option<TreeSelection> = .None
+    revealing: bool = false
+    reveal: Option<str> = .None
+    directories: Map<str,TreeDirectory> = Map.new()
+    queue: Vec<str> = []
+    active: Option<DirectoryRequest> = .None
+}
+
+priv fn explorer_view(state: TreeState) -> ExplorerView {
+    ExplorerView { root: state.root.clone(), filter: state.filter.clone(), rows: state.rows.clone(),
+        selected: state.selected.clone(), reveal: state.reveal.clone(), serial: state.serial,
+        loading: state.deadline.is_some() || state.active.is_some() || !state.queue.is_empty() }
+}
+
+priv struct TreeRows { rows: Vec<ExplorerRow> = [], missing: Vec<str> = [] }
+
+priv fn tree_note(mut output: TreeRows, path: str, depth: u64, kind: ExplorerKind, label: str) {
+    output.rows.push(ExplorerRow { path: path.clone(), label: label.clone(), kind, depth })
+}
+
+priv fn tree_rows(state: TreeState, path: str, depth: u64, mut output: TreeRows) {
+    let .Some(folder) = state.directories.get_view(path) else {
+        output.missing.push(path.clone())
+        tree_note(mut output,path,depth,.Loading,"Loading…")
+        return
+    }
+    match folder {
+        .Loading => tree_note(mut output,path,depth,.Loading,"Loading…"),
+        .Failed(message) => tree_note(mut output,path,depth,.Error,"$message · Retry"),
+        .Ready(items) => {
+            if items.is_empty() { tree_note(mut output,path,depth,.Empty,"Empty folder") }
+            for item in items {
+                let expanded = item.kind == .Directory && state.expanded.contains(item.path)
+                output.rows.push(ExplorerRow { path: item.path.clone(), label: item.label.clone(),
+                    kind: item.kind, depth, expanded, selected: state.selected.contains(item.path) })
+                if expanded { tree_rows(state,item.path,depth+1,mut output) }
+            }
+        },
+    }
+}
+
+// Filter only rows already expanded. Mark each matching path and its
+// ancestors once to preserve traversal order without touching the filesystem.
+priv fn tree_filter(mut rows: Vec<ExplorerRow>, root: str, text: str) {
+    let query = ccn_core.search_lower(text.trim())
+    if query.is_empty() || root.is_empty() { return }
+    let keep = Set.new<str>()
+    for row in rows {
+        if !ccn_core.search_lower(row.label).contains(query) { continue }
+        let path = row.path.clone()
+        while keep.insert(path.clone()) && path != root {
+            path = std.path.parent(path) ?? break
+        }
+    }
+    rows.retain { row => keep.contains(row.path) }
+    if rows.is_empty() {
+        rows.push(ExplorerRow { path: root.clone(), kind: .Empty, label: "No loaded files match this filter" })
+    }
+}
+
+priv fn tree_rebuild(mut state: TreeState) {
+    let output = TreeRows {}
+    if !state.root.is_empty() { tree_rows(state,state.root,0,mut output) }
+    for path in output.missing {
+        state.directories.insert(path.clone(),.Loading)
+        state.queue.push(path.clone())
+    }
+    // Filtering can hide a spinner, but a second selected file may still be
+    // waiting for that directory. Decide readiness against the whole tree.
+    let pending = false
+    if state.revealing {
+        for row in output.rows {
+            if row.kind != .Loading { continue }
+            for file in state.selected { if tree_under(file,row.path) { pending = true } }
+        }
+    }
+    tree_filter(mut output.rows,state.root,state.filter)
+    state.rows = move output.rows
+    state.serial += 1
+    state.reveal = .None
+    if state.revealing && !pending {
+        for row in state.rows {
+            if row.selected && (row.kind == .File || row.kind == .Symlink) {
+                state.reveal = .Some(row.path.clone())
+                break
+            }
+        }
+    }
+}
+
+priv fn tree_prune(mut state: TreeState, directory: str, entries: [ExplorerRow]) {
+    let children = Set.new<str>()
+    for entry in entries { children.insert(entry.label.clone()) }
+    let prefix = tree_prefix(directory)
+    state.expanded.retain { path => tree_present(path,prefix,children) }
+    state.selected.retain { path => tree_present(path,prefix,children) }
+}
+
+priv fn tree_present(path: str, prefix: str, names: Set<str>) -> bool {
+    let relative = path.strip_prefix(prefix) ?? return true
+    let parts = relative.split("/")
+    !parts.is_empty() && names.contains(parts[0])
+}

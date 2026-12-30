@@ -1,0 +1,155 @@
+namespace ccn_desktop
+
+priv enum RevealTarget { File(str), Class(SavedClass, u64) }
+priv struct RevealRequest { serial: u64, target: RevealTarget, filter: SavedFilter }
+priv struct RevealResult {
+    focus: Option<SavedFocus> = .None
+    include_tests: bool = false
+    include_generated: bool = false
+    include_unavailable: bool = false
+    message: str = ""
+}
+
+priv fn reveal_flags(mut result: RevealResult, node: ccn_core.Node) {
+    result.include_tests = result.include_tests || node.is_test
+    result.include_generated = result.include_generated || node.is_generated
+    result.include_unavailable = result.include_unavailable || node.body_unavailable
+}
+
+// File reveal preflights the existing filter. Class reveal intentionally
+// includes hidden members, widening only the necessary visibility switches.
+priv fn lookup_revealed(graph: ccn_core.GraphIndex, target: RevealTarget, members: [u32])
+    -> RevealResult fails { ClientError } {
+    let result = RevealResult {}
+    match target {
+        .File(path) => {
+            if members.is_empty() {
+                result.message = "No analyzed classes for this file"
+                for node in graph.data.nodes {
+                    if std.path.normalize(node.file) == path {
+                        result.message = "Current filters hide the classes in this file"
+                        break
+                    }
+                }
+                return result
+            }
+            for index in members {
+                if std.path.normalize(graph.data.nodes[index.to_u64()].file) != path {
+                    fail protocol("Unexpected symbol in file reveal")
+                }
+            }
+            result.focus = .Some(.FileClasses(path.clone()))
+        },
+        .Class(identity, count) => {
+            if members.len() != count || count == 0 { fail protocol("Class member count changed") }
+            let seen = Set.new<u32>()
+            for index in members {
+                let node = graph.data.nodes[index.to_u64()]
+                if !seen.insert(index) || node.project != identity.project || node.build != identity.build ||
+                    node.container != identity.container { fail protocol("Invalid class member") }
+                reveal_flags(mut result,node)
+            }
+            result.focus = .Some(.Group(class_key(identity)))
+        },
+    }
+    result
+}
+
+priv fn query_reveal(mut client: QueryClient, request: RevealRequest, cancelled: () -> bool)
+    -> RevealResult needs { Processes } fails { ClientError } {
+    let filter = request.filter.clone()
+    let selection = match request.target {
+        .File(path) => "{\"kind\":\"file\",\"file\":${std.json.encode(path)}}",
+        .Class(owner, _) => {
+            filter = SavedFilter { include_tests: true, include_generated: true, include_unavailable: true }
+            "{\"kind\":\"class\",\"build\":${std.json.encode(owner.build)},\"project\":${std.json.encode(owner.project)},\"container\":${std.json.encode(owner.container)}}"
+        },
+    }
+    let fields = "{\"filter\":${filter_json(filter)},\"selection\":$selection}"
+    let reply = query_cli(mut client,.RenderSelection,fields,cancelled)?
+    let .Render(rendered) = reply.answer else { fail protocol("Expected reveal selection") }
+    let .Some(graph) = client.graph else { fail protocol("Missing reveal snapshot") }
+    if cancelled() { fail job_stopped() }
+    lookup_revealed(graph,request.target,rendered.nodes)?
+}
+
+priv fn lookup_cancel_reveal(mut desk: Desktop) {
+    if desk.lookup.reveal.is_none() { return }
+    desk.lookup.reveal = .None
+    desk.lookup.search.revealing = false
+    cancel_browse(mut desk,.Reveal)
+}
+
+priv fn lookup_begin_reveal(mut desk: Desktop, move target: RevealTarget) -> bool {
+    if desk.loaded.is_none() { return false }
+    lookup_close(mut desk)
+    desk.lookup.serial += 1
+    let request = RevealRequest { serial: desk.lookup.serial, target: move target, filter: desk.navigation.filter.clone() }
+    desk.lookup.search.revealing = true
+    desk.lookup.search.message = ""
+    desk.lookup.search.problem = .None
+    desk.lookup.reveal = .Some(request.clone())
+    queue_browse(mut desk,.Reveal(move request))
+    true
+}
+
+priv fn lookup_file(mut desk: Desktop, path: str) -> bool {
+    if path.is_empty() || path.contains("\0") { return false }
+    if desk.loaded.is_none() {
+        desk.lookup.search.message = "No analyzed classes for this file"
+        return false
+    }
+    lookup_begin_reveal(mut desk,.File(std.path.normalize(path)))
+}
+
+// Mode change, visibility adjustment and drill form a single history step.
+// Delay inspection until all actions have run with the final filter.
+priv fn lookup_navigate(mut desk: Desktop, mode: Mode, move action: Action, result: RevealResult) -> bool {
+    let history = desk.past.len()
+    let filter = desk.navigation.filter.clone()
+    filter.include_tests = filter.include_tests || result.include_tests
+    filter.include_generated = filter.include_generated || result.include_generated
+    filter.include_unavailable = filter.include_unavailable || result.include_unavailable
+    desk.lookup.changing = true
+    let ready = desk.here.mode == mode || dispatch(mut desk,.Navigate(mode))
+    if ready && mode == .EntryPoints { desk.navigation.filter = filter.clone() }
+    let changed = ready && dispatch(mut desk,action)
+    if changed {
+        desk.navigation.filter = move filter
+        if result.focus is .Some(.Group(_)) { desk.navigation.expanded.clear() }
+        if desk.past.len() > history+1 { desk.past.truncate(history+1) }
+    }
+    desk.lookup.changing = false
+    lookup_selection(mut desk)
+    changed
+}
+
+priv fn lookup_apply(mut desk: Desktop, result: RevealResult) -> bool {
+    let .Some(target) = result.focus else {
+        desk.lookup.search.message = result.message.clone()
+        return true
+    }
+    let .Some(loaded) = desk.loaded else { return false }
+    if !known_focus(loaded.graph,loaded.inventory,target) { return false }
+    lookup_navigate(mut desk,.Project,.Project(.Drill(target.clone())),result)
+}
+
+priv fn lookup_activate(mut desk: Desktop, index: u64) -> bool {
+    if !desk.lookup.search.open || index >= desk.lookup.search.rows.len() { return false }
+    let target = desk.lookup.search.rows[index].target.clone()
+    lookup_close(mut desk)
+    match target {
+        .Entry(hit) => {
+            let open = ConnectionTarget.Entry(hit.symbol.clone(), hit.witness.clone())
+            lookup_navigate(mut desk,.EntryPoints,.Connection(.Open(move open)),RevealResult {})
+        },
+        .Method(symbol) => {
+            let .Some(loaded) = desk.loaded else { return false }
+            let id = ccn_core.node_index(loaded.graph,symbol) ?? return false
+            let result = RevealResult { focus: .Some(.Method(symbol.clone())) }
+            reveal_flags(mut result,loaded.graph.data.nodes[id.to_u64()])
+            lookup_apply(mut desk,result)
+        },
+        .Class { identity, count, .. } => lookup_begin_reveal(mut desk,.Class(identity.clone(),count)),
+    }
+}

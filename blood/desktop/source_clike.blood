@@ -1,0 +1,116 @@
+namespace ccn_desktop
+
+// pkg/syntax 0.0.26 has no Java or C# lexer. Keep the language-specific
+// keyword sets and delimiter rules here until both pass the same fixtures.
+priv fn source_word(name: str, csharp: bool, first: std.text.Char) -> Option<SourceRole> {
+    let common = " abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null record sealed permits var yield "
+    let extra = " as async await base bool checked decimal delegate event explicit extern fixed foreach implicit in internal is lock namespace object operator out override params readonly ref required sbyte sizeof stackalloc string struct uint ulong unchecked unsafe ushort using virtual when where with get set init value partial global file not and or dynamic nint nuint managed unmanaged scoped "
+    if name.len() <= 12 {
+        let token = " $name "
+        if common.contains(token) || (csharp && extra.contains(token)) { return .Some(.Keyword) }
+    }
+    if std.text.lower_char(first) != first { return .Some(.Type) }
+    .None
+}
+
+priv fn source_comment(text: str, at: u64) -> Option<u64> {
+    if at+1 >= text.len() || text.byte(at) != '/' { return .None }
+    let i = at+2
+    if text.byte(at+1) == '/' {
+        while i < text.len() && text.byte(i) != 10 { i += 1 }
+        return .Some(i)
+    }
+    if text.byte(at+1) == '*' {
+        while i+1 < text.len() {
+            if text.byte(i) == '*' && text.byte(i+1) == '/' { return .Some(i+2) }
+            i += 1
+        }
+        return .Some(text.len())
+    }
+    .None
+}
+
+priv fn source_literal(text: str, at: u64, csharp: bool, script: bool) -> Option<u64> {
+    let i = at
+    let verbatim = false
+    if csharp {
+        if i > 0 && (text.byte(i-1) == 36 || text.byte(i-1) == '@') { return .None }
+        while i < text.len() && (text.byte(i) == 36 || text.byte(i) == '@') {
+            if text.byte(i) == '@' { verbatim = true }
+            i += 1
+        }
+    }
+    if i == text.len() { return .None }
+    let quote = text.byte(i)
+    if quote != 34 && quote != 39 && !(script && quote == 96) { return .None }
+    let delimiter = 1u64
+    if !script && quote == 34 {
+        while i+delimiter < text.len() && text.byte(i+delimiter) == quote { delimiter += 1 }
+        if delimiter == 2 { delimiter = 1 }
+    }
+    i += delimiter
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == quote {
+            if delimiter == 1 && verbatim && i+1 < text.len() && text.byte(i+1) == quote {
+                i += 2
+                continue
+            }
+            let start = i
+            while i < text.len() && i-start < delimiter && text.byte(i) == quote { i += 1 }
+            if i-start == delimiter { return .Some(i) }
+        } else if b == 92 && !verbatim && (!csharp || delimiter == 1) {
+            i += 2
+        } else { i += 1 }
+    }
+    .Some(text.len())
+}
+
+// Advance both cursors monotonically. A multiline comment or literal is
+// clipped only for presentation, never retokenized on the following line.
+priv fn source_clike(mut view: SourceView, text: str, csharp: bool, cancelled: () -> bool) fails { ClientError } {
+    let i = 0u64
+    let line = 0u64
+    let poll = 0u64
+    while i < text.len() {
+        if i >= poll {
+            if cancelled() { fail job_stopped() }
+            poll = i+4096
+        }
+        let start = i
+        let role: Option<SourceRole> = .None
+        if source_comment(text, i) is .Some(end) {
+            i = end
+            role = .Some(.Comment)
+        } else if source_literal(text, i, csharp, false) is .Some(end) {
+            i = end
+            role = .Some(.String)
+        } else {
+            let b = text.byte(i)
+            let first = std.text.decode_char_bounded(text, i, text.len())
+            i += first.len
+            if b == '_' || std.text.is_alphabetic(first.c) {
+                while i < text.len() {
+                    let next = std.text.decode_char_bounded(text, i, text.len())
+                    if text.byte(i) != '_' && !std.text.is_alphanumeric(next.c) { break }
+                    i += next.len
+                }
+                role = source_word(text[start..i], csharp, first.c)
+            } else if std.text.is_ascii_digit(b) {
+                while i < text.len() {
+                    let digit = text.byte(i)
+                    if !std.text.is_ascii_alnum(digit) && digit != '_' && digit != '.' { break }
+                    i += 1
+                }
+                role = .Some(.Number)
+            } else if b >= 33 && b <= 126 { role = .Some(.Punctuation) }
+        }
+        let kind = role ?? continue
+        while line < view.lines.len() && view.lines[line].start < i {
+            let row = view.lines[line]
+            source_mark(mut view, line, std.num.max(start, row.start), std.num.min(i, row.end), kind)
+            if row.end >= i { break }
+            line += 1
+        }
+    }
+}
