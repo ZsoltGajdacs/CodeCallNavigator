@@ -1,0 +1,71 @@
+namespace ccn_ui
+
+test "field keeps composing text out of the committed value, preserves undo selection and ignores stale edits" {
+    let f = ui.TextField {}
+    f.set("Café")
+    f.select(3,5)
+    let rev = f.rev
+    f.preedit("猫",0,3)
+    assert f.value == "Café" && f.marked_line == "Caf猫"
+    assert f.apply_change(ui.FieldChange { operation:.Commit, text:"猫", selection:f.selection, basis:.Some(rev) }) == .Changed
+    assert f.value == "Caf猫" && f.marked_line == ""
+    assert f.apply_change(ui.FieldChange { operation:.Type, text:"x", selection:f.selection, basis:.Some(rev) }) == .Pass
+    assert f.apply_change(ui.FieldChange { operation:.Undo, selection:f.selection }) == .Changed
+    assert f.value == "Café" && f.selected() == "é"
+    assert f.apply_change(ui.FieldChange { operation:.Redo, selection:f.selection }) == .Changed
+    assert f.value == "Caf猫"
+}
+
+test "disabled field suppresses focus and validation, error wins over focus" {
+    for dark in [false,true] {
+        let p = palette(dark)
+        let id = ui.key("query")
+        let disabled = field_style(p,id,FieldState { disabled:true, error:true, focused:true })
+        assert disabled.focus_for == ui.NO_KEY && disabled.hover_bg.is_none()
+        assert disabled.border == .Some(overlay(ink(p.bg_base),ink(p.border_base)))
+        let invalid = field_style(p,id,FieldState { error:true, focused:true })
+        assert invalid.border == .Some(ink(p.danger_fg)) && invalid.hover_bg.is_none()
+        let focused = field_style(p,id,FieldState { focused:true })
+        assert focused.border == .Some(ink(p.border_focus))
+        let resting = field_style(p,id,FieldState {})
+        assert resting.hover_bg.is_some() && resting.radius == 8.0
+        assert resting.font.line_height == 18.0 && resting.pad.left == 8.0
+    }
+}
+
+priv struct EditingCase {
+    field: ui.TextField = ui.TextField {}
+    mode: FieldState
+    dark: bool
+    changes: u64 = 0
+}
+
+priv fn draw_editor(s: EditingCase, mut v: ui.View<ui.FieldChange>) {
+    input_field(mut v,palette(s.dark),"query","Project folder",s.field,ui.Sizing.fixed(220.0),s.mode,{ move edit => move edit })
+}
+
+priv fn edit_value(mut s: EditingCase, move edit: ui.FieldChange, move cmds: ui.Cmds<ui.FieldChange>) -> ui.Cmds<ui.FieldChange> {
+    if s.field.apply_change(edit) == .Changed { s.changes += 1 }
+    cmds
+}
+
+test "field wrapper routes keyboard commit even in validation state and excludes disabled text" {
+    for dark in [false,true] {
+        for mode in [FieldState {},FieldState { error:true },FieldState { disabled:true }] {
+            let s = EditingCase { mode,dark }
+            let w = ui.Scene.open<ui.FieldChange>(48,300.0,80.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s,mut sh,ui.OutlineText {},draw_editor)
+            let id = ui.key("query")
+            assert w.a11y.speak(id).contains("Project folder")
+            w.input_with(mut s,.Key { key:.Tab },draw_editor,edit_value)
+            assert (w.focused() == id) != mode.disabled
+            w.input_with(mut s,.Commit { text:"Café" },draw_editor,edit_value)
+            if mode.disabled {
+                assert s.changes == 0 && s.field.value == ""
+            } else {
+                assert s.changes == 1 && s.field.value == "Café"
+            }
+        }
+    }
+}

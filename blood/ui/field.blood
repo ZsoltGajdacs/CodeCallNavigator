@@ -1,0 +1,35 @@
+namespace ccn_ui
+
+@derive(Copy)
+priv struct FieldState { focused:bool = false, disabled:bool = false, error:bool = false }
+
+priv fn field_style(p: Palette, id: ui.Id, state: FieldState) -> ui.Style {
+    let edge = if state.disabled { p.border_base } else if state.error { p.danger_fg }
+        else if state.focused { p.border_focus } else { p.border_base }
+    let bg = ink(p.bg_base)
+    ui.Style {
+        font:font(.Compact), pad:ui.Insets.xy(8.0,0.0), radius:8.0
+        bg:.Some(bg), color:.Some(ink(p.text_base))
+        hover_bg:if state.disabled || state.error || state.focused { .None } else { .Some(overlay(bg,ink(p.hover))) }
+        border:.Some(overlay(bg,ink(edge))), border_w:1.0
+        shadow_dy:1.0, shadow_blur:1.0, shadow_alpha:if state.focused || state.error { 0.0 } else { 0.08 }
+        opacity:if state.disabled { 0.5 } else { 1.0 }
+        focus_for:if state.disabled || state.error { ui.NO_KEY } else { id }
+    }
+}
+
+// The editor owns the UTF-8 selection, undo stack and IME preedit. Parent
+// handlers publish only committed changes after TextField.apply_change.
+priv fn input_field<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, editor: ui.TextField,
+    width: ui.Sizing, state: FieldState, send: |move ui.FieldChange| -> Msg) {
+    let style = v.style(field_style(p,v.scope_id().child(key),state))
+    let h = ui.Sizing.fixed(30.0)
+    if state.disabled {
+        v.text_box(key,editor.value,width,h,style)
+        v.describe(ui.DISABLED,editor.value)
+        v.describe_label(label)
+        return
+    }
+    v.text_field(key,label,editor,ui.FieldSpec { w:width,h,style },send)
+    v.describe_label(label)
+}

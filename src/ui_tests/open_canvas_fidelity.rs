@@ -9,6 +9,79 @@ use codecallnavigator::{artifact::verification::InputStatus, graph::GraphIndex};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
+#[test]
+fn blood_palette_matches_light_and_dark_rune_roles() {
+    use crate::theme;
+
+    let mut expected = Vec::new();
+    for dark in [false, true] {
+        let kit = theme::kit(dark);
+        let c = kit.c;
+        let boundary = theme::BoundaryBoxColors::overview(&kit);
+        let checked = kit
+            .metrics
+            .checkbox
+            .unwrap_or_else(|| rune_kit::CheckboxColors::kit(&kit));
+        assert_eq!(
+            (checked.fill, checked.border, checked.mark),
+            (c.layer_01, c.std_border, c.text_muted)
+        );
+        for (role, color) in [
+            ("bg_base", c.bg_base),
+            ("text_base", c.text_base),
+            ("text_muted", c.text_muted),
+            ("text_faint", c.text_faint),
+            ("text_accent", c.text_accent),
+            ("layer_01", c.layer_01),
+            ("layer_02", c.layer_02),
+            ("layer_03", c.layer_03),
+            ("layer_04", c.layer_04),
+            ("border_base", c.border_base),
+            ("border_focus", c.border_focus),
+            ("border_muted", c.border_muted),
+            ("border_strong", c.border_strong),
+            ("hover", c.hover),
+            ("pressed", c.pressed),
+            ("surface_raised", c.surface_raised),
+            ("surface_raised_hover", c.surface_raised_hover),
+            ("surface_disabled", c.surface_disabled),
+            ("border_disabled", c.border_disabled),
+            ("border_hover", c.border_hover),
+            ("border_active", c.border_active),
+            ("danger_fg", c.danger.fg),
+            ("warning_fg", c.warning.fg),
+            ("success_fg", c.success.fg),
+            ("danger_bg", c.danger.bg),
+            ("danger_border", c.danger.border),
+            ("canvas", theme::canvas(&kit)),
+            ("card", theme::card_surface(&kit, false, false)),
+            ("selected_card", theme::card_surface(&kit, true, false)),
+            ("boundary_outline", boundary.outline),
+            ("boundary_fill", boundary.fill),
+            ("boundary_connector", theme::boundary_connector(&kit)),
+            ("uncertain", theme::uncertain(&kit)),
+            ("callback", theme::callback(&kit)),
+            ("scrim", c.scrim),
+            ("border_weak", c.border_weak),
+            ("std_border", c.std_border),
+        ] {
+            // Rune encodes linear RGB to sRGB and preserves straight alpha.
+            expected.push(format!("        {role}: 0x{}", &color.hex()[1..]));
+        }
+    }
+
+    let actual: Vec<_> = include_str!("../../blood/ui/palette.blood")
+        .lines()
+        .filter(|line| line.contains(": 0x"))
+        .map(|line| line.strip_suffix(',').unwrap_or(line))
+        .collect();
+    assert!(
+        actual == expected,
+        "Expected Blood roles in light then dark order:\n{},",
+        expected.join(",\n")
+    );
+}
+
 struct Fixture {
     runtime: Runtime<State>,
     _directory: tempfile::TempDir,
@@ -267,6 +340,231 @@ fn long_source_title_keeps_pin_and_close_inside_minimum_preview() {
     }
     click(&mut runtime, "source-close");
     assert!(runtime.state.source_popup.active.is_none());
+}
+
+fn reference_controls(state: &State, cx: &mut rune::Cx<State>) -> rune::El {
+    use crate::{
+        icons,
+        presentation::{Drawer, FilterKind},
+        projection::FlowDirection,
+        theme,
+    };
+    use rune_kit::{
+        Checkbox, ControlSize, IconButton, IconButtonVariant, SegmentedControl, TextInput,
+    };
+
+    let k = &theme::kit(cx.system_dark());
+    let refresh = IconButton::new(&icons::REFRESH)
+        .label("Refresh files")
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .on_press(|s: &mut State| s.explorer.refresh())
+        .build(k);
+    let files = IconButton::new(&icons::LAYOUT_LEFT)
+        .label("Files")
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::ExtraLarge)
+        .on_press(|s: &mut State| s.toggle_drawer(Drawer::Repository))
+        .build(k);
+    let inspector = IconButton::new(&icons::LAYOUT_RIGHT)
+        .label("Inspector")
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::ExtraLarge)
+        .on_press(State::toggle_inspector)
+        .build(k);
+    let tests = Checkbox::new(true)
+        .label("Tests")
+        .on_toggle(|s: &mut State| s.toggle_filter(FilterKind::Tests))
+        .build(k);
+    let direction = SegmentedControl::new(&["Callers", "Callees"], Some(0))
+        .label("Relationship direction")
+        .width(Some(166.0))
+        .on_pick(|s: &mut State, i, _| {
+            s.set_direction([FlowDirection::Callers, FlowDirection::Callees][i])
+        })
+        .build(k);
+    let depth = view::depth_select("depth", 1, 3)
+        .on_toggle(State::toggle_depth)
+        .build(k, &mut Vec::new());
+    let field = TextInput::new(&state.root)
+        .width(Some(240.0))
+        .label("Project folder")
+        .on_edit(|s: &mut State| &mut s.root)
+        .build(k);
+    let label = |style| rune::text("Graph 0123").font(style).color(k.c.text_base);
+    rune::col()
+        .w_full()
+        .h_full()
+        .fill(k.c.bg_base)
+        .child(view::comparison_button(k).absolute(24.0, 24.0))
+        .child(refresh.key("refresh").absolute(192.0, 24.0))
+        .child(files.key("files").absolute(252.0, 24.0))
+        .child(inspector.key("inspector").absolute(312.0, 24.0))
+        .child(tests.key("tests").absolute(24.0, 96.0))
+        .child(direction.key("direction").absolute(144.0, 96.0))
+        .child(depth.absolute(344.0, 96.0))
+        .child(field.key("field").absolute(24.0, 168.0))
+        .child(label(k.ty.ui).key("ui").absolute(24.0, 240.0))
+        .child(
+            label(theme::mono(14.0, 400.0).lh(20.0))
+                .key("mono")
+                .absolute(24.0, 288.0),
+        )
+}
+
+fn reference_metrics(runtime: &mut Runtime<State>, dark: bool, scale: f32) -> serde_json::Value {
+    let mut bounds = serde_json::Map::new();
+    for key in [
+        "compare-flows",
+        "refresh",
+        "files",
+        "inspector",
+        "tests",
+        "direction",
+        "depth-trigger",
+        "field",
+        "ui",
+        "mono",
+    ] {
+        let frame = rect(runtime, key);
+        assert_inside(frame, [0.0, 0.0, 640.0, 360.0], key);
+        bounds.insert(key.to_owned(), serde_json::json!(frame));
+    }
+    let ty = crate::theme::kit(dark).ty;
+    let mut labels = serde_json::Map::new();
+    for (key, text, style) in [
+        ("compare-flows", "Compare flows", ty.ui_medium),
+        ("tests", "Tests", ty.text_small.lh(24.0)),
+        ("callers", "Callers", ty.ui.lh(13.0)),
+        ("callees", "Callees", ty.ui.lh(13.0)),
+        ("depth-trigger", "1", ty.ui_medium.lh(16.0)),
+        ("field", "Café", ty.ui_compact),
+        ("ui", "Graph 0123", ty.ui),
+        (
+            "mono",
+            "Graph 0123",
+            crate::theme::mono(14.0, 400.0).lh(20.0),
+        ),
+    ] {
+        // TextSystem::measure returns logical points. Parley's line metrics
+        // and glyph advances are in device pixels relative to the text origin.
+        let (width, height) = runtime.text.measure(text, style, scale);
+        let layout = runtime.text.layout_rich(text, &[], style, scale, None);
+        let line = layout.get(0).expect("reference text shapes to a line");
+        let m = line.metrics();
+        assert!(width > 0.0 && height > 0.0 && m.advance > 0.0);
+        labels.insert(
+            key.to_owned(),
+            serde_json::json!({
+                "text": text, "width": width, "height": height,
+                "advance": m.advance / scale, "baseline": m.baseline / scale,
+                "ascent": (m.baseline - m.content_block_min_coord) / scale,
+                "descent": (m.content_block_max_coord - m.baseline) / scale,
+            }),
+        );
+    }
+    serde_json::json!({"dark": dark, "scale": scale, "bounds": bounds, "labels": labels})
+}
+
+fn blood_control_capture(output: &Path, theme: &str, scale: u32) -> serde_json::Value {
+    let binary =
+        std::path::PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap()).join("ui-controls");
+    let base = output.join(format!("blood-controls-{theme}-{scale}x"));
+    let image = base.with_extension("png");
+    let run = std::process::Command::new(binary)
+        .arg(&image)
+        .arg(scale.to_string())
+        .arg(theme)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/rune/crates/rune/assets"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "Blood offscreen capture {theme} {scale}x: {} {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let bytes = fs::read(image).unwrap();
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(&bytes[16..20], &(640 * scale).to_be_bytes());
+    assert_eq!(&bytes[20..24], &(360 * scale).to_be_bytes());
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    fs::write(
+        base.with_extension("json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    report
+}
+
+/// Real Metal frames expose differences in glyph rasterization, icon coverage
+/// and compositing at each device scale that token comparisons cannot detect.
+#[test]
+#[ignore = "requires Metal; CODECALLNAVIGATOR_FIDELITY_CAPTURES optionally retains captures"]
+fn native_metal_control_fidelity_captures() {
+    let temporary = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("CODECALLNAVIGATOR_FIDELITY_CAPTURES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| temporary.path().to_owned());
+    for (dark, theme) in [(false, "light"), (true, "dark")] {
+        for scale in [1.0, 2.0] {
+            let mut state = State::fixture();
+            state.root = rune::TextEdit::new("Café");
+            let mut runtime = Runtime::new(
+                state,
+                reference_controls,
+                (640.0, 360.0),
+                Env::new(dark, scale),
+            );
+            runtime.settle_all();
+            runtime.frame(0.0);
+            let base = output.join(format!("rune-controls-{theme}-{scale}x"));
+            let metrics = reference_metrics(&mut runtime, dark, scale);
+            capture(
+                &mut runtime,
+                (640.0 * scale, 360.0 * scale),
+                &base.with_extension("png"),
+            );
+            fs::write(
+                base.with_extension("json"),
+                serde_json::to_vec_pretty(&metrics).unwrap(),
+            )
+            .unwrap();
+            let blood = blood_control_capture(&output, theme, scale as u32);
+            for (key, rect) in metrics["bounds"].as_object().unwrap() {
+                let actual = &blood["bounds"][key];
+                assert_eq!(actual.as_array().unwrap().len(), 4);
+                // Rune rounds text advances to its 1/64 physical pixel grid.
+                for axis in 0..4 {
+                    let delta =
+                        (actual[axis].as_f64().unwrap() - rect[axis].as_f64().unwrap()).abs();
+                    let tolerance = if axis == 2 {
+                        1.0 / (64.0 * scale as f64)
+                    } else {
+                        0.0
+                    };
+                    assert!(
+                        delta <= tolerance,
+                        "{key} axis {axis} at {scale}x: {actual} vs {rect}"
+                    );
+                }
+            }
+            for key in metrics["labels"].as_object().unwrap().keys() {
+                let measured = &blood["labels"][key];
+                let reference = &metrics["labels"][key];
+                for metric in ["width", "ascent", "descent"] {
+                    let delta = (measured[metric].as_f64().unwrap()
+                        - reference[metric].as_f64().unwrap())
+                    .abs();
+                    let allowed = if metric == "width" { 1.0 / 64.0 } else { 0.5 };
+                    assert!(
+                        delta <= allowed,
+                        "{key} {metric} at {scale}x: {measured} vs {reference}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Risk: clipping, compositing and pixel output cannot be proved by view-tree tests.

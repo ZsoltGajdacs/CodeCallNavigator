@@ -2,5 +2,14 @@ Package {
     name: "ccn_ui"
     entry: "ccn_ui.main"
     caps: [.Stdio, .Env, .Fs, .Scheduler]
-    deps: [Dep { name: "ccn_desktop", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["ccn_system_dark"]
+        macos: Link { c_sources: ["appearance.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+        linux: Link { c_sources: ["appearance_linux.c"] }
+    }
+    deps: [
+        Dep { name: "ccn_desktop", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "svg", source: .Blood }
+    ]
 }

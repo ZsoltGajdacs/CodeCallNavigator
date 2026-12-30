@@ -1,0 +1,136 @@
+namespace ccn_ui
+
+// Straight sRGB RGBA8 from theme::kit and the graph roles. The Rune
+// reference checks these values after OKLab derivation and contrast solving.
+@derive(Copy)
+priv struct Palette {
+    bg_base: u32
+    text_base: u32
+    text_muted: u32
+    text_faint: u32
+    text_accent: u32
+    layer_01: u32
+    layer_02: u32
+    layer_03: u32
+    layer_04: u32
+    border_base: u32
+    border_focus: u32
+    border_muted: u32
+    border_strong: u32
+    hover: u32
+    pressed: u32
+    surface_raised: u32
+    surface_raised_hover: u32
+    surface_disabled: u32
+    border_disabled: u32
+    border_hover: u32
+    border_active: u32
+    danger_fg: u32
+    warning_fg: u32
+    success_fg: u32
+    danger_bg: u32
+    danger_border: u32
+    canvas: u32
+    card: u32
+    selected_card: u32
+    boundary_outline: u32
+    boundary_fill: u32
+    boundary_connector: u32
+    uncertain: u32
+    callback: u32
+    scrim: u32
+    border_weak: u32
+    std_border: u32
+}
+
+priv fn ink(rgba: u32) -> ui.Color {
+    ui.Color.from_rgb(rgba >> 8, (rgba & 255u32).to_f32() / 255.0)
+}
+
+priv fn palette(dark: bool) -> Palette {
+    if dark { dark_palette() } else { light_palette() }
+}
+
+priv fn light_palette() -> Palette {
+    Palette {
+        bg_base: 0xfaf9f7ff,
+        text_base: 0x20252cff,
+        text_muted: 0x6e747cff,
+        text_faint: 0x8b929aff,
+        text_accent: 0x2164d8ff,
+        layer_01: 0xecf3fdff,
+        layer_02: 0xe4ebf5ff,
+        layer_03: 0xdde4eeff,
+        layer_04: 0xd2d9e2ff,
+        border_base: 0x20252c1a,
+        border_focus: 0x4c75d2ff,
+        border_muted: 0x20252c14,
+        border_strong: 0x20252c33,
+        hover: 0x20252c0d,
+        pressed: 0x20252c14,
+        surface_raised: 0xfffefdff,
+        surface_raised_hover: 0xdde4eeff,
+        surface_disabled: 0xe4ebf5ff,
+        border_disabled: 0xd2d9e2ff,
+        border_hover: 0x9fa6afff,
+        border_active: 0x99a0a9ff,
+        danger_fg: 0xa83634ff,
+        warning_fg: 0x8e5500ff,
+        success_fg: 0x00792fff,
+        danger_bg: 0xede3e5ff,
+        danger_border: 0xdfb6b5ff,
+        canvas: 0xfaf9f7ff,
+        card: 0xf3f2efff,
+        selected_card: 0xe5efffff,
+        boundary_outline: 0x808080ff,
+        boundary_fill: 0xefeeecff,
+        boundary_connector: 0x4c746dff,
+        uncertain: 0x956211ff,
+        callback: 0x7951b0ff,
+        scrim: 0x0000004d,
+        border_weak: 0xccd2dcff,
+        std_border: 0xb8bfc8ff,
+    }
+}
+
+priv fn dark_palette() -> Palette {
+    Palette {
+        bg_base: 0x191c23ff,
+        text_base: 0xe7eaf0ff,
+        text_muted: 0xa6aab3ff,
+        text_faint: 0x7f838cff,
+        text_accent: 0x69a7ffff,
+        layer_01: 0x22252dff,
+        layer_02: 0x2a2d34ff,
+        layer_03: 0x31343cff,
+        layer_04: 0x393c44ff,
+        border_base: 0xe7eaf01c,
+        border_focus: 0x6e9bfbff,
+        border_muted: 0xe7eaf014,
+        border_strong: 0xe7eaf033,
+        hover: 0xe7eaf00f,
+        pressed: 0xe7eaf01a,
+        surface_raised: 0x22262eff,
+        surface_raised_hover: 0x31343cff,
+        surface_disabled: 0x2a2d34ff,
+        border_disabled: 0x31343cff,
+        border_hover: 0x5c5f68ff,
+        border_active: 0x61656eff,
+        danger_fg: 0xff847dff,
+        warning_fg: 0xdfa11aff,
+        success_fg: 0x5dc879ff,
+        danger_bg: 0x31282dff,
+        danger_border: 0x623f42ff,
+        canvas: 0x101319ff,
+        card: 0x22262eff,
+        selected_card: 0x1e2c40ff,
+        boundary_outline: 0x757575ff,
+        boundary_fill: 0x191b1fff,
+        boundary_connector: 0x729b94ff,
+        uncertain: 0xdba653ff,
+        callback: 0xbc9beaff,
+        scrim: 0x0000004d,
+        border_weak: 0x363a41ff,
+        std_border: 0x4b4f57ff,
+    }
+}

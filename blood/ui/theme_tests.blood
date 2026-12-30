@@ -1,0 +1,12 @@
+namespace ccn_ui
+
+test "appearance selects Rune sRGB colors with straight alpha" {
+    let light = palette(false)
+    let dark = palette(true)
+    assert ink(light.bg_base) == ui.Color.srgb(250,249,247,1.0)
+    assert ink(dark.bg_base) == ui.Color.srgb(25,28,35,1.0)
+    assert ink(light.text_accent) == ui.Color.srgb(33,100,216,1.0)
+    assert ink(dark.text_accent) == ui.Color.srgb(105,167,255,1.0)
+    assert ink(light.scrim).a > 0.29 && ink(dark.scrim).a < 0.31
+    assert light.surface_raised != light.card && dark.selected_card != dark.card
+}

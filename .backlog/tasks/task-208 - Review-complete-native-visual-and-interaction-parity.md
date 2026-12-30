@@ -4,7 +4,7 @@ title: Review complete native visual and interaction parity
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:33Z'
-updated_date: '2026-12-30T12:39:32Z'
+updated_date: '2026-12-30T15:13:23Z'
 labels:
   - blood
   - 05-ui
@@ -46,4 +46,6 @@ A working feature is incomplete if its layout, feedback, discoverability or moti
 Blood 0.0.28 substitution review (TASK-223)
 
 Include IME, Unicode punctuation, native sheet completion, scroll insets, discrete wheels, precision trackpads, accessibility, reduced motion and glyph overflow in paired captures.
+
+Recheck the TASK-195 paired label crops and complete workspace in light and dark at 1× and 2×. The user accepted up to 1 pt of vertical raster displacement for control labels and 2 pt for standalone text, with another visual review here. See doc-37 for the measurement and layout limits. Compare lighter Blood strokes in dark mode, segmented labels, checkmark, depth chevron and field shadow. Do not apply raster allowances to control geometry, text advances, hit testing, focus or interaction.
 <!-- SECTION:NOTES:END -->

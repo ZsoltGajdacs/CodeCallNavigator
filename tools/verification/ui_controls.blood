@@ -1,0 +1,152 @@
+namespace ccn_ui
+
+// Native-only counterpart to Rune's reference_controls. Keep all probe IO
+// out of production and run one backing scale per process.
+priv struct ControlSheet {
+    dark: bool
+    refresh: ui.ImageId
+    files: ui.ImageId
+    inspector: ui.ImageId
+    field: ui.TextField
+}
+
+priv fn cell(mut v: ui.View<u64>, key: str, x: f32, y: f32, body: |mut ui.View<u64>| -> ()) {
+    let pad = ui.Insets { left:x,top:y,right:0.0,bottom:0.0 }
+    v.col(key,ui.Box { pad,w:.Fill,h:.Fill },body)
+}
+
+priv fn sheet(s: ControlSheet, mut v: ui.View<u64>) {
+    let p = palette(s.dark)
+    let paper = v.style(ui.Style { bg:.Some(ink(p.bg_base)) })
+    v.stack("sheet",ui.Box { style:paper,w:.Fill,h:.Fill }) { mut v =>
+        cell(mut v,"compare-flows",24.0,24.0) { mut v =>
+            action(mut v,p,"control","Compare flows",ActionSpec { kind:.Outline },1)
+        }
+        cell(mut v,"refresh",192.0,24.0) { mut v =>
+            icon_action(mut v,p,"control","Refresh files",s.refresh,ActionSpec { kind:.Quiet,size:.Large },2)
+        }
+        cell(mut v,"files",252.0,24.0) { mut v =>
+            icon_action(mut v,p,"control","Files",s.files,ActionSpec { kind:.Quiet,size:.ExtraLarge },3)
+        }
+        cell(mut v,"inspector",312.0,24.0) { mut v =>
+            icon_action(mut v,p,"control","Inspector",s.inspector,ActionSpec { kind:.Quiet,size:.ExtraLarge },4)
+        }
+        cell(mut v,"tests",24.0,96.0) { mut v =>
+            checkbox(mut v,p,"control","Tests",true,ChoiceState {},5)
+        }
+        cell(mut v,"direction",144.0,96.0) { mut v =>
+            segments(mut v,p,"control","Relationship direction",["Callers","Callees"],0,166.0,ChoiceState {},{ i => i+6 })
+        }
+        cell(mut v,"depth-trigger",344.0,96.0) { mut v =>
+            select_trigger(mut v,p,"control","Neighborhood depth","1",false,ChoiceState {},8)
+        }
+        cell(mut v,"field",24.0,168.0) { mut v =>
+            input_field(mut v,p,"control","Project folder",s.field,ui.Sizing.fixed(240.0),FieldState {},{ move _ => 9 })
+        }
+        cell(mut v,"ui",24.0,240.0) { mut v =>
+            let st = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_base)) })
+            v.text("control","Graph 0123",st)
+        }
+        cell(mut v,"mono",24.0,288.0) { mut v =>
+            let st = v.style(ui.Style { font:ui.Font { line_height:20.0,..font(.Code) },color:.Some(ink(p.text_base)) })
+            v.text("control","Graph 0123",st)
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct LabelSize { width:f64, ascent:f64, descent:f64 }
+
+@derive(std.Json)
+priv struct SheetMetrics {
+    bounds: Map<str,Vec<f64>> = Map.new<str,Vec<f64>>()
+    labels: Map<str,LabelSize> = Map.new<str,LabelSize>()
+}
+
+priv fn capture_sheet(path: str, fonts: str, scale: u64, dark: bool, mut report: SheetMetrics) -> u8 needs { ui.WindowHost } {
+    let mode = ui.SurfaceMode.Headless { scale:if scale == 1 { .Scale1x } else { .Retina2x } }
+    let sh = ui.Window.open(640.0,360.0,"CodeCallNavigator",if dark { .Dark } else { .Light },mode)
+    if !sh.is_open() { return 10 }
+    defer sh.close()
+    if !install_fonts(mut sh,fonts) { return 15 }
+    let tint = palette(dark).text_muted
+    let refresh = upload_icon(mut sh,.Refresh,16*scale,tint)
+    let files = upload_icon(mut sh,.LayoutLeft,18*scale,tint)
+    let inspector = upload_icon(mut sh,.LayoutRight,18*scale,tint)
+    if refresh.is_none() || files.is_none() || inspector.is_none() { return 11 }
+    let field = ui.TextField {}
+    field.set("Café")
+    let state = ControlSheet { dark,refresh,files,inspector,field:move field }
+    let scene = ui.Scene.new<u64>(640.0,360.0)
+    let kind = scene.step_host_with(state,mut sh,sheet)
+    let _ = sh.present_offscreen(mut scene,kind,false)
+    if !sh.screenshot(path) { return 12 }
+    for key in ["compare-flows","refresh","files","inspector","tests","direction","depth-trigger","field","ui","mono"] {
+        let id = ui.key("sheet").child(key).child("control")
+        let ix = scene.slab.shown.find(id) ?? return 13
+        let r = scene.slab.shown.presented[ix]
+        report.bounds.insert(key.clone(),[r.x.to_f64(),r.y.to_f64(),r.w.to_f64(),r.h.to_f64()])
+    }
+    let check = measure(sh,"Tests",ui.Font { size_pt:13.0,face:REGULAR,explicit_face:true }) ?? return 14
+    report.labels.insert("tests",LabelSize { width:check.width,ascent:check.ascent,descent:check.descent })
+    for (key,text,role) in [("compare-flows","Compare flows",TextRole.Medium),("callers","Callers",.Body),
+        ("callees","Callees",.Body),("depth-trigger","1",.Medium),("field","Café",.Compact),
+        ("ui","Graph 0123",.Body),("mono","Graph 0123",.Code)] {
+        let m = measure(sh,text,font(role)) ?? return 14
+        report.labels.insert(key.clone(),LabelSize { width:m.width,ascent:m.ascent,descent:m.descent })
+    }
+    0
+}
+
+priv extern service Probe {
+    fn appearance(dark: u64) -> u64 = "ccn_probe_appearance"
+    fn controls(dark: u64) -> u64 = "ccn_probe_controls"
+}
+
+// Use a real AppKit content view. A headless surface owns no NSView and
+// cannot prove what the platform exposes to an accessibility client.
+priv fn verify_access(fonts: str) -> u8 needs { ui.WindowHost, Appearance, Probe } {
+    let sh = ui.Window.open(640.0,360.0,"Control verification",.Light,.Standard { start_hidden:true })
+    if !sh.is_open() { return 20 }
+    defer sh.close()
+    if !install_fonts(mut sh,fonts) { return 21 }
+    let scene = ui.Scene.new<u64>(640.0,360.0)
+    let dark = false
+    for target in [1u64,0u64] {
+        if Probe.appearance(target) == 0 { return 22 }
+        if !follow_appearance(mut sh,mut dark) || dark != (target == 1) { return 23 }
+        if follow_appearance(mut sh,mut dark) { return 24 }
+        let p = palette(dark)
+        let refresh = upload_icon(mut sh,.Refresh,32,p.text_muted)
+        let files = upload_icon(mut sh,.LayoutLeft,36,p.text_muted)
+        let inspector = upload_icon(mut sh,.LayoutRight,36,p.text_muted)
+        let field = ui.TextField {}
+        field.set("Café")
+        let state = ControlSheet { dark,refresh,files,inspector,field:move field }
+        scene.invalidate()
+        let kind = scene.step_host_with(state,mut sh,sheet)
+        let _ = sh.present(mut scene,kind,false)
+        let code = Probe.controls(target)
+        if code != 0 { return code.to_u8() }
+        sh.release_image(refresh)
+        sh.release_image(files)
+        sh.release_image(inspector)
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio,std.sys.Env } {
+    let path = std.sys.Env.arg(0) ?? return 2
+    if path == "access" {
+        let assets = std.sys.Env.arg(1) ?? return 3
+        return provide { ui.WindowHost, Appearance, Probe } { verify_access(assets) }
+    }
+    let scale:u64 = if std.sys.Env.arg(1) == .Some("2") { 2 } else { 1 }
+    let dark = std.sys.Env.arg(2) == .Some("dark")
+    let fonts = std.sys.Env.arg(3) ?? return 3
+    let report = SheetMetrics {}
+    let status = provide { ui.WindowHost } { capture_sheet(path,fonts,scale,dark,mut report) }
+    if status != 0 { return status }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n") ?? return 3
+    0
+}

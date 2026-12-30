@@ -45,6 +45,6 @@ class BloodBuild(unittest.TestCase):
         # The minimal entry checks the real desktop decision across both package
         # edges, including scheduler cleanup before any file or engine request.
         for mode in ('cold', 'warm'):
-            binary = Path(os.environ['CARGO_TARGET_DIR']) / mode / 'ui'
+            binary = Path(os.environ['CARGO_TARGET_DIR']) / mode / 'ui-contract'
             inspect_binary(binary)
             subprocess.run([binary], check=True, env={}, timeout=10)

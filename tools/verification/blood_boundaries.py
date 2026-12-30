@@ -40,7 +40,14 @@ def _package_spec(member):
             common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite", "m"] }
         }'''
     if member == 'ui':
+        fields += ''' ffi: Ffi {
+        symbols: ["ccn_system_dark"]
+        macos: Link { c_sources: ["appearance.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+        linux: Link { c_sources: ["appearance_linux.c"] }
+    }'''
         dep = 'Dep { name: "ccn_desktop", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }'
+        dep += ', Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }'
+        dep += ', Dep { name: "svg", source: .Blood }'
     if member == 'engine':
         fields += ' ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_source_open", "ccn_file_source_read", "ccn_file_source_stamp", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] } }'
     if member == 'mcp' and not dependency:
@@ -66,6 +73,12 @@ def check_manifest(member, text):
 def check_source(member, text):
     # Blood names public definitions by qualified namespace. Test files and
     # string interpolation can reference the same definitions as production.
+    if member == 'ui':
+        # The appearance reader is the sole reviewed presentation binding.
+        # Treat its complete declaration as a unit, including its link name.
+        text = text.replace('''priv extern service Appearance {
+    fn dark() -> u64 = "ccn_system_dark"
+}''', '', 1)
     check_view_source(member, text)
     allowed = {member, DEPENDENCY[member]}
     text = code_only(text)
@@ -112,6 +125,8 @@ def _local_sources(root):
     _require_local(root)
     for path in root.rglob('*'):
         _require_local(path)
+        if path in {root / 'ui/appearance.m', root / 'ui/appearance_linux.c'}:
+            continue
         if path.parent == root / 'engine' and path.name in {'codec.c', 'storage.c'}:
             continue
         if path in {root / 'native/process.c', root / 'native/database.c'}:

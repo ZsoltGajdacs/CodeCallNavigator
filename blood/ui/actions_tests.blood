@@ -1,0 +1,76 @@
+namespace ccn_ui
+
+@derive(Copy)
+priv struct ActionsCase { dark: bool, hits: u64 = 0 }
+
+priv fn draw_actions(s: ActionsCase, mut v: ui.View<u64>) {
+    let p = palette(s.dark)
+    v.row("actions",ui.Box { h:.Hug, gap:SPACE }) { mut v =>
+        action(mut v,p,"compare","Compare flows",ActionSpec { kind:.Outline },1)
+        action(mut v,p,"locked","Analyze",ActionSpec { disabled:true },100)
+        action(mut v,p,"refresh","Refresh",ActionSpec { kind:.Quiet, selected:true },2)
+    }
+}
+
+priv fn count_hit(mut s: ActionsCase, move n: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    s.hits += n
+    cmds
+}
+
+test "Rune action geometry, disabled exclusion, keyboard traversal and accessibility routes" {
+    for dark in [false,true] {
+        let app = ActionsCase { dark }
+        let scene = ui.Scene.open<u64>(64,640.0,80.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = scene.step_with(app,mut sh,ui.OutlineText {},draw_actions)
+        let root = ui.key("actions")
+        let first = root.child("compare")
+        let .Some(ix) = scene.slab.shown.find(first) else { assert false; return }
+        let bounds = scene.slab.shown.presented[ix]
+        let style = scene.slab.shown.style[ix]
+        assert bounds.h == 24.0 && style.radius == 8.0 && style.border_w == 1.0
+        assert style.font.size_pt == 14.0 && style.font.line_height == 20.0
+        assert style.hover_bg.is_some() && style.pressed_bg.is_some()
+        assert style.focus_for == first
+        scene.input_with(mut app,.Key { key:.Tab },draw_actions,count_hit)
+        assert scene.eph.focus == first
+        scene.input_with(mut app,.Key { key:.Tab },draw_actions,count_hit)
+        assert scene.eph.focus == root.child("refresh")
+        scene.input_with(mut app,.Activate { id:root.child("locked") },draw_actions,count_hit)
+        assert app.hits == 0
+        scene.input_with(mut app,.Activate { id:first },draw_actions,count_hit)
+        assert app.hits == 1
+        let x = bounds.x + bounds.w/2.0
+        let y = bounds.y + bounds.h/2.0
+        scene.input_with(mut app,.Down { x,y },draw_actions,count_hit)
+        scene.input_with(mut app,.Up { x,y },draw_actions,count_hit)
+        assert app.hits == 2
+    }
+}
+
+priv fn draw_icons(s: ActionsCase, mut v: ui.View<u64>) {
+    let p = palette(s.dark)
+    v.row("icons",ui.Box {}) { mut v =>
+        icon_action(mut v,p,"files","Files",ui.ImageId.none(),ActionSpec { size:.ExtraLarge,kind:.Quiet,selected:true },1)
+        icon_action(mut v,p,"refresh","Refresh files",ui.ImageId.none(),ActionSpec { size:.Large,kind:.Quiet,disabled:true },2)
+    }
+}
+
+test "expanded panel and disabled icon keep names and route only the active action" {
+    let app = ActionsCase { dark:false }
+    let scene = ui.Scene.open<u64>(64,240.0,80.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(app,mut sh,ui.OutlineText {},draw_icons)
+    let files = ui.key("icons").child("files").child("action")
+    let refresh = ui.key("icons").child("refresh").child("action")
+    assert scene.a11y.speak(files).contains("Files, button")
+    assert scene.a11y.speak(refresh).contains("Refresh files")
+    assert scene.a11y.speak(refresh).contains("dimmed")
+    let .Some(ix) = scene.slab.shown.find(files) else { assert false; return }
+    let st = scene.slab.shown.style[ix]
+    assert st.bg != st.hover_bg && st.hover_bg != st.pressed_bg
+    scene.input_with(mut app,.Activate { id:refresh },draw_icons,count_hit)
+    assert app.hits == 0
+    scene.input_with(mut app,.Activate { id:files },draw_icons,count_hit)
+    assert app.hits == 1
+}

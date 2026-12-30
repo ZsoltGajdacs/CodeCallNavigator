@@ -10,7 +10,7 @@ from package import copy_analyzers, release_binary
 from release_sources import write_build_manifest
 from rust_worker import NAME as WORKER
 from verification.blood_boundaries import BLOOD_VERSION, check_workspace
-from verification.blood_build import ROOT, WORKSPACE, build_entry, stage_engine
+from verification.blood_build import ROOT, WORKSPACE, build_entry, headless_lock, stage_engine
 from verification.blood_linkage import inspect_binary
 from verification.blood_notices import blood_notices
 
@@ -20,7 +20,7 @@ def standalone_binary(binary, scratch):
     workspace = scratch / 'workspace'
     for member in ('core', 'engine'):
         shutil.copytree(WORKSPACE / member, workspace / member, ignore=shutil.ignore_patterns('native'))
-    shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
+    headless_lock(workspace)
     (workspace / 'workspace.blood').write_text(
         f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
     stage_engine(workspace / 'engine', standalone=True)

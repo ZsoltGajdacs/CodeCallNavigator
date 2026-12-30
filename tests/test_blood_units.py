@@ -15,7 +15,7 @@ class BloodUnits(unittest.TestCase):
             # tests need the native libraries in the staged engine workspace.
             package = 'ccn_' + member
             workspace = WORKSPACE
-            if member in ('mcp', 'desktop'):
+            if member in ('mcp', 'desktop', 'ui'):
                 workspace = Path(cache) / f'{member}-workspace'
                 if member == 'mcp':
                     stage_mcp(workspace)
@@ -23,6 +23,9 @@ class BloodUnits(unittest.TestCase):
                     stage_desktop(workspace, optimize=False)
             subprocess.run(['blood', 'test', package, '-k', package + '.', '--frozen'],
                            cwd=workspace, env=env, check=True)
+
+    def test_ui_contract(self):
+        self.run_member('ui')
 
     def test_desktop_contract(self):
         self.run_member('desktop')

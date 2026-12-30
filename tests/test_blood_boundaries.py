@@ -21,7 +21,14 @@ def manifest(member, dependency='', extra=''):
             common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite", "m"] }
         }'''
     if member == 'ui':
+        native = '''ffi: Ffi {
+        symbols: ["ccn_system_dark"]
+        macos: Link { c_sources: ["appearance.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+        linux: Link { c_sources: ["appearance_linux.c"] }
+    }'''
         dep = f'Dep {{ name: "ccn_{dependency}", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }}'
+        dep += ', Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }'
+        dep += ', Dep { name: "svg", source: .Blood }'
     if member == 'mcp':
         native = '''ffi: Ffi {
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
@@ -54,6 +61,13 @@ class BloodBoundary(unittest.TestCase):
                                     ('mcp', ''), ('ui', 'desktop')]:
             with self.subTest(member=member):
                 check_manifest(member, manifest(member, dependency))
+
+        ui = manifest('ui', 'desktop')
+        for change in (ui.replace('blood_ui_live_relayout_cb', '*'), ui.replace('ccn_system_dark', '*'),
+                       ui.replace('"svg"', '"http"'), ui.replace('ccn_desktop', 'ccn_core'),
+                       ui.replace('"svg", source: .Blood', '"svg", source: .Blood, allow_ffi: true')):
+            with self.assertRaises(ValueError):
+                check_manifest('ui', change)
 
         engine = manifest('engine', 'core')
         for change in (engine.replace('ccn_zstd_bound', '*'), engine.replace('ccn_zstd"', 'other"')):
@@ -170,7 +184,8 @@ class BloodBoundary(unittest.TestCase):
         check_source('desktop', '// ui.WindowHost\nfn label() -> str { "Metal" }')
 
     def test_ui_rejects_direct_and_interpolated_bypasses(self):
-        for text in ('ccn_core.query_version()', 'ccn_engine.main()', 'ccn_mcp.main()',
+        for text in ('priv extern service Appearance { fn dark() -> u64 = "ccn_proc_spawn" }',
+                     'ccn_core.query_version()', 'ccn_engine.main()', 'ccn_mcp.main()',
                      'include("../engine/run.blood")', '"${std.sys.Process.run(cmd)}"',
                      """let ch = '}' ; std.sys.Fs.read_text(path)""",
                      """let ch = '"' ; std.sys.Fs.read_text(path)""",

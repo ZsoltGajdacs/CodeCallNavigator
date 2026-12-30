@@ -96,7 +96,15 @@ class RepositoryPolicyTests(unittest.TestCase):
         self.assertEqual(report['scope'], 'desktop-only')
         self.assertTrue(report['final_verification_required'])
         self.assertEqual(report['selected']['tests'], [])
-        gates = [g for g in self.inventory['gates'] if g.get('requires_desktop')]
+        gates = [g for g in self.inventory['gates'] if g.get('requires_desktop') and g['component'] != 'native-ui']
+        for path in ('blood/ui/choices.blood', 'blood/package.lock'):
+            changed = replace(context, decision=self.selection(path))
+            retry = build_steps(verify, changed, ROOT / 'target/verification/PLAN')
+            probe = 'acceptance-gate-blood_controls_desktop_acceptance'
+            self.assertIn(probe, [step.name for step in retry if step.requires_desktop])
+            self.assertNotIn(probe, [step.name for step in steps])
+            self.assertIn('gate::tools/blood_controls_desktop_acceptance.py',
+                          report_plan(changed, retry)['selected']['gates'])
         self.assertEqual(report['selected']['gates'], sorted(g['id'] for g in gates))
         self.assertEqual([s.name for s in steps], ['acceptance-prerequisites', 'acceptance-prepare',
                          *['acceptance-gate-' + g['test_name'] for g in gates], 'acceptance-category-cleanup'])

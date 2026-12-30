@@ -1,0 +1,118 @@
+namespace ccn_ui
+
+priv struct SelectCase {
+    menu: SelectMenu
+    picked: Option<u32> = .None
+}
+
+priv fn draw_select_case(s: SelectCase, mut v: ui.View<SelectAction>) {
+    let p = palette(false)
+    v.stack("root",ui.Box.fill()) { mut v =>
+        select_control(mut v,p,"depth","Neighborhood depth",s.menu,ChoiceState {},{ action => action })
+        select_layer(mut v,p,s.menu,ui.Rect { x:0.0,y:0.0,w:42.0,h:24.0 },{ action => action })
+    }
+}
+
+priv fn on_select_case(mut s: SelectCase, move action: SelectAction, move cmds: ui.Cmds<SelectAction>) -> ui.Cmds<SelectAction> {
+    s.picked = select_action(mut s.menu,action,ui.key("root"),mut cmds)
+    cmds
+}
+
+test "inline select opens at the current option, moves focus without committing, cancels and returns focus" {
+    let s = SelectCase { menu:select_menu(["1","2","3"],.Some(1)) }
+    let scene = ui.Scene.open<SelectAction>(128,320.0,240.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    let trigger = ui.key("root").child("depth").child("action")
+    scene.input_with(mut s,.Key { key:.Tab },draw_select_case,on_select_case)
+    assert scene.focused() == trigger
+    scene.input_with(mut s,.Key { key:.Enter },draw_select_case,on_select_case)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    let rows = ui.key("root").child("options").child("placement").child("rows")
+    assert s.menu.state.open && scene.focused() == rows.index(1).child("item")
+    let .Some(current) = scene.a11y.node(rows.index(1).child("item")) else { assert false; return }
+    assert (current.flags & ui.SELECTED) != 0
+    scene.input_with(mut s,.Key { key:.Down },draw_select_case,on_select_case)
+    assert s.menu.state.highlighted == .Some(2) && s.menu.selected == .Some(1)
+    scene.input_with(mut s,.Key { key:.Escape },draw_select_case,on_select_case)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    assert !s.menu.state.open && s.picked.is_none() && scene.focused() == trigger
+    scene.input_with(mut s,.Key { key:.Space },draw_select_case,on_select_case)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    scene.input_with(mut s,.Key { key:.Up },draw_select_case,on_select_case)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    scene.input_with(mut s,.Key { key:.Enter },draw_select_case,on_select_case)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    assert s.picked == .Some(0) && !s.menu.state.open && scene.focused() == trigger
+}
+
+test "select outside press dismisses without a pick and closed or empty menus reject obsolete picks" {
+    let s = SelectCase { menu:select_menu(["a","b"],.None) }
+    let scene = ui.Scene.open<SelectAction>(128,320.0,240.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    let trigger = ui.key("root").child("depth").child("action")
+    scene.input_with(mut s,.Activate { id:trigger },draw_select_case,on_select_case)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    assert s.menu.state.open && s.menu.state.highlighted == .Some(0)
+    scene.input_with(mut s,.Down { x:290.0,y:200.0 },draw_select_case,on_select_case)
+    scene.input_with(mut s,.Up { x:290.0,y:200.0 },draw_select_case,on_select_case)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    assert !s.menu.state.open && s.picked.is_none() && scene.focused() == trigger
+    let cmds = ui.Cmds.new<SelectAction>()
+    assert select_action(mut s.menu,.Choose(0),ui.key("root"),mut cmds).is_none()
+    let empty = select_menu([],.Some(99))
+    assert select_action(mut empty,.Toggle(trigger),ui.key("root"),mut cmds).is_none()
+    assert !empty.state.open && empty.selected.is_none()
+}
+
+priv fn select_input(mut scene: ui.Scene<SelectAction>, mut sh: ui.Window, mut s: SelectCase, input: ui.Input) {
+    scene.input_with(mut s,input,draw_select_case,on_select_case)
+    select_reveal(mut s.menu,mut scene,ui.key("root"))
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+}
+
+priv fn select_visible(scene: ui.Scene<SelectAction>, rows: ui.Id, i: u64) -> bool {
+    let .Some(panel) = scene.rect_of(rows) else { return false }
+    let .Some(item) = scene.rect_of(rows.index(i).child("item")) else { return false }
+    item.h == 28.0 && item.y >= panel.y && item.y + item.h <= panel.y + panel.h
+}
+
+test "a long select reveals late and arrow-focused options while preserving pointer and wheel input" {
+    let labels: Vec<str> = []
+    for i in 1u64..65u64 { labels.push("$i") }
+    let s = SelectCase { menu:select_menu(labels,.Some(61)) }
+    let scene = ui.Scene.open<SelectAction>(512,320.0,240.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_select_case)
+    let trigger = ui.key("root").child("depth").child("action")
+    let rows = ui.key("root").child("options").child("placement").child("rows")
+    select_input(mut scene,mut sh,mut s,.Activate { id:trigger })
+    assert scene.focused() == rows.index(61).child("item") && select_visible(scene,rows,61)
+    for n in 0u64..9u64 {
+        select_input(mut scene,mut sh,mut s,.Key { key:.Up })
+        assert scene.focused() == rows.index(60-n).child("item") && select_visible(scene,rows,60-n)
+    }
+    for n in 0u64..8u64 {
+        select_input(mut scene,mut sh,mut s,.Key { key:.Down })
+        assert scene.focused() == rows.index(53+n).child("item") && select_visible(scene,rows,53+n)
+    }
+    select_input(mut scene,mut sh,mut s,.Key { key:.Enter })
+    assert s.picked == .Some(60) && scene.focused() == trigger
+    select_input(mut scene,mut sh,mut s,.Activate { id:trigger })
+    let start = scene.scroll_of(rows)
+    select_input(mut scene,mut sh,mut s,.Wheel { x:48.0,y:96.0,dy:-300.0,precise:true })
+    assert scene.scroll_of(rows) < start && !select_visible(scene,rows,60)
+    let .Some(panel) = scene.rect_of(rows) else { assert false; return }
+    for i in 0u64..64u64 {
+        if !select_visible(scene,rows,i) { continue }
+        let .Some(item) = scene.rect_of(rows.index(i).child("item")) else { assert false; return }
+        let x = panel.x + panel.w/2.0
+        let y = item.y + item.h/2.0
+        select_input(mut scene,mut sh,mut s,.Down { x,y })
+        select_input(mut scene,mut sh,mut s,.Up { x,y })
+        assert s.picked == .Some(i.to_u32()) && !s.menu.state.open && scene.focused() == trigger
+        return
+    }
+    assert false
+}

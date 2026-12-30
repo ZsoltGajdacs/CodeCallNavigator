@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T12:15:55Z'
+updated_date: '2026-12-30T15:42:28Z'
 ---
 ## TASK-150 reference and restore
 
@@ -667,3 +667,15 @@ Timing starts inside the consumer before worker startup and ends at visible laid
 Native widgets and visual quality remain for the UI phase. The trace transitions have headless coverage. Expanded maps use the Blood area planner without Rust's iterative contact refinement. Preserve the dense-map design review in TASK-146 and verify actual trace painting with TASK-205. A comparison's source annotations require the relevant change page. The SDK substitutions and geometry tolerances in the individual task entries still apply.
 
 macOS ARM64 final selector changes-1discp7c from f7a5ab7 against the same executable tree as Linux passed 93/93 stages. Setup 17.50 s, compilation 740.88 s, tests 2227.10 s, cleanup 58.42 s and other checks 220.59 s. All nine acceptance gates passed, including C# desktop, flow comparison and expansion on the packaged Rust app. This settles the deferred native checks for TASK-213, TASK-184 through TASK-193, TASK-214 and TASK-194. No Blood native UI is claimed. The external Blood consumer reached first useful layout in 125.7 ms and repeated filter navigations in 32.9/31.7/32.9 ms. Launch to exit 1036.5 ms, 25 observed descendants and none left. First view varied across runs (162.5 ms in changes-sguea0af and 305.0 ms in the focused run changes-lad4lrov). Dense 300/6000 publication medians were 0.250–0.263 ms cold and 0.022–0.025 ms reused on this final run. See TASK-214 for the scope of these CPU samples.
+
+## TASK-195 · Open Canvas shared controls
+
+The shell reference case starts with src/theme.rs, src/icons.rs and src/ui_tests/open_canvas_fidelity.rs. The Rust test blood_palette_matches_light_and_dark_rune_roles checks the semantic palette. native_metal_control_fidelity_captures compares the Rune views against tools/verification/ui_controls.blood through actual host fonts and Metal surfaces. Set CODECALLNAVIGATOR_FIDELITY_CAPTURES to an ignored output directory before running the final selector to retain the paired images and measurements. The separate blood_controls_desktop_acceptance gate checks nine AppKit names and dark then light effective appearance. Keep the desktop consumer headless.
+
+In the Mac run from 28fdbea, both themes at 1× and 2× matched all ten bounds in x, y and height. Maximum logical width difference was under 0.009 pt. Require advances within 1/64 pt, bounds widths within 1/64 physical pixel and ascent and descent within 0.5 pt. These checks do not permit differences in focus, hit routing, selected options, editing, disabled controls or appearance transitions.
+
+Compare text ink independently in the 640 × 360 pt sheets. Use logical x, y, width and height for Compare flows (32,26,106,20), Tests (51,96,39,24), Callers (154,98,63,24), Callees (235,98,68,24), depth (350,96,13,24), field (30,170,50,26), body (24,238,93,26) and mono (24,285,112,26). Multiply by backing scale. Weight each pixel by the absolute red-channel difference from the top left background, ignoring differences of 60 or less on the 8-bit scale. Compare the resulting vertical centroids in points. Maximum differences were under 0.94 pt for controls and 1.70 pt for standalone text. Blood renders lighter strokes, especially in dark mode. The depth chevron, checkbox mark and field shadow also have small raster differences. Review these again in context in TASK-208. See doc-38 for the removal criteria of the UI adapters.
+
+Approved raster tolerance for TASK-195 is at most 1 pt of vertical ink displacement on control labels and 2 pt on standalone text. Recheck both scales and themes in TASK-208. This tolerance applies only to raster variation.
+
+Verification from 28fdbea passed all 80 macOS stages, including the native AX and appearance gate and paired control sheet. Both Linux ARM64 phases passed on matching code. TASK-195 records timings and the source snapshot. TASK-196 owns mounting these controls in the production shell.

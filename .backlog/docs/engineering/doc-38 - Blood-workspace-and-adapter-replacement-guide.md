@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-30T12:36:43Z'
+updated_date: '2026-12-30T14:39:59Z'
 ---
 ## TASK-151 workspace
 
@@ -104,9 +104,15 @@ For each replacement run the same isolated library upgrade, failure recovery and
 
 The composition root provides ccn_desktop.DesktopHost once and calls with_desktop with an engine path, independent workspace database path and event loop. Keep one Desktop per scope. The pump drains completed work and queues requests. It never waits for a worker. Open and Retry issue their own ticket. Restore and ImportCopy are explicit actions. Dispatch against the painted revision, republish using a reader from the same owner, and release every retained view with release_view. A successful Save needs a subsequent publication with saving false and no storage error. Let work settle before leaving the scope when changes must persist. Shutdown stops the observer, query sessions and writer and joins their tasks.
 
-The UI package has the scheduler ceiling required for composition. It imports only desktop. The static source checks continue to forbid direct host I/O, native bridges and storage. The standalone verification consumer replaces only the staged presentation entry. Its public actions, two real analyzed projects and observed child lifetimes guard against hidden reliance on package-private fixtures.
+The UI package has the scheduler ceiling required for composition. Its only product import is desktop. Direct process, filesystem and storage access remain forbidden. The standalone verification consumer replaces only the staged presentation entry. Its public actions, two real analyzed projects and observed child lifetimes guard against hidden reliance on package-private fixtures.
 
 - Keep process ownership and SQL in the two existing bridges. Use the same removal gates as TASK-183 plus workspace import, stale completion and process-tree cleanup checks. Keep query definitions and graph semantics in the CLI and core. Desktop owns worker identity, derived scores, layout, navigation, presentation data and hit results.
 - Use SDK motion and syntax where their output matches. Replace TSX masking and Java/C# scanning only after byte ranges and UTF-8/UTF-16 selections agree. Keep fuzzy in test dependencies until ties, containment and Unicode match the lookup and explorer fixtures.
 - Retain Graphviz and the map router until a candidate matches edge identity, layout units, trace anchors, clipping and route hits. Test dense expanded maps separately for contact refinement and TASK-146 design approval. Keep the current PATH lookup until distribution supplies a tested packaged resolver.
 - Keep shared section readers and explicit stamps until a replacement passes clean view comparisons, full-containment translation, clipped paint, generation swaps and last-reader retention. Include both per-thread allocation counters and process memory in comparisons.
+
+## TASK-195 Presentation adapters
+
+ccn_ui uses the pinned ui and svg packages for presentation. Only ui gets the live relayout callback. The sole application bridge reads effective AppKit appearance. Remove it when Window follows system appearance and the light to dark to light desktop probe passes without polling. The probe changes only its own application appearance. Linux headless tests supply both palettes directly.
+
+Keep the styled View controls until ui.kit reproduces the Rune spacing, state colors, font sizes, icon paths and focus order. Use the existing MenuState and TextField editing paths. Use LengthLimit only where a reference field imposes a length limit. A new cap would change accepted paths or source text. Compare measured Inter and system monospace text with the Metal control sheet before changing shaping. Return only desktop TextMetrics across the boundary. Keep accessibility names on actionable nodes. Replace selectable buttons with radio semantics once the native bridge preserves names and selection.

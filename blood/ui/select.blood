@@ -1,0 +1,158 @@
+namespace ccn_ui
+
+// Keep the committed option separate from keyboard traversal. Only a
+// successful pick leaves this control as an index for its owner.
+priv struct SelectMenu {
+    entries: Vec<ui.kit.MenuEntry> = []
+    selected: Option<u32> = .None
+    state: ui.kit.MenuState = ui.kit.MenuState {}
+    trigger: ui.Id = ui.NO_KEY
+    reveal: bool = false
+}
+
+@derive(Copy)
+priv enum SelectAction { Toggle(ui.Id), Previous, Next, Choose(u32), Dismiss }
+
+priv fn select_menu(labels: [str], selected: Option<u32>) -> SelectMenu {
+    let menu = SelectMenu {}
+    for i in 0..labels.len() {
+        menu.entries.push(.Action { id:"$i",label:labels[i].clone() })
+    }
+    if selected is .Some(i) && i.to_u64() < labels.len() { menu.selected = selected }
+    menu
+}
+
+priv fn select_action<Msg>(mut menu: SelectMenu, action: SelectAction, root: ui.Id, mut cmds: ui.Cmds<Msg>) -> Option<u32> {
+    if menu.entries.is_empty() { return .None }
+    let picked: Option<u32> = .None
+    if !menu.state.open {
+        let .Toggle(id) = action else { return .None }
+        menu.trigger = id
+        menu.state.set_open(true)
+        menu.state.highlighted = menu.selected
+        if menu.selected.is_none() { let _ = menu.state.move_first(menu.entries) }
+    } else {
+        match action {
+            .Previous => { let _ = menu.state.move_prev(menu.entries) }
+            .Next => { let _ = menu.state.move_next(menu.entries) }
+            .Choose(i) => {
+                if i.to_u64() >= menu.entries.len() { return .None }
+                menu.selected = .Some(i)
+                picked = .Some(i)
+                menu.state.close()
+            }
+            .Dismiss | .Toggle(_) => menu.state.close()
+        }
+    }
+    menu.reveal = menu.state.open
+    if menu.state.highlighted is .Some(i) {
+        cmds.focus(select_rows(root).index(i.to_u64()).child("item"))
+    } else {
+        cmds.focus(menu.trigger)
+    }
+    picked
+}
+
+priv fn select_rows(root: ui.Id) -> ui.Id {
+    root.child("options").child("placement").child("rows")
+}
+
+priv fn select_height(count: u64, viewport: f32) -> f32 {
+    // Four points at each end and two points between 28-point rows.
+    let height = 6.0f32 + count.to_f32() * 30.0
+    if height > 206.0 { height = 206.0 }
+    if height > viewport { viewport } else { height }
+}
+
+// Call after input dispatch and before stepping the scene. Cmds.focus does
+// not move a Scroll. Reveal once per opening or key step so the SDK still
+// owns wheel, trackpad and momentum scrolling between those actions.
+priv fn select_reveal<Msg>(mut menu: SelectMenu, mut scene: ui.Scene<Msg>, root: ui.Id) {
+    if !menu.reveal { return }
+    menu.reveal = false
+    let .Some(i) = menu.state.highlighted else { return }
+    let rows = select_rows(root)
+    let height = select_height(menu.entries.len(),scene.vp().h)
+    let most = ui.nonneg_f32(menu.entries.len().to_f32() * 30.0 + 6.0 - height)
+    let now = scene.now_ns
+    let position = scene.eph.scroll_at(rows,now).x
+    let top = i.to_f32() * 30.0
+    let bottom = top + 28.0 + 8.0
+    let delta = if top < position { top-position }
+        else if bottom > position + height { bottom-height-position } else { 0.0f32 }
+    if scene.eph.scroll_by(rows,delta,most,now) { scene.scroll_moved = true }
+}
+
+priv fn select_control<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, menu: SelectMenu,
+    state: ChoiceState, wrap: |SelectAction| -> Msg) {
+    let value = label.clone()
+    if menu.selected is .Some(i) && menu.entries[i.to_u64()] is .Action { label:current,.. } {
+        value = current.clone()
+    }
+    let trigger = v.scope_id().child(key).child("action")
+    let disabled = state.disabled || menu.entries.is_empty()
+    select_trigger(mut v,p,key,label,value,menu.state.open,ChoiceState { disabled,..state },wrap(.Toggle(trigger)))
+}
+
+// Declare last in the root stack. The generic kit popover uses viewport
+// edges. Rune's inline list sits two points from the trigger and flips up.
+priv fn select_layer<Msg>(mut v: ui.View<Msg>, p: Palette, menu: SelectMenu, anchor: ui.Rect, wrap: |SelectAction| -> Msg) {
+    if !menu.state.open { return }
+    let vw = v.width()
+    let vh = v.height()
+    let width = 160.0f32
+    for entry in menu.entries {
+        if entry is .Action { label,.. } {
+            let needed = v.measure_text(label,font(.Compact)) + 50.0
+            if needed > width { width = needed }
+        }
+    }
+    if width > 368.0 { width = 368.0 }
+    if width > vw { width = vw }
+    let height = select_height(menu.entries.len(),vh)
+    let left = ui.nonneg_f32(if anchor.x + width > vw { vw-width } else { anchor.x })
+    let below = anchor.y + anchor.h + 2.0
+    let top = ui.nonneg_f32(if below + height > vh { anchor.y-height-2.0 } else { below })
+    let layer = v.style(ui.Style { overlay:true,blocks_input:true })
+    v.stack("options",ui.Box { style:layer,w:.Fill,h:.Fill }) { mut v =>
+        v.key(.Escape,ui.Mods {},wrap(.Dismiss))
+        v.key(.Up,ui.Mods {},wrap(.Previous))
+        v.key(.Down,ui.Mods {},wrap(.Next))
+        let clear = v.style(ui.Style { bg:.Some(ui.Color.clear()) })
+        v.rect("backdrop",ui.Box { style:clear,w:.Fill,h:.Fill })
+        v.on_click(wrap(.Dismiss))
+        v.decorative()
+        let pad = ui.Insets { left,top,right:0.0,bottom:0.0 }
+        v.col("placement",ui.Box { w:.Fill,h:.Fill,pad }) { mut v =>
+            let panel = v.style(ui.Style {
+                bg:.Some(ink(p.layer_01)),radius:6.0,shadow_blur:10.0,shadow_dy:4.0,shadow_alpha:0.22
+                pad:ui.Insets.all(4.0),clip_children:true,overlay:true,blocks_input:true
+            })
+            v.scroll("rows",ui.Box { w:ui.Sizing.fixed(width),h:ui.Sizing.fixed(height),gap:2.0,style:panel }) { mut v =>
+                for i in 0..menu.entries.len() {
+                    let .Action { label,.. } = menu.entries[i] else { continue }
+                    let selected = menu.selected == .Some(i.to_u32())
+                    let active = menu.state.highlighted == .Some(i.to_u32())
+                    v.stack_ix(i,ui.Box { h:.Fixed { pt:28.0 } }) { mut v =>
+                        let st = v.style(ui.Style {
+                            font:font(.Compact),color:.Some(ink(p.text_base)),radius:4.0
+                            pad:ui.Insets { left:12.0,top:5.0,right:30.0,bottom:5.0 }
+                            bg:.Some(if active { ink(p.hover) } else { ui.Color.clear() })
+                            hover_bg:.Some(ink(p.hover)),pressed_bg:.Some(ink(p.pressed))
+                            focus_for:v.scope_id().child("item")
+                        })
+                        v.button_box("item",label,.Fill,.Fill,st,wrap(.Choose(i.to_u32())))
+                        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },"")
+                        if selected {
+                            v.row("mark",ui.Box { h:.Fill,align:.Center,pad:ui.Insets.xy(6.0,0.0) }) { mut v =>
+                                v.decorative()
+                                v.spacer("lead",.Fill,.Fill)
+                                v.system_symbol("check","checkmark",14.0,10.0,ui.FACE_REGULAR,.Color { color:ink(p.text_base) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

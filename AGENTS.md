@@ -208,7 +208,10 @@ Agents must use the deterministic selector for verification and test execution:
 To retry windowed acceptance after unlocking the Mac, use
 `./verify-changes.sh --desktop-only --run` with the existing
 `dist/CodeCallNavigator.app` from the revision under test. This works even on a
-clean checkout. It skips builds and other checks. Pair its partial results with
+clean checkout. For a full or Blood UI run, pass the original `--base <ref>`
+to include the native Blood controls probe retained under
+`target/verification/blood-controls`. A Rust-only retry needs only the app.
+The retry skips builds and other checks. Pair its partial results with
 the original final run and rebuild through normal verification if the app changed.
 
 Reporting is the default and creates no build/evidence artifacts. The default

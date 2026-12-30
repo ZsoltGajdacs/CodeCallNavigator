@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -24,8 +25,9 @@ WORKSPACE = ROOT / 'blood'
 def compilation_steps(context, rows):
     components = {row['component'] for row in rows if row['category'] == 'integration'}
     members = [name for name in BLOOD_PACKAGES if 'blood-' + name in components]
+    native = [build_step(context, 'controls', [])] if 'native-ui' in components else []
     if not members:
-        return []
+        return native
     # Desktop integration compares the real CLI and the saved-query probe.
     # A UI-only build just links desktop, without invoking any CLI.
     if 'desktop' in members and 'engine' not in members:
@@ -35,7 +37,7 @@ def compilation_steps(context, rows):
         modes.insert(0, 'reference')
     elif 'desktop' in members:
         modes.insert(0, 'projection-reference')
-    steps = [build_step(context, mode, members) for mode in modes]
+    steps = [build_step(context, mode, members) for mode in modes] + native
     if 'engine' in members or 'mcp' in members:
         env = context.environment()
         command = [sys.executable, str(ROOT / 'tools/package_blood.py'),
@@ -187,10 +189,28 @@ def stage_process(member: Path):
         subprocess.run(["ar", "rcs", native / "libccn_process.a", obj], check=True)
 
 
+def headless_lock(workspace: Path):
+    # Blood checks all locked FFI grants even for a workspace containing
+    # only a single headless root. Copy the original records verbatim, never
+    # granting toolkit privileges to satisfy an unrelated build.
+    lock = (WORKSPACE / 'package.lock').read_text()
+    required = {'fuzzy', 'jsonrpc', 'motion', 'regex', 'syntax', 'xml', 'yaml'}
+    blocks = re.findall(r'(?ms)^    LockedDep \{\n.*?^    \}\n', lock)
+    records = []
+    for block in blocks:
+        name = re.search(r'^      name: "([^"]+)"$', block, re.M)
+        if name and name[1] in required:
+            required.remove(name[1])
+            records.append(block)
+    if required:
+        raise ValueError(f'Missing headless Blood lock records: {sorted(required)}')
+    (workspace / 'package.lock').write_text('Lock {\n  deps: [\n' + ''.join(records) + '  ]\n}\n')
+
+
 def stage_mcp(workspace: Path):
     """Keep MCP's build independent of the engine, its sources and its archives."""
     shutil.copytree(WORKSPACE / 'mcp', workspace / 'mcp', ignore=shutil.ignore_patterns('native'))
-    shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
+    headless_lock(workspace)
     (workspace / 'workspace.blood').write_text(
         f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["mcp"] }}\n')
     stage_process(workspace / 'mcp')
@@ -211,8 +231,25 @@ def stage_desktop_command(source: Path, workspace: Path):
     # Blood 0.0.28 requires a main with services to be a root. As for the
     # engine command, reuse the exact library sources and native archives.
     shutil.copytree(source, workspace, ignore=shutil.ignore_patterns('ui'))
+    headless_lock(workspace)
     (workspace / 'workspace.blood').write_text(
         f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "desktop"] }}\n')
+
+
+def stage_consumer(desktop: Path, consumer: Path, entry: str):
+    # Model a standalone headless consumer. No production UI sources,
+    # toolkit, platform grants or callbacks are needed for this contract.
+    shutil.copytree(desktop, consumer, ignore=shutil.ignore_patterns('ui'))
+    headless_lock(consumer)
+    (consumer / 'ui').mkdir()
+    (consumer / 'ui/package.blood').write_text("""Package {
+    name: "ccn_ui"
+    entry: "ccn_ui.main"
+    caps: [.Stdio, .Env, .Fs, .Scheduler]
+    deps: [Dep { name: "ccn_desktop", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }]
+}
+""")
+    shutil.copyfile(ROOT / 'tools/verification' / entry, consumer / 'ui/main.blood')
 
 
 def stage_desktop_probe(source: Path, workspace: Path):
@@ -269,7 +306,7 @@ def probe_workspace(build):
     stage_probe_engine(workspace)
     package.mkdir(parents=True)
     shutil.copytree(WORKSPACE / 'core', workspace / 'core')
-    shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
+    headless_lock(workspace)
     shutil.copyfile(ROOT / 'tools/verification/incident.blood', package / 'main.blood')
     for source in sorted((ROOT / 'tools/verification/probes').glob('*.blood')):
         shutil.copyfile(source, package / source.name)
@@ -316,12 +353,12 @@ def compile_blood(build, mode, members):
     command = scratch / 'desktop-command'
     if mode == 'cold' and ('desktop' in members or 'ui' in members):
         stage_desktop(desktop)
+        if 'ui' in members:
+            stage_consumer(desktop, scratch / 'contract-workspace', 'ui_contract.blood')
         if 'desktop' in members:
             stage_desktop_command(desktop, command)
-            # Compile an external caller against the unmodified desktop package.
             consumer = scratch / 'desktop-consumer-workspace'
-            shutil.copytree(desktop, consumer)
-            shutil.copyfile(ROOT / 'tools/verification/desktop_consumer.blood', consumer / 'ui/main.blood')
+            stage_consumer(desktop, consumer, 'desktop_consumer.blood')
             build_entry(consumer, 'ccn_ui.main', output / 'desktop-consumer', scratch / 'stores/desktop-consumer')
             probe_root = scratch / 'desktop-probe-workspace'
             stage_desktop_probe(desktop, probe_root)
@@ -338,6 +375,8 @@ def compile_blood(build, mode, members):
             shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'codecallnavigator-rust-analyzer', 'rust_locked_probe.blood', 'java_build_probe.blood', 'ts_session_probe.blood'))
             (engine / 'workspace.blood').write_text(
                 f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
+    if 'ui' in members:
+        build_entry(scratch / 'contract-workspace', 'ccn_ui.main', output / 'ui-contract', scratch / 'stores/contract')
     staged = {'engine': engine, 'mcp': mcp, 'desktop': command, 'ui': desktop}
     for member in members:
         build_entry(staged.get(member, WORKSPACE), f'ccn_{member}.main', output / member, scratch / 'stores' / member)
@@ -346,7 +385,21 @@ def compile_blood(build, mode, members):
 
 
 if __name__ == '__main__':
-    if sys.argv[1] == 'engine-reference':
+    if sys.argv[1] == 'controls':
+        scratch = Path(os.environ['TMPDIR'])
+        workspace = scratch / 'control-workspace'
+        stage_desktop(workspace)
+        shutil.copyfile(ROOT / 'tools/verification/ui_controls.blood', workspace / 'ui/main.blood')
+        shutil.copyfile(ROOT / 'tools/verification/ui_access.m', workspace / 'ui/ui_access.m')
+        manifest = workspace / 'ui/package.blood'
+        manifest.write_text(manifest.read_text().replace(
+            '["ccn_system_dark"]', '["ccn_system_dark", "ccn_probe_appearance", "ccn_probe_controls"]'
+        ).replace('["appearance.m"]', '["appearance.m", "ui_access.m"]'))
+        from blood_controls_desktop_acceptance import retain
+        probe = Path(os.environ['CARGO_TARGET_DIR']) / 'ui-controls'
+        build_entry(workspace, 'ccn_ui.main', probe, scratch / 'stores/controls')
+        retain(probe)
+    elif sys.argv[1] == 'engine-reference':
         build_reference(sys.argv[2])
     elif sys.argv[1] == 'reference':
         build_reference(projection='desktop' in sys.argv[2:])

@@ -1,0 +1,55 @@
+namespace ccn_ui
+
+priv const SPACE: f32 = 12.0
+priv const RAIL_WIDTH: f32 = 48.0
+
+@derive(Copy, Eq)
+priv enum TextRole { Body, Medium, Compact, Heading, Small, SmallMedium, Code }
+
+// Rune selects the next heavier face for weights above 500. Bind its
+// actual Inter files once per window so CoreText and Rune use the same
+// glyph outlines. SystemMono remains the native fixed-width face.
+priv const REGULAR: u8 = ui.FACE_USER
+priv const MEDIUM: u8 = 17
+priv const SEMIBOLD: u8 = 18
+
+priv fn install_fonts(mut window: ui.Window, directory: str) -> bool needs { ui.WindowHost } {
+    window.font(REGULAR,"${directory}/Inter-Regular.ttf",0) &&
+        window.font(MEDIUM,"${directory}/Inter-Medium.ttf",1) &&
+        window.font(SEMIBOLD,"${directory}/Inter-SemiBold.ttf",2)
+}
+
+priv fn font(role: TextRole) -> ui.Font {
+    let face = match role {
+        .Medium | .Heading => SEMIBOLD
+        .SmallMedium => MEDIUM
+        .Code => ui.FACE_MONO
+        _ => REGULAR
+    }
+    let small = role == .Small || role == .SmallMedium
+    ui.Font {
+        face, explicit_face:true, trim_line_height:false
+        size_pt: if small { 11.0 } else if role == .Heading { 18.0 } else { 14.0 }
+        line_height: if small { 12.0 } else if role == .Compact { 18.0 }
+            else if role == .Heading || role == .Code { 0.0 } else { 20.0 }
+    }
+}
+
+// Frame and desktop geometry use logical points. The host already accounts
+// for backing scale. A missing font host must not manufacture a layout.
+priv fn measure(window: ui.Window, text: str, f: ui.Font) -> Option<ccn_desktop.TextMetrics> needs { ui.WindowHost } {
+    let metrics = window.font_metrics(f.size_pt,f.face) ?? return .None
+    let width = window.measure_text(text,f.size_pt,f.face,"")
+    if !width.is_finite() || (width <= 0.0 && text.len() != 0) { return .None }
+    .Some(ccn_desktop.TextMetrics {
+        width:width.to_f64(), ascent:metrics.ascent.to_f64(), descent:metrics.descent.to_f64()
+    })
+}
+
+priv fn floating_surface(p: Palette, dark: bool) -> ui.Style {
+    ui.Style {
+        bg:.Some(ink(p.surface_raised)), radius:12.0
+        border:.Some(overlay(ink(p.surface_raised),ink(p.border_base))), border_w:1.0
+        shadow_dy:3.0, shadow_blur:9.0, shadow_alpha:if dark { 0.25 } else { 0.08 }
+    }
+}

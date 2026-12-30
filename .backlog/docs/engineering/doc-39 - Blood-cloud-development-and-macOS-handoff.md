@@ -3,7 +3,7 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-30T12:36:43Z'
+updated_date: '2026-12-30T14:48:45Z'
 ---
 ## Start from develop
 
@@ -26,7 +26,7 @@ base=$(git rev-parse HEAD)
 ```
 
 Use --init so the container reaps orphaned compiler descendants during process cleanup checks. The headless bootstrap validates the selected compiler adapters without downloading Rune. The bind mount is writable. Use a disposable clone, without credentials or
-private data. The image includes tools, the reference dependency cache and the frozen Blood packages (fuzzy, jsonrpc, motion, regex, syntax, xml and yaml). For a hosted shell without Docker,
+private data. The image includes tools, the reference dependency cache and the 17 frozen packages in blood/package.lock. Rebuild images from before TASK-195 to include the UI and SVG dependencies. For a hosted shell without Docker,
 use the packages in tools/cloud/Dockerfile, Python 3.13 and a virtual environment.
 Run `python -m pip install --require-hashes -r requirements-verification.txt`,
 then `bash tools/setup-blood-environment.sh` and apply its printed PATH export.
@@ -90,3 +90,7 @@ doc-21 prerequisites run `./verify-changes.sh --base "$base" --run` against
 the original base. Record any deferred C# desktop, saved flow comparison or
 expansion checks on the owning task until they pass on a Mac. Run Metal, visual and performance
 acceptance on comparable hardware. A Linux pass cannot establish native parity.
+
+## TASK-195 control verification
+
+The Linux phases exercise the UI scene and editor tests headlessly. The staged desktop consumer and CLI use the non-graphical subset of the lock. The Linux appearance fallback is fixed to light. Only the Mac final selector checks Rune and Blood Metal output and the AppKit accessibility tree. For a locked desktop, keep the current controls probe under target/verification/blood-controls with the packaged application for the desktop-only retry. Pass the original --base to include the Blood gate when retrying full or UI changes. The retry checks the probe fingerprint and never rebuilds it.

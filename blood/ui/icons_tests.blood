@@ -1,0 +1,39 @@
+namespace ccn_ui
+
+test "Rune icons produce eleven distinct transparent masks at 1x and 2x with straight RGBA tint" {
+    let glyphs: Vec<Glyph> = [.ArrowLeft, .ArrowRight, .Minus, .Plus, .LayoutRight, .LayoutLeft,
+        .Refresh, .Sliders, .Expand, .CodeSlash, .ChevronRight]
+    for side in [20u64, 40u64] {
+        let images: Vec<Vec<u8>> = []
+        for glyph in glyphs {
+            let result = raster_icon(glyph, side, 0x2164d880)
+            assert result.is_some()
+            if result is .Some(image) {
+                assert image.width == side && image.height == side
+                assert image.pixels.len() == side * side * 4
+                let visible = 0u64
+                for i in 0..side * side {
+                    let p = i * 4
+                    let a = image.pixels[p+3]
+                    if a == 0 { continue }
+                    assert a <= 128 && image.pixels[p] == 0x21 && image.pixels[p+1] == 0x64 && image.pixels[p+2] == 0xd8
+                    assert i >= side && i < side * (side - 1)
+                    visible += 1
+                }
+                assert visible > 0 && visible < side * side / 2
+                for other in images { assert other != image.pixels }
+                images.push(image.pixels.clone())
+            }
+        }
+        assert images.len() == 11
+    }
+}
+
+test "icon raster rejects invalid dimensions and preserves outline interiors" {
+    assert raster_icon(.Refresh, 0, 0xffffffff).is_none()
+    assert raster_icon(.Refresh, 65536, 0xffffffff).is_none()
+    let arrow = raster_icon(.ArrowLeft, 32, 0xffffffff)
+    assert arrow is .Some(a) && a.pixels[(13 * 32 + 10) * 4 + 3] == 0
+    let minus = raster_icon(.Minus, 32, 0x12345678)
+    assert minus is .Some(m) && m.pixels[(16 * 32 + 16) * 4 + 3] == 0x78
+}

@@ -15,7 +15,7 @@ import re
 from .inventory_discovery import discover_tests
 
 BLOOD_PACKAGES = ('core', 'engine', 'mcp', 'desktop', 'ui')
-COMPONENTS = ('ui', 'core', 'engine', 'mcp', 'tooling', 'blood-boundaries',
+COMPONENTS = ('ui', 'native-ui', 'core', 'engine', 'mcp', 'tooling', 'blood-boundaries',
               *(f'blood-{name}' for name in BLOOD_PACKAGES))
 SUITES = ('unit', 'integration', 'acceptance', 'performance')
 TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'native', 'profile', 'blood', 'rust-reference'))

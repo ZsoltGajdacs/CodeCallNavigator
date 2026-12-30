@@ -1,0 +1,115 @@
+namespace ccn_ui
+
+@derive(Copy, Eq)
+priv enum ControlSize { Small, Regular, Large, ExtraLarge }
+
+@derive(Copy)
+priv struct ControlBox { height:f32, pad:f32, radius:f32, glyph:f32 }
+
+priv fn control_box(size: ControlSize, icon: bool) -> ControlBox {
+    match size {
+        .Small => ControlBox { height:20.0, pad:10.0, radius:4.0, glyph:if icon { 16.0 } else { 14.0 } }
+        .Regular => ControlBox { height:24.0, pad:12.0, radius:8.0, glyph:16.0 }
+        .Large => ControlBox { height:28.0, pad:14.0, radius:if icon { 8.0 } else { 12.0 }, glyph:16.0 }
+        .ExtraLarge => ControlBox { height:36.0, pad:18.0, radius:if icon { 12.0 } else { 10.0 }, glyph:if icon { 18.0 } else { 16.0 } }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum ActionKind { Neutral, Outline, Ghost, Quiet, Contrast, Submit, Warning }
+
+@derive(Copy)
+priv struct ActionSpec {
+    kind:ActionKind = .Neutral
+    size:ControlSize = .Regular
+    disabled:bool = false
+    selected:bool = false
+    error:bool = false
+}
+
+priv fn action_ink(p: Palette, spec: ActionSpec) -> u32 {
+    if spec.error { return p.danger_fg }
+    match spec.kind {
+        .Warning => p.warning_fg
+        .Contrast | .Submit => p.bg_base
+        .Quiet => if spec.selected && !spec.disabled { p.text_base } else { p.text_muted }
+        _ => p.text_base
+    }
+}
+
+priv fn overlay(base: ui.Color, layer: ui.Color) -> ui.Color {
+    if base.a == 0.0 { return layer }
+    let alpha = layer.a + base.a * (1.0-layer.a)
+    ui.Color.over_srgb(base,layer,layer.a/alpha).with_alpha(alpha)
+}
+
+priv fn action_style(p: Palette, spec: ActionSpec, id: ui.Id, icon: bool) -> ui.Style {
+    let box = control_box(spec.size,icon)
+    let inverse = spec.kind == .Contrast || spec.kind == .Submit
+    let filled = spec.kind == .Neutral || spec.kind == .Warning
+    let quiet = spec.kind == .Quiet
+    let small = spec.size == .Small
+    let label = font(if small { if quiet { .Small } else { .SmallMedium } }
+        else if quiet { .Body } else { .Medium })
+    let bg = if inverse { ink(p.text_base) } else if filled { ink(p.layer_01) }
+        else if spec.selected && !spec.disabled { ink(p.pressed) } else { ui.Color.clear() }
+    let hover = if inverse { ink(p.bg_base).with_alpha(if spec.kind == .Submit { 0.12 } else { 0.10 }) } else { ink(p.hover) }
+    let press = if inverse { ink(p.bg_base).with_alpha(0.20) } else { ink(p.pressed) }
+    ui.Style {
+        font:ui.Font { align:.Center, ..label }
+        pad:if icon { ui.Insets.zero() } else { ui.Insets { left:box.pad,top:0.0,right:box.pad,bottom:2.0 } }
+        bg:.Some(bg), radius:box.radius, color:.Some(ink(action_ink(p,spec)))
+        hover_bg:if spec.disabled { .None } else { .Some(overlay(bg,hover)) }
+        pressed_bg:if spec.disabled { .None } else { .Some(overlay(bg,press)) }
+        border_w:if spec.error || spec.kind == .Outline { 1.0 } else { 0.0 }
+        border:.Some(overlay(ink(p.bg_base),ink(if spec.error { p.danger_border } else { p.border_muted })))
+        opacity:if !spec.disabled { 1.0 } else if inverse { 0.4 } else { 0.5 }
+        focus_for:if spec.disabled { ui.NO_KEY } else { id }
+    }
+}
+
+// Disabled controls retain their accessible name but have no activation
+// route. A silent handler would still consume keyboard traversal.
+priv fn action<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, spec: ActionSpec, move msg: Msg) {
+    let st = action_style(p,spec,v.scope_id().child(key),false)
+    let style = v.style(st)
+    let h = ui.Sizing.fixed(control_box(spec.size,false).height)
+    if spec.disabled {
+        let _ = move msg
+        v.row(key,ui.Box { style, w:.Hug, h, align:.Center }) { mut v =>
+            v.describe(ui.DISABLED,"")
+            v.describe_label(label)
+            let text = v.style(ui.Style { font:st.font, color:st.color })
+            v.text("label",label,text)
+            v.decorative()
+        }
+        return
+    }
+    v.button_box(key,label,.Hug,h,style,move msg)
+    if spec.selected { v.describe(ui.SELECTED,"") }
+}
+
+priv fn icon_action<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, image: ui.ImageId, spec: ActionSpec, move msg: Msg) {
+    let box = control_box(spec.size,true)
+    let side = ui.Sizing.fixed(box.height)
+    v.stack(key,ui.Box { w:side, h:side }) { mut v =>
+        let id = v.scope_id().child("action")
+        let style = v.style(action_style(p,spec,id,true))
+        if spec.disabled {
+            let _ = move msg
+            v.row("action",ui.Box { style, w:.Fill, h:.Fill }) { mut v =>
+                v.describe(ui.DISABLED,"")
+            }
+        } else {
+            v.button_box("action","",.Fill,.Fill,style,move msg)
+            if spec.selected { v.describe(ui.SELECTED,"") }
+        }
+        v.describe_label(label)
+        let inset = (box.height-box.glyph)*0.5
+        let image_style = v.style(ui.Style { pad:ui.Insets.all(inset), opacity:if spec.disabled { 0.5 } else { 1.0 } })
+        v.col("overlay",ui.Box { style:image_style, h:.Fill }) { mut v =>
+            v.decorative()
+            v.image("glyph",ui.Size.new(box.glyph,box.glyph),image)
+        }
+    }
+}

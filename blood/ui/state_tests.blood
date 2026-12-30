@@ -1,0 +1,86 @@
+namespace ccn_ui
+
+priv struct StateCase {
+    dark: bool
+    state: ChoiceState = ChoiceState {}
+    selected: u64 = 0
+    events: u64 = 0
+}
+
+priv fn draw_states(s: StateCase, mut v: ui.View<u64>) {
+    let p = palette(s.dark)
+    let spec = ActionSpec { selected:true, disabled:s.state.disabled, error:s.state.error }
+    v.col("states",ui.Box { gap:8.0 }) { mut v =>
+        action(mut v,p,"run","Run",spec,10)
+        icon_action(mut v,p,"more","More",ui.ImageId.none(),spec,11)
+        checkbox(mut v,p,"tests","Tests",true,s.state,12)
+        segments(mut v,p,"group","Direction",["Both","In","Out"],s.selected,240.0,s.state,{ i => i })
+        select_trigger(mut v,p,"select","Depth","3",false,s.state,13)
+    }
+}
+
+priv fn on_state(mut s: StateCase, move n: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    if n < 3 {
+        focus_segment(mut cmds,ui.key("states").child("group"),n)
+        s.selected = n
+    }
+    s.events += 1
+    cmds
+}
+
+test "all control hit targets respond to hover press and keyboard focus with validation and disabled states" {
+    let root = ui.key("states")
+    let keys = [root.child("run"),root.child("more").child("action"),root.child("tests").child("action"),
+        root.child("group").index(0).child("action"),root.child("select").child("action")]
+    for dark in [false,true] {
+        for mode in [ChoiceState {},ChoiceState { error:true },ChoiceState { disabled:true }] {
+            let s = StateCase { dark,state:mode }
+            let w = ui.Scene.open<u64>(128,480.0,360.0)
+            let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+            let _ = w.step_with(s,mut sh,ui.OutlineText {},draw_states)
+            for id in keys {
+                let .Some(ix) = w.slab.shown.find(id) else { assert false; return }
+                let rect = w.slab.shown.presented[ix]
+                let x = rect.x + rect.w*0.5
+                let y = rect.y + rect.h*0.5
+                let before = s.events
+                w.input_with(mut s,.Move { x,y },draw_states,on_state)
+                if !mode.disabled { assert w.hovered() == id }
+                w.input_with(mut s,.Down { x,y },draw_states,on_state)
+                if !mode.disabled { assert w.pressed() == id && w.focused() == id }
+                w.input_with(mut s,.Up { x,y },draw_states,on_state)
+                assert w.pressed().is_none()
+                if mode.disabled {
+                    assert s.events == before && w.focused() != id
+                    assert w.a11y.speak(id).contains("dimmed")
+                } else {
+                    assert s.events == before + 1
+                    w.input_with(mut s,.Key { key:.Space },draw_states,on_state)
+                    assert s.events == before + 2
+                }
+            }
+        }
+    }
+}
+
+test "direction keys advance and wrap from the last committed option" {
+    let s = StateCase { dark:false }
+    let w = ui.Scene.open<u64>(128,480.0,360.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw_states)
+    for _ in 0..4 { w.input_with(mut s,.Key { key:.Tab },draw_states,on_state) }
+    let group = ui.key("states").child("group")
+    assert w.focused() == group.index(0).child("action")
+    for expected in [1u64,2u64,0u64] {
+        w.input_with(mut s,.Key { key:.Right },draw_states,on_state)
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw_states)
+        assert s.selected == expected
+        assert w.focused() == group.index(expected).child("action")
+        w.input_with(mut s,.Key { key:.Space },draw_states,on_state)
+        assert s.selected == expected
+        let .Some(node) = w.a11y.node(group.index(expected).child("action")) else { assert false; return }
+        assert (node.flags & ui.SELECTED) != 0
+    }
+    w.input_with(mut s,.Key { key:.Left },draw_states,on_state)
+    assert s.selected == 2
+}

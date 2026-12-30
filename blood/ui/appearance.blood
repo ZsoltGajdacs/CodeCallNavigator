@@ -1,0 +1,16 @@
+namespace ccn_ui
+
+priv extern service Appearance {
+    fn dark() -> u64 = "ccn_system_dark"
+}
+
+priv fn system_dark() -> bool needs { Appearance } { Appearance.dark() != 0 }
+
+// Sample after pumping platform events. When true, rebuild styles and
+// any images whose tint depends on the palette before drawing the frame.
+priv fn follow_appearance(mut window: ui.Window, mut dark: bool) -> bool needs { Appearance, ui.WindowHost } {
+    let current = system_dark()
+    if current == dark || !window.set_theme(if current { .Dark } else { .Light }) { return false }
+    dark = current
+    true
+}

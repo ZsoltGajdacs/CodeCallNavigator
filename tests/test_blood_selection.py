@@ -56,7 +56,7 @@ class BloodSelection(unittest.TestCase):
                 report = report_plan(context, steps)
                 self.assertEqual(report['scope'], 'focused')
                 self.assertNotIn('unsupported_code_health_files', report)
-                self.assert_consumers(report, consumers)
+                self.assert_consumers(report, consumers, member == 'ui')
                 self.assert_build_order(steps, member == 'core')
                 self.assert_mcp_binding(steps, report, 'mcp' in consumers and sys.platform == 'darwin')
                 if member == 'desktop':
@@ -121,8 +121,12 @@ class BloodSelection(unittest.TestCase):
             if step.name not in (stage, installed):
                 self.assertNotIn('CODECALLNAVIGATOR_TEST_MCP', step.environment)
 
-    def assert_consumers(self, report, consumers):
+    def assert_consumers(self, report, consumers, native=False):
         expected = {'blood-' + name for name in consumers} | {'blood-boundaries'}
+        if native:
+            expected.add('native-ui')
+            self.assertIn('native', report['requirements'])
+            self.assertIn('integration-compile-blood-controls', {s['name'] for s in report['stages']})
         self.assertEqual({pair['component'] for pair in report['selections']}, expected)
         selected = set(report['selected']['tests'])
         rows = [row for row in self.inventory['tests'] if row['id'] in selected]
@@ -159,7 +163,8 @@ class BloodSelection(unittest.TestCase):
         actual = build_steps(verify, context, OUTPUT)
         self.assertEqual(actual, expected)
         windows = {s.name for s in actual if s.name.endswith('_desktop_acceptance')}
-        self.assertEqual(len(windows), 3)
+        self.assertEqual(len(windows), 4)
+        self.assertIn('acceptance-gate-blood_controls_desktop_acceptance', windows)
         self.assertEqual(windows, {s.name for s in actual if s.requires_desktop})
         self.assertIn('performance-test-rust', {s.name for s in actual if not s.requires_desktop})
 

@@ -114,7 +114,11 @@ def development_steps(legacy, context, output):
 
 
 def desktop_gates(context):
-    gates = [gate for gate in context.inventory['gates'] if gate.get('requires_desktop')]
+    # A Rust-only run leaves a packaged app but never builds the Blood
+    # probe. Use the same comparison base to include its deferred gate.
+    native = context.decision.full or ('acceptance', 'native-ui') in context.decision.pairs
+    gates = [gate for gate in context.inventory['gates'] if gate.get('requires_desktop')
+             and (native or gate['component'] != 'native-ui')]
     if not gates or any(gate['category'] != 'acceptance' for gate in gates):
         raise ValueError('Expected windowed acceptance gates in the verification inventory')
     return gates
@@ -122,8 +126,9 @@ def desktop_gates(context):
 
 def build_steps(legacy, context, output):
     if getattr(context.settings, 'desktop_only', False):
-        desktop_gates(context)
-        steps = category_steps(legacy.ROOT, 'acceptance', output, context.settings)
+        components = tuple(sorted({gate['component'] for gate in desktop_gates(context)}))
+        steps = category_steps(legacy.ROOT, 'acceptance', output,
+                               replace(context.settings, component=components))
         for step in steps:
             step.environment = legacy.environment(legacy.ROOT, output) | step.environment
         return steps

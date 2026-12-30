@@ -1,0 +1,123 @@
+namespace ccn_ui
+
+@derive(Copy)
+priv struct ChoiceState { disabled:bool = false, error:bool = false }
+
+priv fn choice_action<Msg>(mut v: ui.View<Msg>, label: str, state: ChoiceState, style: ui.Style, move msg: Msg) {
+    let st = v.style(style)
+    if state.disabled {
+        let _ = move msg
+        v.row("action",ui.Box { style:st,w:.Fill,h:.Fill,align:.Center }) { mut v =>
+            let text = v.style(ui.Style { font:style.font,color:style.color })
+            v.text("label",label,text)
+            v.decorative()
+        }
+        v.describe(ui.DISABLED,"")
+        v.describe_label(label)
+        return
+    }
+    v.button_box("action",label,.Fill,.Fill,st,move msg)
+}
+
+priv fn checkbox<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, checked: bool, state: ChoiceState, move msg: Msg) {
+    let face = ui.Font { size_pt:13.0,line_height:24.0,face:REGULAR,explicit_face:true,trim_line_height:false }
+    let width = v.measure_text(label,face) + 28.0
+    v.stack(key,ui.Box { w:ui.Sizing.fixed(width),h:.Fixed { pt:24.0 } }) { mut v =>
+        let id = v.scope_id().child("action")
+        let label_style = ui.Style {
+            font:face
+            color:.Some(ink(p.text_base)), bg:.Some(ui.Color.clear())
+            pad:ui.Insets { left:28.0,top:0.0,right:0.0,bottom:4.0 }
+            opacity:if state.disabled { 0.5 } else { 1.0 }
+        }
+        choice_action(mut v,label,state,label_style,move msg)
+        v.describe_switch(checked)
+        v.row("overlay",ui.Box { h:.Fill,align:.Center }) { mut v =>
+            v.decorative()
+            let edge = if state.disabled { p.border_disabled } else if state.error { p.danger_fg }
+                else if checked { p.std_border } else { p.border_weak }
+            let fill = if state.disabled { ink(p.surface_disabled) } else if checked { ink(p.layer_01) } else { ui.Color.clear() }
+            let hover = !state.disabled && v.is_hovered(id)
+            let st = v.style(ui.Style {
+                radius:4.0, border_w:1.0, border:.Some(ink(edge))
+                bg:.Some(if hover { overlay(fill,ink(p.hover)) } else { fill })
+                focus_for:if state.disabled { ui.NO_KEY } else { id }
+            })
+            v.row("box",ui.Box { w:.Fixed { pt:16.0 },h:.Fixed { pt:16.0 },style:st,align:.Center,justify:.Center }) { mut v =>
+                if checked { v.system_symbol("mark","checkmark",10.0,10.0,ui.FACE_MEDIUM,.Color { color:ink(p.text_muted) }) }
+            }
+        }
+    }
+}
+
+// Apply in the UI update handler before publishing the chosen index. Keyboard
+// activation must follow the visible selection even after repeated arrows.
+priv fn focus_segment<Msg>(mut cmds: ui.Cmds<Msg>, group: ui.Id, index: u64) {
+    cmds.focus(group.index(index).child("action"))
+}
+
+priv fn segments<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, name: str, labels: [str],
+    selected: u64, width: f32, state: ChoiceState, pick: |u64| -> Msg) {
+    if labels.len() == 0 { return }
+    let track = v.style(ui.Style {
+        radius:6.0,bg:.Some(ink(p.layer_01)),border_w:0.5,border:.Some(overlay(ink(p.layer_01),ink(if state.error { p.danger_fg } else { p.border_base })))
+    })
+    v.row(key,ui.Box { w:ui.Sizing.fixed(width),h:.Fixed { pt:28.0 },style:track }) { mut v =>
+        v.describe_label(name)
+        for i in 0..labels.len() {
+            v.row_ix(i,ui.Box { w:.Fill,h:.Fill }) { mut v =>
+                let on = i == selected
+                let style = ui.Style {
+                    radius:6.0, font:ui.Font { align:.Center,line_height:13.0,..font(.Body) }
+                    pad:ui.Insets { left:12.0,top:0.0,right:12.0,bottom:2.0 }
+                    bg:.Some(if on { ink(p.bg_base) } else { ui.Color.clear() })
+                    border_w:if on { 0.5 } else { 0.0 }, border:.Some(overlay(ink(p.bg_base),ink(p.border_strong)))
+                    color:.Some(ink(if on { p.text_base } else { p.text_muted }))
+                    hover_color:.Some(ink(p.text_base)),hover_bg:.Some(ink(p.hover)),pressed_bg:.Some(ink(p.pressed))
+                    opacity:if state.disabled { 0.5 } else { 1.0 }
+                    focus_for:if state.disabled { ui.NO_KEY } else { v.scope_id().child("action") }
+                }
+                choice_action(mut v,labels[i],state,style,pick(i))
+                // 0.0.28 maps radio nodes to unnamed groups on macOS.
+                // Keep buttons actionable and expose the selected segment.
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },"")
+                if !state.disabled {
+                    v.on_key(.Left,ui.Mods {},pick(if selected == 0 || selected >= labels.len() { labels.len()-1 } else { selected-1 }))
+                    v.on_key(.Right,ui.Mods {},pick((selected%labels.len()+1)%labels.len()))
+                }
+            }
+        }
+    }
+}
+
+// Rune's inline select uses the measured label plus two insets, gap and
+// chevron. The field-only width override does not apply to this variant.
+priv fn select_trigger<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, value: str,
+    open: bool, state: ChoiceState, move toggle: Msg) {
+    let st = ui.Style {
+        font:ui.Font { line_height:16.0,..font(.Medium) }
+        pad:ui.Insets { left:8.0,top:3.5,right:24.0,bottom:4.5 }
+        bg:.Some(if open { ink(p.hover) } else { ui.Color.clear() })
+        color:.Some(ink(p.text_base)),radius:4.0
+        hover_bg:.Some(ink(p.hover)),pressed_bg:.Some(ink(p.pressed))
+        border_w:if state.error { 1.0 } else { 0.0 },border:.Some(ink(p.danger_fg))
+        opacity:if state.disabled { 0.5 } else { 1.0 }
+        focus_for:if state.disabled || open { ui.NO_KEY } else { v.scope_id().child(key).child("action") }
+    }
+    v.stack(key,ui.Box { w:.Hug,h:.Fixed { pt:24.0 } }) { mut v =>
+        let style = v.style(st)
+        if state.disabled {
+            let _ = move toggle
+            v.text_box("action",value,.Hug,.Fill,style)
+        } else {
+            v.button_box("action",value,.Hug,.Fill,style,move toggle)
+        }
+        v.describe(if state.disabled { ui.DISABLED } else if open { ui.EXPANDED } else { 0 },value)
+        v.describe_label(label)
+        v.row("overlay",ui.Box { h:.Fill,align:.Center,pad:ui.Insets { left:0.0,top:0.0,right:4.0,bottom:0.0 } }) { mut v =>
+            v.decorative()
+            v.spacer("lead",.Fill,.Fill)
+            v.system_symbol("chevron",if open { "chevron.up" } else { "chevron.down" },16.0,10.0,ui.FACE_REGULAR,.Color { color:ink(p.text_muted) })
+        }
+    }
+}

@@ -154,9 +154,25 @@
       ]
     },
     {
+      "id": "native-control-parity",
+      "patterns": [
+        "blood/ui/*.blood",
+        "tools/verification/ui_controls.blood",
+        "tools/verification/ui_access.m",
+        "tools/blood_controls_desktop_acceptance.py",
+        "src/ui_tests/open_canvas_fidelity.rs",
+        "src/theme.rs",
+        "src/icons.rs"
+      ],
+      "correctness": [
+        "native-ui"
+      ]
+    },
+    {
       "id": "blood-ui",
       "patterns": [
-        "blood/ui/*.blood"
+        "blood/ui/*.blood",
+        "tools/verification/ui_contract.blood"
       ],
       "correctness": [
         "blood-boundaries",
@@ -186,7 +202,8 @@
     {
       "id": "desktop-production",
       "patterns": [
-        "src/*.rs"
+        "src/*.rs",
+        "blood/ui/palette.blood"
       ],
       "correctness": [
         "ui"

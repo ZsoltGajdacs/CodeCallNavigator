@@ -15205,6 +15205,20 @@
       "purpose": "native path controls show a real directed path and filter can reveal tests"
     },
     {
+      "id": "codecallnavigator/bin:codecallnavigator::ui_tests::open_canvas_fidelity::blood_palette_matches_light_and_dark_rune_roles",
+      "runner": "rust",
+      "file": "src/ui_tests/open_canvas_fidelity.rs",
+      "test_name": "ui_tests::open_canvas_fidelity::blood_palette_matches_light_and_dark_rune_roles",
+      "ignored": false,
+      "package": "codecallnavigator",
+      "target_kind": "bin",
+      "target": "codecallnavigator",
+      "component": "ui",
+      "category": "unit",
+      "purpose": "Detect Blood palette drift against production Rune kit and graph roles in light and dark themes, including sRGB conversion and straight alpha.",
+      "requirements": []
+    },
+    {
       "id": "codecallnavigator/bin:codecallnavigator::ui_tests::open_canvas_fidelity::long_source_title_keeps_pin_and_close_inside_minimum_preview",
       "runner": "rust",
       "file": "src/ui_tests/open_canvas_fidelity.rs",
@@ -15217,6 +15231,23 @@
       "category": "integration",
       "purpose": "Prevent long source labels from displacing Pin and Close outside the minimum-sized production preview; Rune layout and input handlers require integration.",
       "requirements": []
+    },
+    {
+      "id": "codecallnavigator/bin:codecallnavigator::ui_tests::open_canvas_fidelity::native_metal_control_fidelity_captures",
+      "runner": "rust",
+      "file": "src/ui_tests/open_canvas_fidelity.rs",
+      "test_name": "ui_tests::open_canvas_fidelity::native_metal_control_fidelity_captures",
+      "ignored": true,
+      "package": "codecallnavigator",
+      "target_kind": "bin",
+      "target": "codecallnavigator",
+      "component": "native-ui",
+      "category": "integration",
+      "purpose": "Capture production Rune controls and measured text in both themes at 1x and 2x for Blood parity. Only Metal rendering can establish actual pixel coverage and compositing.",
+      "requirements": [
+        "native",
+        "blood"
+      ]
     },
     {
       "id": "codecallnavigator/bin:codecallnavigator::ui_tests::open_canvas_fidelity::native_metal_workspace_fidelity_captures",
@@ -26934,6 +26965,19 @@
       "purpose": "Run the native headless BloodUnits.test_desktop_contract unit cases without a verdict cache"
     },
     {
+      "id": "tests/test_blood_units.py::BloodUnits.test_ui_contract",
+      "runner": "python",
+      "file": "tests/test_blood_units.py",
+      "test_name": "test_blood_units.BloodUnits.test_ui_contract",
+      "ignored": false,
+      "component": "blood-ui",
+      "category": "unit",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Check native presentation tokens and control states without opening a window"
+    },
+    {
       "id": "tests/test_blood_units.py::BloodUnits.test_core_incidence",
       "runner": "python",
       "file": "tests/test_blood_units.py",
@@ -27643,6 +27687,20 @@
         "--output",
         "{output}"
       ]
+    },
+    {
+      "id": "gate::tools/blood_controls_desktop_acceptance.py",
+      "requires_desktop": true,
+      "runner": "harness",
+      "file": "tools/blood_controls_desktop_acceptance.py",
+      "test_name": "blood_controls_desktop_acceptance",
+      "component": "native-ui",
+      "category": "acceptance",
+      "requirements": [
+        "native"
+      ],
+      "purpose": "Read actual AppKit accessibility names and effective appearance in a hidden native Blood window. Offscreen renderers cannot expose the platform accessibility tree.",
+      "arguments": []
     },
     {
       "id": "gate::tools/flow_comparison_desktop_acceptance.py",

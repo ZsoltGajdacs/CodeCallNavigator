@@ -1,0 +1,35 @@
+namespace ccn_ui
+
+priv fn draw_choices(s: ActionsCase, mut v: ui.View<u64>) {
+    let p = palette(s.dark)
+    v.col("form",ui.Box {}) { mut v =>
+        checkbox(mut v,p,"tests","Tests",true,ChoiceState {},1)
+        segments(mut v,p,"direction","Relationship direction",["Callers","Callees"],0,166.0,ChoiceState {},{ i => i+2 })
+        select_trigger(mut v,p,"depth","Neighborhood depth","1",false,ChoiceState {},4)
+        select_trigger(mut v,p,"locked","Disabled depth","1",false,ChoiceState { disabled:true },100)
+    }
+}
+
+test "choices have distinct named actions and disabled triggers cannot emit changes" {
+    for dark in [false,true] {
+        let s = ActionsCase { dark }
+        let w = ui.Scene.open<u64>(128,640.0,360.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(s,mut sh,ui.OutlineText {},draw_choices)
+        let form = ui.key("form")
+        let .Some(check) = w.slab.shown.find(form.child("tests")) else { assert false; return }
+        assert w.slab.shown.presented[check].w < 100.0
+        let tests = form.child("tests").child("action")
+        let depth = form.child("depth").child("action")
+        let .Some(box) = w.a11y.node(tests) else { assert false; return }
+        assert box.label_len == 5 && (box.flags & ui.CHECKED) != 0
+        let .Some(trigger) = w.a11y.node(depth) else { assert false; return }
+        assert trigger.label_len == 18 && trigger.value_len == 1
+        let .Some(group) = w.slab.shown.find(form.child("direction")) else { assert false; return }
+        assert w.slab.shown.presented[group].w == 166.0 && w.slab.shown.presented[group].h == 28.0
+        w.input_with(mut s,.Activate { id:tests },draw_choices,count_hit)
+        w.input_with(mut s,.Activate { id:depth },draw_choices,count_hit)
+        w.input_with(mut s,.Activate { id:form.child("locked").child("action") },draw_choices,count_hit)
+        assert s.hits == 5
+    }
+}
