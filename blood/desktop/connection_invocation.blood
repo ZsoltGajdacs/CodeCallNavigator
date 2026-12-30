@@ -1,0 +1,102 @@
+namespace ccn_desktop
+
+priv fn invocation_pages(eligible: u64) -> u64 {
+    if eligible < 2 { return 1 }
+    (eligible-2)/12+1
+}
+
+priv fn invocation_neighborhood(mut client: QueryClient, gateway: SavedClass, depth: u64, offset: u64, limit: u64,
+                               filter: SavedFilter, cancelled: () -> bool)
+    -> RegionNeighborhood needs { Processes } fails { ClientError } {
+    let selection = "{\"kind\":\"neighborhood\",\"gateway\":${std.json.encode(gateway)},\"depth\":$depth,\"offset\":$offset,\"limit\":$limit}"
+    let answer = connection_query(mut client, .InvocationBoundaries, selection, filter, cancelled)?
+    let .InvocationNeighborhood(result) = answer else { fail protocol("Expected boundary neighborhood") }
+    if result.area is .Some(area) {
+        let eligible = result.eligible_members
+        if eligible == 0 || eligible > area.total_members { fail protocol("Invalid eligible member count") }
+        let remaining = eligible-1-std.num.min(offset, eligible-1)
+        if area.members.len() != 1+std.num.min(remaining, limit) || area.more != (remaining > limit) {
+            fail protocol("Invalid boundary neighborhood page")
+        }
+    } else if result.eligible_members != 0 { fail protocol("Missing eligible boundary") }
+    result
+}
+
+priv fn invocation_preview(mut client: QueryClient, area: CallRegion, filter: SavedFilter, cancelled: () -> bool)
+    -> ConnectionCanvas needs { Processes } fails { ClientError } {
+    if area.total_members > 5 {
+        let detail = invocation_neighborhood(mut client, saved_class(area.gateway), 1, 0, 4, filter, cancelled)?
+        let .Some(small) = detail.area else { fail protocol("The boundary is unavailable in this generation") }
+        if small.total_members != area.total_members { fail protocol("Boundary member count changed") }
+        let .Some(graph) = client.graph else { fail protocol("Missing boundary graph") }
+        return invocation_region_canvas(graph, small, true)?
+    }
+    let .Some(graph) = client.graph else { fail protocol("Missing boundary graph") }
+    invocation_region_canvas(graph, area, true)?
+}
+
+priv fn invocation_listing(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+    -> ConnectionPage needs { Processes } fails { ClientError } {
+    let page = ConnectionPage {}
+    let filter = request.navigation.filter
+    let total: u64 = 0
+    let seen = Set.new<str>()
+    loop {
+        if cancelled() { fail job_stopped() }
+        let offset = page.rows.len()
+        let selection = "{\"kind\":\"catalog\",\"offset\":$offset,\"limit\":50}"
+        let answer = connection_query(mut client, .InvocationBoundaries, selection, filter, cancelled)?
+        let .InvocationCatalog(batch) = answer else { fail protocol("Expected boundary catalog") }
+        if offset == 0 { total = batch.total_regions }
+        if batch.total_regions != total || batch.regions.len() > 50 ||
+            !catalog_page_valid(offset, batch.regions.len(), total, batch.more) {
+            fail protocol("Inconsistent boundary catalog page")
+        }
+        for area in batch.regions {
+            if cancelled() { fail job_stopped() }
+            let i = page.rows.len()
+            let gateway = saved_class(area.gateway)
+            let key = "overview-boundary-${class_key(gateway)}"
+            if !seen.insert(key.clone()) { fail protocol("Repeated boundary gateway") }
+            let row = CatalogRow { key, label: gateway.container.clone(), detail: "${area.total_members} members",
+                target: .Gateway(move gateway) }
+            if i >= request.first && i-request.first < request.count {
+                accept_preview(mut row, try invocation_preview(mut client, area, filter, cancelled))?
+            }
+            page.rows.push(move row)
+        }
+        if !batch.more { break }
+    }
+    if page.rows.is_empty() { page.message = invocation_empty() }
+    page
+}
+
+priv fn invocation_page(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+    -> ConnectionPage needs { Processes } fails { ClientError } {
+    let nav = request.navigation
+    if nav.boundary_gateway is .Some(gateway) {
+        let requested = std.num.min(nav.page, std.u64.MAX/12)
+        let detail = invocation_neighborhood(mut client, gateway, nav.depth, requested*12, 12, nav.filter, cancelled)?
+        let pages = invocation_pages(detail.eligible_members)
+        let index = std.num.min(requested, pages-1)
+        if index != requested {
+            let eligible = detail.eligible_members
+            detail = invocation_neighborhood(mut client, gateway, nav.depth, index*12, 12, nav.filter, cancelled)?
+            if eligible != detail.eligible_members { fail protocol("Eligible member count changed") }
+        }
+        let .Some(area) = detail.area else { return ConnectionPage {} }
+        let .Some(graph) = client.graph else { fail protocol("Missing boundary graph") }
+        let canvas = invocation_region_canvas(graph, area, false)?
+        canvas.projection.page = index
+        canvas.projection.pages = pages
+        canvas.projection.message = "${detail.eligible_members} of ${area.total_members} members within depth ${nav.depth}"
+        return ConnectionPage { message: canvas.projection.message.clone(), canvas: move canvas }
+    }
+    if nav.boundaries.listing { return invocation_listing(mut client, request, cancelled)? }
+    let selection = connection_overview_selection(nav.boundaries.depth)
+    let answer = connection_query(mut client, .InvocationBoundaries, selection, nav.filter, cancelled)?
+    let .InvocationOverview(data) = answer else { fail protocol("Expected boundary overview") }
+    let .Some(graph) = client.graph else { fail protocol("Missing boundary graph") }
+    let canvas = invocation_overview_canvas(graph, data)?
+    ConnectionPage { message: canvas.projection.message.clone(), canvas: move canvas }
+}

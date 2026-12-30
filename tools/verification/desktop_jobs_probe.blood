@@ -41,7 +41,7 @@ priv fn probe_analysis(mut desk: Desktop, workers: Workers, projects: ProbeProje
 
 priv fn probe_project_page(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
     let start = std.perf.now_ns()
-    while desk.projection.is_none() {
+    while desk.projection.is_none() && desk.connection.is_none() {
         pump_projection(mut desk, workers, engine)
         if desk.projection_error is .Some(reason) { fail reason.clone() }
         if std.perf.now_ns() - start > 120000000000 { fail protocol("Projection timed out") }
@@ -160,6 +160,15 @@ priv fn probe_jobs_case(workers: Workers, projects: ProbeProjects, scenario: str
     probe_project_page(mut desk, workers, projects.engine)?
     let .Some(updated) = desk.projection else { fail protocol("Missing updated page") }
     if updated.nodes.is_empty() || !updated.nodes[0].selected { fail protocol("Stale selection") }
+    if !dispatch(mut desk, .Navigate(.Boundaries)) || !dispatch(mut desk, .Connection(.Style(.Calls))) {
+        fail protocol("Boundary view unavailable")
+    }
+    probe_project_page(mut desk, workers, projects.engine)?
+    let .Some(boundaries) = desk.connection else { fail protocol("Expected connection page") }
+    if boundaries.canvas.template != .CallMap { fail protocol("Missing standalone capability") }
+    if !dispatch(mut desk, .Navigate(.EntryPoints)) { fail protocol("Entry view unavailable") }
+    probe_project_page(mut desk, workers, projects.engine)?
+    if desk.connection.is_none() { fail protocol("Unable to publish entry view") }
     let second = probe_swaps(mut desk, workers, projects)?
     probe_refresh(mut desk, workers, projects)?
     let generation = desk.generation.clone()

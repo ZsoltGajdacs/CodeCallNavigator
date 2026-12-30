@@ -1,0 +1,136 @@
+namespace ccn_desktop
+
+priv fn catalog_page_valid(offset: u64, count: u64, total: u64, more: bool) -> bool {
+    offset <= total && count <= total - offset && more == (count < total - offset) && (!more || count > 0)
+}
+
+priv fn connection_method(graph: ccn_core.GraphIndex, symbol: str) -> u32 fails { ClientError } {
+    ccn_core.node_index(graph, symbol) ?? fail protocol("Unknown connection method")
+}
+
+priv fn connection_owner(graph: ccn_core.GraphIndex, symbol: str, owner: ccn_core.ClassIdentity)
+    -> u32 fails { ClientError } {
+    let index = connection_method(graph, symbol)?
+    if ccn_core.class_identity(graph.data.nodes[index.to_u64()]) != owner { fail protocol("Mismatched connection class") }
+    index
+}
+
+priv fn connection_source(mut card: Card, node: ccn_core.Node) {
+    if !node.file.is_empty() {
+        card.files.push(SourcePath { label: grouping_relative_file(node), path: node.file.clone(), language: node.language.clone() })
+    }
+}
+
+priv fn connection_class(graph: ccn_core.GraphIndex, identity: ccn_core.ClassIdentity, row: str, symbol: Option<str>)
+    -> Card fails { ClientError } {
+    let saved = saved_class(identity)
+    let key = class_key(saved)
+    let card = Card { key: if row.is_empty() { key } else { saved_group_key([row.clone(), key]) },
+        identity: .Some(saved), group: .Class, label: identity.container.clone(),
+        description: identity.container.clone(), detail: identity.project.clone() }
+    if symbol is .Some(id) {
+        let index = connection_owner(graph, id, identity)?
+        let node = graph.data.nodes[index.to_u64()]
+        card.label = ccn_core.class_name(node)
+        connection_source(mut card, node)
+    }
+    card
+}
+
+// Resolve additional partial class files with one graph pass per canvas.
+// Listing thumbnails already carry the endpoint's file and skip this pass.
+priv fn connection_sources(mut projection: Projection, graph: ccn_core.GraphIndex) {
+    let positions = Map.new<ccn_core.ClassIdentity,u64>()
+    for i in 0..projection.nodes.len() {
+        if projection.nodes[i].identity is .Some(owner) {
+            positions.insert(ccn_core.ClassIdentity { build: owner.build.clone(), project: owner.project.clone(),
+                container: owner.container.clone() }, i)
+        }
+    }
+    for node in graph.data.nodes {
+        if positions.lookup(ccn_core.class_identity(node)) is .Some(i) {
+            connection_source(mut projection.nodes[i], node)
+        }
+    }
+    for i in 0..projection.nodes.len() { grouping_finish(mut projection.nodes[i]) }
+}
+
+priv fn connection_site(site: ccn_core.SourceSite) -> BoundarySite {
+    let value = BoundarySite { file: site.file.clone(), line: site.line, column: site.column }
+    if site.span is .Some(bytes) { value.span = .Some(BoundarySpan { start: bytes.start, end: bytes.end }) }
+    value
+}
+
+priv fn connection_evidence(graph: ccn_core.GraphIndex, id: u32) -> BoundaryEdge fails { ClientError } {
+    let i = id.to_u64()
+    if i >= graph.data.edges.len() { fail protocol("Unknown connection edge") }
+    let edge = graph.data.edges[i]
+    let relation = relation_count(graph.classifications[i], edge.count.to_u64())
+    let evidence = Vec.new<BoundaryEvidence>()
+    for fact in edge.evidence {
+        let value = BoundaryEvidence { rule: fact.rule.clone(), version: fact.version, invocation: connection_site(fact.invocation),
+            supporting_symbols: fact.supporting_symbols.clone(), channel: fact.channel.clone(),
+            qualifiers: fact.qualifiers.clone(), semantics: fact.semantics.clone() }
+        if fact.registration is .Some(site) { value.registration = .Some(connection_site(site)) }
+        evidence.push(move value)
+    }
+    BoundaryEdge { from: graph.data.nodes[edge.source.to_u64()].id.clone(), to: graph.data.nodes[edge.target.to_u64()].id.clone(),
+        kind: edge.kind.clone(), certainty: ccn_core.certainty_tag(edge.certainty), provenance: edge.provenance.clone(),
+        classification: BoundaryClass { kind: saved_relationship(relation.kind), resolution: saved_resolution(relation.resolution) },
+        count: edge.count, evidence: move evidence }
+}
+
+priv fn connection_relation(label: BoundaryClass, count: u64) -> RelationCount fails { ClientError } {
+    let kind: SavedRelationship = match label.kind {
+        "call" => .Call, "function_reference" => .FunctionReference, "framework_lifecycle" => .FrameworkLifecycle,
+        "http_navigation" => .HttpNavigation, "other" => .Other, _ => fail protocol("Unknown relationship kind"),
+    }
+    let resolution: SavedResolution = match label.resolution {
+        "direct" => .Direct, "virtual_dispatch" => .VirtualDispatch, "possible" => .Possible, "other" => .Other,
+        _ => fail protocol("Unknown relationship resolution"),
+    }
+    RelationCount { kind, resolution, count }
+}
+
+@derive(Eq, Hash)
+priv struct ConnectionLink { source: u64, target: u64, order: u32 }
+
+priv struct ConnectionLinks {
+    indices: Map<ConnectionLink,u64> = Map.new()
+    rows: Vec<Connector> = []
+}
+
+priv fn connection_add(mut links: ConnectionLinks, source: u64, target: u64, relation: RelationCount,
+                       move edge: Option<BoundaryEdge>, index: Option<u32>) fails { ClientError } {
+    let key = ConnectionLink { source, target, order: relation_order(relation) }
+    let i = links.indices.lookup(key) ?? links.rows.len()
+    if i == links.rows.len() {
+        links.indices.insert(move key, i)
+        links.rows.push(Connector { source, target, kind: relation.kind, resolution: relation.resolution })
+    }
+    if relation.count > std.u64.MAX - links.rows[i].count { fail protocol("Connection count overflow") }
+    links.rows[i].count += relation.count
+    if index is .Some(id) { links.rows[i].snapshot_edges.push(id) }
+    if edge.take() is .Some(item) { links.rows[i].evidence.push(move item) }
+}
+
+priv fn connection_finish(mut projection: Projection, move links: ConnectionLinks) fails { ClientError } {
+    let keys = links.indices.keys()
+    keys.sort_by { a, b => a.source.cmp(b.source).then(a.target.cmp(b.target)).then(a.order.cmp(b.order)) }
+    for key in keys {
+        let i = links.indices.lookup(key) ?? fail protocol("Missing connection")
+        if key.source >= projection.nodes.len() || key.target >= projection.nodes.len() {
+            fail protocol("Unknown connection endpoint")
+        }
+        let edge = std.mem.replace(mut links.rows[i], Connector { source: 0, target: 0 })
+        if key.source != key.target || projection.nodes[key.source].group != .Class {
+            projection.edges.push(move edge)
+            continue
+        }
+        if edge.count == 0 { continue }
+        if projection.nodes[key.source].within.is_empty() { projection.nodes[key.source].height += 34.0 }
+        projection.nodes[key.source].within.push(RelationCount { kind: edge.kind, resolution: edge.resolution, count: edge.count })
+        for id in edge.snapshot_edges { projection.nodes[key.source].snapshot_edges.push(id) }
+        for item in move edge.evidence { projection.nodes[key.source].within_evidence.push(move item) }
+    }
+}

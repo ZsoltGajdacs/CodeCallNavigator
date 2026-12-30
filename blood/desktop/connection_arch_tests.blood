@@ -1,0 +1,93 @@
+namespace ccn_desktop
+
+priv fn arch_fixture() -> ccn_core.GraphIndex fails { ccn_core.InvalidGraph } {
+    let data = ccn_core.GraphData {
+        nodes: [
+            ccn_core.Node { id: "a", container: "Api" },
+            ccn_core.Node { id: "b", container: "Service" },
+            ccn_core.Node { id: "c", container: "Repository" },
+            ccn_core.Node { id: "d", container: "External" }
+        ],
+        edges: [
+            ccn_core.Edge { source: 0, target: 1, count: 2, certainty: .Possible },
+            ccn_core.Edge { source: 1, target: 2, count: 3, certainty: .Direct },
+            ccn_core.Edge { source: 3, target: 0, count: 4, certainty: .Direct },
+            ccn_core.Edge { source: 1, target: 1, count: 5, certainty: .Direct }
+        ]
+    }
+    ccn_core.graph_index(move data)?
+}
+
+priv fn arch_fixture_group(graph: ccn_core.GraphIndex) -> StyleGroup {
+    let api = ccn_core.class_identity(graph.data.nodes[0])
+    let middle = ccn_core.class_identity(graph.data.nodes[1])
+    let repo = ccn_core.class_identity(graph.data.nodes[2])
+    StyleGroup { id: "slice", label: "Orders", members: [api.clone(), middle, repo], entries: [api.clone()],
+        roles: [StyleRole { class: api, role: "Feature entry" }] }
+}
+
+test "architecture depth is entry reachability before connector filtering and excludes hidden owned classes" {
+    let graph = arch_fixture()?
+    let group = arch_fixture_group(graph)
+    let display = ArchDisplay { style: .VerticalSlice, depth: .Some(1),
+        filter: SavedFilter { target_resolutions: [.Direct] } }
+    let page = arch_canvas(graph, [group.clone()], [], display)?
+    assert page.template == .VerticalSlice && page.areas[0].members == [0,1]
+    assert page.projection.nodes.len() == 3 && page.projection.edges.len() == 1
+    assert page.projection.nodes[0].architecture_entry && page.projection.nodes[0].feature_entry
+    assert page.projection.nodes[0].opens_group == .Some("slice") && page.projection.nodes[0].detail == "Entry · Feature entry"
+    assert page.projection.nodes[1].within[0].count == 5 && page.projection.nodes[2].description == "External"
+    assert page.projection.edges[0].snapshot_edges == [2]
+    assert page.projection.edges[0].evidence[0].from == "d"
+    assert (try arch_canvas(graph, [group.clone(), group], [], display)).is_err()
+}
+
+test "module previews keep owned classes only and avoid duplicate type dependencies" {
+    let graph = arch_fixture()?
+    let group = arch_fixture_group(graph)
+    let link = StyleLink { from: group.members[0].clone(), to: group.members[2].clone(), kind: "type_dependency",
+        assessment: "unclassified", reason: "Parameter", provenance: ["Declaration"], resolutions: [] }
+    let display = ArchDisplay { style: .BuildModules, kind: .Preview }
+    let page = arch_canvas(graph, [group.clone()], [link.clone()], display)?
+    assert page.projection.nodes.len() == 3 && page.projection.edges.len() == 3
+    assert page.projection.nodes[0].opens_group.is_none()
+    link.resolutions.push("direct")
+    let bound = arch_canvas(graph, [group.clone()], [link.clone()], display)?
+    assert bound.projection.edges.len() == 2
+    display.filter.relationship_kinds.clear()
+    let hidden = arch_canvas(graph, [group.clone()], [link.clone()], display)?
+    assert hidden.projection.edges.is_empty() && hidden.projection.nodes[1].within.is_empty()
+}
+
+test "architecture query gates build visibility and explains unavailable explicit styles" {
+    let filter = SavedFilter { include_tests: true, relationship_kinds: [] }
+    let old = arch_plan(.BuildModules, ["layered"])
+    assert old.mode == .Calls && old.warning.contains("Build Modules")
+    assert !arch_fields(old, filter, "{}").contains("\"filter\"")
+    let current = arch_plan(.Auto, ["build_modules"])
+    let fields = arch_fields(current, filter, "{}")
+    assert fields.contains("\"include_tests\":true") && fields.contains("function_reference")
+    let report = StyleOverview { ruleset_version: 1, selected: .Some("layered"), groups: [], gaps: ["Gap"],
+        evidence: [], total_evidence: 0, auto_available: false, message: "Selected", candidates: [] }
+    let summary = arch_summary(report, "", .None, [])?
+    assert summary.selected == .Some(.Layered) && summary.details[0] == "Gap"
+    assert summary.message.contains("exactly one selected build source")
+    assert arch_pages(25, 12) == 3 && arch_pages(0, 0) == 1
+}
+
+test "architecture summaries retain evidence provenance and distinguish conflicts from missing information" {
+    let details = Vec.new<str>()
+    let candidate = StyleCandidate { style: "layered", score: 1250, supporting: 3, conflicting: 1,
+        unclassified: 1, distinguishing_evidence: false }
+    arch_candidate(mut details, candidate)?
+    assert details[0].contains("12.5%")
+    candidate.auto_assessment = .Some(AutoFit { signature_complete: false, covered_entries: 2, total_entries: 4,
+        observations: ["Services"], violations: ["Cycle"], missing: ["Roles"], qualification: .Some("Partial") })
+    arch_candidate(mut details, candidate)?
+    assert details[2] == "Entry coverage · 2 of 4" && details[3] == "Partial"
+    assert details[4] == "Observed · Services" && details[5] == "Conflict · Cycle" && details[6] == "Missing · Roles"
+    let group = arch_fixture_group(arch_fixture()?)
+    let link = StyleLink { from: group.members[0].clone(), to: group.members[2].clone(), kind: "implementation",
+        assessment: "conflicting", reason: "Reverse", provenance: ["Declaration", "Metadata"], resolutions: [] }
+    assert arch_description(link)? == "Conflicts · Api → Repository · implementation · Reverse · Declaration, Metadata"
+}

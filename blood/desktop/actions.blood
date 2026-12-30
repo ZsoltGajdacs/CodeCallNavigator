@@ -12,7 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
-    Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
+    Connection(ConnectionAction), Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
     Open(str), Retry, Cancel, Restore, ImportCopy(str), Save, Retain, EditRoot(str),
     Pan(f64, f64), Navigate(Mode), Inspect(str), Focus(str), Back, Forward,
     ShowSource(str, Origin), ShowFlow(str), Compare(str, str), Graph,
@@ -35,6 +35,8 @@ pub struct Desktop {
     priv epoch: u64 = 0
     priv sequence: u64 = 0
     priv preview_id: u64 = 0
+    priv connections: ConnectionState = ConnectionState {}
+    priv connection: Option<ConnectionPage> = .None
     priv grouping: Grouping = .Hierarchy
     priv projection: Option<Projection> = .None
     priv projection_id: u64 = 0
@@ -135,7 +137,8 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
     }
     if desk.generation.is_empty() { return false }
     match action {
-        .Project(command) => return projection_action(mut desk, command),
+        .Connection(command) => return connection_action(mut desk, command),
+        .Project(command) => return desk.here.mode == .Project && projection_action(mut desk, command),
         .Pan(x, y) => {
             if !x.is_finite() || !y.is_finite() { return false }
             desk.camera.x += x
@@ -143,7 +146,7 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
             desk.auto_fit = false
             desk.layout_id = 0
         },
-        .Navigate(mode) => visit(mut desk, Location { mode }),
+        .Navigate(mode) => change_mode(mut desk, mode),
         .Inspect(id) => {
             let .Some(snapshot) = desk.loaded else { return false }
             if ccn_core.node_index(snapshot.graph, id).is_none() { return false }
@@ -177,7 +180,7 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
 pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
     if desk.closing || !apply_action(mut desk, action) { return false }
     match action {
-        .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {
+        .Connection(_) | .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {
             invalidate_projection(mut desk)
             desk.preview_id = 0
             desk.preview = .None

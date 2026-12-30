@@ -1,0 +1,108 @@
+namespace ccn_desktop
+
+priv fn map_median(mut values: Vec<f64>) -> f64 {
+    values.sort_by { a,b => map_cmp(a,b) }
+    let n = values.len()
+    (values[(n-1)/2]+values[n/2])*0.5
+}
+
+priv fn map_spread(ids: [u64], rects: [Rect], gap: f64, span: f64, mut centers: Vec<f64>) {
+    let total = 0.0f64
+    for i in ids { total += rects[i].height+gap }
+    let scale = std.f64.min(1.0,span/total)
+    let top = -total*scale*0.5
+    for i in ids {
+        let size = (rects[i].height+gap)*scale
+        centers[i] = top+size*0.5
+        top += size
+    }
+}
+
+priv fn map_order(ids: [u64], net: MapNetwork, rects: [Rect], gap: f64, mut centers: Vec<f64>) -> Vec<u64> {
+    let sorted = ids.to_vec()
+    sorted.sort_by { a,b => net.ranks[a].cmp(net.ranks[b]).then(a.cmp(b)) }
+    let bands = Vec.new<Vec<u64>>()
+    let footprint = 0.0f64
+    for i in sorted {
+        footprint += (rects[i].width+gap)*(rects[i].height+gap)
+        if bands.is_empty() || net.ranks[bands[bands.len()-1][0]] != net.ranks[i] { bands.push([]) }
+        let last = bands.len()-1
+        bands[last].push(i)
+    }
+    let span = std.f64.sqrt(footprint)
+    let goals = Vec.filled<f64>(rects.len(),0.0)
+    for band in bands { map_spread(band,rects,gap,span,mut centers) }
+    for pass in 0u64..4 {
+        let reverse = pass%2 == 1
+        for offset in 0..bands.len() {
+            let at = if reverse { bands.len()-1-offset } else { offset }
+            for i in bands[at] {
+                let preferred = Vec.new<f64>()
+                let all = Vec.new<f64>()
+                for link in net.links[i] {
+                    let delta = net.ranks[link.id]-net.ranks[i]
+                    if (reverse && delta > 0) || (!reverse && delta < 0) { preferred.push(centers[link.id]) }
+                    all.push(centers[link.id])
+                }
+                goals[i] = if preferred.is_empty() { map_median(mut all) } else { map_median(mut preferred) }
+            }
+            bands[at].sort_by { a,b => map_cmp(goals[a],goals[b]).then(map_cmp(centers[a],centers[b])).then(a.cmp(b)) }
+            map_spread(bands[at],rects,gap,span,mut centers)
+            let shifts = Vec.new<f64>()
+            for i in bands[at] { shifts.push(goals[i]-centers[i]) }
+            let shift = map_median(mut shifts)
+            for i in bands[at] {
+                let base = centers[i]
+                centers[i] = (base+shift)*0.76+goals[i]*0.24
+            }
+        }
+    }
+    let order = Vec.new<u64>()
+    for band in bands { for i in band { order.push(i) } }
+    order
+}
+
+@derive(Copy)
+priv struct MapBlock { low: f64, high: f64 }
+
+priv fn map_forbid(mut blocks: Vec<MapBlock>, r: Rect, other: Rect, pad: f64) {
+    if r.x < other.x+other.width+pad && r.x+r.width+pad > other.x {
+        blocks.push(MapBlock { low: other.y-r.height-pad, high: other.y+other.height+pad })
+    }
+}
+
+priv fn map_closest(mut blocks: Vec<MapBlock>, goal: f64, floor: f64) -> f64 {
+    blocks.sort_by { a,b => map_cmp(a.low,b.low) }
+    let below = goal
+    for block in blocks {
+        if below > block.low && below < block.high { below = block.high }
+    }
+    let above = goal
+    blocks.reverse()
+    for block in blocks {
+        if above > block.low && above < block.high { above = block.low }
+    }
+    if above >= floor && goal-above < below-goal { above } else { below }
+}
+
+priv fn map_separate(ids: [u64], net: MapNetwork, mut rects: Vec<Rect>, gap: f64, goals: [f64]) {
+    let order = ids.to_vec()
+    order.sort_by { a,b =>
+        net.links[b].len().cmp(net.links[a].len())
+            .then(map_cmp(rects[b].width*rects[b].height,rects[a].width*rects[a].height))
+            .then(map_cmp(std.f64.abs(goals[a]),std.f64.abs(goals[b]))).then(a.cmp(b))
+    }
+    let clearance = std.f64.max(32.0,gap*0.74)
+    for index in 0..order.len() {
+        let i = order[index]
+        let blocks = Vec.new<MapBlock>()
+        for previous in 0..index {
+            let j = order[previous]
+            let degree = net.links[i].len()+net.links[j].len()
+            let pad = clearance*(1.0+std.f64.min(std.f64.sqrt(degree.to_f64()),8.0)/16.0)
+            map_forbid(mut blocks,rects[i],rects[j],pad)
+        }
+        let top = goals[i]-rects[i].height*0.5
+        rects[i].y = map_closest(mut blocks,top,-std.f64.INFINITY)
+    }
+}

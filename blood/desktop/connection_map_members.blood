@@ -1,0 +1,218 @@
+namespace ccn_desktop
+
+priv fn map_row_width(ids: [u64], rects: [Rect], gap: f64) -> f64 {
+    let width = 0.0f64
+    for i in ids {
+        if width > 0.0 { width += gap }
+        width += rects[i].width
+    }
+    width
+}
+
+priv fn map_row(ids: [u64], mut rects: Vec<Rect>, x: f64, y: f64, gap: f64) -> f64 {
+    let left = x
+    let height = 0.0f64
+    for i in ids {
+        rects[i].x = left
+        rects[i].y = y
+        left += rects[i].width+gap
+        height = std.f64.max(height,rects[i].height)
+    }
+    height
+}
+
+priv fn map_layers(canvas: ConnectionCanvas, g: ConnectionGeometry, mut rects: Vec<Rect>, column: f64, gap: f64) {
+    let slices = canvas.template == .VerticalSlice
+    let groups = traversal_rows(4)
+    let callers = Vec.filled<bool>(rects.len(),false)
+    let receivers = Vec.filled<bool>(rects.len(),false)
+    for route in g.routes {
+        if !route.direct { continue }
+        if g.endpoints[route.target].area.is_some() { callers[route.source] = true }
+        if g.endpoints[route.source].area.is_some() { receivers[route.target] = true }
+    }
+    let width = 0.0f64
+    for i in 0..rects.len() {
+        let endpoint = g.endpoints[i]
+        if endpoint.area.is_some() {
+            if !slices && endpoint.name == "Imperative Shell" { groups[1].push(i) }
+            else { groups[2].push(i) }
+        } else if slices && callers[i] && !receivers[i] { groups[0].push(i) }
+        else { groups[3].push(i) }
+        width = std.f64.max(width,rects[i].width)
+    }
+    for i in 1u64..3 { width = std.f64.max(width,map_row_width(groups[i],rects,column)) }
+    let y = 48.0f64
+    for ids in groups {
+        let start = 0u64
+        while start < ids.len() {
+            let end = start+1
+            let used = rects[ids[start]].width
+            while end < ids.len() && used+column+rects[ids[end]].width <= width {
+                used += column+rects[ids[end]].width
+                end += 1
+            }
+            y += map_row(ids[start..end],mut rects,48.0+(width-used)*0.5,y,column)+gap
+            start = end
+        }
+    }
+}
+
+priv fn map_slice(nodes: [Card], members: [u64], forward: [Vec<u64>], mut cards: Vec<Rect>) -> Rect {
+    let ranks = Vec.filled<u64>(cards.len(),std.u64.MAX)
+    let queue = Vec.new<u64>()
+    for id in members { if nodes[id].feature_entry { queue.push(id) } }
+    if queue.is_empty() { for id in members { if nodes[id].architecture_entry { queue.push(id) } } }
+    for id in queue { ranks[id] = 0 }
+    let cursor = 0u64
+    while cursor < queue.len() {
+        let i = queue[cursor]
+        cursor += 1
+        let rank = ranks[i]+1
+        for j in forward[i] {
+            if ranks[j] == std.u64.MAX {
+                ranks[j] = rank
+                queue.push(j)
+            }
+        }
+    }
+    let ordered = members.to_vec()
+    ordered.sort_by { a,b => ranks[a].cmp(ranks[b]).then(nodes[a].key.cmp(nodes[b].key)) }
+    let rows = Vec.new<Vec<u64>>()
+    for i in ordered {
+        let n = rows.len()
+        if n == 0 || rows[n-1].len() == 4 || ranks[i] != ranks[rows[n-1][0]] { rows.push([]) }
+        let last = rows.len()-1
+        rows[last].push(i)
+    }
+    let width = 0.0f64
+    for row in rows { width = std.f64.max(width,map_row_width(row,cards,24.0)) }
+    let y = 72.0f64
+    for row in rows {
+        let left = 24.0+(width-map_row_width(row,cards,24.0))*0.5
+        y += map_row(row,mut cards,left,y,24.0)+24.0
+    }
+    map_rect(width+48.0,y)
+}
+
+priv fn map_member_order(nodes: [Card], members: [u64], forward: [Vec<u64>], reverse: [Vec<u64>]) -> Vec<u64> {
+    let roots = members.to_vec()
+    roots.sort_by { a,b =>
+        let x = nodes[a].architecture_entry || nodes[a].gateway.is_some()
+        let y = nodes[b].architecture_entry || nodes[b].gateway.is_some()
+        if x == y { nodes[a].key.cmp(nodes[b].key) } else if x { .Less } else { .Greater }
+    }
+    let result = Vec.new<u64>()
+    let seen = Vec.filled<bool>(nodes.len(),false)
+    let cursor = 0u64
+    for root in roots {
+        if seen[root] { continue }
+        seen[root] = true
+        result.push(root)
+        while cursor < result.len() {
+            let i = result[cursor]
+            cursor += 1
+            let near = forward[i].clone()
+            for j in reverse[i] { near.push(j) }
+            near.sort_by { a,b => nodes[a].key.cmp(nodes[b].key) }
+            for j in near {
+                if !seen[j] {
+                    seen[j] = true
+                    result.push(j)
+                }
+            }
+        }
+    }
+    result
+}
+
+priv fn map_free_card(desired: Rect, occupied: [Rect], limit: f64, bottom: f64) -> Rect {
+    let candidates: Vec<f64> = [desired.x,24.0,limit]
+    let start = if occupied.len() > 4 { occupied.len()-4 } else { 0u64 }
+    for i in start..occupied.len() {
+        candidates.push(occupied[i].x+occupied[i].width+24.0)
+        candidates.push(occupied[i].x-24.0-desired.width)
+    }
+    candidates.sort_by { a,b => map_cmp(a,b) }
+    let best = desired
+    let score = std.f64.INFINITY
+    for x in candidates {
+        let r = desired
+        r.x = std.f64.clamp(x,24.0,limit)
+        let blocks = Vec.new<MapBlock>()
+        for item in occupied { map_forbid(mut blocks,r,item,24.0) }
+        r.y = map_closest(mut blocks,desired.y,240.0)
+        let cost = std.f64.abs(r.x-desired.x)+0.7*std.f64.abs(r.y-desired.y)+0.4*std.f64.max(0.0,r.y+r.height-bottom)
+        if cost < score {
+            score = cost
+            best = r
+        }
+    }
+    best
+}
+
+priv fn map_pack(canvas: ConnectionCanvas, members: [u64], forward: [Vec<u64>], reverse: [Vec<u64>], mut cards: Vec<Rect>) -> Rect {
+    let nodes = canvas.projection.nodes
+    if canvas.template == .VerticalSlice { return map_slice(nodes,members,forward,mut cards) }
+    let order = map_member_order(nodes,members,forward,reverse)
+    let area = 0.0f64
+    let widest = 0.0f64
+    let linked = false
+    let rank = Vec.filled<u64>(cards.len(),0)
+    for index in 0..order.len() {
+        let i = order[index]
+        rank[i] = index
+        let r = cards[i]
+        area += (r.width+24.0)*(r.height+24.0)
+        widest = std.f64.max(widest,r.width)
+        if !forward[i].is_empty() { linked = true }
+    }
+    let width = std.f64.max(std.f64.sqrt(area*1.55),if linked { widest*2.0+24.0 } else { widest })
+    let right = 0.0f64
+    let bottom = 240.0f64
+    let occupied = Vec.new<Rect>()
+    for i in order {
+        let r = cards[i]
+        let t = rank[i].to_f64()*0.618034
+        let spread = t-std.f64.floor(t)
+        let count = 0.0f64
+        for caller in [true,false] {
+            let neighbors = if caller { reverse[i].clone() } else { forward[i].clone() }
+            for j in neighbors {
+                if rank[j] >= rank[i] { continue }
+                let other = cards[j]
+                let shift = spread*r.width*0.35
+                r.x += if caller { other.x+other.width+24.0+shift } else { other.x-24.0-r.width-shift }
+                let center = std.f64.max(240.0,map_cy(other)-r.height*0.5)
+                let siblings = if caller { forward[j].clone() } else { reverse[j].clone() }
+                let size = 0u64
+                let earlier = 0u64
+                for k in siblings {
+                    if rank[k] <= rank[j] { continue }
+                    size += 1
+                    if rank[k] < rank[i] { earlier += 1 }
+                }
+                r.y += center
+                if size > 1 {
+                    let below = std.f64.clamp(r.height*0.4,20.0,42.0)
+                    let above = std.f64.min(center-240.0,below)
+                    r.y += earlier.to_f64()/(size-1).to_f64()*(above+below)-above
+                }
+                count += 1.0
+            }
+        }
+        if count == 0.0 {
+            r.x = 24.0+spread*(width-r.width)
+            r.y = 240.0
+        } else {
+            r.x /= count
+            r.y /= count
+        }
+        let placed = map_free_card(r,occupied,24.0+width-r.width,bottom)
+        cards[i] = placed
+        occupied.push(placed)
+        right = std.f64.max(right,placed.x+placed.width)
+        bottom = std.f64.max(bottom,placed.y+placed.height)
+    }
+    map_rect(right+24.0,bottom+24.0)
+}

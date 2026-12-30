@@ -85,6 +85,7 @@ priv fn restore_session(mut desk: Desktop, move restored: Restored) -> bool {
     desk.picker = Picker {}
     desk.settings = session.settings
     desk.navigation = session.navigation
+    desk.connections = ConnectionState {}
     desk.grouping = .Hierarchy
     desk.store.marker = session.marker
     desk.here = desk.navigation.location.clone()

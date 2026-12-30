@@ -1,0 +1,75 @@
+namespace ccn_desktop
+
+priv fn connection_fixture_entry() -> EntryIdentity {
+    EntryIdentity { symbol: "z", name: "Run", handler: "Route.run", kind: "application_start", routes: [] }
+}
+
+test "entry overview keeps roots separate from classes, preserves evidence and rejects missing endpoints" {
+    let graph = grouped_fixture()?
+    let data = EntryOverview { metadata_available: true, entries: [connection_fixture_entry()],
+        snapshot_nodes: [0,1,2], snapshot_edges: [0,1,2,3,4,5,6] }
+    let view = entry_overview_canvas(graph, data)?
+    assert view.projection.nodes.len() == 3 && view.projection.nodes[0].entry_root
+    assert view.projection.nodes[0].member == .Some(0u32) && view.projection.nodes[1].identity.is_some()
+    assert view.projection.nodes[1].snapshot_edges == [6u32] && view.projection.nodes[1].within[0].count == 1
+    assert view.projection.edges.len() == 4 && view.projection.edges[1].count == 18
+    assert view.projection.edges[1].snapshot_edges == [2u32,4u32,5u32]
+    assert view.projection.edges[1].evidence[2].kind == "new"
+    data.snapshot_nodes = [0,2]
+    assert (try entry_overview_canvas(graph, data)).is_err()
+    data.snapshot_nodes = [0,1,2]
+    data.entries.push(connection_fixture_entry())
+    assert (try entry_overview_canvas(graph, data)).is_err()
+}
+
+test "entry connectors preserve registration and invocation sites, qualifiers and supporting symbols" {
+    let site = ccn_core.SourceSite { file: "Api.cs", line: 42, column: .Some(8),
+        span: .Some(ccn_core.SourceSpan { start: 17, end: 27 }) }
+    let registration = ccn_core.SourceSite { file: "Startup.cs", line: 9 }
+    let fact = ccn_core.RelationshipEvidence { rule: "handler", version: 1, invocation: site,
+        registration: .Some(registration), supporting_symbols: ["z"], semantics: "possible-invocation" }
+    fact.qualifiers.insert("scope", "request")
+    let data = ccn_core.GraphData { nodes: [ccn_core.Node { id: "z" }, ccn_core.Node { id: "h", container: "Api" }],
+        edges: [ccn_core.Edge { source: 0, target: 1, count: 1, certainty: .Possible, evidence: [fact] }] }
+    let graph = ccn_core.graph_index(move data)?
+    let view = entry_overview_canvas(graph, EntryOverview { metadata_available: true, entries: [connection_fixture_entry()],
+        snapshot_nodes: [0,1], snapshot_edges: [0] })?
+    let item = view.projection.edges[0].evidence[0].evidence[0]
+    let span = item.invocation.span ?? fail protocol("Missing invocation span")
+    let origin = item.registration ?? fail protocol("Missing registration")
+    assert span.start == 17 && span.end == 27 && origin.file == "Startup.cs" && origin.line == 9
+    assert item.invocation.column == .Some(8u32) && item.supporting_symbols == ["z"]
+    assert item.qualifiers.lookup("scope") == .Some("request")
+}
+
+test "entry witness preserves uncertainty and origin, rejects missing methods and separates row identity" {
+    let graph = grouped_fixture()?
+    let area = ccn_core.class_identity(graph.data.nodes[1])
+    let path = EntryWitness { class: area.clone(), symbols: ["z","a"], certainty: "possible", truncated: false }
+    let hit = EntryHit { entry: connection_fixture_entry(), witness: .Some(path.clone()) }
+    let item = entry_match(graph, hit)?
+    assert item.witness == ["z","a"] && item.possible && item.detail == "Route.run · Possibly linked to billing.Route"
+    path.symbols = ["z","missing"]
+    hit.witness = .Some(move path)
+    assert (try entry_match(graph, hit)).is_err()
+    let row = EntryRow { entry: connection_fixture_entry(), omitted_classes: 2, omitted_edges: 3,
+        classes: [EntryClass { identity: area.clone(), edges: [connection_evidence(graph, 0)?] }] }
+    let view = entry_preview(graph, row)?
+    assert view.preview && view.projection.omitted_nodes == 2 && view.projection.omitted_edges == 3
+    assert view.projection.nodes[1].key == saved_group_key(["z",class_key(saved_class(area))])
+    assert view.projection.edges[0].resolution == .Possible
+}
+
+test "entry focus ranks class members by nearest depth and retains concrete class-internal links" {
+    let graph = grouped_fixture()?
+    let focus = EntryFocus { entry: connection_fixture_entry(), omitted_nodes: 0, omitted_edges: 1,
+        members: [EntryMember { symbol: "z", depth: 0 }, EntryMember { symbol: "a", depth: 1 }],
+        edges: [connection_evidence(graph, 0)?,connection_evidence(graph, 6)?] }
+    let view = entry_focus_canvas(graph, focus)?
+    assert view.projection.focus_valid && view.projection.focus_keys == ["z"]
+    assert view.projection.nodes[1].parent == .Some(0u64) && view.projection.nodes[1].rank == 1
+    assert view.projection.nodes[1].within_evidence[0].from == "a"
+    assert view.projection.nodes[1].files[0].path == "/repo/api/Route.cs"
+    focus.members.clear()
+    assert (try entry_focus_canvas(graph, focus)).is_err()
+}

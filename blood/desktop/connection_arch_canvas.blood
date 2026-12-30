@@ -1,0 +1,187 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+priv enum ArchKind { Overview, Focus, Preview }
+
+priv struct ArchDisplay {
+    style: SavedStyle
+    depth: Option<u64> = .None
+    kind: ArchKind = .Overview
+    filter: SavedFilter = SavedFilter {}
+}
+
+priv struct ArchCanvas {
+    page: ConnectionCanvas = ConnectionCanvas {}
+    positions: Map<ccn_core.ClassIdentity, u64> = Map.new()
+    owned: Set<ccn_core.ClassIdentity> = Set.new()
+    visible: Set<ccn_core.ClassIdentity> = Set.new()
+    outside: bool = true
+}
+
+priv struct ArchIndex {
+    classes: Vec<ccn_core.ClassIdentity> = []
+    methods: Vec<u64> = []
+    positions: Map<ccn_core.ClassIdentity, u64> = Map.new()
+    outgoing: Vec<Vec<u64>> = []
+}
+
+priv fn arch_nodes(filter: SavedFilter) -> ccn_core.Filter {
+    ccn_core.Filter { include_tests: filter.include_tests, include_generated: filter.include_generated,
+        include_unavailable: filter.include_unavailable }
+}
+
+// Depth uses the directed call graph independent of connector visibility.
+// Build Modules alone applies the user's node filter during this traversal.
+priv fn arch_index(graph: ccn_core.GraphIndex, display: ArchDisplay) -> ArchIndex {
+    let index = ArchIndex {}
+    for node in graph.data.nodes {
+        let identity = ccn_core.class_identity(node)
+        if index.positions.lookup(identity) is .Some(position) {
+            index.methods.push(position)
+        } else {
+            let position = index.classes.len()
+            index.positions.insert(identity.clone(), position)
+            index.methods.push(position)
+            index.classes.push(move identity)
+            index.outgoing.push([])
+        }
+    }
+    if display.depth.is_none() { return index }
+    let visibility = arch_nodes(display.filter)
+    for i in 0..graph.data.edges.len() {
+        if graph.classifications[i].kind != .Call { continue }
+        let edge = graph.data.edges[i]
+        if display.style == .BuildModules {
+            if !ccn_core.visible(graph, edge.source, visibility) || !ccn_core.visible(graph, edge.target, visibility) { continue }
+        } else if graph.data.nodes[edge.source.to_u64()].is_test || graph.data.nodes[edge.target.to_u64()].is_test { continue }
+        let from = index.methods[edge.source.to_u64()]
+        let to = index.methods[edge.target.to_u64()]
+        if from != to { index.outgoing[from].push(to) }
+    }
+    index
+}
+
+priv fn arch_reached(index: ArchIndex, group: StyleGroup, depth: u64) -> Set<ccn_core.ClassIdentity> {
+    let owned = Set.new<ccn_core.ClassIdentity>()
+    for member in group.members { owned.insert(member.clone()) }
+    let reached = Set.new<ccn_core.ClassIdentity>()
+    let pending = Vec.new<u64>()
+    for entry in group.entries {
+        if owned.contains(entry) && reached.insert(entry.clone()) {
+            if index.positions.lookup(entry) is .Some(id) { pending.push(id) }
+        }
+    }
+    let cursor = 0u64
+    for level in 0..depth {
+        let end = pending.len()
+        if cursor == end { break }
+        while cursor < end {
+            for next in index.outgoing[pending[cursor]] {
+                let member = index.classes[next]
+                if owned.contains(member) && reached.insert(member.clone()) { pending.push(next) }
+            }
+            cursor += 1
+        }
+    }
+    reached
+}
+
+priv fn arch_card(mut state: ArchCanvas, graph: ccn_core.GraphIndex, owner: ccn_core.ClassIdentity)
+    -> u64 fails { ClientError } {
+    if state.positions.lookup(owner) is .Some(id) { return id }
+    let id = state.page.projection.nodes.len()
+    state.page.projection.nodes.push(connection_class(graph, owner, "", .None)?)
+    state.positions.insert(owner.clone(), id)
+    id
+}
+
+priv fn arch_area(mut state: ArchCanvas, graph: ccn_core.GraphIndex, index: ArchIndex,
+    group: StyleGroup, depth: Option<u64>) fails { ClientError } {
+    let eligible = Set.new<ccn_core.ClassIdentity>()
+    let limited = !group.entries.is_empty() && depth.is_some()
+    if limited { eligible = arch_reached(index, group, depth ?? 0) }
+    let area = Area { key: group.id.clone(), label: group.label.clone() }
+    let roles = Map.new<ccn_core.ClassIdentity, str>()
+    for role in group.roles { roles.insert(role.class.clone(), role.role.clone()) }
+    let entries = Set.new<ccn_core.ClassIdentity>()
+    for entry in group.entries { entries.insert(entry.clone()) }
+    for member in group.members {
+        state.owned.insert(member.clone())
+        if limited && !eligible.contains(member) { continue }
+        if !state.visible.insert(member.clone()) { fail protocol("Architecture groups repeated a class") }
+        let at = arch_card(mut state, graph, member)?
+        let entry = entries.contains(member)
+        state.page.projection.nodes[at].architecture_entry = entry
+        if roles.lookup(member) is .Some(role) {
+            state.page.projection.nodes[at].feature_entry = role == "Feature entry"
+            state.page.projection.nodes[at].detail = if entry { "Entry · $role" } else { role.clone() }
+        } else if entry { state.page.projection.nodes[at].detail = "Entry" }
+        if state.page.overview && (entry || (entries.is_empty() && area.members.is_empty())) {
+            state.page.projection.nodes[at].opens_group = .Some(group.id.clone())
+        }
+        area.members.push(at)
+    }
+    if !area.members.is_empty() { state.page.areas.push(move area) }
+}
+
+priv fn arch_connects(state: ArchCanvas, from: ccn_core.ClassIdentity, to: ccn_core.ClassIdentity) -> bool {
+    let a = state.visible.contains(from)
+    let b = state.visible.contains(to)
+    if !state.outside { return a && b }
+    (a || b) && (a || !state.owned.contains(from)) && (b || !state.owned.contains(to))
+}
+
+priv fn arch_types(filter: SavedFilter) -> bool {
+    filter.relationship_kinds.contains(.Other) && filter.target_resolutions.contains(.Direct)
+}
+
+priv fn arch_links(mut state: ArchCanvas, graph: ccn_core.GraphIndex, index: ArchIndex,
+    evidence: [StyleLink], display: ArchDisplay) fails { ClientError } {
+    let links = ConnectionLinks {}
+    let visible = arch_nodes(display.filter)
+    for i in 0..graph.data.edges.len() {
+        if !ccn_core.accepts_edge(graph, i.to_u32(), visible) { continue }
+        let edge = graph.data.edges[i]
+        let label = relation_count(graph.classifications[i], edge.count.to_u64())
+        if !display.filter.relationship_kinds.contains(label.kind) || !display.filter.target_resolutions.contains(label.resolution) {
+            continue
+        }
+        let from = index.classes[index.methods[edge.source.to_u64()]]
+        let to = index.classes[index.methods[edge.target.to_u64()]]
+        if !arch_connects(state, from, to) { continue }
+        let source = arch_card(mut state, graph, from)?
+        let target = arch_card(mut state, graph, to)?
+        let fact: Option<BoundaryEdge> = if state.page.preview { .None } else { .Some(connection_evidence(graph, i.to_u32())?) }
+        connection_add(mut links, source, target, label, fact, .Some(i.to_u32()))?
+    }
+    if arch_types(display.filter) {
+        for link in evidence {
+            if link.kind == "call" || (display.style == .BuildModules && !link.resolutions.is_empty()) { continue }
+            if !arch_connects(state, link.from, link.to) { continue }
+            let source = arch_card(mut state, graph, link.from)?
+            let target = arch_card(mut state, graph, link.to)?
+            let label = RelationCount { kind: .Other, resolution: .Direct, count: 1 }
+            connection_add(mut links, source, target, label, .None, .None)?
+        }
+    }
+    connection_finish(mut state.page.projection, move links)?
+}
+
+priv fn arch_canvas(graph: ccn_core.GraphIndex, groups: [StyleGroup], evidence: [StyleLink], display: ArchDisplay)
+    -> ConnectionCanvas fails { ClientError } {
+    let index = arch_index(graph, display)
+    let state = ArchCanvas { outside: !(display.style == .BuildModules && display.kind == .Preview) }
+    state.page.overview = display.kind == .Overview
+    state.page.preview = display.kind == .Preview
+    state.page.projection.focus_valid = true
+    for group in groups { arch_area(mut state, graph, index, group, display.depth)? }
+    if state.page.overview && !state.page.areas.is_empty() {
+        state.page.template = match display.style {
+            .VerticalSlice => .VerticalSlice, .FunctionalCoreImperativeShell => .FunctionalCoreImperativeShell,
+            _ => .Adaptive,
+        }
+    }
+    arch_links(mut state, graph, index, evidence, display)?
+    if !state.page.preview { connection_sources(mut state.page.projection, graph) }
+    move state.page
+}

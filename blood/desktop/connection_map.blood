@@ -1,0 +1,224 @@
+namespace ccn_desktop
+
+pub struct ConnectionGeometry {
+    cards: Vec<Rect> = []
+    endpoints: Vec<MapEndpoint> = []
+    routes: Vec<MapRoute> = []
+    links: Vec<Vec<Point>> = []
+    width: f64 = 400.0
+    height: f64 = 300.0
+    inspector: Option<MapInspector> = .None
+    highlighted_cards: Vec<bool> = []
+    highlighted_edges: Vec<bool> = []
+}
+
+pub struct MapEndpoint {
+    key: str, name: str, bounds: Rect
+    area: Option<u64> = .None
+    card: Option<u64> = .None
+    incoming: u64 = 0
+    outgoing: u64 = 0
+    selected: bool = false
+}
+
+@derive(Copy)
+pub struct ClassLink { source: u64, target: u64, snapshot_edge: Option<u32> = .None }
+
+pub struct MapRoute {
+    key: str, source: u64, target: u64
+    edges: Vec<u64> = []
+    pairs: Vec<ClassLink> = []
+    points: Vec<Point> = []
+    label: Point = Point { x: 0.0, y: 0.0 }
+    caption: str = ""
+    visible: bool = false
+    selected: bool = false
+    direct: bool = false
+}
+
+pub struct MapInspector {
+    title: str
+    incoming: Vec<ClassLink> = []
+    outgoing: Vec<ClassLink> = []
+    pairs: Vec<ClassLink> = []
+}
+
+priv fn map_rect(width: f64, height: f64) -> Rect { Rect { x: 0.0, y: 0.0, width, height } }
+priv fn map_cx(r: Rect) -> f64 { r.x + r.width * 0.5 }
+priv fn map_cy(r: Rect) -> f64 { r.y + r.height * 0.5 }
+priv fn map_overlap(a: Rect, b: Rect) -> bool {
+    a.x < b.x+b.width && b.x < a.x+a.width && a.y < b.y+b.height && b.y < a.y+a.height
+}
+priv fn map_cmp(a: f64, b: f64) -> Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}
+
+priv fn map_summary(name: str, boundary: bool) -> Rect {
+    let count = 0u64
+    for ch in name.chars() { count += 1 }
+    if boundary { return map_rect(std.f64.max(180.0, count.to_f64()*11.0+24.0), 76.0) }
+    map_rect(std.f64.max(110.0, count.to_f64()*9.0+24.0), 32.0)
+}
+
+priv fn map_owners(canvas: ConnectionCanvas, mut g: ConnectionGeometry) -> Vec<u64> fails { ClientError } {
+    let n = canvas.projection.nodes.len()
+    let owner = Vec.filled<u64>(n, std.u64.MAX)
+    for i in 0..canvas.areas.len() {
+        let area = canvas.areas[i]
+        for member in area.members {
+            if member >= n || owner[member] != std.u64.MAX { fail protocol("Invalid connection area membership") }
+            owner[member] = i
+        }
+        let name = if canvas.template == .CallMap { area.label.strip_suffix(" boundary") ?? area.label.clone() }
+            else { area.label.clone() }
+        g.endpoints.push(MapEndpoint { area: .Some(i), key: area.key.clone(), bounds: map_summary(name,true), name })
+    }
+    for i in 0..n {
+        let node = canvas.projection.nodes[i]
+        let size = map_rect(std.f64.max(248.0,node.width),std.f64.max(84.0,node.height))
+        g.cards.push(size)
+        if owner[i] == std.u64.MAX {
+            let bounds = if canvas.template == .CallMap { map_summary(node.label,false) } else { size }
+            g.endpoints.push(MapEndpoint { card: .Some(i), key: node.key.clone(), name: node.label.clone(), bounds })
+        }
+    }
+    g.endpoints.sort_by { a,b => a.key.cmp(b.key) }
+    for index in 0..g.endpoints.len() {
+        let item = g.endpoints[index]
+        if item.card is .Some(i) { owner[i] = index }
+        if item.area is .Some(i) {
+            for member in canvas.areas[i].members { owner[member] = index }
+        }
+    }
+    owner
+}
+
+priv fn map_direct(edge: Connector) -> bool { edge.kind == .Call && edge.resolution == .Direct }
+
+// A route is directed. A pair with multiple classifications still gets a
+// single inspector row, with the first available snapshot as its source.
+priv fn map_crossings(edges: [Connector], owners: [u64], mut g: ConnectionGeometry) fails { ClientError } {
+    let order = Vec.new<u64>()
+    for i in 0..edges.len() {
+        let e = edges[i]
+        if e.source >= owners.len() || e.target >= owners.len() { fail protocol("Unknown connection endpoint") }
+        if owners[e.source] != owners[e.target] { order.push(i) }
+    }
+    order.sort_by { a,b =>
+        let x = edges[a]
+        let y = edges[b]
+        owners[x.source].cmp(owners[y.source]).then(owners[x.target].cmp(owners[y.target])).then(a.cmp(b))
+    }
+    let start = 0u64
+    while start < order.len() {
+        let first = edges[order[start]]
+        let source = owners[first.source]
+        let target = owners[first.target]
+        let route = MapRoute { key: "route-${g.routes.len()}", source, target }
+        let uncertain = false
+        let pairs = Map.new<str,u64>()
+        while start < order.len() {
+            let id = order[start]
+            let edge = edges[id]
+            if owners[edge.source] != source || owners[edge.target] != target { break }
+            route.edges.push(id)
+            if map_direct(edge) { route.direct = true } else { uncertain = true }
+            let key = "${edge.source}:${edge.target}"
+            let sample = (try edge.snapshot_edges.get(0)).ok()
+            if pairs.lookup(key) is .Some(i) {
+                if route.pairs[i].snapshot_edge.is_none() { route.pairs[i].snapshot_edge = sample }
+            } else {
+                pairs.insert(move key,route.pairs.len())
+                route.pairs.push(ClassLink { source: edge.source, target: edge.target, snapshot_edge: sample })
+            }
+            start += 1
+        }
+        route.pairs.sort_by { a,b => a.source.cmp(b.source).then(a.target.cmp(b.target)) }
+        let count = route.pairs.len()
+        g.endpoints[source].outgoing += count
+        g.endpoints[target].incoming += count
+        route.caption = if uncertain { "$count ?" } else { "$count" }
+        g.routes.push(move route)
+    }
+}
+
+priv fn map_inspect(canvas: ConnectionCanvas, mut g: ConnectionGeometry, selected: str, depth: u64) {
+    let edges = canvas.projection.edges
+    for i in 0..g.routes.len() {
+        let route = g.routes[i]
+        if route.key != selected { continue }
+        let from = g.endpoints[route.source].name
+        let to = g.endpoints[route.target].name
+        g.inspector = .Some(MapInspector { title: "$from → $to", pairs: route.pairs.clone() })
+        for id in route.edges {
+            g.highlighted_edges[id] = true
+            g.highlighted_cards[edges[id].source] = true
+            g.highlighted_cards[edges[id].target] = true
+        }
+        g.routes[i].selected = true
+        return
+    }
+    let seeds = Vec.new<u64>()
+    for i in 0..g.endpoints.len() {
+        if g.endpoints[i].key != selected { continue }
+        g.endpoints[i].selected = true
+        let item = g.endpoints[i]
+        let info = MapInspector { title: item.name.clone() }
+        for route in g.routes {
+            if route.source == i { for pair in route.pairs { info.outgoing.push(pair) } }
+            if route.target == i { for pair in route.pairs { info.incoming.push(pair) } }
+        }
+        g.inspector = .Some(move info)
+        if item.area is .Some(a) { seeds = canvas.areas[a].members.clone() }
+        if item.card is .Some(c) { seeds.push(c) }
+        break
+    }
+    if seeds.is_empty() {
+        for i in 0..canvas.projection.nodes.len() {
+            if canvas.projection.nodes[i].key == selected { seeds.push(i) }
+        }
+    }
+    for id in seeds { g.highlighted_cards[id] = true }
+    let incident = traversal_rows(g.cards.len())
+    for i in 0..edges.len() {
+        incident[edges[i].source].push(i)
+        incident[edges[i].target].push(i)
+    }
+    let head = 0u64
+    for hop in 0..depth {
+        let end = seeds.len()
+        if head == end { break }
+        while head < end {
+            let id = seeds[head]
+            head += 1
+            for index in incident[id] {
+                g.highlighted_edges[index] = true
+                let edge = edges[index]
+                let next = if edge.source == id { edge.target } else { edge.source }
+                if !g.highlighted_cards[next] {
+                    g.highlighted_cards[next] = true
+                    seeds.push(next)
+                }
+            }
+        }
+    }
+}
+
+priv fn arrange_connection(mut canvas: ConnectionCanvas, selected: Option<str>, depth: u64, zoom: f64) fails { ClientError } {
+    if !zoom.is_finite() || zoom <= 0.0 { fail protocol("Invalid connection scale") }
+    let g = ConnectionGeometry {}
+    let owners = map_owners(canvas, mut g)?
+    map_crossings(canvas.projection.edges, owners, mut g)?
+    g.highlighted_edges = Vec.filled<bool>(canvas.projection.edges.len(),false)
+    g.highlighted_cards = Vec.filled<bool>(g.cards.len(),false)
+    if selected is .Some(key) { map_inspect(canvas, mut g, key, depth) }
+    if canvas.entry && canvas.preview {
+        map_preview(canvas.projection.edges, mut g)?
+    } else {
+        map_place(canvas, owners, mut g)
+        map_routes(canvas, owners, mut g, zoom)
+    }
+    canvas.geometry = move g
+}

@@ -1,0 +1,142 @@
+namespace ccn_desktop
+
+priv fn map_fan(a: Rect, b: Rect) -> f64 {
+    let dy = map_cy(a)-map_cy(b)
+    let angle = dy/(std.f64.max(a.height,b.height)+std.f64.abs(dy))
+    std.f64.max(a.width,b.width)*(0.66-0.53*std.f64.abs(angle)+0.22*angle)
+}
+
+priv fn map_bend(i: u64, net: MapNetwork, rects: [Rect], gap: f64, hub: Rect, strength: f64) -> f64 {
+    let r = rects[i]
+    let total = 0.0f64
+    let weight = 0.0f64
+    for link in net.links[i] {
+        let other = rects[link.id]
+        let delta = net.ranks[i]-net.ranks[link.id]
+        let direction = if delta == 0 { -link.step.to_f64() } else if delta < 0 { -1.0 } else { 1.0 }
+        let attraction = if direction > 0.0 { 2.3f64 } else { 1.0 }
+        if link.ordered { attraction *= 1.7 }
+        total += (map_cx(other)+direction*(gap+(r.width+other.width)*0.5+map_fan(r,other)))*attraction
+        weight += attraction
+    }
+    let goal = (total/weight+map_cx(r)-r.width)*0.5
+    let distance = map_cy(r)-map_cy(hub)
+    let phase = distance/(std.f64.max(hub.width,hub.height)*0.45+std.f64.abs(distance))
+    goal+strength*(hub.width*(0.68*phase+0.22*phase*phase)+(goal-hub.x)*0.08)
+}
+
+priv fn map_relax(ids: [u64], net: MapNetwork, mut rects: Vec<Rect>, column: f64, gap: f64, mean: f64) {
+    let centers = Vec.filled<f64>(rects.len(),0.0)
+    let order = map_order(ids,net,rects,gap,mut centers)
+    let hub = ids[0]
+    for i in ids {
+        if net.links[i].len() > net.links[hub].len() { hub = i }
+        let height = rects[i].height
+        rects[i].x = net.ranks[i].to_f64()*(mean+column)
+        rects[i].y = centers[i]-height*0.5
+    }
+    let strength = std.f64.min(std.f64.sqrt(std.f64.max(net.links[hub].len().to_f64()-2.0,0.0)),8.0)/8.0
+    let proposals = Vec.filled<f64>(rects.len(),0.0)
+    let goals = centers.clone()
+    for pass in 0u64..3 {
+        for i in ids { proposals[i] = map_bend(i,net,rects,column,rects[hub],strength) }
+        for i in order {
+            let x = proposals[i]
+            for link in net.links[i] {
+                if link.ordered && link.step < 0 {
+                    let parent = rects[link.id]
+                    x = std.f64.max(x,parent.x+parent.width+column*0.75+map_fan(rects[i],parent)*0.28)
+                }
+            }
+            rects[i].x = x
+            if pass > 0 {
+                let ys = Vec.new<f64>()
+                for link in net.links[i] { ys.push(map_cy(rects[link.id])) }
+                goals[i] = centers[i]*0.62+map_median(mut ys)*0.38
+            }
+        }
+        map_separate(ids,net,mut rects,gap,goals)
+    }
+}
+
+priv fn map_free(net: MapNetwork, mut rects: Vec<Rect>, column: f64, gap: f64) {
+    let top = 48.0f64
+    for group in net.components {
+        let mean = 0.0f64
+        for i in group.ids { mean += rects[i].width }
+        mean /= group.ids.len().to_f64()
+        if group.degree == 0 {
+            let goals = Vec.filled<f64>(rects.len(),0.0)
+            for index in 0..group.ids.len() {
+                let i = group.ids[index]
+                let radius = std.f64.sqrt(index.to_f64())*(mean+gap)*0.55
+                let angle = index.to_f64()*2.3999631
+                rects[i].x = radius*std.f64.cos(angle)
+                goals[i] = radius*std.f64.sin(angle)
+            }
+            map_separate(group.ids,net,mut rects,gap,goals)
+        } else {
+            map_relax(group.ids,net,mut rects,column,gap,mean)
+        }
+        let x = std.f64.INFINITY
+        let y = std.f64.INFINITY
+        let right = -std.f64.INFINITY
+        let bottom = -std.f64.INFINITY
+        for i in group.ids {
+            let r = rects[i]
+            x = std.f64.min(x,r.x)
+            y = std.f64.min(y,r.y)
+            right = std.f64.max(right,r.x+r.width)
+            bottom = std.f64.max(bottom,r.y+r.height)
+        }
+        let stretch = if group.degree == 0 { 1.0f64 } else { std.f64.clamp(1.42*(bottom-y)/(right-x),1.0,1.48) }
+        for i in group.ids {
+            let r = rects[i]
+            rects[i].x = 48.0+(r.x-x)*stretch
+            rects[i].y = top+(r.y-y)
+        }
+        top += bottom-y+gap
+    }
+}
+
+priv fn map_place(canvas: ConnectionCanvas, owners: [u64], mut g: ConnectionGeometry) {
+    let rects = Vec.new<Rect>()
+    let widest = 0.0f64
+    let internal = traversal_rows(g.cards.len())
+    for edge in canvas.projection.edges {
+        if map_direct(edge) && owners[edge.source] == owners[edge.target] && edge.source != edge.target {
+            internal[edge.source].push(edge.target)
+        }
+    }
+    let reverse = traversal_transpose(internal)
+    let compact = canvas.template == .CallMap
+    for item in g.endpoints {
+        let size = item.bounds
+        if !compact && item.area is .Some(i) {
+            size = map_pack(canvas,canvas.areas[i].members,internal,reverse,mut g.cards)
+        }
+        rects.push(size)
+        widest = std.f64.max(widest,size.width)
+    }
+    let column = std.f64.clamp(widest/12.0,168.0,440.0)
+    let gap = std.f64.clamp(column*0.46,64.0,184.0)
+    if canvas.template == .VerticalSlice || canvas.template == .FunctionalCoreImperativeShell {
+        map_layers(canvas,g,mut rects,column,gap)
+    } else {
+        map_free(map_network(g,compact),mut rects,column,gap)
+    }
+    for i in 0..rects.len() {
+        let r = rects[i]
+        g.endpoints[i].bounds = r
+        g.width = std.f64.max(g.width,r.x+r.width+48.0)
+        g.height = std.f64.max(g.height,r.y+r.height+48.0)
+    }
+    for i in 0..owners.len() {
+        let r = rects[owners[i]]
+        if compact || g.endpoints[owners[i]].card.is_some() { g.cards[i] = r }
+        else {
+            g.cards[i].x += r.x
+            g.cards[i].y += r.y
+        }
+    }
+}

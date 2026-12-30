@@ -1,0 +1,67 @@
+namespace ccn_desktop
+
+priv fn example_map() -> ConnectionCanvas {
+    let view = Projection {
+        nodes: [Card { key: "a", label: "A" }, Card { key: "b", label: "B" },
+            Card { key: "c", label: "C" }, Card { key: "d", label: "D" }]
+        edges: [Connector { source: 0, target: 2, count: 10, snapshot_edges: [13] },
+            Connector { source: 0, target: 2, resolution: .Possible, count: 1, snapshot_edges: [14] },
+            Connector { source: 1, target: 2, count: 3, snapshot_edges: [15] },
+            Connector { source: 2, target: 1, count: 1, snapshot_edges: [16] }]
+    }
+    ConnectionCanvas { projection: view, template: .CallMap, overview: true,
+        areas: [Area { key: "a", label: "A boundary", members: [0,1] }] }
+}
+
+test "call map counts directed class pairs once and retains inspector evidence" {
+    let canvas = example_map()
+    arrange_connection(mut canvas, .Some("route-0"), 1, 1.0)?
+    let g = canvas.geometry
+    assert g.endpoints.len() == 3 && g.routes.len() == 2
+    assert g.endpoints[0].name == "A" && g.endpoints[0].bounds.width == 180.0
+    assert g.endpoints[1].outgoing == 1 && g.endpoints[1].incoming == 2
+    assert g.endpoints[2].bounds.height == 32.0 && g.endpoints[2].incoming == 0
+    let route = g.routes[0]
+    assert route.edges == [0,1,2] && route.pairs.len() == 2 && route.caption == "2 ?"
+    assert route.points.len() >= 4 && route.points.len() % 3 == 1
+    let inspector = g.inspector ?? fail protocol("Expected map route")
+    assert inspector.pairs[0].snapshot_edge == .Some(13u32)
+    let other = example_map()
+    arrange_connection(mut other, .Some("c"), 1, 0.1)?
+    assert !other.geometry.routes[0].visible
+    let picked = other.geometry.inspector ?? fail protocol("Expected standalone selection")
+    assert picked.incoming.len() == 2 && picked.outgoing.len() == 1
+}
+
+test "isolated call map centers and invalid repeated ownership are deterministic" {
+    let canvas = ConnectionCanvas { template: .CallMap, overview: true, projection: Projection {
+        nodes: [Card { key: "x", label: "Standalone" }] } }
+    arrange_connection(mut canvas, .Some("x"), 1, 1.0)?
+    let rect = canvas.geometry.endpoints[0].bounds
+    assert rect.x == 48.0 && rect.y == 48.0 && rect.width == 114.0
+    assert canvas.geometry.routes.is_empty() && canvas.geometry.inspector.is_some()
+    let duplicate = example_map()
+    duplicate.areas.push(Area { key: "again", label: "again", members: [0] })
+    assert (try arrange_connection(mut duplicate, .None, 1, 1.0)).is_err()
+}
+
+test "entry preview anchors and shell and slice placements preserve ownership" {
+    let preview = ConnectionCanvas { entry: true, preview: true,
+        projection: Projection { nodes: [Card { key: "root" }, Card { key: "a" }, Card { key: "b" }],
+            edges: [Connector { source: 0, target: 2 }] } }
+    arrange_connection(mut preview, .None, 1, 1.0)?
+    assert preview.geometry.cards[0].y == 84.0 && preview.geometry.cards[2].y == 144.0
+    assert preview.geometry.links[0][0].x == 272.0 && preview.geometry.links[0][3].x == 380.0
+    for template in [BoundaryTemplate.VerticalSlice, BoundaryTemplate.FunctionalCoreImperativeShell, BoundaryTemplate.Adaptive] {
+        let canvas = example_map()
+        canvas.template = template
+        canvas.areas[0].label = "Imperative Shell"
+        canvas.areas.push(Area { key: "core", label: "Core", members: [2] })
+        arrange_connection(mut canvas, .Some("a"), 1, 1.0)?
+        let cards = canvas.geometry.cards
+        assert !map_overlap(cards[0], cards[1]) && !map_overlap(cards[0], cards[2])
+        if template == .FunctionalCoreImperativeShell { assert cards[0].y < cards[2].y }
+        if template == .VerticalSlice { assert cards[0].y == cards[2].y }
+        assert canvas.geometry.links.len() == 4 && canvas.geometry.routes.len() == 2
+    }
+}

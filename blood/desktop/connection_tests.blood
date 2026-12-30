@@ -1,0 +1,69 @@
+namespace ccn_desktop
+
+test "individual failed preview preserves catalog but a stale generation invalidates it" {
+    let row = CatalogRow { key: "key", label: "Entry", target: .Entry("z", []) }
+    accept_preview(mut row, .Err(ClientError { kind: .Engine, code: "missing", message: "No preview" }))?
+    assert row.problem.is_some() && row.preview.is_none()
+    let stale = ClientError { kind: .Stale, message: "Wrong generation" }
+    assert (try accept_preview(mut row, .Err(stale))).is_err()
+}
+
+test "connection modes preserve independent camera filter and witness through history" {
+    let desk = desktop()
+    install_example(mut desk, job_context("/project", "seed")?)?
+    assert dispatch(mut desk, .Pan(3.0, 0.0))
+    assert dispatch(mut desk, .Navigate(.EntryPoints))
+    assert dispatch(mut desk, .Connection(.Filters(SavedFilter { include_tests: true })))
+    assert dispatch(mut desk, .Connection(.Depth(.Some(4))))
+    assert dispatch(mut desk, .Pan(10.0, 2.0))
+    assert dispatch(mut desk, .Navigate(.Boundaries))
+    assert !desk.navigation.filter.include_tests
+    assert dispatch(mut desk, .Connection(.Style(.Calls)))
+    assert dispatch(mut desk, .Pan(30.0, 1.0))
+    assert dispatch(mut desk, .Navigate(.EntryPoints))
+    assert desk.camera.x == 34.0 && desk.navigation.filter.include_tests
+    assert desk.navigation.entries.depth == .Some(4)
+    assert !dispatch(mut desk, .Connection(.Open(.Entry("z", ["absent"]))))
+    assert dispatch(mut desk, .Connection(.Open(.Entry("z", ["z", "a"]))))
+    assert desk.selection == .Some("z")
+    assert desk.navigation.entry_witness == ["z", "a"]
+    assert dispatch(mut desk, .Back)
+    assert desk.navigation.entry_point.is_none() && desk.camera.x == 34.0
+    assert dispatch(mut desk, .Forward)
+    assert desk.navigation.entry_point == .Some("z")
+    assert dispatch(mut desk, .Navigate(.Boundaries))
+    assert desk.navigation.entry_point.is_none() && desk.navigation.entry_witness.is_empty()
+    assert desk.camera.x == 54.0 && desk.navigation.boundary_style == .Calls
+    assert dispatch(mut desk, .Navigate(.Project))
+    assert desk.camera.x == 27.0 && !desk.navigation.filter.include_tests
+}
+
+test "stale connection work cannot overwrite more recent listing or search" {
+    let desk = desktop()
+    let context = job_context("/project", "seed")?
+    install_example(mut desk, context)?
+    assert dispatch(mut desk, .Navigate(.EntryPoints))
+    assert dispatch(mut desk, .Connection(.Search("term", 30)))
+    let req = connection_request(desk)
+    let old = schedule(mut desk, "cli", context, .Connections(req))?
+    assert dispatch(mut desk, .Connection(.Listing(true)))
+    assert dispatch(mut desk, .Connection(.Visible(8, 6, Point { x: 0.0, y: 120.0 })))
+    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Connected(ConnectionPage {})) })
+    assert desk.connection.is_none() && connection_request(desk).first == 8
+    assert !dispatch(mut desk, .Connection(.Visible(0, 0, Point { x: 0.0, y: 0.0 })))
+}
+
+test "missing focused page returns to saved listing and a layout change requires a new fit" {
+    let desk = desktop()
+    install_example(mut desk, job_context("/project", "seed")?)?
+    assert dispatch(mut desk, .Navigate(.EntryPoints))
+    assert dispatch(mut desk, .Connection(.Listing(true)))
+    assert !dispatch(mut desk, .Connection(.Depth(.Some(4))))
+    assert dispatch(mut desk, .Connection(.Open(.Entry("z", []))))
+    adopt_connections(mut desk, ConnectionPage {})
+    assert connection_listing(desk.navigation) && desk.connection.is_none() && desk.selection.is_none()
+    assert dispatch(mut desk, .Navigate(.Boundaries))
+    assert dispatch(mut desk, .Pan(8.0, 0.0))
+    adopt_connections(mut desk, ConnectionPage { canvas: ConnectionCanvas { overview: true, template: .CallMap } })
+    assert desk.navigation.boundary_overview_template == .CallMap && desk.auto_fit
+}

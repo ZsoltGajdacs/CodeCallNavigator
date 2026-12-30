@@ -1,0 +1,115 @@
+namespace ccn_desktop
+
+@derive(Copy)
+priv struct MapNeighbor { id: u64, step: i64, ordered: bool }
+priv struct MapComponent { ids: Vec<u64> = [], degree: u64 = 0, priority: u64 = 1 }
+priv struct MapNetwork {
+    links: Vec<Vec<MapNeighbor>> = []
+    ranks: Vec<i64>
+    components: Vec<MapComponent> = []
+}
+
+// Only proven calls constrain left-to-right rank. A whole cycle shares
+// one rank, so no member can force its predecessor farther to the right.
+priv fn map_ranks(rows: [Vec<u64>]) -> Vec<i64> {
+    let n = rows.len()
+    let reverse = traversal_transpose(rows)
+    let membership = Vec.filled<u64>(n,n)
+    let ranks = Vec.filled<i64>(n,-1000000000)
+    for root in traversal_postorder(rows) {
+        if membership[root] != n || (rows[root].is_empty() && reverse[root].is_empty()) { continue }
+        let queue: Vec<u64> = [root]
+        membership[root] = root
+        let rank = 0i64
+        let cursor = 0u64
+        while cursor < queue.len() {
+            let id = queue[cursor]
+            cursor += 1
+            for other in reverse[id] {
+                if membership[other] == n {
+                    membership[other] = root
+                    queue.push(other)
+                } else if membership[other] != root && rank <= ranks[other] { rank = ranks[other]+1 }
+            }
+        }
+        for id in queue { ranks[id] = rank }
+    }
+    ranks
+}
+
+priv fn map_extend(mut ranks: Vec<i64>, ids: [u64], links: [Vec<MapNeighbor>]) {
+    let queue = Vec.new<u64>()
+    let best = ids[0]
+    let balance = -1000000000i64
+    for id in ids {
+        if ranks[id] != -1000000000 { queue.push(id) }
+        let net = 0i64
+        for link in links[id] { net += link.step }
+        if net > balance {
+            best = id
+            balance = net
+        }
+    }
+    if queue.is_empty() {
+        ranks[best] = 0
+        queue.push(best)
+    }
+    let cursor = 0u64
+    while cursor < queue.len() {
+        let id = queue[cursor]
+        cursor += 1
+        for link in links[id] {
+            if ranks[link.id] == -1000000000 {
+                let rank = ranks[id]+link.step
+                ranks[link.id] = rank
+                queue.push(link.id)
+            }
+        }
+    }
+}
+
+priv fn map_network(g: ConnectionGeometry, compact: bool) -> MapNetwork {
+    let n = g.endpoints.len()
+    let rows = traversal_rows(n)
+    for route in g.routes { if route.direct { rows[route.source].push(route.target) } }
+    let net = MapNetwork { ranks: map_ranks(rows) }
+    for i in 0..n { net.links.push([]) }
+    for route in g.routes {
+        let a = route.source
+        let b = route.target
+        let ordered = route.direct && net.ranks[a] != net.ranks[b]
+        net.links[a].push(MapNeighbor { id: b, step: 1, ordered })
+        net.links[b].push(MapNeighbor { id: a, step: -1, ordered })
+    }
+    let seen = Vec.filled<bool>(n,false)
+    let isolated = MapComponent {}
+    for i in 0..n {
+        if seen[i] { continue }
+        if net.links[i].is_empty() {
+            isolated.ids.push(i)
+            if compact && g.endpoints[i].area.is_some() { isolated.priority = 0 }
+            continue
+        }
+        let group = MapComponent { ids: [i] }
+        seen[i] = true
+        let cursor = 0u64
+        while cursor < group.ids.len() {
+            let id = group.ids[cursor]
+            cursor += 1
+            group.degree += net.links[id].len()
+            if compact && g.endpoints[id].area.is_some() { group.priority = 0 }
+            for link in net.links[id] {
+                if !seen[link.id] {
+                    seen[link.id] = true
+                    group.ids.push(link.id)
+                }
+            }
+        }
+        group.ids.sort()
+        map_extend(mut net.ranks,group.ids,net.links)
+        net.components.push(move group)
+    }
+    if !isolated.ids.is_empty() { net.components.push(move isolated) }
+    net.components.sort_by { a,b => a.priority.cmp(b.priority).then(b.degree.cmp(a.degree)).then(a.ids[0].cmp(b.ids[0])) }
+    net
+}

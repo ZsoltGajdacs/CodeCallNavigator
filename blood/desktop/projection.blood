@@ -7,6 +7,14 @@ pub struct MethodRow { name: str, description: str, member: u32, id: str, label:
 pub struct SourcePath { label: str, path: str, language: str }
 pub struct RelationCount { kind: SavedRelationship, resolution: SavedResolution, count: u64 }
 pub struct Card {
+    entry_root: bool = false
+    gateway: Option<SavedClass> = .None
+    architecture_entry: bool = false
+    feature_entry: bool = false
+    opens_group: Option<str> = .None
+    identity: Option<SavedClass> = .None
+    within_evidence: Vec<BoundaryEdge> = []
+    routes: Vec<str> = []
     key: str
     label: str = ""
     detail: str = ""
@@ -29,6 +37,7 @@ pub struct Card {
     focused: bool = false
 }
 pub struct Connector {
+    evidence: Vec<BoundaryEdge> = []
     source: u64
     target: u64
     kind: SavedRelationship = .Call

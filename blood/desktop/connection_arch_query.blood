@@ -1,0 +1,93 @@
+namespace ccn_desktop
+
+priv struct ArchPlan {
+    mode: SavedStyle
+    visibility: bool = false
+    warning: str = ""
+}
+
+priv fn arch_plan(mode: SavedStyle, supported: Vec<str>) -> ArchPlan {
+    if arch_explicit(mode) is .Some(style) && !supported.contains(ccn_core.style_tag(style)) {
+        return ArchPlan { mode: .Calls, warning: "${ccn_core.style_label(style)} requires a compatible CLI. Showing call boundaries." }
+    }
+    ArchPlan { mode, visibility: supported.contains("build_modules") && (mode == .Auto || mode == .BuildModules) }
+}
+
+priv fn arch_fields(plan: ArchPlan, filter: SavedFilter, selection: str) -> str {
+    let fields = "{\"mode\":${saved_style_json(plan.mode)},\"selection\":$selection"
+    if plan.visibility {
+        let visibility = SavedFilter { include_tests: filter.include_tests, include_generated: filter.include_generated,
+            include_unavailable: filter.include_unavailable }
+        fields.push(",\"filter\":${filter_json(visibility)}")
+    }
+    fields.push("}")
+    fields
+}
+
+priv fn arch_query(mut client: QueryClient, plan: ArchPlan, filter: SavedFilter, selection: str, cancelled: () -> bool)
+    -> BoundaryAnswer needs { Processes } fails { ClientError } {
+    if cancelled() { fail job_stopped() }
+    let reply = query_cli(mut client, .ArchitectureBoundaries, arch_fields(plan, filter, selection), cancelled)?
+    let .Boundary(answer) = reply.answer else { fail protocol("Expected architecture response") }
+    answer
+}
+
+priv fn arch_pages(members: u64, evidence: u64) -> u64 {
+    let total = std.num.max(members, evidence)
+    if total == 0 { 1u64 } else { (total-1)/12+1 }
+}
+
+priv fn arch_detail(mut client: QueryClient, plan: ArchPlan, filter: SavedFilter, id: str, offset: u64, limit: u64,
+    cancelled: () -> bool) -> StyleDetail needs { Processes } fails { ClientError } {
+    let selection = "{\"kind\":\"detail\",\"group\":${std.json.encode(id)},\"offset\":$offset,\"limit\":$limit}"
+    let answer = arch_query(mut client, plan, filter, selection, cancelled)?
+    let .StyleDetail(detail) = answer else { fail protocol("Missing architecture detail") }
+    let total = std.num.max(detail.total_members, detail.total_evidence)
+    let .Some(group) = detail.group else { fail protocol("Architecture group disappeared") }
+    if group.members.len() != std.num.min(limit, detail.total_members-std.num.min(offset, detail.total_members)) ||
+        detail.evidence.len() != std.num.min(limit, detail.total_evidence-std.num.min(offset, detail.total_evidence)) ||
+        detail.more != (offset < total && total-offset > limit) { fail protocol("Inconsistent architecture detail page") }
+    detail
+}
+
+priv fn arch_extend(mut links: Vec<StyleLink>, evidence: [StyleLink]) fails { ClientError } {
+    for link in evidence {
+        if link.kind == "call" { continue }
+        if link.kind != "implementation" && link.kind != "type_dependency" { fail protocol("Invalid architecture evidence") }
+        links.push(link.clone())
+    }
+}
+
+// Report details are paged separately from graph membership. Exactly one
+// complete set of non-call links is needed to draw the overview or focus.
+priv fn arch_evidence(mut client: QueryClient, plan: ArchPlan, filter: SavedFilter, group: Option<str>,
+    initial: [StyleLink], total: u64, cancelled: () -> bool)
+    -> Vec<StyleLink> needs { Processes } fails { ClientError } {
+    if initial.len() > total { fail protocol("Invalid evidence total") }
+    let links = Vec.new<StyleLink>()
+    if !arch_types(filter) { return links }
+    let offset = 0u64
+    if group.is_none() || initial.len() == total {
+        arch_extend(mut links, initial)?
+        offset = initial.len()
+    }
+    while offset < total {
+        if group is .Some(id) {
+            let detail = arch_detail(mut client, plan, filter, id, offset, 200, cancelled)?
+            if detail.total_evidence != total || detail.evidence.is_empty() { fail protocol("Architecture evidence changed") }
+            arch_extend(mut links, detail.evidence)?
+            offset += detail.evidence.len()
+        } else {
+            let selection = "{\"kind\":\"evidence\",\"offset\":$offset,\"limit\":200}"
+            let answer = arch_query(mut client, plan, filter, selection, cancelled)?
+            let .StyleEvidence(page) = answer else { fail protocol("Missing evidence page") }
+            if page.total_evidence != total || page.evidence.len() > 200 ||
+                !catalog_page_valid(offset, page.evidence.len(), total, page.more) {
+                fail protocol("Inconsistent architecture evidence page")
+            }
+            arch_extend(mut links, page.evidence)?
+            offset += page.evidence.len()
+        }
+    }
+    links
+}

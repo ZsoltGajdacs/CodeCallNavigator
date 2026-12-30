@@ -1,0 +1,125 @@
+namespace ccn_desktop
+
+priv fn entry_card(graph: ccn_core.GraphIndex, entry: EntryIdentity) -> Card fails { ClientError } {
+    let member = connection_method(graph, entry.symbol)?
+    let detail = match entry.kind {
+        "framework" => "Framework · ${entry.handler}",
+        "application_start" | "http" => entry.handler.clone(),
+        _ => fail protocol("Unknown entry kind"),
+    }
+    let card = Card { key: entry.symbol.clone(), label: entry.name.clone(), description: entry.handler.clone(),
+        detail, routes: entry.routes.clone(), count: 1, member: .Some(member),
+        entry_root: true, application_start: entry.kind == "application_start" }
+    connection_source(mut card, graph.data.nodes[member.to_u64()])
+    card
+}
+
+priv fn entry_missing(available: bool) -> str {
+    if available { "No recognized entry points to display." }
+    else { "Refresh the graph to collect entry-point metadata." }
+}
+
+priv fn entry_preview(graph: ccn_core.GraphIndex, row: EntryRow) -> ConnectionCanvas fails { ClientError } {
+    let view = Projection { nodes: [entry_card(graph, row.entry)?], omitted_nodes: row.omitted_classes,
+        omitted_edges: row.omitted_edges }
+    let links = ConnectionLinks {}
+    let seen = Set.new<ccn_core.ClassIdentity>()
+    if row.classes.len() > 12 { fail protocol("Too many entry preview classes") }
+    for item in row.classes {
+        if item.edges.is_empty() || item.edges.len() > 4 || !seen.insert(item.identity.clone()) {
+            fail protocol("Malformed entry preview")
+        }
+        let target = view.nodes.len()
+        view.nodes.push(connection_class(graph, item.identity, row.entry.symbol, .Some(item.edges[0].to.clone()))?)
+        for edge in item.edges {
+            if edge.from != row.entry.symbol { fail protocol("Mismatched preview root") }
+            let _ = connection_owner(graph, edge.to, item.identity)?
+            let relation = connection_relation(edge.classification, edge.count.to_u64())?
+            connection_add(mut links, 0, target, relation, .Some(edge.clone()), .None)?
+        }
+    }
+    connection_finish(mut view, move links)?
+    ConnectionCanvas { projection: move view, preview: true }
+}
+
+priv fn entry_member(mut view: Projection, mut classes: Map<ccn_core.ClassIdentity,u64>,
+                     graph: ccn_core.GraphIndex, id: u32, rank: i64) -> u64 fails { ClientError } {
+    if id.to_u64() >= graph.data.nodes.len() { fail protocol("Invalid entry method") }
+    let node = graph.data.nodes[id.to_u64()]
+    let owner = ccn_core.class_identity(node)
+    let i = classes.lookup(owner) ?? view.nodes.len()
+    if i == view.nodes.len() {
+        let card = connection_class(graph, owner, "", .Some(node.id.clone()))?
+        card.rank = rank
+        view.nodes.push(move card)
+        classes.insert(move owner, i)
+    }
+    view.nodes[i].count += 1
+    if view.nodes[i].rank > rank { view.nodes[i].rank = rank }
+    i
+}
+
+priv fn entry_focus_canvas(graph: ccn_core.GraphIndex, focus: EntryFocus) -> ConnectionCanvas fails { ClientError } {
+    let root = entry_card(graph, focus.entry)?
+    root.entry_root = false
+    let view = Projection { nodes: [move root], focus_keys: [focus.entry.symbol.clone()], focus_valid: true,
+        omitted_nodes: focus.omitted_nodes, omitted_edges: focus.omitted_edges }
+    let symbols = Map.new<str,u64>()
+    let classes = Map.new<ccn_core.ClassIdentity,u64>()
+    symbols.insert(focus.entry.symbol.clone(), 0)
+    for member in focus.members {
+        if member.symbol == focus.entry.symbol { continue }
+        if symbols.lookup(member.symbol).is_some() { fail protocol("Repeated entry member") }
+        let method = connection_method(graph, member.symbol)?
+        let index = entry_member(mut view, mut classes, graph, method, member.depth.to_i64())?
+        symbols.insert(member.symbol.clone(), index)
+    }
+    let links = ConnectionLinks {}
+    for edge in focus.edges {
+        let source = symbols.lookup(edge.from) ?? fail protocol("Unknown entry caller")
+        let target = symbols.lookup(edge.to) ?? fail protocol("Unknown entry callee")
+        if source == target {
+            view.nodes[source].internal_edges += 1
+            if view.nodes[source].group != .Class { continue }
+        }
+        if view.nodes[source].rank < view.nodes[target].rank { view.nodes[target].parent = .Some(source) }
+        let relation = connection_relation(edge.classification, edge.count.to_u64())?
+        connection_add(mut links, source, target, relation, .Some(edge.clone()), .None)?
+    }
+    connection_finish(mut view, move links)?
+    connection_sources(mut view, graph)
+    ConnectionCanvas { projection: move view }
+}
+
+priv fn entry_overview_canvas(graph: ccn_core.GraphIndex, data: EntryOverview) -> ConnectionCanvas fails { ClientError } {
+    let view = Projection {}
+    let indices = Map.new<u32,u64>()
+    let classes = Map.new<ccn_core.ClassIdentity,u64>()
+    for entry in data.entries {
+        let root = entry_card(graph, entry)?
+        let id = root.member ?? fail protocol("Missing entry method")
+        if indices.lookup(id).is_some() { fail protocol("Repeated entry point") }
+        indices.insert(id, view.nodes.len())
+        view.nodes.push(move root)
+    }
+    for id in data.snapshot_nodes {
+        if indices.lookup(id).is_none() {
+            indices.insert(id, entry_member(mut view, mut classes, graph, id, 0)?)
+        }
+    }
+    let links = ConnectionLinks {}
+    let seen = Set.new<u32>()
+    for id in data.snapshot_edges {
+        if !seen.insert(id) { fail protocol("Repeated entry overview edge") }
+        let evidence = connection_evidence(graph, id)?
+        let edge = graph.data.edges[id.to_u64()]
+        let source = indices.lookup(edge.source) ?? fail protocol("Missing overview caller")
+        let target = indices.lookup(edge.target) ?? fail protocol("Missing overview callee")
+        let relation = relation_count(graph.classifications[id.to_u64()], edge.count.to_u64())
+        connection_add(mut links, source, target, relation, .Some(move evidence), .Some(id))?
+    }
+    connection_finish(mut view, move links)?
+    connection_sources(mut view, graph)
+    if data.entries.is_empty() { view.message = entry_missing(data.metadata_available) }
+    ConnectionCanvas { projection: move view }
+}

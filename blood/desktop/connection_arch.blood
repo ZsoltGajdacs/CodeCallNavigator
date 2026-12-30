@@ -1,0 +1,111 @@
+namespace ccn_desktop
+
+priv fn arch_preview(mut client: QueryClient, plan: ArchPlan, group: str, display: ArchDisplay, cancelled: () -> bool)
+    -> ConnectionCanvas needs { Processes } fails { ClientError } {
+    let detail = arch_detail(mut client, plan, display.filter, group, 0, 5, cancelled)?
+    let .Some(item) = detail.group else { fail protocol("Missing preview group") }
+    let .Some(graph) = client.graph else { fail protocol("Missing architecture snapshot") }
+    let omitted = detail.total_members-item.members.len()
+    let view = arch_canvas(graph, [item], detail.evidence, display)?
+    view.projection.omitted_nodes = omitted
+    view.projection.omitted_edges = detail.total_evidence-detail.evidence.len()
+    view
+}
+
+priv fn arch_catalog(mut client: QueryClient, plan: ArchPlan, report: StyleOverview, style: SavedStyle,
+    request: ConnectionRequest, cancelled: () -> bool) -> ConnectionPage needs { Processes } fails { ClientError } {
+    let summary = arch_summary(report, plan.warning, .None, report.evidence)?
+    let page = ConnectionPage { message: report.message.clone(), architecture: .Some(move summary) }
+    let display = ArchDisplay { style, kind: .Preview, filter: request.navigation.filter.clone() }
+    for i in 0..report.groups.len() {
+        let group = report.groups[i]
+        let row = CatalogRow { key: "architecture-group-${group.id}", label: group.label.clone(),
+            detail: "${group.members.len()} members", target: .Architecture(group.id.clone()) }
+        if i >= request.first && i-request.first < request.count {
+            accept_preview(mut row, try arch_preview(mut client, plan, group.id, display, cancelled))?
+        }
+        page.rows.push(move row)
+    }
+    page
+}
+
+priv fn arch_focus(mut client: QueryClient, plan: ArchPlan, report: StyleOverview, style: SavedStyle,
+    group: StyleGroup, nav: SavedNavigation, cancelled: () -> bool) -> ConnectionPage needs { Processes } fails { ClientError } {
+    let requested = std.num.min(nav.page, std.u64.MAX/12)
+    let detail = arch_detail(mut client, plan, nav.filter, group.id, requested*12, 12, cancelled)?
+    let pages = arch_pages(detail.total_members, detail.total_evidence)
+    let index = std.num.min(requested, pages-1)
+    if index != requested { detail = arch_detail(mut client, plan, nav.filter, group.id, index*12, 12, cancelled)? }
+    if detail.total_members != group.members.len() { fail protocol("Architecture member count changed") }
+    let links = arch_evidence(mut client, plan, nav.filter, .Some(group.id.clone()), detail.evidence,
+        detail.total_evidence, cancelled)?
+    let .Some(graph) = client.graph else { fail protocol("Missing architecture snapshot") }
+    let depth: Option<u64> = if style == .BuildModules && nav.build_module_focus_all { .None } else { .Some(nav.depth) }
+    let display = ArchDisplay { style, depth, kind: .Focus, filter: nav.filter.clone() }
+    // Paging affects the inspector only. Project from the complete group.
+    let canvas = arch_canvas(graph, [group.clone()], links, display)?
+    let summary = arch_summary(report, plan.warning, detail.group, detail.evidence)?
+    let message = "${group.label} · ${detail.total_members} members · ${detail.total_evidence} evidence connections"
+    summary.message = message.clone()
+    canvas.projection.pages = pages
+    canvas.projection.page = index
+    canvas.projection.message = message.clone()
+    ConnectionPage { message, canvas, architecture: .Some(move summary), more: detail.more }
+}
+
+priv fn arch_fallback(mut client: QueryClient, request: ConnectionRequest, move summary: ArchitectureReport,
+    cancelled: () -> bool) -> ConnectionPage needs { Processes } fails { ClientError } {
+    let page = invocation_page(mut client, request, cancelled)?
+    if !connection_listing(request.navigation) && !connection_detail(request.navigation) && page.canvas.template != .CallMap {
+        if !summary.message.is_empty() { summary.message.push(" ") }
+        summary.message.push("The Boundary map requires a compatible CLI.")
+    }
+    page.architecture = .Some(move summary)
+    page
+}
+
+priv fn arch_missing_group() -> ConnectionPage {
+    let page = ConnectionPage { message: "This architecture group is unavailable in the analyzed graph." }
+    page.canvas.projection.message = page.message.clone()
+    page
+}
+
+priv fn architecture_page(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+    -> ConnectionPage needs { Processes } fails { ClientError } {
+    let nav = request.navigation
+    if nav.boundary_gateway.is_some() { return invocation_page(mut client, request, cancelled)? }
+    if client.capabilities.is_none() { let _ = query_cli(mut client, .Snapshot, "{}", cancelled)? }
+    let .Some(caps) = client.capabilities else { fail incompatible("Missing architecture capabilities") }
+    if !available(caps, .ArchitectureBoundaries) {
+        if nav.architecture_group.is_some() { return arch_missing_group() }
+        let summary = ArchitectureReport { message: "Architecture styles require a compatible CLI. Showing call boundaries." }
+        return arch_fallback(mut client, request, move summary, cancelled)?
+    }
+    let plan = arch_plan(nav.boundary_style, caps.architecture_styles)
+    let answer = arch_query(mut client, plan, nav.filter, r#"{"kind":"overview"}"#, cancelled)?
+    let .StyleOverview(report) = answer else { fail protocol("Missing architecture overview") }
+    let .Some(chosen) = report.selected else {
+        if nav.architecture_group.is_some() { return arch_missing_group() }
+        let summary = arch_summary(report, plan.warning, .None, report.evidence)?
+        return arch_fallback(mut client, request, move summary, cancelled)?
+    }
+    let style = arch_style(chosen)?
+    if plan.mode != .Auto && plan.mode != style { fail protocol("Unexpected architecture selection") }
+    if nav.architecture_group is .Some(id) {
+        for group in report.groups {
+            if group.id == id { return arch_focus(mut client, plan, report, style, group, nav, cancelled)? }
+        }
+        return arch_missing_group()
+    }
+    if connection_listing(nav) { return arch_catalog(mut client, plan, report, style, request, cancelled)? }
+    let summary = arch_summary(report, plan.warning, .None, report.evidence)?
+    let links = Vec.new<StyleLink>()
+    if !report.groups.is_empty() {
+        links = arch_evidence(mut client, plan, nav.filter, .None, report.evidence, report.total_evidence, cancelled)?
+    }
+    let .Some(graph) = client.graph else { fail protocol("Missing architecture snapshot") }
+    let display = ArchDisplay { style, depth: nav.boundaries.depth, filter: nav.filter.clone() }
+    let canvas = arch_canvas(graph, report.groups, links, display)?
+    canvas.projection.message = summary.message.clone()
+    ConnectionPage { canvas, message: summary.message.clone(), architecture: .Some(move summary) }
+}

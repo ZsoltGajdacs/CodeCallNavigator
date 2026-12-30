@@ -1,0 +1,225 @@
+namespace ccn_desktop
+
+pub enum ConnectionAction {
+    Listing(bool), Open(ConnectionTarget), Overview, Depth(Option<u64>),
+    Visible(u64, u64, Point), Search(str, u64), Select(Option<str>),
+    Style(SavedStyle), Page(u64), Filters(SavedFilter), AllModules(bool),
+}
+
+priv struct ConnectionState {
+    project: Camera = Camera {}
+    project_filter: SavedFilter = SavedFilter {}
+    entry_filter: SavedFilter = SavedFilter {}
+    boundary_filter: SavedFilter = SavedFilter {}
+    search: Option<str> = .None
+    offset: u64 = 0
+    selected: Option<str> = .None
+    entry_first: u64 = 0
+    boundary_first: u64 = 0
+    count: u64 = 10
+}
+
+priv fn connection_request(desk: Desktop) -> ConnectionRequest {
+    let point = projection_request(desk)
+    let state = point.connections
+    let entries = desk.here.mode == .EntryPoints
+    ConnectionRequest { navigation: move point.navigation, selected: state.selected.clone(),
+        search: state.search.clone(), offset: state.offset, count: state.count,
+        first: if entries { state.entry_first } else { state.boundary_first } }
+}
+
+priv fn save_overview(mut nav: SavedNavigation) {
+    if connection_detail(nav) || connection_listing(nav) { return }
+    if nav.location.mode == .EntryPoints { nav.entries.camera = .Some(nav.camera) }
+    if nav.location.mode == .Boundaries { nav.boundaries.camera = .Some(nav.camera) }
+}
+
+priv fn overview_camera(nav: SavedNavigation) -> Camera {
+    if nav.location.mode == .EntryPoints { return nav.entries.camera ?? Camera {} }
+    nav.boundaries.camera ?? Camera {}
+}
+
+priv fn change_mode(mut desk: Desktop, mode: Mode) {
+    if mode == desk.here.mode {
+        visit(mut desk, Location { mode })
+        return
+    }
+    let next = projection_request(desk)
+    let nav = move next.navigation
+    save_overview(mut nav)
+    match desk.here.mode {
+        .Project => {
+            next.connections.project = desk.camera
+            next.connections.project_filter = nav.filter.clone()
+        },
+        .EntryPoints => next.connections.entry_filter = nav.filter.clone(),
+        .Boundaries => next.connections.boundary_filter = nav.filter.clone(),
+    }
+    next.connections.search = .None
+    next.connections.selected = .None
+    clear_connection_detail(mut nav)
+    nav.location = Location { mode }
+    nav.page = 0
+    nav.filter = match mode {
+        .Project => next.connections.project_filter.clone(),
+        .EntryPoints => next.connections.entry_filter.clone(),
+        .Boundaries => next.connections.boundary_filter.clone(),
+    }
+    nav.camera = if mode == .Project { next.connections.project }
+        else if connection_detail(nav) { Camera {} } else { overview_camera(nav) }
+    remember_location(mut desk)
+    restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping, connections: move next.connections })
+}
+
+priv fn clear_connection_detail(mut nav: SavedNavigation) {
+    reset_focus(mut nav)
+    nav.entry_point = .None
+    nav.entry_witness.clear()
+    nav.architecture_group = .None
+    nav.boundary_gateway = .None
+    nav.build_module_focus_all = false
+    nav.page = 0
+}
+
+priv fn open_connection(mut nav: SavedNavigation, target: ConnectionTarget, loaded: Loaded) -> bool {
+    clear_connection_detail(mut nav)
+    match target {
+        .Entry(symbol, witness) => {
+            if nav.location.mode != .EntryPoints || ccn_core.node_index(loaded.graph, symbol).is_none() ||
+                witness.len() > 65 || (!witness.is_empty() && witness[0] != symbol) { return false }
+            for id in witness { if ccn_core.node_index(loaded.graph, id).is_none() { return false } }
+            nav.entry_point = .Some(symbol.clone())
+            nav.selection = .Some(symbol.clone())
+            nav.entry_witness = witness.clone()
+        },
+        .Gateway(identity) => {
+            if nav.location.mode != .Boundaries || !has_group(loaded.inventory, class_key(identity)) { return false }
+            nav.boundary_gateway = .Some(identity.clone())
+        },
+        .Architecture(key) => {
+            if nav.location.mode != .Boundaries || key.is_empty() || nav.boundary_style == .Calls { return false }
+            nav.architecture_group = .Some(key.clone())
+        },
+    }
+    nav.camera = Camera {}
+    true
+}
+
+priv fn connection_action(mut desk: Desktop, action: ConnectionAction) -> bool {
+    if desk.here.mode == .Project { return false }
+    let .Some(snapshot) = desk.loaded else { return false }
+    let next = projection_request(desk)
+    let nav = move next.navigation
+    let state = move next.connections
+    let entry = desk.here.mode == .EntryPoints
+    let remember = true
+    save_overview(mut nav)
+    state.search = .None
+    state.selected = .None
+    match action {
+        .Listing(listing) => {
+            clear_connection_detail(mut nav)
+            if entry { nav.entries.listing = listing } else { nav.boundaries.listing = listing }
+            nav.camera = overview_camera(nav)
+        },
+        .Overview => {
+            clear_connection_detail(mut nav)
+            if entry { nav.entries.listing = false } else { nav.boundaries.listing = false }
+            nav.camera = overview_camera(nav)
+        },
+        .Open(target) => {
+            if !open_connection(mut nav, target, snapshot) { return false }
+        },
+        .Visible(first, count, point) => {
+            if !connection_listing(nav) || count == 0 || count > std.u64.MAX - first ||
+                !point.x.is_finite() || !point.y.is_finite() { return false }
+            if entry {
+                state.entry_first = first
+                nav.entries.offset = .Some(point)
+            } else {
+                state.boundary_first = first
+                nav.boundaries.offset = .Some(point)
+            }
+            state.count = count
+            remember = false
+        },
+        .Search(query, offset) => {
+            if !entry || offset > std.u64.MAX - 30 { return false }
+            if !query.is_empty() { state.search = .Some(query.clone()) }
+            state.offset = offset
+            remember = false
+        },
+        .Select(key) => {
+            if desk.connection.is_none() { return false }
+            if desk.connections.selected != key { state.selected = key.clone() }
+            remember = false
+        },
+        .Style(style) => {
+            if entry || nav.boundary_style == style { return false }
+            clear_connection_detail(mut nav)
+            nav.boundary_style = style
+            nav.boundaries.camera = .None
+            nav.camera = Camera {}
+            state.boundary_first = 0
+            nav.boundaries.offset = .None
+        },
+        .Page(page) => {
+            let .Some(current) = desk.connection else { return false }
+            if !connection_detail(nav) || page == nav.page || page >= current.canvas.projection.pages { return false }
+            nav.page = page
+        },
+        .Depth(depth) => {
+            if depth is .Some(n) && (n == 0 || n > 64) { return false }
+            if connection_detail(nav) { nav.depth = depth ?? return false }
+            else {
+                if connection_listing(nav) { return false }
+                if entry {
+                    nav.entries.depth = depth
+                    nav.entries.camera = .None
+                } else {
+                    nav.boundaries.depth = depth
+                    nav.boundaries.camera = .None
+                }
+                nav.camera = Camera {}
+                if desk.connections.selected is .Some(key) && !key.starts_with("route-") { state.selected = .Some(key.clone()) }
+            }
+            nav.page = 0
+        },
+        .Filters(filter) => {
+            nav.filter = filter.clone()
+            nav.page = 0
+            if entry { state.entry_first = 0 } else { state.boundary_first = 0 }
+        },
+        .AllModules(all) => {
+            if entry || nav.architecture_group.is_none() || nav.boundary_style != .BuildModules { return false }
+            nav.build_module_focus_all = all
+            nav.page = 0
+        },
+    }
+    if remember { remember_location(mut desk) }
+    restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping, connections: move state })
+    if action is .Depth(_) || action is .Style(_) || action is .Open(_) { desk.auto_fit = true }
+    true
+}
+
+priv fn adopt_connections(mut desk: Desktop, move page: ConnectionPage) {
+    if connection_detail(desk.navigation) && desk.connections.search.is_none() && !page.canvas.projection.focus_valid {
+        // The gateway, entry or style group vanished. The next pump requests
+        // the saved list or overview against the same pinned snapshot.
+        clear_connection_detail(mut desk.navigation)
+        desk.selection = .None
+        desk.here.focus = .None
+        desk.connections.selected = .None
+        desk.camera = overview_camera(desk.navigation)
+        desk.auto_fit = true
+        return
+    }
+    desk.navigation.page = page.canvas.projection.page
+    if page.canvas.overview && desk.here.mode == .Boundaries &&
+        desk.navigation.boundary_overview_template != page.canvas.template {
+        desk.navigation.boundary_overview_template = page.canvas.template
+        desk.navigation.boundaries.camera = .None
+        desk.auto_fit = true
+    }
+    desk.connection = .Some(move page)
+}

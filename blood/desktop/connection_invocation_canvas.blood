@@ -1,0 +1,113 @@
+namespace ccn_desktop
+
+priv struct InvocationCards {
+    canvas: ConnectionCanvas = ConnectionCanvas {}
+    positions: Map<ccn_core.ClassIdentity,u64> = Map.new()
+    owned: Set<u64> = Set.new()
+    links: ConnectionLinks = ConnectionLinks {}
+    seen: Set<u32> = Set.new()
+}
+
+priv fn invocation_insert(mut state: InvocationCards, graph: ccn_core.GraphIndex, owner: ccn_core.ClassIdentity,
+                          symbol: Option<str>) -> u64 fails { ClientError } {
+    if state.positions.lookup(owner) is .Some(i) { return i }
+    let i = state.canvas.projection.nodes.len()
+    state.canvas.projection.nodes.push(connection_class(graph, owner, "", symbol)?)
+    state.positions.insert(owner.clone(), i)
+    i
+}
+
+priv fn invocation_area(mut state: InvocationCards, graph: ccn_core.GraphIndex, gateway: ccn_core.ClassIdentity,
+                        members: [ccn_core.ClassIdentity], labels: Map<ccn_core.ClassIdentity,str>, openable: bool)
+    fails { ClientError } {
+    let ids = Vec.new<u64>()
+    for member in members {
+        let index = invocation_insert(mut state, graph, member, labels.lookup(member))?
+        if !state.owned.insert(index) { fail protocol("Repeated boundary member") }
+        ids.push(index)
+    }
+    let root = state.positions.lookup(gateway) ?? fail protocol("Missing boundary gateway")
+    if !ids.contains(root) { fail protocol("Gateway outside boundary") }
+    let identity = saved_class(gateway)
+    state.canvas.projection.nodes[root].detail = "Gateway"
+    if openable { state.canvas.projection.nodes[root].gateway = .Some(identity.clone()) }
+    let label = state.canvas.projection.nodes[root].label.clone()
+    state.canvas.areas.push(Area { key: class_key(identity), label: "$label boundary", members: move ids, gateway: .Some(identity) })
+}
+
+priv fn invocation_region_canvas(graph: ccn_core.GraphIndex, area: CallRegion, preview: bool)
+    -> ConnectionCanvas fails { ClientError } {
+    if area.members.len() > area.total_members || area.omitted_members != area.total_members-area.members.len() {
+        fail protocol("Inconsistent boundary member counts")
+    }
+    let state = InvocationCards {}
+    state.canvas.preview = preview
+    state.canvas.projection.focus_valid = true
+    state.canvas.projection.omitted_nodes = area.omitted_members
+    state.canvas.projection.omitted_edges = area.omitted_edges
+    let labels = Map.new<ccn_core.ClassIdentity,str>()
+    for edge in area.edges {
+        let _ = connection_owner(graph, edge.relationship.from, edge.from_class)?
+        let _ = connection_owner(graph, edge.relationship.to, edge.to_class)?
+        labels.insert(edge.from_class.clone(), edge.relationship.from.clone())
+        labels.insert(edge.to_class.clone(), edge.relationship.to.clone())
+    }
+    invocation_area(mut state, graph, area.gateway, area.members, labels, preview)?
+    for edge in area.edges {
+        let source = invocation_insert(mut state, graph, edge.from_class, labels.lookup(edge.from_class))?
+        let target = invocation_insert(mut state, graph, edge.to_class, labels.lookup(edge.to_class))?
+        if !state.owned.contains(source) && !state.owned.contains(target) { fail protocol("Unrelated boundary edge") }
+        let label = connection_relation(edge.relationship.classification, edge.relationship.count.to_u64())?
+        connection_add(mut state.links, source, target, label, .Some(edge.relationship.clone()), .None)?
+    }
+    for summary in area.within_class_edges {
+        let i = state.positions.lookup(summary.class) ?? fail protocol("Unknown class in boundary summary")
+        let label = connection_relation(summary.classification, summary.count)?
+        connection_add(mut state.links, i, i, label, .None, .None)?
+    }
+    connection_finish(mut state.canvas.projection, move state.links)?
+    if !preview { connection_sources(mut state.canvas.projection, graph) }
+    state.canvas
+}
+
+priv fn invocation_edges(mut state: InvocationCards, graph: ccn_core.GraphIndex, indices: [u32]) fails { ClientError } {
+    for id in indices {
+        if !state.seen.insert(id) { fail protocol("Repeated boundary edge") }
+        let evidence = connection_evidence(graph, id)?
+        let edge = graph.data.edges[id.to_u64()]
+        let from = graph.data.nodes[edge.source.to_u64()]
+        let to = graph.data.nodes[edge.target.to_u64()]
+        let source = invocation_insert(mut state, graph, ccn_core.class_identity(from), .Some(from.id.clone()))?
+        let target = invocation_insert(mut state, graph, ccn_core.class_identity(to), .Some(to.id.clone()))?
+        let label = relation_count(graph.classifications[id.to_u64()], edge.count.to_u64())
+        connection_add(mut state.links, source, target, label, .Some(move evidence), .Some(id))?
+    }
+}
+
+priv fn invocation_empty() -> str { "No single-gateway regions were found in the analyzed production calls." }
+
+priv fn invocation_overview_canvas(graph: ccn_core.GraphIndex, data: ccn_core.InvocationBoundaryOverview)
+    -> ConnectionCanvas fails { ClientError } {
+    let state = InvocationCards {}
+    invocation_edges(mut state, graph, data.snapshot_edges)?
+    // An empty standalone section still indicates a Call Map capable engine.
+    if data.standalone is .Some(extra) {
+        state.canvas.template = .CallMap
+        invocation_edges(mut state, graph, extra.snapshot_edges)?
+    }
+    let labels = Map.new<ccn_core.ClassIdentity,str>()
+    for area in data.regions { invocation_area(mut state, graph, area.gateway, area.members, labels, true)? }
+    if data.standalone is .Some(extra) {
+        for owner in extra.classes {
+            let i = invocation_insert(mut state, graph, owner, .None)?
+            if !state.owned.insert(i) { fail protocol("Repeated standalone class") }
+        }
+    }
+    connection_finish(mut state.canvas.projection, move state.links)?
+    connection_sources(mut state.canvas.projection, graph)
+    for i in 0..state.canvas.projection.nodes.len() {
+        if state.canvas.projection.nodes[i].label.is_empty() { state.canvas.projection.nodes[i].label = "Top-level code" }
+    }
+    if state.canvas.areas.is_empty() { state.canvas.projection.message = invocation_empty() }
+    state.canvas
+}

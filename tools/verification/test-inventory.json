@@ -25152,6 +25152,90 @@
       "purpose": "Only unbounded CLI selections and real Rust projection over the same large snapshot prove 1500/6000 paging, provenance and aggregation after filtering."
     },
     {
+      "id": "tests/test_blood_desktop_connections.py::DesktopConnections.test_complete_canvases",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_connections.py",
+      "test_name": "test_blood_desktop_connections.DesktopConnections.test_complete_canvases",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Compare actual Rust projection, call-map placement, routes and generation-bound evidence with desktop output over both CLIs."
+    },
+    {
+      "id": "tests/test_blood_desktop_connections.py::DesktopConnections.test_catalog_witness_and_gateway",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_connections.py",
+      "test_name": "test_blood_desktop_connections.DesktopConnections.test_catalog_witness_and_gateway",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Carry saved search witnesses and gateway identities across real CLI catalog, preview and focused queries."
+    },
+    {
+      "id": "tests/test_blood_desktop_connections.py::DesktopConnections.test_saved_architecture_roles",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_connections.py",
+      "test_name": "test_blood_desktop_connections.DesktopConnections.test_saved_architecture_roles",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Require persisted shell and core roles to survive both CLIs and feed matching desktop overview, listing and drill-down views."
+    },
+    {
+      "id": "tests/test_blood_desktop_connections.py::DesktopConnections.test_large_catalog_and_neighborhood",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_connections.py",
+      "test_name": "test_blood_desktop_connections.DesktopConnections.test_large_catalog_and_neighborhood",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Verify real multi-page CLI catalog progress, viewport-only previews, gateway pinning and neighborhood clamping."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

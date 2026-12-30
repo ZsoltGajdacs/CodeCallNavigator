@@ -1,0 +1,90 @@
+namespace ccn_desktop
+
+priv fn connection_overview_selection(depth: Option<u64>) -> str {
+    if depth is .Some(n) { return "{\"kind\":\"overview\",\"depth\":$n}" }
+    "{\"kind\":\"overview\"}"
+}
+
+priv fn entry_match(graph: ccn_core.GraphIndex, hit: EntryHit) -> EntryMatch fails { ClientError } {
+    let _ = connection_method(graph, hit.entry.symbol)?
+    let item = EntryMatch { symbol: hit.entry.symbol.clone(), name: hit.entry.name.clone(), detail: hit.entry.handler.clone() }
+    if hit.witness is .Some(path) {
+        if path.symbols.is_empty() || path.symbols.len() > 65 || path.symbols[0] != hit.entry.symbol ||
+            (path.certainty != "direct" && path.certainty != "possible") {
+            fail protocol("Invalid entry witness")
+        }
+        for symbol in path.symbols { let _ = connection_method(graph, symbol)? }
+        if !path.truncated { let _ = connection_owner(graph, path.symbols[path.symbols.len()-1], path.class)? }
+        item.possible = path.certainty == "possible"
+        item.truncated = path.truncated
+        item.via = .Some(saved_class(path.class))
+        item.witness = path.symbols.clone()
+        let relationship = if item.possible { "Possibly linked to" } else { "Linked to" }
+        let suffix = if path.truncated { " · partial path shown" } else { "" }
+        item.detail = "${hit.entry.handler} · $relationship ${path.class.container}$suffix"
+    }
+    item
+}
+
+priv fn entry_listing(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+    -> ConnectionPage needs { Processes } fails { ClientError } {
+    let page = ConnectionPage {}
+    let seen = Set.new<str>()
+    let total: u64 = 0
+    loop {
+        if cancelled() { fail job_stopped() }
+        let offset = page.rows.len()
+        let selection = "{\"kind\":\"catalog\",\"offset\":$offset,\"limit\":50}"
+        let answer = connection_query(mut client, .EntryPoints, selection, request.navigation.filter, cancelled)?
+        let .EntryCatalog(batch) = answer else { fail protocol("Expected entry catalog") }
+        let .Some(graph) = client.graph else { fail protocol("Missing entry graph") }
+        if offset == 0 { total = batch.total_rows }
+        if batch.total_rows != total || batch.rows.len() > 50 || !catalog_page_valid(offset, batch.rows.len(), total, batch.more) {
+            fail protocol("Inconsistent entry catalog page")
+        }
+        for item in batch.rows {
+            let i = page.rows.len()
+            let symbol = item.entry.symbol
+            if !seen.insert(symbol.clone()) { fail protocol("Repeated entry row") }
+            let _ = connection_method(graph, symbol)?
+            let row = CatalogRow { key: "overview-entry-$symbol", label: item.entry.name.clone(),
+                detail: item.entry.handler.clone(), target: .Entry(symbol.clone(), []) }
+            if i >= request.first && i-request.first < request.count { accept_preview(mut row, try entry_preview(graph, item))? }
+            page.rows.push(move row)
+        }
+        if total == 0 { page.message = entry_missing(batch.metadata_available) }
+        if !batch.more { break }
+    }
+    page
+}
+
+priv fn entry_page(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+    -> ConnectionPage needs { Processes } fails { ClientError } {
+    let nav = request.navigation
+    if request.search is .Some(text) {
+        let selection = "{\"kind\":\"search\",\"text\":${std.json.encode(text)},\"offset\":${request.offset},\"limit\":30}"
+        let answer = connection_query(mut client, .EntryPoints, selection, nav.filter, cancelled)?
+        let .EntrySearch(result) = answer else { fail protocol("Expected entry search") }
+        let .Some(graph) = client.graph else { fail protocol("Missing entry graph") }
+        if result.hits.len() > 30 || (result.more && result.hits.is_empty()) { fail protocol("Invalid entry search page") }
+        let page = ConnectionPage { more: result.more, complete: result.complete }
+        for hit in result.hits { page.hits.push(entry_match(graph, hit)?) }
+        if !result.metadata_available { page.message = entry_missing(false) }
+        return page
+    }
+    if nav.entry_point is .Some(symbol) {
+        let selection = "{\"kind\":\"focus\",\"symbol\":${std.json.encode(symbol)},\"depth\":${nav.depth},\"witness\":${std.json.encode(nav.entry_witness)}}"
+        let answer = connection_query(mut client, .EntryPoints, selection, nav.filter, cancelled)?
+        let .EntryFocus(result) = answer else { fail protocol("Expected entry focus") }
+        let .Some(focus) = result else { return ConnectionPage {} }
+        let .Some(graph) = client.graph else { fail protocol("Missing entry graph") }
+        return ConnectionPage { canvas: entry_focus_canvas(graph, focus)? }
+    }
+    if nav.entries.listing { return entry_listing(mut client, request, cancelled)? }
+    let selection = connection_overview_selection(nav.entries.depth)
+    let answer = connection_query(mut client, .EntryPoints, selection, nav.filter, cancelled)?
+    let .EntryOverview(data) = answer else { fail protocol("Expected entry overview") }
+    let .Some(graph) = client.graph else { fail protocol("Missing entry graph") }
+    let canvas = entry_overview_canvas(graph, data)?
+    ConnectionPage { message: canvas.projection.message.clone(), canvas: move canvas }
+}

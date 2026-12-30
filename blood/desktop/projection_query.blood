@@ -53,12 +53,13 @@ priv fn query_projection(mut client: QueryClient, request: ProjectionRequest, ca
 }
 
 priv fn pump_projection(mut desk: Desktop, workers: Workers, engine: str) {
-    if desk.closing || desk.here.mode != .Project || desk.pane != .Graph { return }
+    if desk.closing || desk.pane != .Graph { return }
     if poll(workers.layout) is .Some(reply) { let _ = receive_job(mut desk, workers, move reply) }
-    if desk.projection.is_some() || desk.projection_id != 0 || desk.projection_error.is_some() { return }
+    if desk.connection.is_some() || desk.projection.is_some() || desk.projection_id != 0 || desk.projection_error.is_some() { return }
     let context = desk.saved.clone() ?? return
-    let request = projection_request(desk)
-    match try schedule(mut desk, engine, context, .Project(move request)) {
+    let request: Work = if desk.here.mode == .Project { .Project(projection_request(desk)) }
+        else { .Connections(connection_request(desk)) }
+    match try schedule(mut desk, engine, context, request) {
         .Ok(job) => {
             if !submit(workers.layout, move job) {
                 desk.projection_id = 0

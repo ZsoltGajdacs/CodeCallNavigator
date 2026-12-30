@@ -1,0 +1,92 @@
+namespace ccn_desktop
+
+pub struct ArchitectureReport {
+    auto_available: bool = false
+    styles_available: bool = false
+    selected: Option<SavedStyle> = .None
+    message: str = ""
+    details: Vec<str> = []
+}
+
+priv fn arch_style(name: str) -> SavedStyle fails { ClientError } {
+    match name {
+        "hexagonal" => .Hexagonal, "clean_onion" => .CleanOnion, "layered" => .Layered,
+        "vertical_slice" => .VerticalSlice, "bounded_context" => .BoundedContext,
+        "modular_monolith" => .ModularMonolith, "build_modules" => .BuildModules,
+        "functional_core_imperative_shell" => .FunctionalCoreImperativeShell,
+        _ => fail protocol("Unknown architecture style"),
+    }
+}
+
+priv fn arch_explicit(style: SavedStyle) -> Option<ccn_core.Style> {
+    let value: ccn_core.Style = match style {
+        .Hexagonal => .Hexagonal, .CleanOnion => .CleanOnion, .Layered => .Layered,
+        .VerticalSlice => .VerticalSlice, .BoundedContext => .BoundedContext,
+        .ModularMonolith => .ModularMonolith, .BuildModules => .BuildModules,
+        .FunctionalCoreImperativeShell => .FunctionalCoreImperativeShell,
+        .Auto | .Calls => return .None,
+    }
+    .Some(value)
+}
+
+priv fn arch_score(score: i32) -> str {
+    let value = std.text.fmt_f64_fixed_ties_even(score.to_f64()/100.0, 1)
+    "$value%"
+}
+
+priv fn arch_candidate(mut details: Vec<str>, candidate: StyleCandidate) fails { ClientError } {
+    let style = arch_style(candidate.style)?
+    let explicit = arch_explicit(style) ?? fail protocol("Invalid candidate")
+    let name = ccn_core.style_label(explicit)
+    let label = if style == .BuildModules {
+        if candidate.distinguishing_evidence { "Multiple recorded build modules" }
+        else { "Requires at least two recorded production build modules for Auto" }
+    } else if candidate.auto_assessment is .Some(facts) {
+        if facts.signature_complete { "Signature established" } else { "Signature incomplete" }
+    } else {
+        "${arch_score(candidate.score)} · ${candidate.supporting} supporting · ${candidate.conflicting} conflicting · ${candidate.unclassified} unclassified"
+    }
+    details.push("$name · $label")
+    if candidate.auto_assessment is .Some(facts) {
+        if facts.total_entries > 0 { details.push("Entry coverage · ${facts.covered_entries} of ${facts.total_entries}") }
+        if facts.qualification is .Some(text) { details.push(text.clone()) }
+        for item in facts.observations { details.push("Observed · $item") }
+        for item in facts.violations { details.push("Conflict · $item") }
+        for item in facts.missing { details.push("Missing · $item") }
+    }
+}
+
+priv fn arch_description(link: StyleLink) -> str fails { ClientError } {
+    let assessment = match link.assessment {
+        "supporting" => "Supports", "conflicting" => "Conflicts", "unclassified" => "Unclassified",
+        _ => fail protocol("Invalid architecture assessment"),
+    }
+    let kind = match link.kind {
+        "call" => "call", "implementation" => "implementation", "type_dependency" => "type dependency",
+        _ => fail protocol("Invalid architecture evidence kind"),
+    }
+    let text = "$assessment · ${link.from.container} → ${link.to.container} · $kind · ${link.reason}"
+    let provenance = std.text.join(link.provenance, ", ")
+    if !provenance.is_empty() { text.push(" · $provenance") }
+    text
+}
+
+priv fn arch_summary(report: StyleOverview, warning: str, group: Option<StyleGroup>, evidence: [StyleLink])
+    -> ArchitectureReport fails { ClientError } {
+    let summary = ArchitectureReport { styles_available: true, auto_available: report.auto_available, message: report.message.clone() }
+    if report.selected is .Some(style) { summary.selected = .Some(arch_style(style)?) }
+    for candidate in report.candidates { arch_candidate(mut summary.details, candidate)? }
+    for gap in report.gaps { summary.details.push(gap.clone()) }
+    if !report.auto_available {
+        let notice = "Auto requires a saved analysis of exactly one selected build source."
+        if summary.message.is_empty() { summary.message = notice.clone() }
+        else if summary.selected.is_some() { summary.message.push(" $notice") }
+        if summary.selected.is_some() { summary.details.push(notice.clone()) }
+    }
+    if !warning.is_empty() { summary.message = warning.clone() }
+    if group is .Some(focused) {
+        for entry in focused.roles { summary.details.push("${entry.class.container} · ${entry.role}") }
+    }
+    for link in evidence { summary.details.push(arch_description(link)?) }
+    summary
+}

@@ -1,0 +1,132 @@
+namespace ccn_desktop
+
+pub struct Area {
+    key: str
+    label: str
+    members: Vec<u64> = []
+    gateway: Option<SavedClass> = .None
+}
+pub struct ConnectionCanvas {
+    projection: Projection = Projection {}
+    areas: Vec<Area> = []
+    template: BoundaryTemplate = .Adaptive
+    preview: bool = false
+    overview: bool = false
+    entry: bool = false
+    geometry: ConnectionGeometry = ConnectionGeometry {}
+}
+pub enum ConnectionTarget { Entry(str, Vec<str>), Gateway(SavedClass), Architecture(str) }
+pub struct CatalogRow {
+    key: str
+    label: str
+    detail: str = ""
+    target: ConnectionTarget
+    preview: Option<ConnectionCanvas> = .None
+    problem: Option<ClientError> = .None
+}
+pub struct EntryMatch {
+    symbol: str
+    name: str
+    detail: str = ""
+    witness: Vec<str> = []
+    via: Option<SavedClass> = .None
+    possible: bool = false
+    truncated: bool = false
+}
+pub struct ConnectionPage {
+    canvas: ConnectionCanvas = ConnectionCanvas {}
+    rows: Vec<CatalogRow> = []
+    hits: Vec<EntryMatch> = []
+    more: bool = false
+    complete: bool = true
+    message: str = ""
+    architecture: Option<ArchitectureReport> = .None
+}
+priv struct ConnectionRequest {
+    navigation: SavedNavigation
+    search: Option<str> = .None
+    offset: u64 = 0
+    first: u64 = 0
+    count: u64 = 10
+    selected: Option<str> = .None
+}
+
+// A failed thumbnail must leave the rest of the catalog actionable.
+// A stale generation, broken transport or malformed answer invalidates the batch.
+priv fn accept_preview(mut row: CatalogRow, move result: Result<ConnectionCanvas,ClientError>) fails { ClientError } {
+    match result {
+        .Ok(canvas) => row.preview = .Some(move canvas),
+        .Err(reason) => {
+            if reason.kind != .Engine { fail reason }
+            row.problem = .Some(move reason)
+        },
+    }
+}
+
+priv fn saved_class(identity: ccn_core.ClassIdentity) -> SavedClass {
+    SavedClass { build: identity.build.clone(), project: identity.project.clone(), container: identity.container.clone() }
+}
+
+priv fn class_key(identity: SavedClass) -> str {
+    saved_group_key(["class", identity.build.clone(), identity.project.clone(), identity.container.clone()])
+}
+
+priv fn connection_query(mut client: QueryClient, op: Operation, selection: str, filter: SavedFilter, cancelled: () -> bool)
+    -> BoundaryAnswer needs { Processes } fails { ClientError } {
+    let fields = "{\"selection\":$selection,\"filter\":${filter_json(filter)}}"
+    let reply = query_cli(mut client, op, fields, cancelled)?
+    let .Boundary(answer) = reply.answer else { fail protocol("Expected connection answer") }
+    answer
+}
+
+priv fn connection_detail(nav: SavedNavigation) -> bool {
+    match nav.location.mode {
+        .Project => false, .EntryPoints => nav.entry_point.is_some(),
+        .Boundaries => nav.boundary_gateway.is_some() || nav.architecture_group.is_some(),
+    }
+}
+
+priv fn connection_listing(nav: SavedNavigation) -> bool {
+    if connection_detail(nav) { return false }
+    match nav.location.mode {
+        .Project => false, .EntryPoints => nav.entries.listing, .Boundaries => nav.boundaries.listing,
+    }
+}
+
+priv fn query_connections(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+    -> ConnectionPage needs { Processes } fails { ClientError } {
+    if client.graph.is_none() { let _ = query_cli(mut client, .Snapshot, "{}", cancelled)? }
+    let nav = request.navigation
+    let entry = nav.location.mode == .EntryPoints
+    let page = if entry { entry_page(mut client, request, cancelled)? }
+        else { architecture_page(mut client, request, cancelled)? }
+    if cancelled() { fail job_stopped() }
+    page.canvas.entry = entry
+    page.canvas.overview = !connection_detail(nav) && !connection_listing(nav)
+    if !page.canvas.projection.nodes.is_empty() {
+        for i in 0..page.canvas.projection.nodes.len() {
+            let selected = request.selected == .Some(page.canvas.projection.nodes[i].key.clone())
+            page.canvas.projection.nodes[i].selected = selected
+        }
+        let depth = 1u64
+        if !entry && page.canvas.overview && request.selected is .Some(key) {
+            for area in page.canvas.areas {
+                if area.key == key { depth = nav.boundaries.depth ?? page.canvas.projection.nodes.len() }
+            }
+        }
+        arrange_connection(mut page.canvas, request.selected, depth, nav.camera.zoom)?
+    }
+    for i in 0..page.rows.len() {
+        if cancelled() { fail job_stopped() }
+        if page.rows[i].preview.take() is .Some(preview) {
+            let canvas = preview
+            canvas.entry = entry
+            canvas.preview = true
+            match try arrange_connection(mut canvas, .None, 1, 1.0) {
+                .Ok(_) => page.rows[i].preview = .Some(move canvas),
+                .Err(reason) => page.rows[i].problem = .Some(move reason),
+            }
+        }
+    }
+    page
+}

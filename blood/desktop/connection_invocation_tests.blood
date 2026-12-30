@@ -1,0 +1,39 @@
+namespace ccn_desktop
+
+test "standalone capability is distinct from legacy and regions cannot overlap" {
+    let graph = grouped_fixture()?
+    let caller = ccn_core.class_identity(graph.data.nodes[0])
+    let target = ccn_core.class_identity(graph.data.nodes[2])
+    let overview = ccn_core.InvocationBoundaryOverview {}
+    let legacy = invocation_overview_canvas(graph, overview)?
+    assert legacy.template == .Adaptive && legacy.projection.nodes.is_empty()
+    overview.standalone = .Some(ccn_core.InvocationBoundaryStandalone { classes: [caller.clone(),target.clone()] })
+    let isolated = invocation_overview_canvas(graph, overview)?
+    assert isolated.template == .CallMap && isolated.projection.nodes.len() == 2 && isolated.projection.edges.is_empty()
+    overview.regions.push(ccn_core.InvocationBoundaryMembership { gateway: caller.clone(), members: [caller.clone()] })
+    assert (try invocation_overview_canvas(graph, overview)).is_err()
+    overview.standalone = .None
+    overview.snapshot_edges = [2,3,4,5]
+    let map = invocation_overview_canvas(graph, overview)?
+    assert map.areas[0].members == [0u64] && map.projection.edges[0].count == 21
+    assert map.projection.edges[0].snapshot_edges.len() == 4
+    overview.snapshot_edges.push(9)
+    assert (try invocation_overview_canvas(graph, overview)).is_err()
+}
+
+test "invocation keeps crossing targets outside the area and class summaries inside" {
+    let graph = grouped_fixture()?
+    let caller = ccn_core.class_identity(graph.data.nodes[0])
+    let target = ccn_core.class_identity(graph.data.nodes[2])
+    let relation = RegionEdge { from_class: caller.clone(), to_class: target, relationship: connection_evidence(graph,2)? }
+    let summary = InternalEdge { class: caller.clone(), classification: BoundaryClass { kind: "call", resolution: "possible" }, count: 3 }
+    let area = CallRegion { gateway: caller.clone(), members: [caller], total_members: 17, omitted_members: 16,
+        omitted_edges: 4, more: true, edges: [relation], within_class_edges: [summary] }
+    let view = invocation_region_canvas(graph, area, false)?
+    assert view.areas[0].members == [0u64] && view.projection.nodes.len() == 2
+    assert view.projection.nodes[0].within[0].count == 3 && view.projection.nodes[0].detail == "Gateway"
+    assert view.projection.edges[0].evidence[0].to == "m" && view.projection.omitted_nodes == 16
+    assert invocation_pages(1) == 1 && invocation_pages(13) == 1 && invocation_pages(14) == 2
+    assert catalog_page_valid(50, 2, 52, false) && !catalog_page_valid(50, 0, 52, true)
+    assert !catalog_page_valid(0, 50, 51, false)
+}

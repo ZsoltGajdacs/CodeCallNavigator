@@ -6,20 +6,21 @@ pub enum ProjectionAction {
     Path(Option<str>, Option<str>, bool), Page(u64),
 }
 
-priv struct ProjectionRequest { navigation: SavedNavigation, grouping: Grouping }
+priv struct ProjectionRequest { navigation: SavedNavigation, grouping: Grouping, connections: ConnectionState = ConnectionState {} }
 
 priv fn projection_request(desk: Desktop) -> ProjectionRequest {
     let navigation = desk.navigation.clone()
     navigation.location = desk.here.clone()
     navigation.selection = desk.selection.clone()
     navigation.camera = desk.camera
-    ProjectionRequest { navigation, grouping: desk.grouping }
+    ProjectionRequest { navigation, grouping: desk.grouping, connections: desk.connections.clone() }
 }
 
 priv fn restore_location(mut desk: Desktop, move point: ProjectionRequest) {
     desk.here = point.navigation.location.clone()
     desk.selection = point.navigation.selection.clone()
     desk.camera = point.navigation.camera
+    desk.connections = move point.connections
     desk.grouping = point.grouping
     desk.navigation = move point.navigation
     desk.auto_fit = false
@@ -53,6 +54,7 @@ priv fn retained_locations(graph: ccn_core.GraphIndex, inventory: NavigationInve
     for point in history {
         if !survives(graph, point.navigation.location.focus) { continue }
         let item = point.clone()
+        item.connections.selected = .None
         reconcile_navigation(mut item.navigation, graph, inventory)
         if point.navigation.focus_target.is_some() && item.navigation.focus_target.is_none() { continue }
         kept.push(move item)
@@ -125,12 +127,13 @@ priv fn projection_action(mut desk: Desktop, action: ProjectionAction) -> bool {
         },
     }
     remember_location(mut desk)
-    restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping })
+    restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping, connections: move next.connections })
     desk.auto_fit = true
     true
 }
 
 priv fn invalidate_projection(mut desk: Desktop) {
+    desk.connection = .None
     desk.projection = .None
     desk.projection_id = 0
     desk.projection_error = .None

@@ -26,6 +26,7 @@ priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool, pr
     if client.graph.is_none() {
         let _ = query_cli(mut client, .Snapshot, "{}", cancelled)?
     }
+    if job.work is .Connections(request) { return .Connected(query_connections(mut client, request, cancelled)?) }
     if job.work is .Project(request) { return .Projected(query_projection(mut client, request, cancelled)?) }
     if job.work is .Layout {
         let .Some(index) = client.graph else { fail protocol("Layout requires a graph") }
@@ -43,7 +44,7 @@ priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool, pr
 
 priv fn run_job(mut session: Option<QueryClient>, job: Job, cancelled: () -> bool, progress: str -> ())
     -> Output needs { Processes, std.sys.Fs } fails { ClientError } {
-    let reuse = job.work is .Project(_) || job.work is .Preview(_) || job.work is .Layout
+    let reuse = job.work is .Connections(_) || job.work is .Project(_) || job.work is .Preview(_) || job.work is .Layout
     if session is .Some(old) && (!reuse || old.descriptor != job.descriptor || old.pipe.engine != job.engine) {
         let previous = session.take() ?? fail protocol("Missing worker")
         disconnect(mut previous.pipe)

@@ -3,7 +3,7 @@ namespace ccn_desktop
 @derive(Copy)
 pub struct Camera { x: f64 = 24.0, y: f64 = 24.0, zoom: f64 = 1.0 }
 priv struct Loaded { descriptor: Descriptor, inventory: NavigationInventory, graph: ccn_core.GraphIndex, report: Option<AnalysisReport> = .None }
-priv enum Work { Project(ProjectionRequest), Discover(str), ClearCache, Open, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str), Layout }
+priv enum Work { Connections(ConnectionRequest), Project(ProjectionRequest), Discover(str), ClearCache, Open, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str), Layout }
 priv struct Job {
     id: u64
     epoch: u64
@@ -13,16 +13,16 @@ priv struct Job {
     descriptor: Descriptor
     work: Work
 }
-priv enum Output { Projected(Projection), Discovered(str, Vec<ccn_core.BuildTarget>), Cleared(str), Adopt(Loaded), Preview(SourceText), Layout(LayoutSize) }
+priv enum Output { Connected(ConnectionPage), Projected(Projection), Discovered(str, Vec<ccn_core.BuildTarget>), Cleared(str), Adopt(Loaded), Preview(SourceText), Layout(LayoutSize) }
 priv struct Completion { job: Job, result: Result<Output, ClientError> }
 
 priv fn schedule(mut desk: Desktop, engine: str, descriptor: Descriptor, work: Work) -> Job fails { ClientError } {
     if desk.closing || engine.is_empty() { fail protocol("Desktop unavailable") }
     let id = desk.sequence + 1
     match work {
-        .Project(_) | .Preview(_) | .Layout => {
+        .Connections(_) | .Project(_) | .Preview(_) | .Layout => {
             if desk.saved != .Some(descriptor.clone()) { fail protocol("Inactive project") }
-            if work is .Project(_) { desk.projection_id = id }
+            if work is .Project(_) || work is .Connections(_) { desk.projection_id = id }
             else if work is .Layout { desk.layout_id = id } else { desk.preview_id = id }
         },
         _ => {
@@ -69,6 +69,7 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
             desk.refresh.authorized == .Some(loaded.descriptor.project.clone()) &&
             desk.refresh.publication == .Some(loaded.descriptor.clone())
         if !desk.project.is_empty() && !authorized { revoke_refresh(mut desk) }
+        desk.connections = ConnectionState {}
         desk.navigation = default_navigation()
         desk.grouping = .Hierarchy
         if desk.picker.project != loaded.descriptor.project {
@@ -105,6 +106,7 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
     desk.settings.active_folder = .Some(folder.clone())
     remember_project(mut desk.settings, folder)
     desk.project = loaded.descriptor.project.clone()
+    if desk.generation != digest { desk.connections.selected = .None }
     desk.generation = digest.clone()
     desk.roots = loaded.descriptor.roots.clone()
     desk.saved = .Some(loaded.descriptor.clone())
@@ -125,10 +127,14 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
     let Completion { job, result } = move done
     if desk.closing || desk.epoch != job.epoch || desk.saved != job.binding { return false }
     match job.work {
-        .Project(_) => {
+        .Project(_) | .Connections(_) => {
             if job.id != desk.projection_id { return false }
             desk.projection_id = 0
             match result {
+                .Ok(.Connected(page)) => {
+                    adopt_connections(mut desk, move page)
+                    desk.projection_error = .None
+                },
                 .Ok(.Projected(view)) => {
                     desk.navigation.page = view.page
                     desk.projection = .Some(move view)

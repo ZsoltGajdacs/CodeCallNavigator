@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T08:06:07Z'
+updated_date: '2026-12-30T08:43:25Z'
 ---
 ## TASK-150 reference and restore
 
@@ -600,3 +600,11 @@ Rust cases in src/projection.rs, groups, focus, aggregation and src/navigation.r
 Blood 0.0.26 macOS arm64 focused final changes-dqkatmp2 passed 18 stages including 77 desktop unit cases. Setup 11.44 s, compilation 218.37 s, tests 100.38 s, cleanup 2.66 s, other 0.18 s. Phase-wide selector tooling and native checks remain at the end.
 
 Rust defaults to the project, class and method hierarchy. Blood keeps that default and adds opt-in namespace/package, folder, file and layer partitions checked with synthetic identities. Those additional modes have no identical Rust menu command. Session import uses the reference hierarchy. Replace custom grouping and walking only when a library reproduces separate directed distances, ties, stable parent choice, edge identity, cycle flags, complete aggregation before paging and pinned focus on both saved fixtures.
+
+## TASK-189 entry points and boundaries
+
+The saved DesktopConnections fixtures compare src/projection/connection_overview.rs and boundary_overview with Blood over both CLIs. Entry and call overviews matched identities, labels, class summaries, evidence offsets, directed bundles and class pairs. The compact fixture matched Rust endpoint positions and sizes, route control points and labels within 0.01 logical units. Verified directional totals, inspector samples, isolated classes, Auto fallback, entry witness replay, functional core and shell roles and drill-down, 52 catalog rows with visible previews only and a 14-neighbor gateway with out-of-range page recovery. Navigation tests cover independent camera and filter state, stale requests, preview errors and missing focus. DesktopJobs exercises real worker delivery after switching modes.
+
+Blood 0.0.26 macOS arm64 focused final changes-aokfwl6j passed 18 stages with 94 desktop units and 32 integration cases. Setup 11.16 s, compilation 159.77 s, tests 104.69 s, cleanup 2.57 s, other 0.16 s. Phase-wide native checks remain at the end.
+
+TASK-146 design approval remains open. Standalone presence selects the compact candidate and absent standalone preserves the legacy adaptive template. Expanded templates have structural and overlap tests. They currently use one adaptive placement trial and simpler leads without iterative contact refinement. Dense expanded layouts may differ visually. TASK-190 owns Graphviz geometry for ordinary views and details. Retain the custom area planner until a replacement preserves the tested ownership, orientation, evidence, labels, inspector and obstacle cases. Compare dense expanded maps again before UI sign-off.

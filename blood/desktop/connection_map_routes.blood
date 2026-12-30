@@ -1,0 +1,258 @@
+namespace ccn_desktop
+
+priv fn map_p(x: f64, y: f64) -> Point { Point { x,y } }
+
+priv fn map_preview(edges: [Connector], mut g: ConnectionGeometry) fails { ClientError } {
+    let n = g.cards.len()
+    let h = std.f64.max(1.0,n.to_f64()-1.0)
+    g.width = 652.0
+    g.height = h*120.0+12.0
+    for i in 0..n {
+        g.cards[i].x = if i == 0 { 24.0 } else { 380.0 }
+        g.cards[i].y = 24.0+if i == 0 { (h-1.0)*60.0 } else { (i.to_f64()-1.0)*120.0 }
+    }
+    for i in 0..g.endpoints.len() {
+        if g.endpoints[i].card is .Some(id) { g.endpoints[i].bounds = g.cards[id] }
+    }
+    for edge in edges {
+        let a = g.cards[edge.source]
+        let b = g.cards[edge.target]
+        let x = (a.x+a.width+b.x)*0.5
+        g.links.push([map_p(a.x+a.width,map_cy(a)),map_p(x,map_cy(a)),map_p(x,map_cy(b)),map_p(b.x,map_cy(b))])
+    }
+}
+
+@derive(Copy)
+priv struct MapPort { anchor: Point, exit: Point }
+
+priv fn map_port(r: Rect, side: u64, fraction: f64) -> MapPort {
+    let x = r.x+r.width*fraction
+    let y = r.y+r.height*fraction
+    if side == 0 { return MapPort { anchor: map_p(r.x,y), exit: map_p(r.x-8.0,y) } }
+    if side == 1 { return MapPort { anchor: map_p(r.x+r.width,y), exit: map_p(r.x+r.width+8.0,y) } }
+    if side == 2 { return MapPort { anchor: map_p(x,r.y), exit: map_p(x,r.y-8.0) } }
+    MapPort { anchor: map_p(x,r.y+r.height), exit: map_p(x,r.y+r.height+8.0) }
+}
+
+priv fn map_facing(a: Rect, b: Rect) -> u64 {
+    let dx = map_cx(b)-map_cx(a)
+    let dy = map_cy(b)-map_cy(a)
+    if 2.0*std.f64.abs(dx) >= a.width+b.width &&
+        (2.0*std.f64.abs(dy) < a.height+b.height || std.f64.abs(dx) >= std.f64.abs(dy)) {
+        return if dx < 0.0 { 0u64 } else { 1u64 }
+    }
+    if dy < 0.0 { 2u64 } else { 3u64 }
+}
+
+priv fn map_distance(a: Point, b: Point) -> f64 { std.f64.abs(a.x-b.x)+std.f64.abs(a.y-b.y) }
+
+priv fn map_clear(a: Point, b: Point, obstacles: [Rect]) -> bool {
+    for r in obstacles {
+        if std.f64.max(a.x,b.x) > r.x-8.0 && std.f64.min(a.x,b.x) < r.x+r.width+8.0 &&
+            std.f64.max(a.y,b.y) > r.y-8.0 && std.f64.min(a.y,b.y) < r.y+r.height+8.0 { return false }
+    }
+    true
+}
+
+priv fn map_vertex(mut line: Vec<Point>, p: Point) {
+    let n = line.len()
+    if n > 0 && map_distance(line[n-1],p) == 0.0 { return }
+    if n >= 2 {
+        let a = line[n-2]
+        let b = line[n-1]
+        if (a.x == b.x && b.x == p.x && (p.y-b.y)*(b.y-a.y) >= 0.0) ||
+            (a.y == b.y && b.y == p.y && (p.x-b.x)*(b.x-a.x) >= 0.0) { line.truncate(n-1) }
+    }
+    line.push(p)
+}
+
+priv fn map_length(line: [Point]) -> f64 {
+    let total = 0.0f64
+    for i in 1..line.len() { total += map_distance(line[i-1],line[i]) }
+    total
+}
+
+priv fn map_guides(a: f64, b: f64, obstacles: [Rect], horizontal: bool) -> Vec<f64> {
+    let result: Vec<f64> = [a,b,(a+b)*0.5]
+    let middle = (a+b)*0.5
+    let low = -std.f64.INFINITY
+    let lower = low
+    let high = std.f64.INFINITY
+    let higher = high
+    for r in obstacles {
+        let near = if horizontal { r.x } else { r.y }
+        let far = near + (if horizontal { r.width } else { r.height })
+        for coordinate in [near-8.0,far+8.0] {
+            if coordinate < middle {
+                if coordinate > low {
+                    lower = low
+                    low = coordinate
+                } else if coordinate < low && coordinate > lower { lower = coordinate }
+            } else if coordinate < high {
+                higher = high
+                high = coordinate
+            } else if coordinate > high && coordinate < higher { higher = coordinate }
+        }
+    }
+    for value in [lower,low,high,higher] { if value.is_finite() { result.push(value) } }
+    result
+}
+
+priv fn map_path(from: MapPort, to: MapPort, obstacles: [Rect]) -> Vec<Point> {
+    let a = from.exit
+    let b = to.exit
+    let best = Vec.new<Point>()
+    let score = std.f64.INFINITY
+    for horizontal in [true,false] {
+        let guides = if horizontal { map_guides(a.x,b.x,obstacles,true) } else { map_guides(a.y,b.y,obstacles,false) }
+        for axis in guides {
+            let p = if horizontal { map_p(axis,a.y) } else { map_p(a.x,axis) }
+            let q = if horizontal { map_p(axis,b.y) } else { map_p(b.x,axis) }
+            if !map_clear(a,p,obstacles) || !map_clear(p,q,obstacles) || !map_clear(q,b,obstacles) { continue }
+            let line = Vec.new<Point>()
+            for vertex in [from.anchor,a,p,q,b,to.anchor] { map_vertex(mut line,vertex) }
+            let length = map_length(line)
+            if length < score || (length == score && line.len() < best.len()) {
+                best = move line
+                score = length
+            }
+        }
+    }
+    best
+}
+
+@derive(Copy)
+priv struct MapPair { from: MapPort, to: MapPort, gap: f64, ordinal: u64 }
+
+@derive(Copy)
+priv struct MapSlots { horizontal: f64 = 0.5, vertical: f64 = 0.5 }
+
+priv fn map_slot(r: Rect, side: u64, slots: MapSlots) -> MapPort {
+    map_port(r,side,if side < 2 { slots.horizontal } else { slots.vertical })
+}
+
+priv fn map_wire(a: Rect, b: Rect, first: MapSlots, last: MapSlots, obstacles: [Rect], compact: bool) -> Vec<Point> {
+    let from = map_slot(a,map_facing(a,b),first)
+    let to = map_slot(b,map_facing(b,a),last)
+    let line = map_path(from,to,obstacles)
+    if line.is_empty() {
+        let pairs = Vec.new<MapPair>()
+        for x in [1u64,0,3,2] {
+            for y in [1u64,0,3,2] {
+                let left = map_slot(a,x,first)
+                let right = map_slot(b,y,last)
+                let ordinal = pairs.len()
+                pairs.push(MapPair { from: left, to: right, gap: map_distance(left.exit,right.exit), ordinal })
+            }
+        }
+        pairs.sort_by { x,y => map_cmp(x.gap,y.gap).then(x.ordinal.cmp(y.ordinal)) }
+        for i in 0u64..6 {
+            let alternative = map_path(pairs[i].from,pairs[i].to,obstacles)
+            if alternative.is_empty() { continue }
+            let length = map_length(alternative)
+            if line.is_empty() || length < map_length(line) || (length == map_length(line) && alternative.len() < line.len()) {
+                line = move alternative
+            }
+        }
+    }
+    if line.is_empty() || (compact && map_length(line) > 1.25*map_distance(from.anchor,to.anchor)+96.0) {
+        return [from.anchor,to.anchor]
+    }
+    line
+}
+
+priv fn map_curve(line: [Point], compact: bool, horizontal: bool) -> Vec<Point> {
+    let a = line[0]
+    let b = line[line.len()-1]
+    if compact && line.len() == 2 && a.x != b.x && a.y != b.y {
+        let dx = std.f64.clamp((b.x-a.x)*0.4,-160.0,160.0)
+        let dy = std.f64.clamp((b.y-a.y)*0.4,-160.0,160.0)
+        if horizontal { return [a,map_p(a.x+dx,a.y),map_p(b.x-dx,b.y),b] }
+        return [a,map_p(a.x,a.y+dy),map_p(b.x,b.y-dy),b]
+    }
+    let points: Vec<Point> = [a]
+    for i in 1..line.len() {
+        points.push(line[i-1])
+        points.push(line[i])
+        points.push(line[i])
+    }
+    points
+}
+
+priv fn map_caption(mut route: MapRoute, line: [Point], zoom: f64, obstacles: [Rect]) {
+    let longest = -1.0f64
+    for i in 1..line.len() {
+        let a = line[i-1]
+        let b = line[i]
+        let length = map_distance(a,b)
+        if length >= longest {
+            longest = length
+            route.label = map_p((a.x+b.x)*0.5,(a.y+b.y)*0.5)
+        }
+    }
+    let threshold = if route.pairs.len() == 1 { 0.95f64 } else { 0.45 }
+    if !route.selected && zoom < threshold { return }
+    let ratio = std.f64.clamp(zoom,0.6,1.3)/zoom
+    let label = map_rect((route.caption.len().to_f64()*8.0+14.0)*ratio,21.0*ratio)
+    label.x = route.label.x-label.width*0.5
+    label.y = route.label.y-label.height*0.5
+    for obstacle in obstacles { if map_overlap(label,obstacle) { return } }
+    route.visible = true
+}
+
+priv fn map_fraction(g: ConnectionGeometry, ids: [u64], rects: [Rect], index: u64, i: u64, j: u64, horizontal: bool) -> f64 {
+    let goal = if horizontal { map_cy(rects[j]) } else { map_cx(rects[j]) }
+    let slot = 1u64
+    for id in ids {
+        let route = g.routes[id]
+        let other = if route.source == i { route.target } else { route.source }
+        let pos = if horizontal { map_cy(rects[other]) } else { map_cx(rects[other]) }
+        if pos < goal || (pos == goal && id < index) { slot += 1 }
+    }
+    0.15+0.70*slot.to_f64()/(ids.len()+1).to_f64()
+}
+
+priv fn map_routes(canvas: ConnectionCanvas, owners: [u64], mut g: ConnectionGeometry, zoom: f64) {
+    let compact = canvas.template == .CallMap
+    let obstacles = Vec.new<Rect>()
+    for item in g.endpoints { obstacles.push(item.bounds) }
+    let incident = traversal_rows(obstacles.len())
+    for i in 0..g.routes.len() {
+        incident[g.routes[i].source].push(i)
+        incident[g.routes[i].target].push(i)
+    }
+    let edges = canvas.projection.edges
+    if !compact { for edge in edges { g.links.push([]) } }
+    for i in 0..g.routes.len() {
+        let a = g.routes[i].source
+        let b = g.routes[i].target
+        let first = MapSlots { horizontal: map_fraction(g,incident[a],obstacles,i,a,b,true),
+            vertical: map_fraction(g,incident[a],obstacles,i,a,b,false) }
+        let last = MapSlots { horizontal: map_fraction(g,incident[b],obstacles,i,b,a,true),
+            vertical: map_fraction(g,incident[b],obstacles,i,b,a,false) }
+        let line = map_wire(obstacles[a],obstacles[b],first,last,obstacles,compact)
+        map_caption(mut g.routes[i],line,zoom,obstacles)
+        g.routes[i].points = map_curve(line,compact,map_facing(obstacles[a],obstacles[b]) < 2)
+        if compact { continue }
+        for id in g.routes[i].edges {
+            let edge = edges[id]
+            let points = Vec.new<Point>()
+            if g.endpoints[a].area.is_some() {
+                points.push(map_port(g.cards[edge.source],map_facing(obstacles[a],obstacles[b]),0.5).anchor)
+            }
+            for p in line { points.push(p) }
+            if g.endpoints[b].area.is_some() {
+                points.push(map_port(g.cards[edge.target],map_facing(obstacles[b],obstacles[a]),0.5).anchor)
+            }
+            g.links[id] = map_curve(points,false,false)
+        }
+    }
+    if compact { return }
+    for i in 0..edges.len() {
+        let edge = edges[i]
+        if owners[edge.source] != owners[edge.target] { continue }
+        let a = g.cards[edge.source]
+        let b = g.cards[edge.target]
+        g.links[i] = map_curve(map_wire(a,b,MapSlots {},MapSlots {},g.cards,false),false,false)
+    }
+}
