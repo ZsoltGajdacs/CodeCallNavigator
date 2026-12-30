@@ -1,0 +1,90 @@
+namespace ccn_desktop
+
+priv fn pair_test_node(id: str) -> RevisionClass {
+    RevisionClass { id:id.clone(), name:id.clone(), before:true, after:true, status:"unchanged",
+        before_within:Map.new<str,u64>(), after_within:Map.new<str,u64>() }
+}
+
+test "class comparison keeps a single centered layout including one-sided and within-class calls" {
+    let nodes = [pair_test_node("a"),pair_test_node("b")]
+    nodes[1].before = false
+    nodes[1].after_within.insert("direct",1)
+    let link = RevisionCall { caller:"a",callee:"b",before:Map.new<str,u64>(),after:Map.new<str,u64>(),status:"added" }
+    link.after.insert("direct",2)
+    let pair = PairView { root:"a",depth:1 }
+    let view = pair_projection(mut pair,nodes,[link.clone()])?
+    assert view.nodes[0].rank == 0 && view.nodes[1].rank == 1
+    assert view.nodes[1].height == 118.0 && view.nodes[0].height == 84.0
+    assert pair.links[0].after.lookup("direct") == .Some(2u64)
+    assert !pair_present(pair,.Before,1) && pair_present(pair,.After,1)
+    let other = PairView { root:"a",depth:1 }
+    assert (try pair_projection(mut other,nodes,[])).is_err()
+}
+
+test "diff lines distinguish contiguous replacements from separate edits" {
+    let block = DiffBlock { before:2,after:2,lines:[
+        DiffLine {kind:"delete",text:"old"},DiffLine {kind:"insert",text:"new"},
+        DiffLine {kind:"context",text:"same"},DiffLine {kind:"insert",text:"extra"}] }
+    let pair = prepare_diff(.Diff { id:"x", file:"f", blocks:[block] })?
+    let diff = pair.diff ?? fail protocol("Missing diff")
+    assert diff.lines[0].before == .Some(2u64) && diff.lines[0].after.is_none()
+    assert diff.lines[1].after == .Some(2u64) && diff.lines[1].change == "modified"
+    assert diff.lines[2].change == "" && diff.lines[3].change == "added"
+    assert diff.lines[3].after == .Some(4u64)
+}
+
+test "pair cameras are independent and missing bodies reject interaction" {
+    let pair = PairView {}
+    pair.before.status = "ready"
+    assert pair_local(mut pair,.Pan(.Before,10.0,-4.0))
+    assert pair.before.camera.x == 34.0 && pair.after.camera.x == 24.0
+    assert !pair_local(mut pair,.Pan(.After,10.0,-4.0))
+    assert !pair_local(mut pair,.Select(.Before,3))
+}
+
+priv fn pair_test_step() -> FlowStepView {
+    let a = FlowTarget { symbol:"a",certainty:"direct",kind:"call",provenance:"compiler",can_open:true }
+    let b = FlowTarget { symbol:"b",certainty:"possible",kind:"call",provenance:"inferred" }
+    let call = FlowCallView { start:0,end:3,label:"f()",timing:"synchronous",dispatch:"candidate",
+        isolated_ordered:true,diagnostic:.None,targets:[a,b] }
+    FlowStepView { start:0,end:3,label:"f()",kind:"action",calls:[call] }
+}
+
+test "call changes require exact unique steps and historical targets belong to each side" {
+    let old = pair_test_step()
+    let next = pair_test_step()
+    assert !pair_targets_changed(old,next)
+    next.calls[0].targets.swap(0,1)
+    assert !pair_targets_changed(old,next)
+    next.calls[0].targets[0].certainty = "direct"
+    assert pair_targets_changed(old,next)
+    let pair = PairView { correspondence:"exact" }
+    let source = SourceView { file:"f.rs",content:"f()" }
+    pair.before = PairPane { status:"ready",selected:.Some(0),changes:[false],marks:[""],
+        flow:FlowView { source:.Some(source.clone()),steps:[old.clone()] } }
+    pair.after = PairPane { status:"ready",selected:.Some(0),changes:[false],marks:[""],
+        flow:FlowView { source:.Some(source.clone()),steps:[next] } }
+    assert pair_target(pair.before,0,0) == .Some("a")
+    assert pair_target(pair.after,0,0).is_none()
+    let duplicate = pair.clone()
+    duplicate.before.flow.steps.push(old)
+    pair_call_changes(mut duplicate)
+    assert !duplicate.before.changes[0]
+    let manual = pair.clone()
+    manual.correspondence = "manual"
+    pair_call_changes(mut manual)
+    assert !manual.before.changes[0]
+    pair_call_changes(mut pair)
+    assert pair.before.marks[0] == "modified" && pair.after.changes[0]
+}
+
+test "step attribution treats the last byte of a multibyte codepoint as the same line" {
+    let pair = PairView { correspondence:"exact" }
+    let source = prepare_source(SourceText { file:"f.rs",content:"π\nλ",origin:"analyzed" },{ => false })?
+    let step = FlowStepView { start:3,end:5,label:"λ",kind:"action" }
+    pair.before = PairPane { status:"ready",changes:[false],marks:[""],
+        flow:FlowView { source:.Some(source),steps:[step] } }
+    let block = DiffBlock { before:2,after:1,lines:[DiffLine { kind:"delete",text:"λ" }] }
+    assert pair_source(mut pair,.Before,.Diff { id:"x", file:"f.rs", blocks:[block] })
+    assert pair.before.marks[0] == "removed"
+}

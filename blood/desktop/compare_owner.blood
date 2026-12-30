@@ -1,0 +1,137 @@
+namespace ccn_desktop
+
+priv fn comparison_project(desk: Desktop) -> str {
+    if !desk.project.is_empty() { return desk.project.clone() }
+    if !desk.picker.project.is_empty() { return desk.picker.project.clone() }
+    project_identity(desk.settings.root)
+}
+
+priv fn valid_compare_refs(refs: CompareRefs) -> bool {
+    if refs.base == "WORKTREE" || (refs.head == "WORKTREE" && refs.head_snapshot.is_some()) { return false }
+    for name in [refs.base.clone(),refs.head.clone()] {
+        if name.trim().is_empty() || name.contains("\0") || name.contains("\n") || name.contains("\r") { return false }
+    }
+    if refs.base_snapshot is .Some(id) && !ccn_core.history_digest(id) { return false }
+    if refs.head_snapshot is .Some(id) && !ccn_core.history_digest(id) { return false }
+    true
+}
+
+priv fn stop_compare(mut state: ComparisonState) {
+    state.pending = .None
+    state.id = 0
+    state.progress = ""
+    state.snapshots.confirmation = .None
+    state.snapshots.picker = .None
+}
+
+priv fn queue_compare(mut desk: Desktop, move request: CompareRequest) -> bool {
+    if desk.closing || desk.comparison.writing { return false }
+    let project = comparison_project(desk)
+    if !project.starts_with("/") { return false }
+    if snapshot_writer(request) && (workflow_busy(desk) || desk.refresh.cleanup_failed) { return false }
+    if !desk.comparison.project.is_empty() && desk.comparison.project != project { return false }
+    desk.comparison.project = project
+    desk.comparison.id = 0
+    desk.comparison.progress = ""
+    desk.comparison.writing = snapshot_writer(request)
+    desk.comparison.pending = .Some(move request)
+    desk.comparison.retry = .None
+    desk.comparison.problem = .None
+    true
+}
+
+priv fn open_comparison(mut desk: Desktop, refs: CompareRefs) -> bool {
+    if !valid_compare_refs(refs) || desk.comparison.writing { return false }
+    let project = comparison_project(desk)
+    if !project.starts_with("/") { return false }
+    if desk.comparison.project != project && !desk.comparison.project.is_empty() {
+        desk.comparison = ComparisonState {}
+    }
+    let expected: Option<str> = if refs == desk.comparison.draft { desk.comparison.snapshots.expected_generation.take() }
+        else { .None }
+    if refs != desk.comparison.draft {
+        desk.comparison.draft = refs.clone()
+        snapshot_sync(mut desk)
+    }
+    desk.pane = .Comparison(refs.base.clone(),refs.head.clone())
+    close_preview(mut desk)
+    lookup_cancel_reveal(mut desk)
+    queue_compare(mut desk,.Open(refs.clone(),expected))
+}
+
+priv fn queue_pair(mut desk: Desktop, move query: CompareQuery) -> bool {
+    if desk.comparison.stale || desk.comparison.writing { return false }
+    let binding = desk.comparison.bound.clone() ?? return false
+    let git = query is .Changes(true,_) || query is .Diff(true,_)
+    if (git && binding.git.is_none()) || (!git && binding.graph.is_none()) { return false }
+    let diff: Option<str> = .None
+    if query is .Function(symbol,other) && (other.is_none() || other == .Some(symbol.clone())) {
+        for row in desk.comparison.pages.graph.changes {
+            if row.symbol == .Some(symbol.clone()) && row.kind == "method" { diff = .Some(row.id.clone()) }
+        }
+    }
+    queue_compare(mut desk,.Query(move binding,move query,diff))
+}
+
+priv fn compare_previous(mut state: ComparisonState) -> bool {
+    if state.writing { return false }
+    let last = state.history.pop() ?? return false
+    stop_compare(mut state)
+    state.pair = move last.pair
+    state.class_id = move last.class_id
+    state.depth = last.depth
+    state.problem = .None
+    state.retry = .None
+    true
+}
+
+priv fn comparison_action(mut desk: Desktop, action: ComparisonAction) -> bool {
+    if action is .Cancel {
+        if desk.comparison.pending.is_none() && desk.comparison.snapshots.confirmation.is_none() { return false }
+        stop_compare(mut desk.comparison)
+        return true
+    }
+    if action is .Close {
+        if !(desk.pane is .Comparison(_,_)) { return false }
+        stop_compare(mut desk.comparison)
+        desk.pane = if desk.flow.current.symbol.is_empty() { .Graph } else { .Flow(desk.flow.current.symbol.clone()) }
+        return true
+    }
+    if desk.comparison.writing { return false }
+    match action {
+        .Refs(refs) => {
+            stop_compare(mut desk.comparison)
+            desk.comparison.retry = .None
+            desk.comparison.draft = refs.clone()
+            desk.comparison.snapshots.expected_generation = .None
+            snapshot_sync(mut desk)
+            true
+        },
+        .Open => {
+            let refs = desk.comparison.draft.clone()
+            open_comparison(mut desk,refs)
+        },
+        .Snapshot(command) => snapshot_action(mut desk,command),
+        .Retry => {
+            let request = desk.comparison.retry.take() ?? return false
+            queue_compare(mut desk,move request)
+        },
+        .Previous => compare_previous(mut desk.comparison),
+        .Pair(command) => pair_action(mut desk,command),
+        .Search(text) => queue_pair(mut desk,.Catalog(text.clone(),0)),
+        .Catalog(offset) => {
+            let text = desk.comparison.pages.text.clone()
+            queue_pair(mut desk,.Catalog(move text,offset))
+        },
+        .Changes(git,offset) => queue_pair(mut desk,.Changes(git,offset)),
+        .Diff(git,id) => !id.is_empty() && queue_pair(mut desk,.Diff(git,id.clone())),
+        .Class(id,depth) => depth > 0 && !id.is_empty() && queue_pair(mut desk,.Class(id.clone(),depth)),
+        .ClassSource(node,side) => {
+            let root = desk.comparison.class_id.clone()
+            let depth = desk.comparison.depth
+            !root.is_empty() && queue_pair(mut desk,.ClassSource(move root,depth,node.clone(),side))
+        },
+        .Function(symbol,manual) => !symbol.is_empty() && queue_pair(mut desk,.Function(symbol.clone(),manual.clone())),
+        _ => false,
+    }
+}

@@ -1,0 +1,68 @@
+namespace ccn_desktop
+
+@derive(std.Json)
+priv struct VariantAnalyzer {
+    path: str, kind: str, language: str, backend: str, mode: str, version: str
+}
+
+@derive(std.Json)
+priv struct VariantSettings { builds: ccn_core.SavedSelection, analyzers: Vec<VariantAnalyzer> = [] }
+
+priv fn variant_build(target: ccn_core.SavedTarget, analyzers: [VariantAnalyzer]) -> str {
+    let path = if target.path.starts_with("@repo/") { target.path[6..].clone() } else { target.path.clone() }
+    if path.is_empty() { path = "." }
+    let text = "$path (${target.kind})"
+    if target.kind == "cargo" && target.language == "rust" {
+        let options = target.cargo.clone() ?? ccn_core.CargoOptions {}
+        let triple = options.target_triple ?? "project target"
+        if options.no_default_features { text.push(" · $triple · without default features") }
+        else { text.push(" · $triple · default features") }
+        if !options.features.is_empty() { text.push(" + ${std.text.join(options.features, ", ")}") }
+    }
+    let choices = Vec.new<str>()
+    for item in analyzers {
+        if item.kind == target.kind && item.language == target.language && item.path == target.path {
+            choices.push("${item.backend} ${item.version} (${item.mode})")
+        }
+    }
+    if choices.is_empty() { choices.push(target.language.clone()) }
+    text.push(" · ${std.text.join(choices, ", ")}")
+    text
+}
+
+priv fn variant_summary(line: str) -> str {
+    let count = 0u64
+    for i in 0..line.len() {
+        if !std.text.is_char_boundary(line,i) { continue }
+        if count == 64 { return "${line[..i]}…" }
+        count += 1
+    }
+    line.clone()
+}
+
+priv fn snapshot_variant(record: ccn_core.RevisionRecord) -> SnapshotVariant {
+    let key = record.identity
+    let row = SnapshotVariant { id: record.id.clone(), digest: record.digest.clone(), project: key.project.clone(),
+        analyzer: key.analyzer.clone(), selection: key.selection.clone(), summary: "Saved graph", details: key.selection.clone() }
+    // Older selections are opaque strings. Keep the original value visible.
+    let settings = std.json.decode<VariantSettings>(key.selection) ?? return row
+    if settings.builds.targets.is_empty() { return row }
+    let lines = Vec.new<str>()
+    for target in settings.builds.targets { lines.push(variant_build(target,settings.analyzers)) }
+    row.summary = variant_summary(lines[0])
+    if lines.len() > 1 { row.summary.push(" + ${lines.len()-1}") }
+    row.details = std.text.join(lines,"\n")
+    row
+}
+
+priv fn snapshot_panel(reference: str, commit: str, path: str, records: [ccn_core.RevisionRecord], selected: Option<str>)
+    -> SnapshotPanel fails { ClientError } {
+    if !path.starts_with("/") || path.contains("\0") { fail protocol("CLI returned an invalid snapshot cache path") }
+    let panel = SnapshotPanel { reference: reference.clone(), commit: commit.clone(), cache_path: path.clone(),
+        missing: records.is_empty() }
+    for record in records {
+        if selected == .Some(record.id.clone()) { panel.selected = selected.clone() }
+        panel.variants.push(snapshot_variant(record))
+    }
+    panel
+}

@@ -96,7 +96,7 @@ test "class graph checks each side of a call independently" {
 test "a missing flow and an unavailable flow have distinct comparison membership" {
     let selection = client_document(r#"{"kind":"detail","symbol":"a","head_symbol":"b"}"#)?
     let same = client_document(r#"{"kind":"detail","symbol":"a"}"#)?
-    let detail = client_document(r#"{"kind":"detail","correspondence":{"kind":"manual","symbol":"a","head_symbol":"b"},"before":{"status":"missing"},"after":{"status":"unavailable","membership":"present","node":{"symbol":"b"},"reason":"missing_source","message":"No source"}}"#)?
+    let detail = client_document(r#"{"kind":"detail","correspondence":{"kind":"manual","symbol":"a","head_symbol":"b"},"before":{"status":"missing"},"after":{"status":"unavailable","membership":"present","node":{"symbol":"b","label":"run","signature":"run()","line":2,"body_unavailable":false,"owner":{"file":"a.ts","project":"app","language":"typescript","build":"web"}},"reason":"missing_source","message":"No source"}}"#)?
     let answer = rev_comparison_flow(selection.root(), detail.root())?
     assert answer is .Detail { .. }
     assert (try rev_comparison_flow(same.root(), detail.root())).is_err()
@@ -104,6 +104,6 @@ test "a missing flow and an unavailable flow have distinct comparison membership
 
 test "flow catalog binds membership to known endpoints" {
     let selection = client_document(r#"{"kind":"catalog"}"#)?
-    let catalog = client_document(r#"{"kind":"catalog","text":"","offset":0,"limit":50,"returned":1,"total":1,"more":false,"next_offset":null,"complete":false,"endpoints":{"before":{"status":"unavailable"},"after":{"status":"available"}},"records":[{"symbol":"f","membership":"added","before":{"status":"unknown"},"after":{"status":"present","flow":{"status":"recorded"}}}]}"#)?
+    let catalog = client_document(r#"{"kind":"catalog","text":"","offset":0,"limit":50,"returned":1,"total":1,"more":false,"next_offset":null,"complete":false,"endpoints":{"before":{"status":"unavailable","reason":"missing","message":"No graph"},"after":{"status":"available"}},"records":[{"symbol":"f","membership":"added","before":{"status":"unknown"},"after":{"status":"present","flow":{"status":"recorded"}}}]}"#)?
     assert (try rev_catalog(selection.root(), catalog.root())).is_err()
 }

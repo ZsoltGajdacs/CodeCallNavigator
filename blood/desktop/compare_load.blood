@@ -1,0 +1,96 @@
+namespace ccn_desktop
+
+priv fn compare_changed() -> ClientError {
+    ClientError { kind:.Stale,code:"comparison_mismatch",message:"Comparison endpoints changed. Reload the selected revisions." }
+}
+
+priv fn missing_comparison(error: ClientError) -> bool {
+    error.kind == .Capability || (error.kind == .Engine && (error.code == "snapshot_missing" ||
+        error.code == "graph_missing" || error.code == "snapshot_ambiguous" || error.code == "invalid_graph" ||
+        error.code == "snapshot_unavailable" || error.code == "graph_unavailable"))
+}
+
+priv fn bound_detail(mut client: QueryClient, binding: CompareBinding, query: CompareQuery,
+    cancelled: () -> bool) -> RevisionDetail needs { Processes } fails { ClientError } {
+    let .Compared { base,head,comparison_id,detail } = compare_query(mut client,binding,query,cancelled)? else {
+        fail protocol("Expected comparison detail")
+    }
+    let git = query is .Changes(true,_) || query is .Diff(true,_)
+    let id = if git { binding.git.clone() } else { binding.graph.clone() }
+    if id.is_none() || id != comparison_id || base.commit != binding.base_commit || head.commit != binding.head_commit ||
+        (!git && (base.digest != binding.base_digest || head.digest != binding.head_digest)) { fail compare_changed() }
+    move detail
+}
+
+// Capture tracked changes separately. Comparisons without a saved graph still
+// have usable source hunks. Never combine enrichment from another capture.
+priv fn compare_load(mut client: QueryClient, refs: CompareRefs, expected: Option<str>, cancelled: () -> bool)
+    -> CompareResult needs { Processes } fails { ClientError } {
+    let binding = CompareBinding { refs:refs.clone() }
+    let pages = ComparisonPages {}
+    match try compare_query(mut client,binding,.Changes(true,0),cancelled) {
+        .Ok(.Compared { base,head,comparison_id,detail }) => {
+            binding.git = move comparison_id
+            binding.base_commit = move base.commit
+            binding.head_commit = move head.commit
+            pages.git = compare_list(detail)
+        },
+        .Err(reason) => {
+            if reason.kind != .Engine && reason.kind != .Capability { fail reason }
+            pages.git_error = .Some(move reason)
+        },
+        _ => fail protocol("Expected tracked changes"),
+    }
+    match try compare_query(mut client,binding,.Catalog("",0),cancelled) {
+        .Ok(.Compared { base,head,comparison_id,detail }) => {
+            if binding.git.is_some() && (binding.base_commit != base.commit || binding.head_commit != head.commit ||
+                (pages.git.graph_id.is_some() && pages.git.graph_id != comparison_id)) { fail compare_changed() }
+            binding.base_commit = move base.commit
+            binding.head_commit = move head.commit
+            binding.base_digest = move base.digest
+            binding.head_digest = move head.digest
+            binding.graph = move comparison_id
+            pages.catalog = compare_catalog(detail)
+            if expected.is_some() && (expected != binding.head_digest || !pages.catalog.after.available) {
+                fail compare_changed()
+            }
+        },
+        .Err(reason) => {
+            if binding.git.is_none() || expected.is_some() || !missing_comparison(reason) { fail reason }
+            pages.graph_error = .Some(move reason)
+        },
+        _ => fail protocol("Expected flow catalog"),
+    }
+    if binding.graph.is_some() {
+        match try bound_detail(mut client,binding,.Changes(false,0),cancelled) {
+            .Ok(detail) => pages.graph = compare_list(detail),
+            .Err(reason) => {
+                if !missing_comparison(reason) { fail reason }
+                pages.graph_error = .Some(move reason)
+            },
+        }
+    }
+    .Open(move binding,move pages)
+}
+
+priv fn comparison_query(mut client: QueryClient, request: CompareRequest, cancelled: () -> bool, progress: str -> ())
+    -> CompareResult needs { Processes,std.sys.Fs } fails { ClientError } {
+    if request is .Open(refs,expected) { return compare_load(mut client,refs,expected,cancelled)? }
+    if request is .Snapshot(job) { return .Snapshot(run_snapshot(mut client,job,cancelled,progress)?) }
+    let .Query(binding,query,diff) = request else { fail protocol("Missing comparison request") }
+    let detail = bound_detail(mut client,binding,query,cancelled)?
+    match query {
+        .Changes(_,_) => .List(compare_list(detail)),
+        .Catalog(_,_) => .Catalog(compare_catalog(detail)),
+        .ClassSource(_,_,_,_) => .Source(move detail),
+        .Diff(_,_) => .Pair(prepare_diff(move detail)?),
+        .Class(_,_) | .Function(_,_) => {
+            let pair = prepare_pair(move detail,cancelled)?
+            if diff is .Some(id) {
+                let source = bound_detail(mut client,binding,.Diff(false,id.clone()),cancelled)?
+                let _ = pair_source(mut pair,.After,move source)
+            }
+            .Pair(move pair)
+        },
+    }
+}

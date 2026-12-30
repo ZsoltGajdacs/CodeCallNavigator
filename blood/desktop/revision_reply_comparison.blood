@@ -1,0 +1,120 @@
+namespace ccn_desktop
+
+priv fn rev_entry_certainty(row:std.json.DocNode, key:str) -> Option<str> fails { ClientError } {
+    let value = rev_text(row,key)?
+    if value is .Some(tag) && tag != "possible" && tag != "direct" { fail protocol("Unknown change reachability") }
+    value
+}
+
+priv fn rev_change(row:std.json.DocNode) -> CompareChange fails { ClientError } {
+    let value = CompareChange { id:string_value(row,"id")?, name:string_value(row,"name")?,
+        file:string_value(row,"file")?, kind:rev_tag(row,"kind",["method","class","file"])?,
+        status:rev_tag(row,"status",["added","removed","modified"])?,
+        symbol:rev_text(row,"symbol")?, class_id:rev_text(row,"class_id")?,
+        changes_in:string_rows(row,"changes_in")? }
+    if row.get("flow_available").is_some() { value.flow_available = rev_bool(row,"flow_available")? }
+    if row.get("name_details") is .Some(name) && !name.is_null() {
+        value.name_details = .Some(CompareName { label:string_value(name,"label")?,
+            description:string_value(name,"description")?, visibility:rev_text(name,"visibility")? })
+    }
+    let entries = nav_list(row,"entry_points")?
+    let it = entries.elems()
+    while it.next(entries) is .Some(entry) {
+        value.entry_points.push(CompareEntry { id:string_value(entry,"id")?, name:string_value(entry,"name")?,
+            before:rev_entry_certainty(entry,"before")?, after:rev_entry_certainty(entry,"after")? })
+    }
+    value
+}
+
+priv fn rev_symbol(node:std.json.DocNode) -> CompareSymbol fails { ClientError } {
+    let owner = attribute(node,"owner")?
+    CompareSymbol { symbol:string_value(node,"symbol")?, label:string_value(node,"label")?,
+        signature:string_value(node,"signature")?, visibility:rev_text(node,"visibility")?,
+        line:number_value(node,"line")?, body_unavailable:rev_bool(node,"body_unavailable")?,
+        file:string_value(owner,"file")?, project:string_value(owner,"project")?,
+        build:string_value(owner,"build")?, language:string_value(owner,"language")? }
+}
+
+priv fn rev_maybe_symbol(row:std.json.DocNode, symbol:str) -> Option<CompareSymbol> fails { ClientError } {
+    if row.get("node") is .Some(node) && !node.is_null() {
+        let value = rev_symbol(node)?
+        if value.symbol != symbol { fail protocol("Unexpected compared function") }
+        return .Some(move value)
+    }
+    .None
+}
+
+priv fn rev_availability(n:std.json.DocNode) -> CompareEndpoint fails { ClientError } {
+    if rev_tag(n,"status",["available","unavailable"])? == "available" {
+        return CompareEndpoint { available:true }
+    }
+    CompareEndpoint { reason:string_value(n,"reason")?, message:string_value(n,"message")? }
+}
+
+priv fn rev_catalog_side(n:std.json.DocNode, symbol:str, available:bool) -> ComparePresence fails { ClientError } {
+    let status = rev_tag(n,"status",["present","missing","unknown"])?
+    if (status == "unknown") == available { fail protocol("Contradictory flow availability") }
+    if status != "present" { return ComparePresence { status } }
+    let node = rev_maybe_symbol(n,symbol)?
+    let flow = attribute(n,"flow")?
+    if rev_tag(flow,"status",["recorded","unavailable"])? == "recorded" {
+        return ComparePresence { status,node,recorded:true }
+    }
+    ComparePresence { status,node,reason:string_value(flow,"reason")?,message:string_value(flow,"message")? }
+}
+
+priv fn rev_catalog(selection:std.json.DocNode, n:std.json.DocNode) -> RevisionDetail fails { ClientError } {
+    let rows = nav_list(n,"records")?
+    let page = rev_page(selection,n,rows.len(),50)?
+    let endpoints = attribute(n,"endpoints")?
+    let old = rev_availability(attribute(endpoints,"before")?)?
+    let new = rev_availability(attribute(endpoints,"after")?)?
+    let complete = rev_bool(n,"complete")?
+    if complete != (old.available && new.available) || string_value(n,"text")? != (rev_text(selection,"text")? ?? "") {
+        fail protocol("Inconsistent flow catalog")
+    }
+    let records = Vec.new<CompareRecord>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        let symbol = string_value(row,"symbol")?
+        if !records.is_empty() && records[records.len()-1].symbol.cmp(symbol) != .Less {
+            fail protocol("Duplicate or unordered flow catalog")
+        }
+        let before = rev_catalog_side(attribute(row,"before")?,symbol,old.available)?
+        let after = rev_catalog_side(attribute(row,"after")?,symbol,new.available)?
+        let left = before.status == "present"
+        let right = after.status == "present"
+        let membership = string_value(row,"membership")?
+        let expected = if !complete { "unknown" } else if left && right { "both" } else if left { "removed" } else { "added" }
+        if (!left && !right) || membership != expected { fail protocol("Invalid flow membership") }
+        records.push(CompareRecord { symbol,membership,before,after })
+    }
+    .Catalog { page,complete,records,before:old,after:new }
+}
+
+priv fn rev_function(n:std.json.DocNode, symbol:str) -> ComparedFunction fails { ClientError } {
+    let status = rev_tag(n,"status",["missing","unavailable","ready"])?
+    if status == "missing" { return .Missing }
+    let candidate = rev_maybe_symbol(n,symbol)?
+    if status == "unavailable" {
+        let _ = rev_tag(n,"membership",["present","unknown"])?
+        return .Unavailable { node:candidate, reason:string_value(n,"reason")?, message:string_value(n,"message")? }
+    }
+    let node = candidate ?? fail protocol("Missing compared function")
+    let function = attribute(n,"function")?
+    let flow = rev_flow(n,symbol)?
+    if node.file != flow.chart.file || node.build != string_value(function,"build")? ||
+        node.project != string_value(function,"project")? || node.language != string_value(function,"language")? {
+        fail protocol("Mismatched flow owner")
+    }
+    if flow.source.line != .Some(node.line) || string_value(n,"membership")? != "present" {
+        fail protocol("Mismatched flow source")
+    }
+    // Targets belong to the historical side. The open workspace may be a
+    // different generation or may have no corresponding node at all.
+    let rows = nav_list(n,"targets")?
+    let targets = Vec.new<CompareSymbol>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) { targets.push(rev_symbol(row)?) }
+    .Ready {flow,node,targets}
+}

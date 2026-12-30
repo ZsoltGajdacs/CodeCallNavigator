@@ -13,6 +13,7 @@ priv struct WorkerLane {
 }
 
 priv struct Workers {
+    comparison: WorkerLane
     flow: WorkerLane
     foreground: WorkerLane
     preview: WorkerLane
@@ -83,6 +84,7 @@ priv fn receive_job(mut desk: Desktop, workers: Workers, move reply: Completion)
         retire_lane(workers.preview)
         retire_lane(workers.layout)
         retire_lane(workers.flow)
+        retire_lane(workers.comparison)
     }
     true
 }
@@ -146,6 +148,7 @@ priv fn stop_workers(workers: Workers) {
     stop_lane(workers.preview)
     stop_lane(workers.layout)
     stop_lane(workers.flow)
+    stop_lane(workers.comparison)
 }
 
 priv fn release_lane(move lane: WorkerLane) {
@@ -156,8 +159,9 @@ priv fn release_lane(move lane: WorkerLane) {
 }
 
 priv fn with_workers(body: Workers -> u8 from { body }) -> u8 needs { Processes, std.sys.Fs, std.tasks.Tasks } {
-    let workers = Workers { flow:new_lane(), foreground: new_lane(), preview: new_lane(), layout: new_lane() }
-    let status = scope(max_concurrency = 4) {
+    let workers = Workers { comparison:new_lane(), flow:new_lane(), foreground: new_lane(), preview: new_lane(), layout: new_lane() }
+    let status = scope(max_concurrency = 5) {
+        let comparison = fork { worker_loop(workers.comparison) }
         let flow = fork { worker_loop(workers.flow) }
         let foreground = fork { worker_loop(workers.foreground) }
         let preview = fork { worker_loop(workers.preview) }
@@ -168,9 +172,11 @@ priv fn with_workers(body: Workers -> u8 from { body }) -> u8 needs { Processes,
         let second = std.tasks.Task.join_ok(move preview)
         let third = std.tasks.Task.join_ok(move layout)
         let fourth = std.tasks.Task.join_ok(move flow)
-        if first && second && third && fourth { outcome } else { 2u8 }
+        let fifth = std.tasks.Task.join_ok(move comparison)
+        if first && second && third && fourth && fifth { outcome } else { 2u8 }
     }
-    let Workers { foreground, preview, layout, flow } = move workers
+    let Workers { foreground, preview, layout, flow, comparison } = move workers
+    release_lane(move comparison)
     release_lane(move flow)
     release_lane(move foreground)
     release_lane(move preview)

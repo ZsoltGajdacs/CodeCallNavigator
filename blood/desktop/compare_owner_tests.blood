@@ -1,0 +1,38 @@
+namespace ccn_desktop
+
+test "draft refs cannot retarget a saved comparison and cancellation rejects its late reply" {
+    let desk = desktop()
+    let context = job_context("/demo","a")?
+    install_example(mut desk,context)?
+    assert dispatch(mut desk,.ShowFlow("a"))
+    assert dispatch(mut desk,.Compare("HEAD","WORKTREE"))
+    let initial = CompareRefs {}
+    let saved = CompareBinding { refs:initial.clone(),graph:.Some(ccn_core.graph_digest("comparison")) }
+    desk.comparison.bound = .Some(saved.clone())
+    desk.comparison.pending = .None
+    assert dispatch(mut desk,.Comparison(.Search("one")))
+    let job = compare_job(mut desk,"cli")?
+    assert job.descriptor.generation.is_none()
+    assert dispatch(mut desk,.Comparison(.Search("two")))
+    assert !deliver(mut desk,Completion { job,result:.Err(protocol("old response")) })
+    let replacement = compare_job(mut desk,"cli")?
+    assert dispatch(mut desk,.Comparison(.Cancel))
+    assert !deliver(mut desk,Completion { job:replacement,result:.Err(protocol("cancelled")) })
+    assert dispatch(mut desk,.Comparison(.Refs(CompareRefs { base:"release" })))
+    assert desk.comparison.bound == .Some(saved.clone())
+    assert dispatch(mut desk,.Comparison(.Close))
+    assert desk.pane == .Flow("a")
+}
+
+test "comparison variants and Worktree generations never leak across projects" {
+    let desk = desktop()
+    let context = job_context("/old","one")?
+    install_example(mut desk,context)?
+    assert !dispatch(mut desk,.Compare("WORKTREE","HEAD"))
+    assert dispatch(mut desk,.Compare("HEAD","WORKTREE"))
+    let late = compare_job(mut desk,"cli")?
+    install_example(mut desk,job_context("/another","two")?)?
+    assert !deliver(mut desk,Completion { job:late,result:.Err(protocol("late old project")) })
+    assert desk.comparison.pending.is_none() && desk.comparison.problem.is_none()
+    assert !valid_compare_refs(CompareRefs { head_snapshot:.Some(ccn_core.graph_digest("variant")) })
+}

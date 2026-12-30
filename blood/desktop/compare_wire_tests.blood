@@ -1,0 +1,60 @@
+namespace ccn_desktop
+
+test "Git and graph pagination carry independent captured IDs and snapshot variants" {
+    let source = ccn_core.graph_digest("git")
+    let graph = ccn_core.graph_digest("graph")
+    let snapshot = ccn_core.graph_digest("snapshot")
+    let bound = CompareBinding { refs:CompareRefs { base:"refs/test", base_snapshot:.Some(snapshot.clone()) },
+        git:.Some(source.clone()), graph:.Some(graph.clone()), base_commit:.Some("0123456789012345678901234567890123456789") }
+    let changes = compare_request(bound,.Changes(true,100))?
+    let doc = client_document(changes.fields)?
+    assert changes.op == .GitComparisonChanges
+    assert string_value(doc.root(),"expected_comparison")? == source
+    assert rev_text(doc.root(),"base")? == bound.base_commit
+    assert string_value(doc.root(),"base_snapshot")? == snapshot
+    assert number_value(attribute(doc.root(),"selection")?,"offset")? == 100
+    let pair = compare_request(bound,.Function("original",.Some("renamed")))?
+    let args = client_document(pair.fields)?
+    assert pair.op == .FlowComparison && string_value(args.root(),"expected_comparison")? == graph
+    assert string_value(args.root(),"base")? == "refs/test"
+    assert string_value(attribute(args.root(),"selection")?,"head_symbol")? == "renamed"
+    let preview = compare_request(bound,.ClassSource("root",3,"child",.Before))?
+    let node = client_document(preview.fields)?
+    assert string_value(node.root(),"side")? == "before" && number_value(node.root(),"depth")? == 3
+    assert string_value(node.root(),"id")? == "root" && string_value(node.root(),"node")? == "child"
+    let empty = CompareBinding { refs:CompareRefs {} }
+    assert (try compare_request(empty,.Diff(true,"file"))).is_err()
+    assert (try compare_request(empty,.Catalog("",50))).is_err()
+    assert (try compare_request(empty,.Changes(false,0))).is_ok()
+}
+
+test "partial catalog preserves unknown endpoint and unavailable function metadata" {
+    let selection = client_document(r#"{"kind":"catalog"}"#)?
+    let result = client_document(r#"{"text":"","offset":0,"limit":50,"returned":1,"total":1,"more":false,"complete":false,"endpoints":{"before":{"status":"unavailable","reason":"missing","message":"No graph"},"after":{"status":"available"}},"records":[{"symbol":"f","membership":"unknown","before":{"status":"unknown"},"after":{"status":"present","node":{"symbol":"f","label":"run","signature":"run()","line":2,"body_unavailable":true,"owner":{"file":"a.ts","project":"app","language":"typescript","build":"web"}},"flow":{"status":"unavailable","reason":"body_unavailable","message":"No body"}}}]}"#)?
+    let catalog = compare_catalog(rev_catalog(selection.root(),result.root())?)
+    assert !catalog.complete && catalog.before.reason == "missing" && catalog.after.available
+    assert catalog.records.len() == 1 && catalog.records[0].before.status == "unknown"
+    let .Some(node) = catalog.records[0].after.node else { fail protocol("Missing symbol") }
+    assert node.label == "run" && node.file == "a.ts" && node.body_unavailable
+    assert !catalog.records[0].after.recorded && catalog.records[0].after.reason == "body_unavailable"
+}
+
+test "comparison mappings retain target identity, flow support and entry certainty" {
+    let q = client_document(r#"{"kind":"list"}"#)?
+    let result = client_document(r#"{"kind":"list","coverage":{"entry_point_search_complete":false},"offset":0,"limit":100,"total":1,"returned":1,"more":false,"changes":[{"id":"m","kind":"method","status":"removed","name":"C.m","file":"a","symbol":"old","class_id":"C","flow_available":true,"changes_in":["source"],"name_details":{"label":"m","description":"m()","visibility":"internal"},"entry_points":[{"id":"ep","name":"Start","before":"possible","after":null}]}]}"#)?
+    let page = compare_list(rev_changes(q.root(),result.root(),false)?)
+    assert !page.complete && page.total == 1 && page.changes.len() == 1
+    let row = page.changes[0]
+    assert row.flow_available && row.class_id == .Some("C") && row.symbol == .Some("old")
+    assert row.entry_points[0].before == .Some("possible") && row.entry_points[0].after.is_none()
+    assert row.changes_in == ["source"]
+    let .Some(name) = row.name_details else { fail protocol("Missing method label") }
+    assert name.description == "m()" && name.visibility == .Some("internal")
+}
+
+test "historical class views retain per-side internal counts and access" {
+    let doc = client_document(r#"{"root":"a","nodes":[{"id":"a","name":"P.A","short_name":"A","before":true,"after":true,"before_visibility":"public","after_visibility":"private","before_within_class_calls":{"possible":1},"after_within_class_calls":{"direct":2},"status":"modified"}],"links":[]}"#)?
+    let .Classes {nodes,..} = rev_classes(doc.root(),"a")? else { fail protocol("Missing graph") }
+    assert nodes[0].before_visibility == .Some("public") && nodes[0].after_visibility == .Some("private")
+    assert nodes[0].before_within.lookup("possible") == .Some(1) && nodes[0].after_within.lookup("direct") == .Some(2)
+}

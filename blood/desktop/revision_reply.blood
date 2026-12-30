@@ -29,24 +29,31 @@ priv struct OccurrenceRow {
     reason: str = "", limit: str = "", message: str = ""
 }
 priv struct RevisionChange { id: str, name: str, file: str, kind: str, status: str }
-priv struct RevisionClass { id: str, name: str, before: bool, after: bool, status: str }
-priv struct RevisionCall { caller: str, callee: str, before: Map<str,u64>, after: Map<str,u64> }
+priv struct RevisionClass {
+    id: str, name: str, before: bool, after: bool, status: str
+    short_name: Option<str> = .None
+    before_visibility: Option<str> = .None, after_visibility: Option<str> = .None
+    before_within: Map<str,u64> = Map.new(), after_within: Map<str,u64> = Map.new()
+}
+priv struct RevisionCall { caller: str, callee: str, before: Map<str,u64>, after: Map<str,u64>, status: str = "unchanged" }
 priv struct ImpactRange { path: str, status: str, start: u64, count: u64, symbols: Vec<str> }
-priv struct CatalogItem { symbol: str, membership: str }
 priv struct DiffLine { kind: str, text: str }
 priv struct DiffBlock { before: u64, after: u64, lines: Vec<DiffLine> }
-priv enum ComparedFunction { Ready(RevisionFlow), Missing, Unavailable { reason: str, message: str } }
+priv enum ComparedFunction {
+    Ready { flow: RevisionFlow, node: CompareSymbol, targets: Vec<CompareSymbol> },
+    Missing, Unavailable { reason: str, message: str, node: Option<CompareSymbol> },
+}
 
 priv enum RevisionDetail {
     Difference { graph_equal: bool, metadata_equal: bool, page: RevisionPage, changes: Vec<RevisionChange> },
-    Changes { page: RevisionPage, complete: bool, changes: Vec<RevisionChange>, graph_id: Option<str> },
-    Classes { root: str, nodes: Vec<RevisionClass>, links: Vec<RevisionCall> },
+    Changes { page: RevisionPage, complete: bool, changes: Vec<CompareChange>, graph_id: Option<str> },
+    Classes { root: str, nodes: Vec<RevisionClass>, links: Vec<RevisionCall>, depth: u32, maximum_depth: u32 },
     Diff { id: str, file: str, blocks: Vec<DiffBlock> },
     Excerpt { id: str, file: str, start: u64, text: str },
     Unavailable { id: str, reason: str },
     Impact { truncated: bool, records: Vec<ImpactRange> },
-    Catalog { page: RevisionPage, complete: bool, records: Vec<CatalogItem> },
-    Detail { symbol: str, head_symbol: str, before: ComparedFunction, after: ComparedFunction },
+    Catalog { page: RevisionPage, complete: bool, records: Vec<CompareRecord>, before: CompareEndpoint, after: CompareEndpoint },
+    Detail { symbol: str, head_symbol: str, before: ComparedFunction, after: ComparedFunction, correspondence: str },
 }
 
 priv fn rev_bool(n: std.json.DocNode, key: str) -> bool fails { ClientError } {
@@ -397,6 +404,11 @@ priv fn rev_counts(n: std.json.DocNode, key: str, classes: Set<str>, caller: str
     entries
 }
 
+priv fn rev_within(row: std.json.DocNode, key: str, classes: Set<str>, id: str) -> Map<str,u64> fails { ClientError } {
+    if row.get(key).is_none() { return Map.new() }
+    rev_counts(row, key, classes, id, id)?
+}
+
 priv fn rev_classes(graph: std.json.DocNode, root: str) -> RevisionDetail fails { ClientError } {
     let before = Set.new<str>()
     let after = Set.new<str>()
@@ -410,7 +422,11 @@ priv fn rev_classes(graph: std.json.DocNode, root: str) -> RevisionDetail fails 
         if id.is_empty() || (!old && !new) || before.contains(id) || after.contains(id) { fail protocol("Invalid class identity") }
         if old { let _ = before.insert(id.clone()) }
         if new { let _ = after.insert(id.clone()) }
-        nodes.push(RevisionClass { id, name: string_value(row, "name")?, before: old, after: new,
+        let before_within = rev_within(row, "before_within_class_calls", before, id)?
+        let after_within = rev_within(row, "after_within_class_calls", after, id)?
+        nodes.push(RevisionClass { short_name: rev_text(row, "short_name")?, before_within, after_within,
+            before_visibility: rev_text(row, "before_visibility")?, after_visibility: rev_text(row, "after_visibility")?,
+            id, name: string_value(row, "name")?, before: old, after: new,
             status: rev_tag(row, "status", ["unchanged", "modified", "added", "removed"])? })
     }
     if string_value(graph, "root")? != root || (!before.contains(root) && !after.contains(root)) {
@@ -429,10 +445,10 @@ priv fn rev_classes(graph: std.json.DocNode, root: str) -> RevisionDetail fails 
         if caller == callee || (old.len() == 0 && new.len() == 0) || !seen.insert("$key$callee") {
             fail protocol("Invalid class call")
         }
-        let _ = rev_tag(edge, "status", ["unchanged", "modified", "added", "removed"])?
-        links.push(RevisionCall { caller, callee, before: old, after: new })
+        let status = rev_tag(edge, "status", ["unchanged", "modified", "added", "removed"])?
+        links.push(RevisionCall { caller, callee, before: old, after: new, status })
     }
-    .Classes { root: root.clone(), nodes, links }
+    .Classes { root: root.clone(), nodes, links, depth: 1, maximum_depth: 1 }
 }
 
 priv fn rev_diff(n: std.json.DocNode, id: str) -> RevisionDetail fails { ClientError } {
@@ -491,12 +507,13 @@ priv fn rev_changes(selection: std.json.DocNode, n: std.json.DocNode, git: bool)
     let rows = nav_list(n, "changes")?
     let page = rev_page(selection, n, rows.len(), 100)?
     let complete = rev_bool(attribute(n, "coverage")?, "entry_point_search_complete")?
-    let changes = Vec.new<RevisionChange>()
+    let changes = Vec.new<CompareChange>()
+    let ids = Set.new<str>()
     let it = rows.elems()
     while it.next(rows) is .Some(row) {
-        changes.push(RevisionChange { id: string_value(row, "id")?, name: string_value(row, "name")?,
-            file: string_value(row, "file")?, kind: rev_tag(row, "kind", ["method", "class", "file"])?,
-            status: rev_tag(row, "status", ["added", "removed", "modified"])? })
+        let change = rev_change(row)?
+        if change.id.is_empty() || !ids.insert(change.id.clone()) { fail protocol("Invalid change identifier") }
+        changes.push(move change)
     }
     .Changes { page, complete, changes, graph_id }
 }
@@ -518,67 +535,6 @@ priv fn rev_difference(args: std.json.DocNode, n: std.json.DocNode) -> RevisionD
     .Difference { graph_equal: rev_bool(n, "graph_equal")?, metadata_equal: rev_bool(n, "metadata_equal")?, page, changes }
 }
 
-priv fn rev_catalog_side(n: std.json.DocNode, symbol: str, available: bool) -> bool fails { ClientError } {
-    let status = rev_tag(n, "status", ["present", "missing", "unknown"])?
-    if (status == "unknown") == available { fail protocol("Contradictory flow availability") }
-    if status == "present" {
-        if n.get("node") is .Some(node) && !node.is_null() && string_value(node, "symbol")? != symbol {
-            fail protocol("Wrong catalog node")
-        }
-        let _ = rev_tag(attribute(n, "flow")?, "status", ["recorded", "unavailable"])?
-    }
-    status == "present"
-}
-
-priv fn rev_catalog(selection: std.json.DocNode, n: std.json.DocNode) -> RevisionDetail fails { ClientError } {
-    let rows = nav_list(n, "records")?
-    let page = rev_page(selection, n, rows.len(), 50)?
-    let endpoints = attribute(n, "endpoints")?
-    let old = rev_tag(attribute(endpoints, "before")?, "status", ["available", "unavailable"])? == "available"
-    let new = rev_tag(attribute(endpoints, "after")?, "status", ["available", "unavailable"])? == "available"
-    let complete = rev_bool(n, "complete")?
-    if complete != (old && new) || string_value(n, "text")? != (rev_text(selection, "text")? ?? "") {
-        fail protocol("Inconsistent flow catalog")
-    }
-    let records = Vec.new<CatalogItem>()
-    let it = rows.elems()
-    while it.next(rows) is .Some(row) {
-        let symbol = string_value(row, "symbol")?
-        if !records.is_empty() && records[records.len()-1].symbol.cmp(symbol) != .Less {
-            fail protocol("Duplicate or unordered flow catalog")
-        }
-        let before = rev_catalog_side(attribute(row, "before")?, symbol, old)?
-        let after = rev_catalog_side(attribute(row, "after")?, symbol, new)?
-        let membership = string_value(row, "membership")?
-        let expected = if !complete { "unknown" } else if before && after { "both" } else if before { "removed" } else { "added" }
-        if (!before && !after) || membership != expected { fail protocol("Invalid flow membership") }
-        records.push(CatalogItem { symbol, membership })
-    }
-    .Catalog { page, complete, records }
-}
-
-priv fn rev_function(n: std.json.DocNode, symbol: str) -> ComparedFunction fails { ClientError } {
-    let status = rev_tag(n, "status", ["missing", "unavailable", "ready"])?
-    if status == "missing" { return .Missing }
-    if n.get("node") is .Some(node) && !node.is_null() && string_value(node, "symbol")? != symbol {
-        fail protocol("Unexpected compared function")
-    }
-    if status == "unavailable" {
-        return .Unavailable { reason: string_value(n, "reason")?, message: string_value(n, "message")? }
-    }
-    let node = attribute(n, "node")?
-    let owner = attribute(node, "owner")?
-    let function = attribute(n, "function")?
-    for key in ["file", "project", "build", "language"] {
-        if string_value(owner, key)? != string_value(function, key)? { fail protocol("Mismatched flow owner") }
-    }
-    let flow = rev_flow(n, symbol)?
-    if flow.source.line != .Some(number_value(node, "line")?) || string_value(n, "membership")? != "present" {
-        fail protocol("Mismatched flow source")
-    }
-    .Ready(move flow)
-}
-
 priv fn rev_comparison_flow(selection: std.json.DocNode, n: std.json.DocNode) -> RevisionDetail fails { ClientError } {
     let kind = rev_tag(n, "kind", ["catalog", "detail"])?
     if kind != string_value(selection, "kind")? { fail protocol("Wrong flow comparison selection") }
@@ -591,7 +547,7 @@ priv fn rev_comparison_flow(selection: std.json.DocNode, n: std.json.DocNode) ->
         string_value(pair, "kind")? != expected { fail protocol("Wrong flow correspondence") }
     let before = rev_function(attribute(n, "before")?, symbol)?
     let after = rev_function(attribute(n, "after")?, head_symbol)?
-    .Detail { symbol, head_symbol, before, after }
+    .Detail { symbol, head_symbol, before, after, correspondence: expected }
 }
 
 priv fn rev_impact(n: std.json.DocNode) -> RevisionDetail fails { ClientError } {

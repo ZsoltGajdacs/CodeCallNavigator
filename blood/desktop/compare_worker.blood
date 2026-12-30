@@ -1,0 +1,62 @@
+namespace ccn_desktop
+
+priv fn compare_job(mut desk: Desktop, engine: str) -> Job fails { ClientError } {
+    let request = desk.comparison.pending.clone() ?? fail protocol("Missing comparison intent")
+    let project = desk.comparison.project
+    if project != comparison_project(desk) { fail compare_changed() }
+    let roots = if desk.project == project { desk.roots.clone() } else { project_roots(desk.settings,desk.picker.folder) }
+    if desk.comparison.snapshots.roots is .Some(current) { roots = current.clone() }
+    if request is .Snapshot(job) && job.prepare { roots = job.roots.clone() }
+    let context = descriptor_for(project,roots,.None)?
+    let physical = desk.comparison.physical.clone()
+    schedule(mut desk,engine,context,.Comparison(move request,move physical))?
+}
+
+priv fn run_comparison(mut client: QueryClient, request: CompareRequest, physical: str, cancelled: () -> bool,
+    progress: str -> ()) -> Output needs { Processes,std.sys.Fs } fails { ClientError } {
+    let folder = client.descriptor.project.clone()
+    let project = std.sys.Fs.resolve(folder) ?? fail protocol("Cannot resolve comparison project")
+    if !physical.is_empty() && physical != project && !(request is .Open(_,_)) { fail compare_changed() }
+    client.descriptor.project = project.clone()
+    let result = comparison_query(mut client,request,cancelled,progress)?
+    if (std.sys.Fs.resolve(folder) ?? "") != project { fail compare_changed() }
+    .Comparison(move project,move result)
+}
+
+priv fn pump_compare(mut desk: Desktop, workers: Workers, engine: str) {
+    if desk.closing { return }
+    if !desk.comparison.project.is_empty() && desk.comparison.project != comparison_project(desk) {
+        let writing = desk.comparison.writing
+        desk.comparison = ComparisonState { writing }
+        if desk.pane is .Comparison(_,_) { desk.pane = .Graph }
+        desk.revision += 1
+    }
+    if desk.comparison.id == 0 && lane_busy(workers.comparison) { invalidate(workers.comparison) }
+    if desk.comparison.pending.is_none() && desk.comparison.writing && !lane_busy(workers.comparison) {
+        desk.comparison.writing = false
+        desk.revision += 1
+    }
+    while workers.comparison.progress.try_recv() is .Ok(note) {
+        if note.id != desk.comparison.id { continue }
+        desk.comparison.progress = move note.message
+        desk.revision += 1
+    }
+    if poll(workers.comparison) is .Some(reply) { let _ = receive_job(mut desk,workers,move reply) }
+    if desk.comparison.id != 0 || desk.comparison.pending.is_none() { return }
+    if desk.comparison.writing {
+        if desk.refresh.cleanup_failed {
+            compare_failure(mut desk.comparison,cleanup_error("Cannot verify observer cleanup"))
+            desk.revision += 1
+            return
+        }
+        if !monitor_paused(desk) || lane_busy(workers.foreground) { return }
+    }
+    match try compare_job(mut desk,engine) {
+        .Ok(job) => {
+            if submit(workers.comparison,move job) { return }
+            compare_failure(mut desk.comparison,transport_error("Comparison worker stopped"))
+        },
+        .Err(reason) => compare_failure(mut desk.comparison,move reason),
+    }
+    desk.revision += 1
+}

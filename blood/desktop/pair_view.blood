@@ -1,0 +1,154 @@
+namespace ccn_desktop
+
+pub enum PairAction {
+    Select(CompareSide,u64), Hit(CompareSide,Point), Source(CompareSide,u64),
+    Follow(CompareSide,u64,u64), Depth(u32), Size(CompareSide,Viewport),
+    Scroll(CompareSide,Point), Pan(CompareSide,f64,f64), Zoom(CompareSide,Point,f64),
+    Fit(CompareSide), Activate(CompareSide)
+}
+
+pub struct PairView {
+    before: PairPane = PairPane {}
+    after: PairPane = PairPane {}
+    active: CompareSide = .Before
+    correspondence: str = ""
+    root: str = ""
+    depth: u32 = 0
+    maximum_depth: u32 = 0
+    classes: Vec<PairClass> = []
+    links: Vec<PairRelation> = []
+    geometry: WorldGeometry = WorldGeometry {}
+    diff: Option<PairSource> = .None
+}
+
+pub struct PairPane {
+    symbol: str = ""
+    status: str = "missing"
+    reason: str = ""
+    message: str = ""
+    node: Option<CompareSymbol> = .None
+    targets: Vec<CompareSymbol> = []
+    flow: FlowView = FlowView {}
+    camera: Camera = Camera {}
+    viewport: Viewport = Viewport { width:600.0,height:500.0 }
+    fit_pending: bool = true
+    selected: Option<u64> = .None
+    changes: Vec<bool> = []
+    marks: Vec<str> = []
+}
+
+pub struct PairClass {
+    id: str, name: str, short_name: Option<str>, status: str, before: bool, after: bool
+    before_visibility: Option<str>, after_visibility: Option<str>
+    before_within: Map<str,u64>, after_within: Map<str,u64>
+}
+
+pub struct PairRelation {
+    source: u64, target: u64, status: str
+    before: Map<str,u64>, after: Map<str,u64>
+}
+
+priv fn pair_present(view: PairView, side: CompareSide, i: u64) -> bool {
+    if i >= view.classes.len() { return false }
+    if side == .Before { view.classes[i].before } else { view.classes[i].after }
+}
+
+// The shared union is laid out once so unchanged cards occupy identical
+// coordinates even when one revision added or removed a neighbor.
+priv fn pair_projection(mut pair: PairView, nodes: [RevisionClass], links: [RevisionCall])
+    -> Projection fails { ClientError } {
+    let view = Projection {}
+    let indices = Map.new<str,u64>()
+    let rows = traversal_rows(nodes.len())
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        if indices.lookup(n.id).is_some() { fail protocol("Repeated class") }
+        indices.insert(n.id.clone(),i)
+        pair.classes.push(PairClass { id:n.id.clone(),name:n.name.clone(),short_name:n.short_name.clone(),
+            before:n.before,after:n.after,status:n.status.clone(), before_visibility:n.before_visibility.clone(),
+            after_visibility:n.after_visibility.clone(),before_within:n.before_within.clone(),after_within:n.after_within.clone() })
+        let within = n.before_within.len() > 0 || n.after_within.len() > 0
+        view.nodes.push(Card { key:n.id.clone(),width:248.0,height:if within { 118.0 } else { 84.0 } })
+    }
+    let root = indices.lookup(pair.root) ?? fail protocol("Unknown class root")
+    if nodes[root].before { pair.before.status = "ready" }
+    if nodes[root].after { pair.after.status = "ready" }
+    let seen = Set.new<str>()
+    for link in links {
+        let source = indices.lookup(link.caller) ?? fail protocol("Unknown caller")
+        let target = indices.lookup(link.callee) ?? fail protocol("Unknown callee")
+        if source == target || !seen.insert("$source/$target") { fail protocol("Invalid class link") }
+        rows[source].push(target)
+        pair.links.push(PairRelation { source,target,status:link.status.clone(),before:link.before.clone(),after:link.after.clone() })
+        view.edges.push(Connector { source,target })
+    }
+    let incoming = traversal_transpose(rows)
+    let order = traversal_centered(traversal_transpose(incoming),incoming,[root],pair.depth.to_u64())
+    for i in 0..order.len() {
+        if !order[i].reached { fail protocol("Class outside requested neighborhood") }
+        view.nodes[i].rank = order[i].rank
+        view.nodes[i].parent = order[i].parent
+    }
+    view
+}
+
+priv fn pair_function(symbol: str, move endpoint: ComparedFunction, cancelled: () -> bool)
+    -> PairPane needs { Processes } fails { ClientError } {
+    let pane = PairPane { symbol:symbol.clone() }
+    match endpoint {
+        .Missing => {},
+        .Unavailable { reason,message,node } => {
+            pane.status = "unavailable"
+            pane.reason = move reason
+            pane.message = move message
+            pane.node = move node
+        },
+        .Ready { flow,node,targets } => {
+            let ready = ordinary_ready(move flow,cancelled)?
+            let supported = Set.new<str>()
+            for target in targets { if !target.body_unavailable { let _ = supported.insert(target.symbol.clone()) } }
+            for i in 0..ready.steps.len() {
+                for j in 0..ready.steps[i].calls.len() {
+                    for k in 0..ready.steps[i].calls[j].targets.len() {
+                        let open = supported.contains(ready.steps[i].calls[j].targets[k].symbol)
+                        ready.steps[i].calls[j].targets[k].can_open = open
+                    }
+                }
+            }
+            pane.status = "ready"
+            pane.node = .Some(move node)
+            pane.targets = move targets
+            pane.changes = Vec.filled<bool>(ready.steps.len(),false)
+            pane.marks = Vec.filled<str>(ready.steps.len(),"")
+            let line = source_line_index(ready.data.sources[0],ready.data.chart.span.start)?
+            let source = std.mem.replace(mut ready.data.sources[0],SourceView {})
+            pane.flow = FlowView { symbol:symbol.clone(),steps:move ready.steps,scene:move ready.scene,
+                source:.Some(move source),scroll:Point { x:0.0,y:line.to_f64()*20.0 } }
+        },
+    }
+    pane
+}
+
+priv fn prepare_pair(move detail: RevisionDetail, cancelled: () -> bool) -> PairView needs { Processes } fails { ClientError } {
+    if cancelled() { fail job_stopped() }
+    let pair = PairView {}
+    match detail {
+        .Classes { root,nodes,links,depth,maximum_depth } => {
+            pair.root = move root
+            pair.depth = depth
+            pair.maximum_depth = maximum_depth
+            let projection = pair_projection(mut pair,nodes,links)?
+            pair.geometry = layout_projection(projection,false,false,[],cancelled)?
+        },
+        .Detail { symbol,head_symbol,before,after,correspondence } => {
+            pair.correspondence = move correspondence
+            pair.before = pair_function(symbol,move before,cancelled)?
+            pair.after = pair_function(head_symbol,move after,cancelled)?
+            pair_call_changes(mut pair)
+        },
+        _ => fail protocol("Unexpected comparison detail"),
+    }
+    let _ = pair_local(mut pair,.Fit(.Before))
+    let _ = pair_local(mut pair,.Fit(.After))
+    pair
+}

@@ -1,0 +1,114 @@
+namespace ccn_desktop
+
+priv fn pair_move(mut pane: PairPane, action: PairAction, size: LayoutSize, classes: bool) -> bool {
+    if pane.status != "ready" { return false }
+    let camera = pane.camera
+    match action {
+        .Size(_,viewport) => {
+            if !valid_viewport(viewport) { return false }
+            pane.viewport = viewport
+            if !pane.fit_pending { return true }
+            pane.fit_pending = false
+        },
+        .Fit(_) => {},
+        .Pan(_,x,y) => {
+            if !(camera.x+x).is_finite() || !(camera.y+y).is_finite() { return false }
+            pane.camera.x += x
+            pane.camera.y += y
+        },
+        .Zoom(_,p,factor) => {
+            if !p.x.is_finite() || !p.y.is_finite() || !factor.is_finite() || factor <= 0.0 { return false }
+            let next = camera_zoom(camera,p,factor,false)
+            if !next.x.is_finite() || !next.y.is_finite() { return false }
+            pane.camera = next
+        },
+        .Scroll(_,p) => {
+            if classes || !p.x.is_finite() || !p.y.is_finite() || p.x < 0.0 || p.y < 0.0 { return false }
+            pane.flow.scroll = p
+            pane.flow.center_line = .None
+        },
+        .Select(_,index) => {
+            if !classes {
+                if index >= pane.flow.steps.len() { return false }
+                let step = pane.flow.steps[index]
+                pane.flow.selected = .Some(index)
+                pane.flow.center_line = .None
+                if step.end > 0 && pane.flow.source is .Some(source) {
+                    pane.flow.center_line = (try source_line_index(source,step.start)).ok()
+                }
+            }
+            pane.selected = .Some(index)
+        },
+        _ => return false,
+    }
+    if action is .Fit(_) || action is .Size(_,_) {
+        let bounds = if classes { Rect { x:0.0,y:0.0,width:size.width,height:size.height } } else { pane.flow.scene.bounds }
+        pane.camera = flow_camera(pane.viewport,bounds)
+    }
+    pane.flow.camera = pane.camera
+    true
+}
+
+priv fn pair_hit(pair: PairView, side: CompareSide, pane: PairPane, p: Point) -> Option<u64> {
+    if pair.root.is_empty() { return flow_hit(pane.flow.scene,pane.camera,p) }
+    let point = world_point(pane.camera,p)
+    for i in 0..pair.geometry.cards.len() {
+        if pair_present(pair,side,i) && scene_inside(pair.geometry.cards[i],point) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pair_local(mut pair: PairView, action: PairAction) -> bool {
+    let side = match action {
+        .Activate(s) => { pair.active = s
+            return true },
+        .Hit(s,p) => {
+            let item = if s == .Before { pair_hit(pair,s,pair.before,p) } else { pair_hit(pair,s,pair.after,p) }
+            let index = item ?? return false
+            return pair_local(mut pair,.Select(s,index))
+        },
+        .Select(s,i) => {
+            if !pair.root.is_empty() && !pair_present(pair,s,i) { return false }
+            s
+        },
+        .Pan(s,_,_) => s, .Zoom(s,_,_) => s, .Fit(s) => s, .Size(s,_) => s, .Scroll(s,_) => s,
+        _ => return false,
+    }
+    let classes = !pair.root.is_empty()
+    let size = pair.geometry.size
+    let changed = if side == .Before { pair_move(mut pair.before,action,size,classes) }
+        else { pair_move(mut pair.after,action,size,classes) }
+    if changed && action is .Select(_,_) { pair.active = side }
+    changed
+}
+
+priv fn pair_target(pane: PairPane, call: u64, target: u64) -> Option<str> {
+    let i = pane.selected ?? return .None
+    if i >= pane.flow.steps.len() || call >= pane.flow.steps[i].calls.len() { return .None }
+    let row = pane.flow.steps[i].calls[call]
+    if target >= row.targets.len() || !row.targets[target].can_open { return .None }
+    .Some(row.targets[target].symbol.clone())
+}
+
+priv fn pair_action(mut desk: Desktop, command: PairAction) -> bool {
+    match command {
+        .Follow(side,call,target) => {
+            let next = if side == .Before { pair_target(desk.comparison.pair.before,call,target) }
+                else { pair_target(desk.comparison.pair.after,call,target) }
+            let symbol = next ?? return false
+            dispatch(mut desk,.Comparison(.Function(move symbol,.None)))
+        },
+        .Source(side,i) => {
+            if !pair_present(desk.comparison.pair,side,i) { return false }
+            let id = desk.comparison.pair.classes[i].id.clone()
+            dispatch(mut desk,.Comparison(.ClassSource(move id,side)))
+        },
+        .Depth(depth) => {
+            let id = desk.comparison.pair.root.clone()
+            if id.is_empty() || depth == 0 || depth == desk.comparison.pair.depth ||
+                depth > desk.comparison.pair.maximum_depth { return false }
+            dispatch(mut desk,.Comparison(.Class(move id,depth)))
+        },
+        _ => pair_local(mut desk.comparison.pair,command),
+    }
+}

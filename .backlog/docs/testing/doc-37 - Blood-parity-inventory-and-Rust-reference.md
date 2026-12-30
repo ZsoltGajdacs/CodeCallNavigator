@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T09:31:54Z'
+updated_date: '2026-12-30T09:51:03Z'
 ---
 ## TASK-150 reference and restore
 
@@ -630,3 +630,11 @@ For 10,000 candidates the worker substring sample took 0.104 ms for Blood indexe
 The DesktopFlow journey compares src/flow_workspace and flow_residency.rs behavior using Rust and Blood sessions, immutable source bodies that differ from disk, and real Graphviz. Verified fixed flow box layout, link curves and hit testing, per-visit camera and scroll, previous method and graph return, body unavailable, cancellation and retry, stale publication, occurrence-specific calls and source mounting, recursion, depth stop, collapse and recovery of ordinary selection. Unit checks cover malformed spans and addresses, stop badges, cleanup, blocked selections, shared markers and retaining resources while comparison is visible. The test clock advances 59,999 then 60,000 ms and checks an acknowledged CLI unload, empty desktop cache and a fresh successful load. The CLI has no idle deadline.
 
 Blood 0.0.26 macOS arm64 focused final changes-09cahoku passed 17 stages with 143 desktop units and 37 integration tests. Setup 11.53 s, compilation 177.58 s, tests 108.18 s, cleanup 2.74 s, other 0.12 s. Full core and native checks remain at the phase boundary. Comparison detail uses its own pair and target identities in TASK-193. Ordinary cache entries and history currently copy source data. TASK-214 must measure and bound retention. Preserve structural call identity, source byte ownership and typed stop reasons when replacing the wire glue or manual Graphviz adapter.
+
+## TASK-193 comparison state
+
+DesktopCompare, DesktopPair and DesktopSnapshots replay src/flow_comparison and src/engine_client/flow_comparison with real temporary Git histories, TypeScript compilation, saved graphs and Graphviz. Both CLIs passed. The project is resolved before and after the operation. Tracked Git changes have their own binding and captured commits. The graph identity retains the requested refs, variants and both digests. A missing graph leaves the tracked diff usable. A rename appears as removed and added paths following the CLI. Verified cancellation with an actual held result, mutation after capture, mismatch and retry, pending project change, two snapshot variants, failed detached preparation with preserved state, confirmed Worktree reanalysis and generation-bound reopen. Active graph adoption stays separate.
+
+Compared one- and two-hop class geometry, class source and method diff marks, call following and back, manual, absent and unsupported targets, independent cameras and immutable sources after a later edit. Current page matches supply exact method diff marks. Other changed methods require loading their change page. Keep exact-target preparation, paired layout, binding guards and manual attribution until equivalent SDK operations pass these same fixtures.
+
+Blood 0.0.26 macOS arm64 focused final changes-bajcivff passed 19 stages with 158 desktop units and 40 integration tests. Setup 12.17 s, compilation 198.91 s, tests 135.50 s, cleanup 2.70 s, other 0.20 s. Native and cloud verification remain at the phase boundary.

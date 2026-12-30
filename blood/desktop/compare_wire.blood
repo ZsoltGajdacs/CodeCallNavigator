@@ -1,0 +1,93 @@
+namespace ccn_desktop
+
+priv enum CompareQuery {
+    Catalog(str,u64), Changes(bool,u64), Diff(bool,str), Class(str,u32),
+    ClassSource(str,u32,str,CompareSide), Function(str,Option<str>)
+}
+
+priv struct ComparisonWire { op:Operation, fields:str, depth:u32 = 0 }
+
+// A worktree source capture can survive missing graph snapshots. Its binding
+// must never be substituted for that of a saved graph or vice versa.
+priv fn compare_request(binding:CompareBinding, query:CompareQuery) -> ComparisonWire fails { ClientError } {
+    let refs = binding.refs
+    // The source comparison pins resolved commits after the first page.
+    // Graph identities include the originally requested refs.
+    let captured = binding.git.is_some() && (query is .Changes(true,_) || query is .Diff(true,_))
+    let base = if captured { binding.base_commit ?? refs.base.clone() } else { refs.base.clone() }
+    let head = if captured { binding.head_commit ?? refs.head.clone() } else { refs.head.clone() }
+    let fields = "{\"base\":${std.json.encode(base)},\"head\":${std.json.encode(head)}"
+    if refs.base_snapshot is .Some(id) { fields.push(",\"base_snapshot\":${std.json.encode(id)}") }
+    if refs.head_snapshot is .Some(id) { fields.push(",\"head_snapshot\":${std.json.encode(id)}") }
+    let op:Operation = .FlowComparison
+    let depth = 0u32
+    let initial = false
+    match query {
+        .Catalog(text,offset) => {
+            initial = offset == 0
+            fields.push(",\"selection\":{\"kind\":\"catalog\",\"text\":${std.json.encode(text)},\"offset\":$offset,\"limit\":50}")
+        },
+        .Changes(git,offset) => {
+            op = if git { .GitComparisonChanges } else { .ComparisonChanges }
+            initial = offset == 0
+            fields.push(",\"selection\":{\"kind\":\"list\",\"offset\":$offset,\"limit\":100}")
+        },
+        .Diff(git,id) => {
+            op = if git { .GitComparisonChanges } else { .ComparisonChanges }
+            fields.push(",\"selection\":{\"kind\":\"source_diff\",\"id\":${std.json.encode(id)}}")
+        },
+        .Function(symbol,other) => {
+            fields.push(",\"selection\":{\"kind\":\"detail\",\"symbol\":${std.json.encode(symbol)}")
+            if other is .Some(name) { fields.push(",\"head_symbol\":${std.json.encode(name)}") }
+            fields.push("}")
+        },
+        .Class(id,level) => {
+            op = .ClassFlowComparison
+            depth = level
+            fields.push(",\"id\":${std.json.encode(id)},\"depth\":$level")
+        },
+        .ClassSource(id,level,node,side) => {
+            op = .ClassComparisonSource
+            depth = level
+            let direction = if side == .Before { "before" } else { "after" }
+            fields.push(",\"id\":${std.json.encode(id)},\"depth\":$level,\"node\":${std.json.encode(node)},\"side\":\"$direction\"")
+        },
+    }
+    let expected = if op == .GitComparisonChanges { binding.git.clone() } else { binding.graph.clone() }
+    if expected is .Some(id) { fields.push(",\"expected_comparison\":${std.json.encode(id)}") }
+    else if !initial { fail protocol("Comparison selection requires a captured binding") }
+    fields.push("}")
+    ComparisonWire { op, fields, depth }
+}
+
+priv fn compare_maximum(caps:Capabilities) -> u32 {
+    std.num.min(caps.class_flow_depth, std.num.max(1u64,caps.class_source_depth)).to_u32()
+}
+
+priv fn compare_query(mut client:QueryClient, binding:CompareBinding, query:CompareQuery, cancelled:()->bool)
+    -> RevisionAnswer needs { Processes } fails { ClientError } {
+    if client.descriptor.generation.is_some() { fail protocol("Comparison requires an unpinned query context") }
+    let request = compare_request(binding,query)?
+    let maximum = 1u32
+    let classes = request.op == .ClassFlowComparison || request.op == .ClassComparisonSource
+    let selected = binding.refs.base_snapshot.is_some() || binding.refs.head_snapshot.is_some()
+    if classes || selected {
+        if client.capabilities.is_none() {
+            let response = exchange(mut client.pipe,"capabilities","",cancelled)?
+            client.capabilities = .Some(desktop_capabilities(response)?)
+        }
+        let .Some(caps) = client.capabilities else { fail incompatible("Missing capabilities") }
+        if selected && !available(caps,.SnapshotStatus) { fail incompatible("Unsupported snapshot selection") }
+        maximum = compare_maximum(caps)
+        if classes && (request.depth == 0 || request.depth > maximum) { fail incompatible("Unsupported class comparison depth") }
+    }
+    let reply = query_cli(mut client,request.op,request.fields,cancelled)?
+    if request.op == .GitComparisonChanges && reply.generation.is_some() {
+        fail protocol("Unexpected generation for tracked changes")
+    }
+    let .Revision(answer) = reply.answer else { fail protocol("Missing comparison reply") }
+    if request.op != .ClassFlowComparison { return answer }
+    let .Compared {base,head,comparison_id,detail} = answer else { fail protocol("Missing comparison binding") }
+    let .Classes {root,nodes,links,..} = detail else { fail protocol("Missing class comparison") }
+    .Compared {base,head,comparison_id,detail:.Classes {root,nodes,links,depth:request.depth,maximum_depth:maximum}}
+}

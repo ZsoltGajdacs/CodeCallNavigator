@@ -94,6 +94,13 @@ priv fn analysis_event(mut state: JobAnalysis, descriptor: Descriptor, line: str
             if state.request != .Discover { fail protocol("Unexpected discovery result") }
             state.terminal = .Some(.Discovered(discovered_builds(row)?))
         },
+        "snapshot_prepared" => {
+            if state.request != .PrepareSnapshot { fail protocol("Unexpected snapshot result") }
+            let record = attribute(row, "snapshot")?
+            let commit = string_value(attribute(record, "identity")?, "commit")?
+            if !ccn_core.history_commit(commit) { fail protocol("Invalid snapshot commit") }
+            state.terminal = .Some(.Prepared(rev_record(record, commit)?))
+        },
         "cache_cleared" => {
             let removed = number_value(row, "removed_files")?
             if state.request != .Clear || removed > 4294967295 { fail protocol("Invalid cache result") }
@@ -153,6 +160,7 @@ priv fn analysis_result(move state: JobAnalysis, status: i64, diagnostic: str) -
             .Analysis(move value)
         },
         .Cleared(count) => .Cleared(count),
+        .Prepared(saved) => .Prepared(move saved),
         .Discovered(builds) => .Discovered(move builds),
     }
 }

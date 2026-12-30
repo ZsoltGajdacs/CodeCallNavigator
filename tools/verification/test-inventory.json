@@ -25343,6 +25343,72 @@
       "purpose": "Exercise Graphviz and both real CLI sessions to verify saved source, structural expansion, navigation, cancellation and release of the process-owned flow inventory."
     },
     {
+      "id": "tests/test_blood_desktop_snapshot.py::DesktopSnapshots.test_prepare_choose_fail_and_refresh_across_both_engines",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_snapshot.py",
+      "test_name": "test_blood_desktop_snapshot.DesktopSnapshots.test_prepare_choose_fail_and_refresh_across_both_engines",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "graphviz",
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Verify Git revision lookup, real target preparation, variant selection, failed writer recovery and confirmed Worktree publication across engines."
+    },
+    {
+      "id": "tests/test_blood_desktop_pair.py::DesktopPair.test_pair_navigation_and_historical_sources",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_pair.py",
+      "test_name": "test_blood_desktop_pair.DesktopPair.test_pair_navigation_and_historical_sources",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "graphviz",
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Cross real saved graphs and Graphviz to verify per-revision class and flow geometry, target following and manual counterparts."
+    },
+    {
+      "id": "tests/test_blood_desktop_compare.py::DesktopCompare.test_retained_diff_without_graphs",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_compare.py",
+      "test_name": "test_blood_desktop_compare.DesktopCompare.test_retained_diff_without_graphs",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "graphviz",
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Verify a Git-only comparison across real CLI sessions, retaining the original diff through a Worktree mutation and mismatch."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

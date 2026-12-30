@@ -1,6 +1,7 @@
 namespace ccn_desktop
 
 pub struct Prepared {
+    comparison: ComparisonView
     flow: FlowView
     explorer: ExplorerView
     search: SearchView
@@ -61,7 +62,7 @@ pub fn publish(desk: Desktop, frame: Frame, metrics: TextMetrics) -> std.sync.Sh
     let connection = if desk.connection.is_some() { desk.connection.clone() } else { desk.canvas.previous_connection.clone() }
     let projection = if desk.projection.is_some() { desk.projection.clone() } else { desk.canvas.previous.clone() }
     std.sync.Shared.new(Prepared {
-        flow: flow_view(desk.flow), explorer: explorer_view(desk.tree), search: lookup_search(desk.lookup),
+        comparison: comparison_view(desk), flow: flow_view(desk.flow), explorer: explorer_view(desk.tree), search: lookup_search(desk.lookup),
         inspector: lookup_inspector(desk.lookup), source: desk.source.clone(), canvas: canvas_frame(desk.canvas), connection, projection, projection_error: desk.projection_error.clone(), grouping: desk.grouping,
         builds: build_view(desk), refresh: refresh_view(desk), settings: desk.settings.clone(), navigation: nav,
         saving: storage_busy(desk.store), retained: desk.store.marker.is_some(), storage_error: desk.store.error.clone(),

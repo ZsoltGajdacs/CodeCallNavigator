@@ -17,6 +17,9 @@ priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool, pr
         report = .Some(analysis_report(result)?)
         client.descriptor = result.descriptor
     }
+    if job.work is .Comparison(request,physical) {
+        return run_comparison(mut client,request,physical,cancelled,progress)?
+    }
     if job.work is .Flow(work) { return .Flow(flow_query(mut client,work,cancelled)?) }
     if job.work is .Browse(work) { return .Browsed(browse_query(mut client,work,cancelled)?) }
     if job.work is .Preview(path) {

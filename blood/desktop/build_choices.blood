@@ -117,7 +117,7 @@ priv fn selected_targets(desk: Desktop) -> Vec<ccn_core.BuildTarget> {
 }
 
 priv fn workflow_busy(desk: Desktop) -> bool {
-    desk.picker.pending.is_some() || desk.picker.running != 0 || desk.progress.is_some()
+    desk.comparison.writing || desk.picker.pending.is_some() || desk.picker.running != 0 || desk.progress.is_some()
 }
 
 priv fn build_commands(desk: Desktop) -> BuildView {

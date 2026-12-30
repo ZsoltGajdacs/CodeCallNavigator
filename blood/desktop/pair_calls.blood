@@ -1,0 +1,58 @@
+namespace ccn_desktop
+
+// Attribute changed targets only to unique steps from the same immutable
+// source. Changes of ordering or duplicate target facts are not edits.
+priv fn pair_index(steps: [FlowStepView], length: u64) -> Map<str,u64> {
+    let index = Map.new<str,u64>()
+    for i in 0..steps.len() {
+        let row = steps[i]
+        if row.start >= row.end || row.end > length { continue }
+        let key = "${row.start}/${row.end}/${std.json.encode(row.kind)}/${row.label}"
+        let id = if index.lookup(key).is_some() { std.u64.MAX } else { i }
+        index.insert(move key,id)
+    }
+    index
+}
+
+priv fn pair_target_set(site: FlowCallView) -> Map<str,bool> {
+    let facts = Map.new<str,bool>()
+    for target in site.targets {
+        let values: Vec<str> = [target.symbol.clone(),target.kind.clone(),target.certainty.clone(),target.provenance.clone()]
+        facts.insert(std.json.encode(values),true)
+    }
+    facts
+}
+
+priv fn pair_targets_changed(old: FlowStepView, next: FlowStepView) -> bool {
+    for i in 0..old.calls.len() {
+        if i >= next.calls.len() { break }
+        let a = old.calls[i]
+        let b = next.calls[i]
+        if a.start != b.start || a.end != b.end || a.label != b.label { continue }
+        let left = pair_target_set(a)
+        let right = pair_target_set(b)
+        if left.len() != right.len() { return true }
+        for item in left.keys() { if right.lookup(item).is_none() { return true } }
+    }
+    false
+}
+
+priv fn pair_call_changes(mut pair: PairView) {
+    if pair.correspondence != "exact" { return }
+    let .Some(a) = pair.before.flow.source else { return }
+    let .Some(b) = pair.after.flow.source else { return }
+    if a.file != b.file || a.content != b.content { return }
+    let old = pair_index(pair.before.flow.steps,a.content.len())
+    let next = pair_index(pair.after.flow.steps,b.content.len())
+    for key in old.keys() {
+        let i = old.lookup(key) ?? continue
+        let j = next.lookup(key) ?? continue
+        if i == std.u64.MAX || j == std.u64.MAX { continue }
+        if pair_targets_changed(pair.before.flow.steps[i],pair.after.flow.steps[j]) {
+            pair.before.changes[i] = true
+            pair.after.changes[j] = true
+            pair.before.marks[i] = "modified"
+            pair.after.marks[j] = "modified"
+        }
+    }
+}

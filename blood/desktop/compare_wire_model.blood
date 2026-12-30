@@ -1,0 +1,55 @@
+namespace ccn_desktop
+
+pub struct CompareName { label:str, description:str, visibility:Option<str> = .None }
+pub struct CompareEntry { id:str, name:str, before:Option<str>, after:Option<str> }
+pub struct CompareChange {
+    id:str, name:str, file:str, status:str, kind:str
+    name_details:Option<CompareName> = .None
+    changes_in:Vec<str> = []
+    entry_points:Vec<CompareEntry> = []
+    class_id:Option<str> = .None
+    symbol:Option<str> = .None
+    flow_available:bool = false
+}
+pub struct CompareList {
+    changes:Vec<CompareChange> = []
+    offset:u64 = 0, total:u64 = 0, next:Option<u64> = .None
+    complete:bool = false
+    graph_id:Option<str> = .None
+}
+
+pub struct CompareSymbol {
+    symbol:str
+    label:str = "", signature:str = "", visibility:Option<str> = .None
+    line:u64 = 0, body_unavailable:bool = false
+    file:str = "", project:str = "", build:str = "", language:str = ""
+}
+pub struct ComparePresence {
+    status:str = "unknown", node:Option<CompareSymbol> = .None
+    recorded:bool = false, reason:str = "", message:str = ""
+}
+pub struct CompareRecord {
+    symbol:str, membership:str
+    before:ComparePresence = ComparePresence {}
+    after:ComparePresence = ComparePresence {}
+}
+pub struct CompareEndpoint { available:bool = false, reason:str = "", message:str = "" }
+pub struct CompareCatalog {
+    records:Vec<CompareRecord> = []
+    offset:u64 = 0, total:u64 = 0, next:Option<u64> = .None
+    complete:bool = false
+    before:CompareEndpoint = CompareEndpoint {}
+    after:CompareEndpoint = CompareEndpoint {}
+}
+
+priv fn compare_list(detail:RevisionDetail) -> CompareList {
+    let .Changes {page,complete,changes,graph_id} = detail else { return CompareList {} }
+    CompareList { changes:changes.clone(), offset:page.offset, total:page.total, next:page.next,
+        complete, graph_id:graph_id.clone() }
+}
+
+priv fn compare_catalog(detail:RevisionDetail) -> CompareCatalog {
+    let .Catalog {page,complete,records,before,after} = detail else { return CompareCatalog {} }
+    CompareCatalog { records:records.clone(), offset:page.offset, total:page.total, next:page.next,
+        complete, before:before.clone(), after:after.clone() }
+}

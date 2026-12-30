@@ -1,0 +1,99 @@
+namespace ccn_desktop
+
+priv fn probe_snapshot_action(mut desk: Desktop, workers: Workers, engine: str, action: SnapshotAction)
+    needs { Processes } fails { ClientError } {
+    if !dispatch(mut desk,.Comparison(.Snapshot(action.clone()))) { fail protocol("Snapshot action rejected") }
+    if desk.comparison.writing && dispatch(mut desk,.Build(.ClearCache)) { fail protocol("Concurrent writer accepted") }
+    drain_compare(mut desk,workers,engine)?
+    if desk.comparison.problem is .Some(reason) { fail reason.clone() }
+}
+
+priv fn probe_change_build(mut desk: Desktop, name: str) fails { ClientError } {
+    let choice = BuildChoice { path: "${desk.project}/$name", kind: "typescript" }
+    for target in selected_targets(desk) {
+        if !dispatch(mut desk,.Build(.Choose(choice_of(target),false))) { fail protocol("Cannot deselect target") }
+    }
+    if !dispatch(mut desk,.Build(.Choose(move choice,true))) { fail protocol("Cannot select $name") }
+}
+
+priv fn probe_snapshot_failure(mut desk: Desktop, workers: Workers, engine: str) -> str needs { Processes } fails { ClientError } {
+    let previous = desk.comparison.bound.clone()
+    let selected = desk.comparison.draft.clone()
+    probe_change_build(mut desk,"tsconfig.local.json")?
+    if !dispatch(mut desk,.Comparison(.Snapshot(.Prepare(.Before)))) { fail protocol("Cannot start missing target") }
+    drain_compare(mut desk,workers,engine)?
+    let .Some(error) = desk.comparison.problem else { fail protocol("Untracked target prepared") }
+    if error.kind != .Engine || error.failure.is_none() || error.message.is_empty() || desk.comparison.retry.is_some() ||
+        desk.comparison.bound != previous || desk.comparison.draft != selected || desk.comparison.writing {
+        fail protocol("Snapshot failure lost its diagnostics or replaced the comparison")
+    }
+    error.code.clone()
+}
+
+priv fn probe_snapshot_refresh(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    probe_change_build(mut desk,"tsconfig.json")?
+    if !dispatch(mut desk,.Comparison(.Snapshot(.Prepare(.After)))) || !comparison_view(desk).snapshots.confirming ||
+        desk.comparison.pending.is_some() || !dispatch(mut desk,.Comparison(.Cancel)) ||
+        dispatch(mut desk,.Comparison(.Snapshot(.Confirm))) { fail protocol("Refresh bypassed confirmation") }
+    if !dispatch(mut desk,.Comparison(.Snapshot(.Prepare(.After)))) { fail protocol("Cannot review refresh") }
+    probe_snapshot_action(mut desk,workers,engine,.Confirm)?
+    let refreshed = comparison_view(desk)
+    if refreshed.snapshots.confirming || !refreshed.catalog.after.available ||
+        refreshed.head_digest.is_none() || refreshed.head_digest != refreshed.snapshots.after.generation {
+        fail protocol("Comparison did not reopen the published Worktree")
+    }
+    probe_snapshot_action(mut desk,workers,engine,.Find(.After))?
+    if refreshed.head_digest != desk.comparison.snapshots.after.generation { fail protocol("Worktree status changed") }
+}
+
+priv fn probe_snapshot_case(monitor: Monitor, workers: Workers, engine: str, folder: str)
+    -> str needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    if !dispatch(mut desk,.Build(.Scan(folder.clone()))) { fail protocol("Cannot discover snapshot builds") }
+    wait_manual(mut desk,monitor,workers,engine)?
+    probe_open(mut desk,workers,engine,folder)?
+    let active = desk.saved.clone()
+    probe_snapshot_action(mut desk,workers,engine,.Find(.Before))?
+    if !desk.comparison.snapshots.before.missing { fail protocol("Unexpected prior variants") }
+    probe_snapshot_action(mut desk,workers,engine,.Prepare(.Before))?
+    let first = desk.comparison.draft.base_snapshot.clone() ?? fail protocol("No prepared variant")
+    probe_change_build(mut desk,"tsconfig.alt.json")?
+    probe_snapshot_action(mut desk,workers,engine,.Prepare(.Before))?
+    let second = desk.comparison.draft.base_snapshot.clone() ?? fail protocol("No alternate variant")
+    probe_snapshot_action(mut desk,workers,engine,.Find(.Before))?
+    let status = snapshot_view(desk.comparison.snapshots)
+    if first == second || status.picker != .Some(CompareSide.Before) || status.before.variants.len() != 2 ||
+        status.before.selected != .Some(second.clone()) { fail protocol("Invalid snapshot picker") }
+    probe_snapshot_action(mut desk,workers,engine,.Choose(.Before,.Some(first.clone())))?
+    let prior = comparison_view(desk)
+    if !prior.catalog.before.available || prior.draft.base_snapshot != .Some(first.clone()) ||
+        prior.snapshots.before.selected != prior.draft.base_snapshot || prior.snapshots.picker.is_some() ||
+        prior.bound != .Some(prior.draft.clone()) || prior.head_digest != .Some(desk.generation.clone()) {
+        fail protocol("Comparison did not bind the selected snapshot")
+    }
+    let failure = probe_snapshot_failure(mut desk,workers,engine)?
+    probe_snapshot_refresh(mut desk,workers,engine)?
+    let result = comparison_view(desk)
+    if desk.saved != active || result.base_digest != prior.base_digest || result.draft != prior.draft ||
+        result.bound != prior.bound { fail protocol("Refresh changed the active graph or selected snapshot") }
+    let out = "{\"active\":\"${desk.generation}\",\"chosen\":\"$first\",\"alternate\":\"$second\",\"failure\":\"$failure\""
+    out.push(",\"base\":${std.json.encode(result.base_digest)},\"commit\":${std.json.encode(result.base_commit)}")
+    out.push(",\"refreshed\":${std.json.encode(result.head_digest)},\"freshness\":${std.json.encode(result.snapshots.after.freshness)}}")
+    out
+}
+
+priv fn snapshot_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let folder = std.sys.Env.arg(2) ?? return 2
+    with_monitor({ monitor =>
+        with_workers({ workers =>
+            let result = try probe_snapshot_case(monitor,workers,engine,folder)
+            let status: u8 = if result.is_err() { 1 } else { 0 }
+            let text = match result { .Ok(report) => report, .Err(reason) => probe_error(reason) }
+            match try std.sys.Stdio.write_out_no_sigpipe("$text\n") {
+                .Ok(_) => status,
+                .Err(_) => 3,
+            }
+        })
+    })
+}

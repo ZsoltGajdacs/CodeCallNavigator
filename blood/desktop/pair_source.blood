@@ -1,0 +1,118 @@
+namespace ccn_desktop
+
+pub struct PairLine {
+    kind: str, text: str, change: str = ""
+    before: Option<u64> = .None, after: Option<u64> = .None
+    block: u64
+}
+
+pub struct PairSource {
+    id: str, file: str = "", reason: str = ""
+    status: str, start: u64 = 0, text: str = ""
+    lines: Vec<PairLine> = []
+}
+
+priv fn pair_lines(move blocks: Vec<DiffBlock>) -> Vec<PairLine> fails { ClientError } {
+    let lines = Vec.new<PairLine>()
+    for i in 0..blocks.len() {
+        let old = blocks[i].before
+        let new = blocks[i].after
+        let begin = 0u64
+        while begin < blocks[i].lines.len() {
+            let end = begin
+            let deleted = false
+            let inserted = false
+            while end < blocks[i].lines.len() {
+                let kind = blocks[i].lines[end].kind
+                end += 1
+                if kind == "context" { break }
+                if kind == "insert" { inserted = true }
+                if kind == "delete" { deleted = true }
+            }
+            for j in begin..end {
+                let row = blocks[i].lines[j]
+                let line = PairLine { kind:row.kind.clone(),text:row.text.clone(),block:i }
+                if row.kind != "insert" {
+                    if old == std.u64.MAX { fail protocol("Invalid before line") }
+                    line.before = .Some(old)
+                    old += 1
+                }
+                if row.kind != "delete" {
+                    if new == std.u64.MAX { fail protocol("Invalid after line") }
+                    line.after = .Some(new)
+                    new += 1
+                }
+                if row.kind != "context" {
+                    line.change = if inserted && deleted { "modified" } else if deleted { "removed" } else { "added" }
+                }
+                lines.push(move line)
+            }
+            begin = end
+        }
+    }
+    lines
+}
+
+priv fn pair_content(move detail: RevisionDetail) -> PairSource fails { ClientError } {
+    match detail {
+        .Diff { id,file,blocks } => PairSource { id,file,status:"diff",lines:pair_lines(move blocks)? },
+        .Excerpt { id,file,start,text } => PairSource { id,file,status:"excerpt",start,text },
+        .Unavailable { id,reason } => PairSource { id,reason,status:"unavailable" },
+        _ => fail protocol("Expected comparison source"),
+    }
+}
+
+priv fn prepare_diff(move detail: RevisionDetail) -> PairView fails { ClientError } {
+    PairView { diff:.Some(pair_content(move detail)?) }
+}
+
+// Ranges are half-open in source bytes. Locate the line containing the
+// last byte without requiring that byte to begin a Unicode character.
+priv fn pair_step_marks(mut pane: PairPane, diff: PairSource, before: bool) {
+    let .Some(source) = pane.flow.source else { return }
+    let edits = Vec.new<u64>()
+    for i in 0..diff.lines.len() {
+        let kind = diff.lines[i].kind
+        if (before && kind == "delete") || (!before && kind == "insert") { edits.push(i) }
+    }
+    for i in 0..pane.flow.steps.len() {
+        if i >= pane.marks.len() || pane.changes[i] { continue }
+        pane.marks[i] = ""
+        let step = pane.flow.steps[i]
+        if step.start >= step.end || step.end > source.content.len() { continue }
+        let first = source_line_index(source,step.start) ?? continue
+        let low = 0u64
+        let high = edits.len()
+        while low < high {
+            let mid = low+(high-low)/2
+            let line = diff.lines[edits[mid]]
+            let number = if before { line.before } else { line.after }
+            if (number ?? 0) <= first { low = mid+1 } else { high = mid }
+        }
+        if low >= edits.len() { continue }
+        let line = diff.lines[edits[low]]
+        let number = if before { line.before } else { line.after }
+        let n = number ?? continue
+        if n > 0 && n <= source.lines.len() && source.lines[n-1].start < step.end {
+            pane.marks[i] = line.change.clone()
+        }
+    }
+}
+
+priv fn pair_source(mut view: PairView, side: CompareSide, move detail: RevisionDetail) -> bool {
+    let diff = pair_content(move detail) ?? return false
+    if !view.root.is_empty() {
+        let found = false
+        for i in 0..view.classes.len() {
+            if view.classes[i].id == diff.id && pair_present(view,side,i) { found = true }
+        }
+        if !found { return false }
+        view.active = side
+    } else {
+        if view.correspondence != "exact" { return false }
+        pair_step_marks(mut view.before,diff,true)
+        pair_step_marks(mut view.after,diff,false)
+    }
+    view.diff = .Some(move diff)
+    true
+}

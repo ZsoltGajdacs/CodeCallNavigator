@@ -1,0 +1,191 @@
+namespace ccn_desktop
+
+pub enum SnapshotAction { Find(CompareSide), Prepare(CompareSide), Choose(CompareSide, Option<str>), Confirm, Dismiss }
+
+pub struct SnapshotVariant {
+    id: str, digest: str, project: str, analyzer: str, selection: str
+    summary: str, details: str
+}
+
+pub struct SnapshotPanel {
+    reference: str = ""
+    commit: str = ""
+    cache_path: str = ""
+    variants: Vec<SnapshotVariant> = []
+    selected: Option<str> = .None
+    generation: Option<str> = .None
+    freshness: str = ""
+    missing: bool = false
+}
+
+pub struct SnapshotView {
+    before: SnapshotPanel
+    after: SnapshotPanel
+    confirming: bool
+    message: str
+    picker: Option<CompareSide>
+}
+
+priv struct SnapshotState {
+    before: SnapshotPanel = SnapshotPanel {}
+    after: SnapshotPanel = SnapshotPanel {}
+    confirmation: Option<SnapshotRequest> = .None
+    message: str = ""
+    picker: Option<CompareSide> = .None
+    expected_generation: Option<str> = .None
+    roots: Option<Vec<RootPath>> = .None
+}
+
+@derive(Eq)
+priv struct SnapshotRequest {
+    refs: CompareRefs
+    side: CompareSide
+    project: str
+    prepare: bool
+    targets: Vec<ccn_core.BuildTarget> = []
+    roots: Vec<RootPath> = []
+}
+
+priv enum SnapshotResult {
+    Lookup(SnapshotPanel)
+    Prepared(SnapshotPanel)
+    Refreshed(Descriptor)
+    Notice(str)
+}
+
+priv fn snapshot_view(state: SnapshotState) -> SnapshotView {
+    SnapshotView { before: state.before.clone(), after: state.after.clone(), confirming: state.confirmation.is_some(),
+        message: state.message.clone(), picker: state.picker }
+}
+
+priv fn snapshot_sync(mut desk: Desktop) {
+    let refs = desk.comparison.draft
+    if desk.comparison.snapshots.before.reference != refs.base {
+        desk.comparison.snapshots.before = SnapshotPanel { reference: refs.base.clone() }
+    }
+    if desk.comparison.snapshots.after.reference != refs.head {
+        desk.comparison.snapshots.after = SnapshotPanel { reference: refs.head.clone() }
+    }
+    desk.comparison.snapshots.before.selected = refs.base_snapshot.clone()
+    desk.comparison.snapshots.after.selected = refs.head_snapshot.clone()
+    desk.comparison.snapshots.confirmation = .None
+    desk.comparison.snapshots.picker = .None
+    desk.comparison.snapshots.message = ""
+    desk.comparison.snapshots.expected_generation = .None
+}
+
+priv fn snapshot_reference(refs: CompareRefs, side: CompareSide) -> str {
+    if side == .Before { refs.base.clone() } else { refs.head.clone() }
+}
+
+priv fn snapshot_writer(request: CompareRequest) -> bool {
+    request is .Snapshot(job) && job.prepare
+}
+
+priv fn snapshot_ready(desk: Desktop, side: CompareSide, prepare: bool) -> bool {
+    if desk.closing || desk.comparison.writing || desk.comparison.pending.is_some() || !comparison_project(desk).starts_with("/") {
+        return false
+    }
+    let reference = snapshot_reference(desk.comparison.draft,side)
+    if reference.trim().is_empty() || reference.contains("\0") || reference.contains("\r") || reference.contains("\n") { return false }
+    if reference == "WORKTREE" && (side == .Before || (prepare && desk.comparison.draft.base.is_empty())) { return false }
+    !prepare || (build_commands(desk).can_analyze && desk.picker.project == comparison_project(desk))
+}
+
+priv fn snapshot_enabled(desk: Desktop, side: CompareSide, prepare: bool) -> bool {
+    desk.comparison.snapshots.confirmation.is_none() && snapshot_ready(desk,side,prepare)
+}
+
+priv fn snapshot_intent(desk: Desktop, side: CompareSide, prepare: bool) -> SnapshotRequest {
+    let request = SnapshotRequest { side, prepare, project: comparison_project(desk), refs: desk.comparison.draft.clone() }
+    if prepare {
+        request.targets = selected_targets(desk)
+        request.roots = project_roots(desk.settings, desk.picker.folder)
+    }
+    request
+}
+
+priv fn snapshot_choice(panel: SnapshotPanel, reference: str, id: Option<str>) -> bool {
+    if panel.reference != reference || panel.commit.is_empty() || panel.selected == id { return false }
+    if id is .Some(key) {
+        for variant in panel.variants { if variant.id == key { return true } }
+        return false
+    }
+    true
+}
+
+priv fn snapshot_choose(mut desk: Desktop, side: CompareSide, id: Option<str>) -> bool {
+    if !snapshot_enabled(desk,side,false) || !valid_compare_refs(desk.comparison.draft) { return false }
+    if side == .Before {
+        if !snapshot_choice(desk.comparison.snapshots.before,desk.comparison.draft.base,id) { return false }
+        desk.comparison.draft.base_snapshot = id.clone()
+    } else {
+        if !snapshot_choice(desk.comparison.snapshots.after,desk.comparison.draft.head,id) { return false }
+        desk.comparison.draft.head_snapshot = id.clone()
+    }
+    snapshot_sync(mut desk)
+    return dispatch(mut desk,.Comparison(.Open))
+}
+
+priv fn snapshot_action(mut desk: Desktop, command: SnapshotAction) -> bool {
+    let prepare = command is .Prepare(_)
+    let side = match command {
+        .Find(which) => which,
+        .Prepare(which) => which,
+        .Choose(which,id) => return snapshot_choose(mut desk,which,id),
+        .Dismiss => {
+            if desk.comparison.snapshots.confirmation.is_none() && desk.comparison.snapshots.picker.is_none() { return false }
+            desk.comparison.snapshots.confirmation = .None
+            desk.comparison.snapshots.picker = .None
+            return true
+        },
+        .Confirm => {
+            let .Some(captured) = desk.comparison.snapshots.confirmation else { return false }
+            if !snapshot_ready(desk,.After,true) || captured != snapshot_intent(desk,.After,true) { return false }
+            let request = desk.comparison.snapshots.confirmation.take() ?? return false
+            return queue_compare(mut desk,.Snapshot(move request))
+        },
+    }
+    if !snapshot_enabled(desk,side,prepare) { return false }
+    let request = snapshot_intent(desk,side,prepare)
+    desk.comparison.snapshots.picker = .None
+    desk.comparison.snapshots.message = ""
+    if prepare && snapshot_reference(request.refs,side) == "WORKTREE" {
+        desk.comparison.snapshots.confirmation = .Some(move request)
+        return true
+    }
+    queue_compare(mut desk,.Snapshot(move request))
+}
+
+priv fn deliver_snapshot(mut desk: Desktop, request: SnapshotRequest, move output: SnapshotResult) -> bool {
+    if request.refs != desk.comparison.draft || request.project != comparison_project(desk) { return false }
+    let prepared = output is .Prepared(_)
+    let panel = match output {
+        .Notice(message) => {
+            desk.comparison.snapshots.message = move message
+            return true
+        },
+        .Refreshed(descriptor) => {
+            if descriptor.project != request.project || descriptor.generation.is_none() { return false }
+            desk.comparison.snapshots.expected_generation = descriptor.generation.clone()
+            desk.comparison.snapshots.roots = .Some(move descriptor.roots)
+            desk.comparison.snapshots.after = SnapshotPanel { reference: "WORKTREE", generation: descriptor.generation }
+            desk.comparison.snapshots.message = "Worktree snapshot prepared."
+            return dispatch(mut desk,.Comparison(.Open))
+        },
+        .Prepared(status) => status,
+        .Lookup(status) => status,
+    }
+    if panel.reference != snapshot_reference(request.refs,request.side) { return false }
+    if prepared { desk.comparison.snapshots.message = "Prepared snapshot for ${panel.commit}." }
+    else if !panel.variants.is_empty() { desk.comparison.snapshots.picker = .Some(request.side) }
+    if request.side == .Before {
+        desk.comparison.draft.base_snapshot = panel.selected.clone()
+        desk.comparison.snapshots.before = move panel
+    } else {
+        desk.comparison.draft.head_snapshot = panel.selected.clone()
+        desk.comparison.snapshots.after = move panel
+    }
+    if prepared || desk.comparison.draft != request.refs { return dispatch(mut desk,.Comparison(.Open)) }
+    true
+}

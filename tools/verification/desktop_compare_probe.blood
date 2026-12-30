@@ -1,0 +1,84 @@
+namespace ccn_desktop
+
+priv fn drain_compare(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    let start = std.perf.now_ns()
+    while desk.comparison.pending.is_some() || desk.comparison.writing {
+        pump_compare(mut desk,workers,engine)
+        if std.perf.now_ns()-start > 150000000000 { fail protocol("Comparison deadline expired") }
+        if desk.comparison.pending.is_some() { Processes.pause() }
+    }
+}
+
+priv fn compare_git_case(workers: Workers, engine: str, project: str)
+    needs { Processes,std.sys.Stdio } fails { ClientError } {
+    let desk = desktop()
+    if !dispatch(mut desk,.EditRoot(project.clone())) || !dispatch(mut desk,.Compare("HEAD","WORKTREE")) {
+        fail protocol("Could not compare before graph analysis")
+    }
+    drain_compare(mut desk,workers,engine)?
+    if desk.comparison.problem is .Some(reason) { fail reason.clone() }
+    let view = comparison_view(desk)
+    if view.can_query_graph || !view.can_query_git { fail protocol("Wrong source-only actions") }
+    let removed = false
+    let added = false
+    let original = false
+    let renamed = false
+    let change = ""
+    for row in view.git.changes {
+        if row.file == "deleted.txt" && row.status == "removed" { removed = true }
+        if row.file == "added.txt" && row.status == "added" { added = true }
+        if row.file == "original.txt" && row.status == "removed" { original = true }
+        if row.file == "renamed.txt" && row.status == "added" { renamed = true }
+        if row.file == "main.ts" { change = row.id.clone() }
+    }
+    if !removed || !added || !original || !renamed || change.is_empty() { fail protocol("Missing file changes") }
+    if !dispatch(mut desk,.Comparison(.Diff(true,change.clone()))) { fail protocol("Cannot load source diff") }
+    pump_compare(mut desk,workers,engine)
+    let held = probe_success(workers.comparison)?
+    if !dispatch(mut desk,.Comparison(.Cancel)) || receive_job(mut desk,workers,move held) ||
+        desk.comparison.pair.diff.is_some() { fail protocol("Cancelled diff was accepted") }
+    if !dispatch(mut desk,.Comparison(.Diff(true,change.clone()))) { fail protocol("Cannot retry diff") }
+    drain_compare(mut desk,workers,engine)?
+    if desk.comparison.problem is .Some(reason) { fail reason.clone() }
+    let .Some(diff) = desk.comparison.pair.diff else { fail protocol("Missing tracked diff") }
+    let found = false
+    for line in diff.lines { if line.text.contains("delta") && line.change == "modified" { found = true } }
+    if !found { fail protocol("No replacement span") }
+    // Change the real Worktree after capture. A late new request must fail
+    // without replacing the retained source text.
+    std.sys.Stdio.write_out_no_sigpipe("captured\n") ?? fail protocol("Cannot signal capture")
+    let input = std.bytes.Bytes.new()
+    let count = std.sys.Stdio.read_in_max(mut input,1) ?? fail protocol("Cannot resume capture")
+    if count != 1 || !dispatch(mut desk,.Comparison(.Diff(true,change.clone()))) { fail protocol("Missing stale request") }
+    drain_compare(mut desk,workers,engine)?
+    let after = comparison_view(desk)
+    if !after.stale || !after.can_retry || after.can_query_git || after.pair.diff.is_none() {
+        fail protocol("Worktree mismatch replaced retained diff")
+    }
+    if !dispatch(mut desk,.Comparison(.Retry)) { fail protocol("Cannot reopen Worktree") }
+    drain_compare(mut desk,workers,engine)?
+    if desk.comparison.stale || desk.comparison.problem.is_some() || desk.comparison.pair.diff.is_some() {
+        fail protocol("Failed to rebind changed Worktree")
+    }
+    if !dispatch(mut desk,.Comparison(.Open)) { fail protocol("Cannot repeat open") }
+    pump_compare(mut desk,workers,engine)
+    if !dispatch(mut desk,.EditRoot("$project/another")) { fail protocol("Root edit unavailable") }
+    pump_compare(mut desk,workers,engine)
+    if desk.comparison.pending.is_some() || desk.comparison.id != 0 || desk.comparison.bound.is_some() {
+        fail protocol("Project change retained an old comparison")
+    }
+}
+
+priv fn compare_probe() -> u8 needs { std.sys.Stdio,std.sys.Env,std.sys.Fs,Processes,std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let project = std.sys.Env.arg(2) ?? return 2
+    with_workers({ workers =>
+        let outcome = try compare_git_case(workers,engine,project)
+        stop_workers(workers)
+        if outcome is .Err(reason) {
+            let _ = try std.sys.Stdio.write_out_no_sigpipe(probe_error(reason))
+            return 1
+        }
+        0
+    })
+}

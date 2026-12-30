@@ -1,0 +1,69 @@
+namespace ccn_desktop
+
+priv fn snapshot_fixture() -> ccn_core.RevisionRecord {
+    ccn_core.RevisionRecord { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        identity: ccn_core.RevisionIdentity { commit: "cccccccccccccccccccccccccccccccccccccccc",
+            project: ".", analyzer: "v1", selection: "older selection" } }
+}
+
+test "snapshot exact targets retain build kind and Cargo switches without leaking absolute paths" {
+    let cargo = picker_target("/app/lib/Cargo.toml","cargo")
+    cargo.cargo = .Some(ccn_core.CargoOptions { features: ["tracing"], no_default_features: true })
+    let request = snapshot_input("/app","HEAD",[picker_target("/app","maven"),cargo])?
+    let doc = client_document(std.bytes.to_str(request)?)?
+    assert string_value(doc.root(),"command")? == "prepare_snapshot"
+    let rows = nav_list(doc.root(),"exact_targets")?
+    let choices = std.json.decode_bytes<Vec<ccn_core.SavedTarget>>(rows.raw_bytes())?
+    assert choices[0].path == "." && choices[0].kind == "maven"
+    assert choices[1].path == "lib/Cargo.toml" && choices[1].cargo is .Some(settings) &&
+        settings.features == ["tracing"] && settings.no_default_features
+    assert (try snapshot_input("/app","HEAD",[])).is_err()
+    for path in ["/appx/sub","/app/../other","/else"] {
+        assert (try snapshot_input("/app","HEAD",[picker_target(path,"gradle")])).is_err()
+    }
+}
+
+test "snapshot terminal must be requested, unique and well formed" {
+    let record = snapshot_fixture()
+    let event = "{\"event\":\"snapshot_prepared\",\"snapshot\":${std.json.encode(record)}}"
+    let state = JobAnalysis { request: .PrepareSnapshot, hello: true }
+    let ordinary = JobAnalysis { hello: true }
+    assert (try analysis_event(mut ordinary,job_descriptor(),event)).is_err()
+    assert (try analysis_event(mut state,job_descriptor(),event.replace(record.digest,"bad"))).is_err()
+    analysis_event(mut state,job_descriptor(),event)?
+    assert (try analysis_event(mut state,job_descriptor(),event)).is_err()
+    assert analysis_result(move state,0,"")? is .Prepared(saved) && saved == record
+}
+
+test "Worktree confirmation cannot authorize changes to selected builds or roots" {
+    let desk = desktop()
+    install_builds(mut desk,"/app","/app",[picker_target("/app","gradle")])
+    assert snapshot_action(mut desk,.Prepare(.After))
+    assert snapshot_view(desk.comparison.snapshots).confirming && desk.comparison.pending.is_none()
+    assert build_action(mut desk,.Roots([RootPath { name: "shared", path: "/common" }]))
+    assert !snapshot_action(mut desk,.Confirm)
+    assert desk.comparison.pending.is_none()
+    assert snapshot_action(mut desk,.Dismiss)
+    assert snapshot_action(mut desk,.Prepare(.After))
+    assert build_action(mut desk,.Choose(BuildChoice { path: "/app", kind: "gradle" },false))
+    assert !snapshot_action(mut desk,.Confirm)
+    assert snapshot_action(mut desk,.Dismiss)
+    assert !snapshot_enabled(desk,.After,true) && snapshot_enabled(desk,.After,false)
+}
+
+test "snapshot lookup preserves only currently available variants for the same revision" {
+    let saved = snapshot_fixture()
+    let panel = snapshot_panel("HEAD",saved.identity.commit,"/cache",[saved.clone()],.Some(saved.id.clone()))?
+    assert panel.selected == .Some(saved.id.clone()) && panel.variants[0].summary == "Saved graph"
+    assert (try snapshot_panel("HEAD",saved.identity.commit,"relative",[],.None)).is_err()
+    let empty = snapshot_panel("HEAD",saved.identity.commit,"/cache",[],panel.selected)?
+    assert empty.missing && empty.selected.is_none()
+    let desk = desktop()
+    desk.comparison.snapshots.before = panel.clone()
+    desk.comparison.draft.base = "other"
+    snapshot_sync(mut desk)
+    assert desk.comparison.snapshots.before.variants.is_empty()
+    assert !snapshot_action(mut desk,.Choose(.Before,.Some(saved.id.clone())))
+    assert snapshot_prepared(saved,move empty) is .Notice(_)
+}

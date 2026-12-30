@@ -1,0 +1,108 @@
+namespace ccn_desktop
+
+// The snapshot protocol identifies builds relative to the project, even
+// when two different build tools use the same directory.
+priv fn snapshot_input(project: str, reference: str, targets: [ccn_core.BuildTarget]) -> Vec<u8> fails { ClientError } {
+    if targets.is_empty() { fail protocol("Select builds in the main graph to prepare a snapshot.") }
+    let owners = ccn_core.roots([ccn_core.LogicalRoot { name: "repo", path: project.clone() }]) ??
+        fail protocol("Invalid comparison project")
+    let exact = Vec.new<ccn_core.SavedTarget>()
+    for target in targets {
+        let local = ccn_core.portable(owners,target.path) ?? fail protocol("Selected build is outside the comparison project")
+        if !local.starts_with("@repo/") || target.path.contains("\0") { fail protocol("Invalid snapshot build path") }
+        let path = if local == "@repo/" { "." } else { local[6..].clone() }
+        exact.push(ccn_core.SavedTarget { path, language: target.language.clone(), kind: target.kind.clone(), cargo: target.cargo.clone() })
+    }
+    let input = Vec.new<u8>()
+    input.push_str("{\"command\":\"prepare_snapshot\",\"version\":2,\"project\":${std.json.encode(project)}")
+    input.push_str(",\"revision\":${std.json.encode(reference)},\"targets\":[],\"exact_targets\":${std.json.encode(exact)}}\n")
+    if !request_fits(input.len()) { fail ClientError { kind: .Limit, message: "Snapshot request exceeds 4 MiB" } }
+    input
+}
+
+priv fn snapshot_lookup(mut client: QueryClient, reference: str, selected: Option<str>, cancelled: () -> bool)
+    -> SnapshotPanel needs { Processes } fails { ClientError } {
+    let reply = query_cli(mut client,.SnapshotStatus,"{\"revision\":${std.json.encode(reference)}}",cancelled)?
+    let .Revision(.Snapshots { commit, cache_path, records }) = reply.answer else { fail protocol("Expected local snapshots") }
+    snapshot_panel(reference,commit,cache_path,records,selected)?
+}
+
+priv fn snapshot_worktree(mut client: QueryClient, cancelled: () -> bool)
+    -> SnapshotPanel needs { Processes } fails { ClientError } {
+    let reply = match try query_cli(mut client,.Status,"{}",cancelled) {
+        .Ok(result) => result,
+        .Err(reason) => {
+            if reason.kind == .Engine && reason.code == "graph_missing" {
+                return SnapshotPanel { reference: "WORKTREE", missing: true }
+            }
+            fail reason
+        },
+    }
+    let doc = client_document(reply.wire)?
+    let status = "unverifiable"
+    if doc.root().get("freshness") is .Some(report) && !report.is_null() {
+        status = rev_tag(report,"input_status",["match","stale","unverifiable"])?
+        if status == "match" && !rev_bool(report,"contract_valid")? { status = "unverifiable" }
+    }
+    SnapshotPanel { reference: "WORKTREE", generation: reply.generation, freshness: status }
+}
+
+// Successful preparation and re-reading a moving branch are independent.
+// Never select an artifact which has disappeared or whose identity changed.
+priv fn snapshot_prepared(record: ccn_core.RevisionRecord, move panel: SnapshotPanel) -> SnapshotResult {
+    let identity = record.identity
+    if panel.commit == identity.commit {
+        for item in panel.variants {
+            if item.id == record.id && item.digest == record.digest && item.project == identity.project &&
+                item.analyzer == identity.analyzer && item.selection == identity.selection {
+                panel.selected = .Some(record.id.clone())
+                return .Prepared(move panel)
+            }
+        }
+    }
+    .Notice("Prepared snapshot for ${identity.commit}. Use Find snapshot to select a current variant.")
+}
+
+priv fn snapshot_commit(mut client: QueryClient, reference: str, targets: [ccn_core.BuildTarget],
+    cancelled: () -> bool, progress: str -> ()) -> SnapshotResult needs { Processes } fails { ClientError } {
+    if client.capabilities.is_none() {
+        let text = exchange(mut client.pipe,"capabilities","",cancelled)?
+        client.capabilities = .Some(desktop_capabilities(text)?)
+    }
+    if !(client.capabilities is .Some(caps) && caps.exact_targets) {
+        fail incompatible("Update the CLI to prepare snapshots with the main graph's build selection")
+    }
+    let input = snapshot_input(client.descriptor.project,reference,targets)?
+    let .Prepared(record) = serve_job(client.pipe.engine,.PrepareSnapshot,client.descriptor,move input,cancelled,progress)? else {
+        fail protocol("Expected a prepared snapshot")
+    }
+    if cancelled() { fail job_stopped() }
+    match try snapshot_lookup(mut client,reference,.None,cancelled) {
+        .Ok(panel) => snapshot_prepared(record,move panel),
+        .Err(reason) => {
+            if reason.kind == .Cancelled || reason.code == "worker_cleanup_failed" { fail reason }
+            .Notice("Prepared snapshot for ${record.identity.commit}. Could not refresh the snapshot list: ${reason.message}")
+        },
+    }
+}
+
+priv fn run_snapshot(mut client: QueryClient, request: SnapshotRequest, cancelled: () -> bool, progress: str -> ())
+    -> SnapshotResult needs { Processes, std.sys.Fs } fails { ClientError } {
+    if cancelled() { fail job_stopped() }
+    if client.descriptor.generation.is_some() { fail protocol("Snapshot lookup requires an unpinned project") }
+    let reference = snapshot_reference(request.refs,request.side)
+    if !request.prepare {
+        if reference == "WORKTREE" { return .Lookup(snapshot_worktree(mut client,cancelled)?) }
+        let selected = if request.side == .Before { request.refs.base_snapshot.clone() } else { request.refs.head_snapshot.clone() }
+        return .Lookup(snapshot_lookup(mut client,reference,selected,cancelled)?)
+    }
+    let project = std.sys.Fs.resolve(client.descriptor.project) ?? fail protocol("Cannot open the comparison project")
+    let selected = std.sys.Fs.resolve(request.project) ?? fail protocol("Cannot open the main graph project")
+    if project != selected { fail protocol("The main graph build selection belongs to a different project") }
+    client.descriptor = descriptor_for(project,request.roots,.None)?
+    if reference == "WORKTREE" {
+        let result = analysis_with_progress(client.pipe.engine,client.descriptor,request.targets,cancelled,progress)?
+        return .Refreshed(move result.descriptor)
+    }
+    snapshot_commit(mut client,reference,request.targets,cancelled,progress)?
+}

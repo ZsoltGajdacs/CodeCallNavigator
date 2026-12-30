@@ -1,0 +1,108 @@
+namespace ccn_desktop
+
+priv fn compare_failure(mut state: ComparisonState, move reason: ClientError) {
+    state.id = 0
+    state.writing = false
+    state.progress = ""
+    if reason.code == "comparison_mismatch" && state.pending is .Some(.Query(_,_,_)) {
+        state.stale = true
+        state.retry = .Some(.Open(state.draft.clone(),.None))
+    } else if state.pending is .Some(.Snapshot(job)) && job.prepare {
+        // A failed writer may have published before its transport failed.
+        // Confirm another refresh explicitly after checking the project.
+        state.retry = .None
+    } else { state.retry = state.pending.take() }
+    state.pending = .None
+    state.problem = .Some(move reason)
+}
+
+priv fn install_pair(mut state: ComparisonState, move pair: PairView) {
+    let resize = !pair.root.is_empty() && pair.root == state.class_id
+    if state.detail && !resize {
+        let old = std.mem.replace(mut state.pair,PairView {})
+        state.history.push(PairVisit { pair:move old, class_id:state.class_id.clone(), depth:state.depth })
+        if state.history.len() > 100 { let _ = try state.history.remove(0) }
+    }
+    state.class_id = pair.root.clone()
+    state.depth = pair.depth
+    state.pair = move pair
+    state.detail = true
+}
+
+priv fn deliver_query(mut state: ComparisonState, query: CompareQuery, move value: CompareResult) -> bool {
+    match value {
+        .List(page) => {
+            let .Changes(git,_) = query else { return false }
+            if git { state.pages.git = move page }
+            else { state.pages.graph = move page }
+        },
+        .Catalog(page) => {
+            let .Catalog(text,_) = query else { return false }
+            state.pages.catalog = move page
+            state.pages.text = text.clone()
+        },
+        .Pair(pair) => {
+            if query is .Class(id,depth) && (id != pair.root || depth != pair.depth) { return false }
+            if query is .Function(symbol,other) && (pair.before.symbol != symbol || pair.after.symbol != (other ?? symbol.clone())) {
+                return false
+            }
+            install_pair(mut state,move pair)
+        },
+        .Source(detail) => {
+            let .ClassSource(root,depth,_,side) = query else { return false }
+            if state.class_id != root || state.depth != depth { return false }
+            return pair_source(mut state.pair,side,move detail)
+        },
+        _ => return false,
+    }
+    true
+}
+
+priv fn deliver_compare(mut desk: Desktop, move result: Result<Output,ClientError>) -> bool {
+    if desk.comparison.pending.is_none() || desk.comparison.project != comparison_project(desk) { return false }
+    let output = match result {
+        .Err(reason) => {
+            compare_failure(mut desk.comparison,move reason)
+            return true
+        },
+        .Ok(.Comparison(project,value)) => {
+            if !desk.comparison.physical.is_empty() && desk.comparison.physical != project {
+                if !(desk.comparison.pending is .Some(.Open(_,_))) {
+                    compare_failure(mut desk.comparison,compare_changed())
+                    return true
+                }
+                desk.comparison.snapshots = SnapshotState {}
+            }
+            desk.comparison.physical = move project
+            value
+        },
+        _ => return false,
+    }
+    let request = desk.comparison.pending.take() ?? return false
+    desk.comparison.id = 0
+    desk.comparison.writing = false
+    desk.comparison.progress = ""
+    match request {
+        .Open(refs,_) => {
+            let .Open(binding,pages) = output else { return false }
+            if binding.refs != refs || desk.comparison.draft != refs { return false }
+            desk.comparison.bound = .Some(move binding)
+            desk.comparison.pages = move pages
+            desk.comparison.history.clear()
+            desk.comparison.pair = PairView {}
+            desk.comparison.class_id = ""
+            desk.comparison.depth = 1
+            desk.comparison.detail = false
+            desk.comparison.stale = false
+            true
+        },
+        .Query(binding,query,_) => {
+            if desk.comparison.bound != .Some(binding.clone()) { return false }
+            deliver_query(mut desk.comparison,query,move output)
+        },
+        .Snapshot(job) => {
+            let .Snapshot(value) = output else { return false }
+            deliver_snapshot(mut desk,job,move value)
+        },
+    }
+}

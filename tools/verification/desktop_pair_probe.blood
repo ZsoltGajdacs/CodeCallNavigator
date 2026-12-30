@@ -1,0 +1,167 @@
+namespace ccn_desktop
+
+priv fn pair_command(mut desk: Desktop, workers: Workers, engine: str, action: ComparisonAction)
+    needs { Processes } fails { ClientError } {
+    if !dispatch(mut desk,.Comparison(action.clone())) { fail protocol("Comparison command rejected") }
+    drain_compare(mut desk,workers,engine)?
+    if desk.comparison.problem is .Some(reason) { fail reason.clone() }
+}
+
+priv fn pair_probe_symbol(catalog: CompareCatalog, side: CompareSide, name: str) -> str fails { ClientError } {
+    for row in catalog.records {
+        if side == .Before && row.before.node is .Some(node) && node.label == name { return row.symbol.clone() }
+        if side == .After && row.after.node is .Some(node) && node.label == name { return row.symbol.clone() }
+    }
+    fail protocol("Missing compared method $name")
+}
+
+priv fn pair_probe_class(pair: PairView, name: str) -> u64 fails { ClientError } {
+    for i in 0..pair.classes.len() { if pair.classes[i].name == name { return i } }
+    fail protocol("Missing compared class $name")
+}
+
+priv fn pair_probe_classes(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    let owner = ""
+    for row in desk.comparison.pages.graph.changes {
+        if row.kind == "class" && row.name == "Entry" { owner = row.id.clone() }
+    }
+    if owner.is_empty() { fail protocol("Missing changed class") }
+    pair_command(mut desk,workers,engine,.Class(owner.clone(),1))?
+    let root = pair_probe_class(desk.comparison.pair,"Entry")?
+    if desk.comparison.pair.root != owner || desk.comparison.pair.depth != 1 ||
+        desk.comparison.pair.geometry.cards.len() != desk.comparison.pair.classes.len() ||
+        desk.comparison.pair.geometry.routes.len() != desk.comparison.pair.links.len() ||
+        desk.comparison.pair.links.is_empty() || desk.comparison.pair.classes[root].after_within.len() == 0 ||
+        (try pair_probe_class(desk.comparison.pair,"Leaf")).is_ok() { fail protocol("Wrong one-hop neighborhood") }
+    let rect = desk.comparison.pair.geometry.cards[root]
+    let point = screen_point(desk.comparison.pair.after.camera,Point { x:rect.x+10.0,y:rect.y+10.0 })
+    if !dispatch(mut desk,.Comparison(.Pair(.Hit(.After,point)))) ||
+        desk.comparison.pair.after.selected != .Some(root) || desk.comparison.pair.before.selected.is_some() {
+        fail protocol("Wrong class pane hit")
+    }
+    pair_command(mut desk,workers,engine,.Pair(.Source(.After,root)))?
+    let .Some(diff) = desk.comparison.pair.diff else { fail protocol("Missing class preview") }
+    let changed = false
+    for line in diff.lines {
+        if line.text.contains("+ 42") && line.change == "modified" && line.after.is_some() { changed = true }
+        if line.text.contains("newer than both") { fail protocol("Live text leaked into class preview") }
+    }
+    if !changed || diff.status != "diff" { fail protocol("Missing class replacement") }
+    pair_command(mut desk,workers,engine,.Pair(.Depth(2)))?
+    let leaf = pair_probe_class(desk.comparison.pair,"Leaf")?
+    if desk.comparison.depth != 2 || desk.comparison.pair.diff.is_some() ||
+        dispatch(mut desk,.Comparison(.Pair(.Depth(0)))) { fail protocol("Class depth failed") }
+    pair_command(mut desk,workers,engine,.Pair(.Source(.Before,leaf)))?
+    let .Some(excerpt) = desk.comparison.pair.diff else { fail protocol("Missing saved source") }
+    if excerpt.status != "excerpt" || !excerpt.text.contains("return 7") ||
+        desk.comparison.pair.active != .Before { fail protocol("Wrong class source") }
+}
+
+priv fn pair_probe_step(pane: PairPane, symbol: str) -> u64 fails { ClientError } {
+    for i in 0..pane.flow.steps.len() {
+        let calls = pane.flow.steps[i].calls
+        if calls.is_empty() || calls[0].targets.is_empty() { continue }
+        let target = calls[0].targets[0]
+        if target.symbol != symbol { continue }
+        if !target.can_open || target.provenance != "typescript.compiler" {
+            fail protocol("Invalid historical target")
+        }
+        return i
+    }
+    fail protocol("Missing historical call")
+}
+
+priv fn pair_probe_history(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    let run = pair_probe_symbol(desk.comparison.pages.catalog,.Before,"run")?
+    let call = pair_probe_symbol(desk.comparison.pages.catalog,.Before,"call")?
+    pair_command(mut desk,workers,engine,.Function(run.clone(),.None))?
+    let .Some(old) = desk.comparison.pair.before.flow.source else { fail protocol("Missing old function") }
+    let .Some(new) = desk.comparison.pair.after.flow.source else { fail protocol("Missing new function") }
+    if !old.content.contains("+ 17") || !new.content.contains("+ 42") ||
+        desk.comparison.pair.correspondence != "exact" || desk.comparison.pair.diff.is_none() ||
+        !desk.comparison.pair.before.marks.contains("modified") || !desk.comparison.pair.after.marks.contains("modified") {
+        fail protocol("Missing exact comparison evidence")
+    }
+    let step = pair_probe_step(desk.comparison.pair.before,call)?
+    let rect = desk.comparison.pair.before.flow.scene.nodes[step].rect
+    let point = screen_point(desk.comparison.pair.before.camera,Point { x:rect.x+10.0,y:rect.y+10.0 })
+    let right = desk.comparison.pair.after.camera
+    if !dispatch(mut desk,.Comparison(.Pair(.Hit(.Before,point)))) ||
+        desk.comparison.pair.before.selected != .Some(step) || desk.comparison.pair.after.selected.is_some() ||
+        !dispatch(mut desk,.Comparison(.Pair(.Pan(.Before,35.0,12.0)))) ||
+        !dispatch(mut desk,.Comparison(.Pair(.Zoom(.Before,point,0.8)))) ||
+        !dispatch(mut desk,.Comparison(.Pair(.Scroll(.Before,Point { x:1.0,y:13.0 })))) ||
+        desk.comparison.pair.after.camera.x != right.x || desk.comparison.pair.after.camera.zoom != right.zoom {
+        fail protocol("Comparison cameras interfered")
+    }
+    let left = desk.comparison.pair.before.camera
+    pair_command(mut desk,workers,engine,.Pair(.Follow(.Before,0,0)))?
+    if desk.comparison.pair.before.symbol != call || desk.comparison.pair.before.status != "ready" ||
+        !dispatch(mut desk,.Comparison(.Previous)) || desk.comparison.pair.before.symbol != run ||
+        desk.comparison.pair.before.camera.x != left.x || desk.comparison.pair.before.camera.zoom != left.zoom ||
+        desk.comparison.pair.before.flow.scroll.y != 13.0 || desk.comparison.pair.before.selected != .Some(step) {
+        fail protocol("Follow failed to restore previous pair")
+    }
+}
+
+priv fn pair_probe_sides(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    let old = pair_probe_symbol(desk.comparison.pages.catalog,.Before,"retired")?
+    let new = pair_probe_symbol(desk.comparison.pages.catalog,.After,"successor")?
+    pair_command(mut desk,workers,engine,.Function(old.clone(),.None))?
+    if desk.comparison.pair.before.status != "ready" || desk.comparison.pair.after.status != "missing" ||
+        dispatch(mut desk,.Comparison(.Pair(.Fit(.After)))) { fail protocol("Missing side was not isolated") }
+    pair_command(mut desk,workers,engine,.Function(old.clone(),.Some(new.clone())))?
+    if desk.comparison.pair.correspondence != "manual" || desk.comparison.pair.before.symbol != old ||
+        desk.comparison.pair.after.symbol != new || desk.comparison.pair.after.status != "ready" ||
+        desk.comparison.pair.diff.is_some() { fail protocol("Manual match lost its historical identity") }
+    let use_tool = pair_probe_symbol(desk.comparison.pages.catalog,.Before,"useTool")?
+    let unavailable = pair_probe_symbol(desk.comparison.pages.catalog,.Before,"evaluate")?
+    pair_command(mut desk,workers,engine,.Function(use_tool,.None))?
+    // The compiler does not resolve a declaration without a body to an
+    // executable target. Its call site must still be inspectable.
+    let step = desk.comparison.pair.before.flow.steps.len()
+    for i in 0..desk.comparison.pair.before.flow.steps.len() {
+        let calls = desk.comparison.pair.before.flow.steps[i].calls
+        if calls.is_empty() || calls[0].label != "evaluate" { continue }
+        for target in calls[0].targets {
+            if target.can_open { fail protocol("Unexpected executable target for abstract call") }
+        }
+        step = i
+    }
+    if !dispatch(mut desk,.Comparison(.Pair(.Select(.Before,step)))) ||
+        dispatch(mut desk,.Comparison(.Pair(.Follow(.Before,0,0)))) { fail protocol("Followed a declaration without a body") }
+    pair_command(mut desk,workers,engine,.Function(unavailable,.None))?
+    if desk.comparison.pair.before.status != "unavailable" || desk.comparison.pair.before.reason != "body_unavailable" ||
+        desk.comparison.pair.after.status != "unavailable" { fail protocol("Missing unavailable-body explanation") }
+}
+
+priv fn pair_case(workers: Workers, engine: str, project: str, snapshot: str) needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    probe_open(mut desk,workers,engine,project)?
+    let generation = desk.generation.clone()
+    let refs = CompareRefs { base_snapshot:.Some(snapshot.clone()) }
+    if !dispatch(mut desk,.Comparison(.Refs(refs))) { fail protocol("Missing comparison selectors") }
+    pair_command(mut desk,workers,engine,.Open)?
+    if desk.comparison.pages.graph_error is .Some(reason) { fail reason.clone() }
+    pair_probe_classes(mut desk,workers,engine)?
+    pair_probe_history(mut desk,workers,engine)?
+    pair_probe_sides(mut desk,workers,engine)?
+    if !dispatch(mut desk,.Comparison(.Close)) || desk.pane != .Graph || desk.generation != generation ||
+        !desk.past.is_empty() { fail protocol("Comparison mutated the current workspace") }
+}
+
+priv fn pair_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let project = std.sys.Env.arg(2) ?? return 2
+    let snapshot = std.sys.Env.arg(3) ?? return 2
+    with_workers({ workers =>
+        let outcome = try pair_case(workers,engine,project,snapshot)
+        stop_workers(workers)
+        if outcome is .Err(reason) {
+            let _ = try std.sys.Stdio.write_out_no_sigpipe(probe_error(reason))
+            return 1
+        }
+        let _ = try std.sys.Stdio.write_out_no_sigpipe("ok")
+        0
+    })
+}

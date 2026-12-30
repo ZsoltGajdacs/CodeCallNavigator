@@ -1,0 +1,132 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum CompareSide { Before, After }
+@derive(Eq)
+pub struct CompareRefs {
+    base: str = "HEAD"
+    head: str = "WORKTREE"
+    base_snapshot: Option<str> = .None
+    head_snapshot: Option<str> = .None
+}
+
+// Indices in commands belong to the desk revision supplied to dispatch_at.
+// Changes and Diff take true for tracked Git changes, false for saved graph changes.
+pub enum ComparisonAction {
+    Refs(CompareRefs), Open, Cancel, Retry, Close, Search(str), Catalog(u64),
+    Changes(bool,u64), Diff(bool,str), Class(str,u32), ClassSource(str,CompareSide),
+    Function(str,Option<str>), Previous, Pair(PairAction), Snapshot(SnapshotAction),
+}
+@derive(Eq)
+priv struct CompareBinding {
+    refs: CompareRefs
+    git: Option<str> = .None
+    graph: Option<str> = .None
+    base_commit: Option<str> = .None
+    head_commit: Option<str> = .None
+    base_digest: Option<str> = .None
+    head_digest: Option<str> = .None
+}
+
+priv struct ComparisonPages {
+    catalog: CompareCatalog = CompareCatalog {}
+    git: CompareList = CompareList {}
+    graph: CompareList = CompareList {}
+    graph_error: Option<ClientError> = .None
+    git_error: Option<ClientError> = .None
+    text: str = ""
+}
+priv enum CompareRequest {
+    Open(CompareRefs,Option<str>)
+    Query(CompareBinding,CompareQuery,Option<str>)
+    Snapshot(SnapshotRequest)
+}
+priv enum CompareResult {
+    Open(CompareBinding,ComparisonPages)
+    List(CompareList)
+    Catalog(CompareCatalog)
+    Pair(PairView)
+    Source(RevisionDetail)
+    Snapshot(SnapshotResult)
+}
+
+priv struct PairVisit { pair:PairView, class_id:str, depth:u32 }
+priv struct ComparisonState {
+    project: str = ""
+    physical: str = ""
+    draft: CompareRefs = CompareRefs {}
+    bound: Option<CompareBinding> = .None
+    snapshots: SnapshotState = SnapshotState {}
+    pages: ComparisonPages = ComparisonPages {}
+    pair: PairView = PairView {}
+    class_id: str = ""
+    depth: u32 = 1
+    history: Vec<PairVisit> = []
+    detail: bool = false
+    pending: Option<CompareRequest> = .None
+    retry: Option<CompareRequest> = .None
+    problem: Option<ClientError> = .None
+    id: u64 = 0
+    writing: bool = false
+    progress: str = ""
+    stale: bool = false
+}
+
+pub struct ComparisonView {
+    project: str
+    draft: CompareRefs
+    bound: Option<CompareRefs>
+    base_commit: Option<str>
+    head_commit: Option<str>
+    base_digest: Option<str>
+    head_digest: Option<str>
+    snapshots: SnapshotView
+    catalog: CompareCatalog
+    git: CompareList
+    graph: CompareList
+    graph_error: Option<ClientError>
+    git_error: Option<ClientError>
+    text: str
+    pair: PairView
+    loading: bool
+    progress: str
+    problem: Option<ClientError>
+    stale: bool
+    can_open: bool
+    can_retry: bool
+    can_previous: bool
+    can_find_base: bool
+    can_find_head: bool
+    can_prepare_base: bool
+    can_prepare_head: bool
+    can_query_git: bool
+    can_query_graph: bool
+    can_query_flow: bool
+}
+
+priv fn comparison_view(desk: Desktop) -> ComparisonView {
+    let c = desk.comparison
+    let pages = c.pages
+    let view = ComparisonView { project:c.physical.clone(), draft:c.draft.clone(), bound:.None,
+        base_commit:.None, head_commit:.None, base_digest:.None, head_digest:.None,
+        snapshots:snapshot_view(c.snapshots), catalog:pages.catalog.clone(), git:pages.git.clone(),
+        graph:pages.graph.clone(), text:pages.text.clone(), graph_error:pages.graph_error.clone(),
+        git_error:pages.git_error.clone(), pair:c.pair.clone(), loading:c.pending.is_some(),
+        progress:c.progress.clone(), problem:c.problem.clone(), stale:c.stale,
+        can_open:!c.writing && valid_compare_refs(c.draft) && !comparison_project(desk).is_empty(),
+        can_retry:c.retry.is_some() && !c.writing, can_previous:!c.history.is_empty() && !c.writing,
+        can_find_base:snapshot_enabled(desk,.Before,false), can_find_head:snapshot_enabled(desk,.After,false),
+        can_prepare_base:snapshot_enabled(desk,.Before,true), can_prepare_head:snapshot_enabled(desk,.After,true),
+        can_query_git:false, can_query_graph:false, can_query_flow:false }
+    if c.bound is .Some(b) {
+        view.bound = .Some(b.refs.clone())
+        view.base_commit = b.base_commit.clone()
+        view.head_commit = b.head_commit.clone()
+        view.base_digest = b.base_digest.clone()
+        view.head_digest = b.head_digest.clone()
+        view.can_query_git = !c.writing && !c.stale && b.git.is_some()
+        view.can_query_flow = !c.writing && !c.stale && b.graph.is_some()
+        view.can_query_graph = view.can_query_flow && pages.graph_error.is_none()
+    }
+    view
+}

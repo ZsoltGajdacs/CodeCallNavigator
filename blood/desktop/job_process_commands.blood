@@ -1,12 +1,13 @@
 namespace ccn_desktop
 
 @derive(Copy, Eq)
-priv enum JobCommand { Analyze, Discover, Clear }
+priv enum JobCommand { Analyze, Discover, Clear, PrepareSnapshot }
 
 priv enum JobTerminal {
     Analysis(AnalysisSuccess)
     Discovered(ccn_core.BuildDiscovery)
     Cleared(u64)
+    Prepared(ccn_core.RevisionRecord)
 }
 
 priv struct AnalysisSuccess {
