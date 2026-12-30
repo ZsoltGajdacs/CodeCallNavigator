@@ -158,6 +158,7 @@
       "patterns": [
         "blood/ui/*.blood",
         "tools/verification/ui_controls.blood",
+        "tools/verification/ui_shell_probe.blood",
         "tools/verification/ui_access.m",
         "tools/blood_controls_desktop_acceptance.py",
         "src/ui_tests/open_canvas_fidelity.rs",

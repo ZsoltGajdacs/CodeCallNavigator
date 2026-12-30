@@ -1,0 +1,101 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum ShellSide { Files, Inspector }
+
+// Resize takes the proposed absolute width in logical points. The caller
+// measures pointer travel from the start of the drag, even through collapse.
+@derive(Copy)
+pub enum ShellAction {
+    Toggle(ShellSide), Resize(ShellSide,f64), Reset(ShellSide), Constrain(f64)
+}
+
+@derive(Copy)
+pub struct ShellView {
+    window_width: f64
+    files: f64
+    inspector: f64
+    restoring: bool
+}
+
+@derive(Copy)
+priv struct PaneRange { minimum: f64, maximum: f64, initial: f64 }
+
+priv fn pane_range(side: ShellSide) -> PaneRange {
+    match side {
+        .Files => PaneRange { minimum:240.0,maximum:400.0,initial:280.0 },
+        .Inspector => PaneRange { minimum:260.0,maximum:420.0,initial:300.0 },
+    }
+}
+
+// Rune lays panes out in whole points. Preserve the exact imported value
+// in the session until a resize or constraint changes that preference.
+priv fn pane_width(width: f64, range: PaneRange) -> f64 {
+    std.f64.floor(std.f64.clamp(width,range.minimum,range.maximum)+0.5)
+}
+
+priv fn shell_view(desk: Desktop) -> ShellView {
+    ShellView {
+        window_width:desk.window_width,
+        files:if desk.settings.sidebar_open { pane_width(desk.settings.sidebar_width,pane_range(.Files)) } else { 0.0 },
+        inspector:if desk.settings.inspector_open { pane_width(desk.settings.inspector_width,pane_range(.Inspector)) } else { 0.0 },
+        restoring:storage_reading(desk.store)
+    }
+}
+
+// Preserve 448 points of canvas plus the 48-point rail. Share any
+// reduction in proportion to each visible pane's room above its minimum.
+priv fn constrain_panes(mut desk: Desktop) {
+    let shown = shell_view(desk)
+    let excess = shown.files + shown.inspector - (shown.window_width - 48.0 - 448.0)
+    if excess <= 0.0 { return }
+    let left = pane_range(.Files).minimum
+    let right = pane_range(.Inspector).minimum
+    let a = std.f64.max(0.0,shown.files-left)
+    let b = std.f64.max(0.0,shown.inspector-right)
+    if a+b <= 0.0 { return }
+    let retained = std.f64.clamp(1.0-excess/(a+b),0.0,1.0)
+    if desk.settings.sidebar_open { desk.settings.sidebar_width = std.f64.floor(left+a*retained) }
+    if desk.settings.inspector_open { desk.settings.inspector_width = std.f64.floor(right+b*retained) }
+}
+
+priv fn shell_action(mut desk: Desktop, action: ShellAction) -> bool {
+    if action is .Constrain(width) {
+        if !width.is_finite() || width <= 0.0 || width == desk.window_width { return false }
+        desk.window_width = width
+        constrain_panes(mut desk)
+        return true
+    }
+    let side = match action {
+        .Toggle(side) => side,
+        .Resize(side,_) => side,
+        .Reset(side) => side,
+        .Constrain(_) => return false,
+    }
+    let range = pane_range(side)
+    let files = side == .Files
+    let width = if files { desk.settings.sidebar_width } else { desk.settings.inspector_width }
+    let was_open = if files { desk.settings.sidebar_open } else { desk.settings.inspector_open }
+    let open = was_open
+    match action {
+        .Toggle(_) => open = !open,
+        .Resize(_,proposal) => {
+            if !proposal.is_finite() { return false }
+            open = proposal >= range.minimum*0.5
+            if open { width = pane_width(proposal,range) }
+        },
+        .Reset(_) => width = range.initial,
+        .Constrain(_) => return false,
+    }
+    let before_files = desk.settings.sidebar_width
+    let before_inspector = desk.settings.inspector_width
+    if files {
+        desk.settings.sidebar_open = open
+        desk.settings.sidebar_width = width
+    } else {
+        desk.settings.inspector_open = open
+        desk.settings.inspector_width = width
+    }
+    constrain_panes(mut desk)
+    was_open != open || before_files != desk.settings.sidebar_width || before_inspector != desk.settings.inspector_width
+}

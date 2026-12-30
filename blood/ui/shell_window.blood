@@ -1,0 +1,104 @@
+namespace ccn_ui
+
+priv fn open_shell(hidden:bool,dark:bool) -> ui.Window needs { ui.WindowHost } {
+    ui.Window.open(1420.0,900.0,"CodeCallNavigator",if dark { .Dark } else { .Light },
+        .Standard { start_hidden:hidden,min_w_pt:1050.0,min_h_pt:680.0 })
+}
+
+priv fn shell_cursor(mut sh:ui.Window,s:Shell,w:ui.Scene<ShellMsg>) needs { ui.WindowHost } {
+    let hover = w.hovered()
+    let grip = s.drag.is_some() || hover == split_id().child("files-grip").child("divider") ||
+        hover == split_id().child("inspector-grip").child("divider")
+    let _ = sh.set_cursor(if grip { .ResizeEW } else { .Default })
+}
+
+priv fn motion_preference(mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut desk:ccn_desktop.Desktop,reduced:bool) {
+    if reduced == s.reduced { return }
+    s.reduced = reduced
+    scene.set_motion_scale(if reduced { 0 } else { 1000 })
+    let _ = ccn_desktop.dispatch(mut desk,.Canvas(.Reduced(reduced)))
+    scene.invalidate()
+}
+
+priv fn shell_preferences(mut sh:ui.Window,mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut desk:ccn_desktop.Desktop) needs { ui.WindowHost, Appearance } {
+    motion_preference(mut s,mut scene,mut desk,Appearance.reduced() != 0)
+    let inset = Appearance.inset().to_f32()
+    if inset != s.inset {
+        s.inset = inset
+        scene.invalidate()
+    }
+    if follow_appearance(mut sh,mut s.dark) { scene.invalidate() }
+    let _ = ccn_desktop.dispatch(mut desk,.Theme(if s.dark { .Dark } else { .Light }))
+}
+
+// Keep the published reader for reuse, including while idle. The UI never
+// traverses the graph to decide whether to prepare another frame.
+priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { ui.WindowHost,Appearance } {
+    let s = Shell { dark:system_dark() }
+    let sh = open_shell(true,s.dark)
+    if !sh.is_open() { return 3 }
+    defer sh.close()
+    if !install_fonts(mut sh,fonts) { return 4 }
+    let text = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 4
+    let scene = ui.Scene.new<ShellMsg>(1420.0,900.0)
+    let desk = ccn_desktop.desktop()
+    let _ = ccn_desktop.dispatch(mut desk,.Restore)
+    let frame = ccn_desktop.Frame { width:1420.0,height:900.0,scale:2.0,now_ms:0 }
+    let view = ccn_desktop.publish(desk,frame,text)
+    view.with({ v => sync_shell(mut s,v) })
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let shown = false
+    let status = 0u8
+    let scale = 0u64
+    let cursor = ui.NO_KEY
+    loop {
+        s.now_ms = std.perf.now_ns()/1000000
+        if shown {
+            let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+            let wait = if scene.wants_frame_now() { 0u64 } else if view.with({ v => v.saving || v.pending || v.active || v.progress.is_some() }) { 12 } else { 60 }
+            let running = sh.poll_inputs_with(wait,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell)
+            apply_shell(mut s,mut desk)
+            if !running { break }
+        }
+        let dark = s.dark
+        let files = s.files > 0.0
+        let inspector = s.inspector > 0.0
+        shell_preferences(mut sh,mut s,mut scene,mut desk)
+        let size = scene.vp()
+        let ratio = if sh.pixel_size().w.to_f32() > 1.5*size.w { 2u64 } else { 1u64 }
+        let resized = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(size.w.to_f64())))
+        let old_files = s.files
+        let old_inspector = s.inspector
+        let was_restoring = s.restoring
+        pump(mut desk)
+        if desk.version() != s.revision || frame.width != size.w.to_f64() || frame.height != size.h.to_f64() || ratio != scale {
+            frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:ratio.to_f64(),now_ms:s.now_ms }
+            let next = ccn_desktop.republish(desk,frame,text,view)
+            ccn_desktop.release_view(move view)
+            view = move next
+            view.with({ v => sync_shell(mut s,v) })
+            if resized && !was_restoring && !s.restoring && !s.failed &&
+                (old_files != s.files || old_inspector != s.inspector) {
+                let _ = ccn_desktop.dispatch(mut desk,.Save)
+                s.revision = desk.version()
+            }
+            scene.invalidate()
+        }
+        if scale != ratio || dark != s.dark || files != (s.files>0.0) || inspector != (s.inspector>0.0) {
+            if !load_icons(mut sh,mut s,ratio) { status = 5; break }
+            scale = ratio
+        }
+        if scene.hovered() != cursor {
+            shell_cursor(mut sh,s,scene)
+            cursor = scene.hovered()
+        }
+        place_popup(mut s,mut scene)
+        let kind = scene.step_host_with(s,mut sh,draw_shell)
+        let _ = sh.present(mut scene,kind,false)
+        if !shown { sh.set_visible(true); shown = true }
+    }
+    ccn_desktop.release_view(move view)
+    free_icons(mut sh,s.icons)
+    if !ccn_desktop.finish_writes(mut desk,pump) { return 6 }
+    status
+}

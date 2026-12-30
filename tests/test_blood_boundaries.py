@@ -22,7 +22,7 @@ def manifest(member, dependency='', extra=''):
         }'''
     if member == 'ui':
         native = '''ffi: Ffi {
-        symbols: ["ccn_system_dark"]
+        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset"]
         macos: Link { c_sources: ["appearance.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
         linux: Link { c_sources: ["appearance_linux.c"] }
     }'''

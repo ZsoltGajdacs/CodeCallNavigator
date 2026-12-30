@@ -52,7 +52,7 @@ priv fn action_style(p: Palette, spec: ActionSpec, id: ui.Id, icon: bool) -> ui.
     let label = font(if small { if quiet { .Small } else { .SmallMedium } }
         else if quiet { .Body } else { .Medium })
     let bg = if inverse { ink(p.text_base) } else if filled { ink(p.layer_01) }
-        else if spec.selected && !spec.disabled { ink(p.pressed) } else { ui.Color.clear() }
+        else if spec.selected && !spec.disabled { overlay(ink(p.bg_base),ink(p.pressed)) } else { ui.Color.clear() }
     let hover = if inverse { ink(p.bg_base).with_alpha(if spec.kind == .Submit { 0.12 } else { 0.10 }) } else { ink(p.hover) }
     let press = if inverse { ink(p.bg_base).with_alpha(0.20) } else { ink(p.pressed) }
     ui.Style {

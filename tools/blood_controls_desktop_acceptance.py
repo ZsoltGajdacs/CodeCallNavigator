@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import tempfile
 
+from verification.desktop_session import DEFERRED_DESKTOP_EXITS, DesktopStatus, desktop_status
+
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / 'target/verification/blood-controls'
 PROBE = CACHE / 'ui-controls'
@@ -14,10 +16,10 @@ STAMP = CACHE / 'fingerprint'
 
 def fingerprint(binary):
     digest = hashlib.sha256(binary.read_bytes())
-    for directory in ('blood', 'blood/ui', 'tools/verification'):
+    for directory in ('blood', 'blood/core', 'blood/desktop', 'blood/ui', 'tools/verification'):
         for path in sorted((ROOT / directory).iterdir()):
             if path.is_file() and (directory != 'tools/verification' or path.name in
-                                   ('ui_controls.blood', 'ui_access.m', 'blood_build.py')):
+                                   ('ui_controls.blood', 'ui_shell_probe.blood', 'ui_access.m', 'blood_build.py')):
                 digest.update(str(path.relative_to(ROOT)).encode() + b'\0')
                 digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
@@ -37,4 +39,9 @@ def retain(binary):
 if __name__ == '__main__':
     if not PROBE.exists() or not STAMP.exists() or STAMP.read_text() != fingerprint(PROBE):
         raise SystemExit('Missing or outdated Blood controls probe. Rebuild with the original final selector.')
-    subprocess.run([PROBE, 'access', ROOT / 'vendor/rune/crates/rune/assets'], timeout=45, check=True)
+    for mode, timeout in [('access', 45), ('shell', 90)]:
+        status = desktop_status()
+        if status != DesktopStatus.READY:
+            print(DEFERRED_DESKTOP_EXITS[status])
+            raise SystemExit(status)
+        subprocess.run([PROBE, mode, ROOT / 'vendor/rune/crates/rune/assets'], timeout=timeout, check=True)

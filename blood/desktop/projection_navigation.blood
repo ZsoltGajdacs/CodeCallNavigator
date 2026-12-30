@@ -1,7 +1,7 @@
 namespace ccn_desktop
 
 pub enum ProjectionAction {
-    GroupBy(Grouping), Expand(str), Drill(SavedFocus), Overview,
+    GroupBy(Grouping), Expand(str), Drill(SavedFocus), Overview, CollapseAll,
     Depth(u64), Direction(FlowDirection), Filters(SavedFilter),
     Path(Option<str>, Option<str>, bool), Page(u64),
 }
@@ -89,6 +89,10 @@ priv fn projection_action(mut desk: Desktop, action: ProjectionAction) -> bool {
             reset_focus(mut nav)
         },
         .Overview => reset_focus(mut nav),
+        .CollapseAll => {
+            reset_focus(mut nav)
+            nav.expanded.clear()
+        },
         .Expand(key) => {
             if !has_group(loaded.inventory, key) { return false }
             if nav.expanded.contains(key) { nav.expanded.retain { item => item != key } }

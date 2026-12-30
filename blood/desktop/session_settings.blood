@@ -110,13 +110,11 @@ priv fn settings_cargo(n: std.json.DocNode) -> Option<CargoSettings> {
         target_triple: move options.target_triple })
 }
 
-priv fn settings_width(n: std.json.DocNode, key: str, fallback: f64, minimum: f64, maximum: f64) -> f64 {
-    let field = n.get(key) ?? return fallback
-    let value = field.as_f64() ?? return fallback
-    if !value.is_finite() { return fallback }
-    if value < minimum { return minimum }
-    if value > maximum { return maximum }
-    value
+priv fn settings_width(n: std.json.DocNode, key: str, range: PaneRange) -> f64 {
+    let field = n.get(key) ?? return range.initial
+    let value = field.as_f64() ?? return range.initial
+    if !value.is_finite() { return range.initial }
+    std.f64.clamp(value,range.minimum,range.maximum)
 }
 
 priv fn restore_settings(root: std.json.DocNode, context: Option<Descriptor>) -> ProjectSettings {
@@ -139,8 +137,8 @@ priv fn restore_settings(root: std.json.DocNode, context: Option<Descriptor>) ->
         if root.get("cargo_options") is .Some(cargo) { settings.cargo_options = settings_cargo(cargo) }
     }
     if root.get("presentation") is .Some(prefs) && prefs.is_object() {
-        settings.sidebar_width = settings_width(prefs, "sidebar_width", 280.0, 240.0, 400.0)
-        settings.inspector_width = settings_width(prefs, "inspector_width", 300.0, 260.0, 420.0)
+        settings.sidebar_width = settings_width(prefs, "sidebar_width", pane_range(.Files))
+        settings.inspector_width = settings_width(prefs, "inspector_width", pane_range(.Inspector))
         if prefs.get("sidebar_open") is .Some(value) { settings.sidebar_open = value.as_bool() ?? true }
         if prefs.get("inspector_open") is .Some(value) { settings.inspector_open = value.as_bool() ?? true }
     }

@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-30T14:39:59Z'
+updated_date: '2026-12-30T16:15:51Z'
 ---
 ## TASK-151 workspace
 
@@ -116,3 +116,11 @@ The UI package has the scheduler ceiling required for composition. Its only prod
 ccn_ui uses the pinned ui and svg packages for presentation. Only ui gets the live relayout callback. The sole application bridge reads effective AppKit appearance. Remove it when Window follows system appearance and the light to dark to light desktop probe passes without polling. The probe changes only its own application appearance. Linux headless tests supply both palettes directly.
 
 Keep the styled View controls until ui.kit reproduces the Rune spacing, state colors, font sizes, icon paths and focus order. Use the existing MenuState and TextField editing paths. Use LengthLimit only where a reference field imposes a length limit. A new cap would change accepted paths or source text. Compare measured Inter and system monospace text with the Metal control sheet before changing shaping. Return only desktop TextMetrics across the boundary. Keep accessibility names on actionable nodes. Replace selectable buttons with radio semantics once the native bridge preserves names and selection.
+
+## TASK-196 Native workspace shell
+
+ccn_ui.main opens the Blood standard window. For a development build pass the CLI executable, an absolute independent Blood workspace database path and the Rune assets directory in that order. From the repository root the defaults are ccnavigator on PATH, a dedicated hidden SQLite database under HOME, and vendor/rune/crates/rune/assets. Desktop resolves launch arguments. Presentation passes only measurements, logical dimensions and typed actions back to the desktop owner. Use the same caller thread for the desktop callback and the window. Blood 0.0.28 needs @inline on with_desktop to distinguish the synchronous callback from its explicitly forked worker lanes. Recheck that annotation on compiler updates.
+
+Retain the standard SDK menus, input and clipboard routing, scrollers, full screen and live resize. Recheck the AppKit bridge when the window API exposes reduced motion, titlebar safe area and a draggable identity strip. The small Linux fallback exists for headless builds. Replacement requires the same AppKit and paired layout cases, including no inset during full screen and a restored inset afterward. The UI owns drag capture. Desktop owns widths, history isolation, visibility and constraints. The 48 pt allowance belongs only to the width budget. The reference has no extra vertical strip.
+
+Wire each subsequent feature into its own view and route. TASK-197 owns folder choice, project and analysis popovers. TASK-200 owns the rendered scene and graph controls. TASK-202 fills Files, Inspector and symbol search. TASK-207 owns the comparison workspace. Empty containers are shell coverage only.

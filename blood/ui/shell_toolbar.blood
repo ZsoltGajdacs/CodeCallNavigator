@@ -1,0 +1,152 @@
+namespace ccn_ui
+
+priv fn band_style(mut v:ui.View<ShellMsg>, p:Palette) -> ui.StyleId {
+    let bg = ink(p.bg_base)
+    v.style(ui.Style { bg:.Some(bg),border_w:1.0,border:.Some(overlay(bg,ink(p.border_muted))) })
+}
+
+priv fn identity(s:Shell,mut v:ui.View<ShellMsg>) {
+    let p = palette(s.dark)
+    let style = band_style(mut v,p)
+    let pad = ui.Insets { left:if s.inset > 8.0 { s.inset+12.0 } else { 20.0 },right:20.0,top:0.0,bottom:0.0 }
+    v.row("workspace-identity-band",ui.Box { style,h:.Fixed { pt:42.0 },pad,gap:12.0,align:.Center }) { mut v =>
+        v.image("file-code",ui.Size.new(18.0,18.0),s.icons.file_code)
+        v.decorative()
+        let title = v.style(ui.Style { font:ui.Font { size_pt:15.0,..font(.Heading) },color:.Some(ink(p.text_base)) })
+        v.text("application-title","CodeCallNavigator",title)
+        if !s.phase.is_empty() {
+            v.row("titlebar-activity",ui.Box { gap:10.0,align:.Center }) { mut v =>
+                let line = v.style(ui.Style { bg:.Some(ink(p.border_strong)) })
+                v.rect("divider",ui.Box { style:line,w:.Fixed { pt:1.0 },h:.Fixed { pt:20.0 } })
+                if !s.failed && !s.reduced { ui.kit.spinner(mut v,"progress",18.0,ink(p.text_accent)) }
+                let text = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+                v.text_box("titlebar-progress",s.phase,.Fill,.Hug,text)
+                v.describe_live_polite()
+            }
+        }
+    }
+}
+
+priv fn pane_toggle(s:Shell,mut v:ui.View<ShellMsg>,files:bool,close:bool) {
+    let key = if files { if close { "close-files" } else { "drawer-repository" } }
+        else if close { "close-inspector" } else { "toggle-inspector" }
+    let label = if files { if close { "Close Files" } else { "Files" } }
+        else if close { "Close Inspector" } else { "Inspector" }
+    let open = if files { s.files > 0.0 } else { s.inspector > 0.0 }
+    let spec = ActionSpec { kind:.Quiet,size:.ExtraLarge,selected:open }
+    let image = if files { s.icons.files } else { s.icons.inspector }
+    icon_action(mut v,palette(s.dark),key,label,image,spec,.Toggle(files))
+}
+
+priv fn pane_header(s:Shell,mut v:ui.View<ShellMsg>,files:bool) {
+    let p = palette(s.dark)
+    let key = if files { "files-header" } else { "inspector-header" }
+    v.row(key,ui.Box { h:.Fixed { pt:56.0 },pad:ui.Insets.xy(SPACE,0.0),align:.Center }) { mut v =>
+        let title = v.style(ui.Style { font:font(.Heading),color:.Some(ink(p.text_base)) })
+        v.text_box("title",if files { "Files" } else { "Inspector" },.Fill,.Hug,title)
+        v.describe_heading()
+        if files {
+            icon_action(mut v,p,"explorer-refresh","Refresh files",s.icons.refresh,ActionSpec { kind:.Quiet,size:.Large },.RefreshFiles)
+        }
+        pane_toggle(s,mut v,files,true)
+    }
+}
+
+priv fn navigation_band(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
+    v.row("graph-toolbar",ui.Box { h:.Fixed { pt:36.0 },gap:4.0,align:.Center }) { mut v =>
+        let spec = ActionSpec { kind:.Quiet,size:.ExtraLarge,disabled:!s.back }
+        icon_action(mut v,p,"back","Back",s.icons.back,spec,.Back)
+        icon_action(mut v,p,"forward","Forward",s.icons.forward,ActionSpec { disabled:!s.forward,..spec },.Forward)
+        let clip = v.style(ui.Style { clip_children:true })
+        v.row("workspace-breadcrumb",ui.Box { h:.Fixed { pt:20.0 },style:clip,gap:10.0,align:.Center }) { mut v =>
+            let base = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+            if s.selected_label.is_empty() {
+                v.text_box("overview-label","Overview",.Fill,.Fixed { pt:20.0 },base)
+            } else {
+                let muted = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
+                let faint = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_faint)) })
+                v.row("container",ui.Box { max_w:160.0 }) { mut v => v.text_box("name",s.container,.Fill,.Hug,muted) }
+                v.text("separator","/",faint)
+                v.row("selection",ui.Box { max_w:200.0 }) { mut v => v.text_box("name",s.selected_label,.Fill,.Hug,base) }
+            }
+        }
+        let ghost = ActionSpec { kind:.Ghost }
+        action(mut v,p,"overview","Overview",ghost,.Overview)
+        action(mut v,p,"compare-flows","Compare flows",ActionSpec { kind:.Outline },.Compare)
+        action(mut v,p,"collapse-all","Collapse all",ghost,.Collapse)
+    }
+}
+
+@derive(Copy)
+priv enum ToolbarItem { Project, Search, Filters }
+
+// The project title and breadcrumb can shrink. Keep the fixed command
+// labels and the pane toggles reachable at the minimum window width.
+priv fn project_limit(mut v:ui.View<ShellMsg>, changed:bool) -> f32 {
+    let remaining = v.width() - 32.0 - 5.0*8.0 - 4.0*36.0 - 5.0*4.0
+        - 3.0*24.0 - 3.0*(36.0+16.0+6.0) - 26.0 - 18.0 - (if changed { 13.0 } else { 0.0 })
+    for name in ["Overview","Compare flows","Collapse all","Find a symbol…","Filters"] {
+        remaining -= v.measure_text(name,font(.Medium))
+    }
+    remaining -= v.measure_text("⇧ ⇧",font(.Small))
+    if remaining < 32.0 { 32.0 } else if remaining > 160.0 { 160.0 } else { remaining }
+}
+
+priv fn toolbar_item(s:Shell, mut v:ui.View<ShellMsg>, p:Palette, item:ToolbarItem) {
+    let key = match item { .Project => "project-picker-trigger", .Search => "open-search", .Filters => "graph-filters" }
+    let title = match item {
+        .Project => if s.project.is_empty() { "Open project…" } else { s.project.clone() }
+        .Search => "Find a symbol…"
+        .Filters => "Filters"
+    }
+    let st = action_style(p,ActionSpec { size:.ExtraLarge,kind:.Outline },v.scope_id().child(key),false)
+    let style = v.style(ui.Style { pad:ui.Insets.xy(18.0,0.0),..st })
+    let title_width = if item is .Project {
+        let limit = project_limit(mut v,s.filters_changed)
+        let measured = v.measure_text(title,font(.Medium))
+        if measured < limit { measured } else { limit }
+    } else { 0.0 }
+    let color = ink(p.text_base)
+    v.row(key,ui.Box { style,w:.Hug,h:.Fixed { pt:36.0 },gap:6.0,align:.Center }) { mut v =>
+        match item {
+            .Project => v.system_symbol("icon","folder",16.0,14.0,ui.FACE_REGULAR,.Color { color }),
+            .Search => v.system_symbol("icon","magnifyingglass",16.0,14.0,ui.FACE_REGULAR,.Color { color }),
+            .Filters => v.image("icon",ui.Size.new(16.0,16.0),s.icons.filters),
+        }
+        v.decorative()
+        let text = v.style(ui.Style { font:font(.Medium),color:.Some(color) })
+        let gap:f32 = match item { .Project => 12.0, .Search => 18.0, .Filters => 7.0 }
+        v.row("content",ui.Box { w:.Hug,align:.Center,gap }) { mut v =>
+            if item is .Project {
+                v.text_box("workspace-identity",title,ui.Sizing.fixed(title_width),.Hug,text)
+                v.system_symbol("chevron","chevron.down",14.0,11.0,ui.FACE_REGULAR,.Color { color })
+            } else {
+                v.text("label",title,text)
+                if item is .Search {
+                    let shortcut = v.style(ui.Style { font:font(.Small),color:.Some(color.with_alpha(0.65)) })
+                    v.text("shortcut","⇧ ⇧",shortcut)
+                } else if s.filters_changed {
+                    let dot = v.style(ui.Style { radius:3.0,bg:.Some(ink(p.text_accent)) })
+                    v.rect("filters-changed-dot",ui.Box { style:dot,w:.Fixed { pt:6.0 },h:.Fixed { pt:6.0 } })
+                }
+            }
+        }
+        v.decorative()
+    }
+    let message:ShellMsg = match item { .Project => .Project, .Search => .Search, .Filters => .Filters }
+    v.on_click(move message)
+    v.describe_label(title)
+}
+
+priv fn toolbar(s:Shell,mut v:ui.View<ShellMsg>) {
+    let p = palette(s.dark)
+    let style = band_style(mut v,p)
+    v.row("workspace-action-band",ui.Box { style,h:.Fixed { pt:48.0 },pad:ui.Insets.xy(16.0,0.0),gap:8.0,align:.Center }) { mut v =>
+        toolbar_item(s,mut v,p,.Project)
+        pane_toggle(s,mut v,true,false)
+        navigation_band(s,mut v,p)
+        toolbar_item(s,mut v,p,.Search)
+        toolbar_item(s,mut v,p,.Filters)
+        pane_toggle(s,mut v,false,false)
+    }
+}

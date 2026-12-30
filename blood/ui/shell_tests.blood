@@ -1,0 +1,119 @@
+namespace ccn_ui
+
+priv fn shell_step(mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut sh:ui.Window,mut desk:ccn_desktop.Desktop) {
+    apply_shell(mut s,mut desk)
+    let size = scene.vp()
+    let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(size.w.to_f64())))
+    let view = ccn_desktop.publish(desk,ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:1.0,now_ms:s.now_ms },
+        ccn_desktop.TextMetrics { width:80.0,ascent:14.0,descent:3.0 })
+    view.with({ v => sync_shell(mut s,v) })
+    ccn_desktop.release_view(move view)
+    place_popup(mut s,mut scene)
+    scene.invalidate()
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+}
+
+test "shell consumes constrained desktop geometry and both panel buttons address the same pane" {
+    for width in [1050.0f32,1420.0f32,2100.0f32] {
+        let s = Shell {}
+        let scene = ui.Scene.open<ShellMsg>(512,width,680.0)
+        let sh = ui.Window.headless(.Light)
+        let desk = ccn_desktop.desktop()
+        shell_step(mut s,mut scene,mut sh,mut desk)
+        let .Some(canvas) = scene.rect_of(canvas_id()) else { assert false; return }
+        assert canvas.y == 90.0 && canvas.h == 590.0
+        assert canvas.x == s.files && canvas.w == width-s.files-s.inspector
+        let .Some(footer) = scene.rect_of(shell_floating_id(canvas_id()).child("footer-slot").child("floating-graph-controls")) else { assert false; return }
+        assert footer.h == (if width == 1050.0 { 78.0 } else { 44.0 })
+        assert footer.x >= canvas.x && footer.x+footer.w <= canvas.x+canvas.w
+        let close = split_id().child("panes").child("drawer").child("files-header").child("close-files").child("action")
+        scene.input_with(mut s,.Activate { id:close },draw_shell,on_shell)
+        shell_step(mut s,mut scene,mut sh,mut desk)
+        assert s.files == 0.0 && s.inspector > 0.0
+        let toggle = band_id().child("drawer-repository").child("action")
+        scene.input_with(mut s,.Activate { id:toggle },draw_shell,on_shell)
+        shell_step(mut s,mut scene,mut sh,mut desk)
+        assert s.files == canvas.x && s.inspector > 0.0
+    }
+}
+
+test "Files divider captures through collapse and reverses then double click resets without changing history" {
+    let s = Shell { now_ms:1000 }
+    let scene = ui.Scene.open<ShellMsg>(512,1420.0,900.0)
+    let sh = ui.Window.headless(.Light)
+    let desk = ccn_desktop.desktop()
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    let grip = split_id().child("files-grip").child("divider")
+    let .Some(box) = scene.rect_of(grip) else { assert false; return }
+    assert box.w == 6.0 && box.x == 277.0 && box.h == 810.0
+    scene.input_with(mut s,.Down { x:280.0,y:300.0 },draw_shell,on_shell)
+    scene.input_with(mut s,.Move { x:100.0,y:300.0 },draw_shell,on_shell)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.drag.is_some() && s.files == 0.0
+    scene.input_with(mut s,.Move { x:350.0,y:300.0 },draw_shell,on_shell)
+    scene.input_with(mut s,.Up { x:350.0,y:300.0 },draw_shell,on_shell)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.drag.is_none() && s.files == 350.0 && s.inspector == 300.0
+    for _ in 0..2 {
+        s.now_ms += 100
+        scene.input_with(mut s,.Down { x:350.0,y:300.0 },draw_shell,on_shell)
+        scene.input_with(mut s,.Up { x:350.0,y:300.0 },draw_shell,on_shell)
+        shell_step(mut s,mut scene,mut sh,mut desk)
+    }
+    assert s.files == 280.0 && !s.back && !s.forward
+}
+
+test "shell shortcuts toggle Files and restore focus after closing an anchored popover" {
+    let s = Shell {}
+    let scene = ui.Scene.open<ShellMsg>(512,1050.0,680.0)
+    let sh = ui.Window.headless(.Dark)
+    let desk = ccn_desktop.desktop()
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    scene.input_with(mut s,.Key { key:.Tab },draw_shell,on_shell)
+    let project = popup_trigger(.Project)
+    assert scene.focused() == project
+    scene.input_with(mut s,.Key { key:.Enter },draw_shell,on_shell)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.popup == .Project
+    let .Some(panel) = scene.rect_of(ui.key("root").child("overlay").child("placement").child("panel")) else { assert false; return }
+    assert panel.x == s.anchor.x && panel.y == s.anchor.y+s.anchor.h+12.0
+    scene.input_with(mut s,.Key { key:.Escape },draw_shell,on_shell)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.popup == .None
+    assert scene.focused() == project
+    scene.input_with(mut s,.Key { key:.Char { ch:'s' },mods:ui.Mods { cmd:true,ctrl:true } },draw_shell,on_shell)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.files == 0.0
+    scene.input_with(mut s,.Key { key:.Char { ch:'b' },mods:ui.Mods { cmd:true,shift:true } },draw_shell,on_shell)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.files == 267.0
+}
+
+test "startup events cannot discard a pending restore or save defaults over a failed session" {
+    let desk = ccn_desktop.desktop()
+    assert ccn_desktop.dispatch(mut desk,.Restore)
+    let s = Shell { revision:desk.version(),restoring:true }
+    s.actions.push(.Shell(.Toggle(.Files)))
+    apply_shell(mut s,mut desk)
+    assert desk.version() == s.revision && s.actions.is_empty()
+    s.restoring = false
+    s.failed = true
+    s.actions.push(.Shell(.Resize(.Inspector,410.0)))
+    apply_shell(mut s,mut desk)
+    assert desk.version() == s.revision && s.actions.is_empty()
+}
+
+test "Inspector drag uses signed travel and a cancelled drag restores its starting width" {
+    let desk = ccn_desktop.desktop()
+    let s = Shell {}
+    let scene = ui.Scene.open<ShellMsg>(512,1420.0,900.0)
+    let sh = ui.Window.headless(.Light)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    scene.input_with(mut s,.Down { x:1120.0,y:300.0 },draw_shell,on_shell)
+    scene.input_with(mut s,.Move { x:1030.0,y:300.0 },draw_shell,on_shell)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.inspector == 390.0 && s.files == 280.0
+    scene.input_with(mut s,.Cancel,draw_shell,on_shell)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.inspector == 300.0 && s.drag.is_none()
+}

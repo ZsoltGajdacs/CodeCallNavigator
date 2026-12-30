@@ -32,6 +32,13 @@ priv fn pump_open(mut desk: Desktop, workers: Workers, engine: str) {
 
 priv fn pump_desktop(mut desk: Desktop, engine: str, lane: StoreLane, monitor: Monitor, workers: Workers) {
     if desk.closing { return }
+    if desk.store.draining {
+        pump_storage(mut desk,lane)
+        if desk.store.active.is_some() && lane.completed.recv_timeout(10000000) is .Ok(done) {
+            let _ = accept_storage(mut desk,move done)
+        }
+        return
+    }
     let epoch = desk.epoch
     pump_storage(mut desk,lane)
     if desk.epoch != epoch {
@@ -51,6 +58,9 @@ pub bundle DesktopHost = { Processes, SessionDb, std.sys.SystemFs, std.tasks.Poo
 /// Own the workers for the lifetime of one desktop. The caller pumps its
 /// single owner on the event loop. Leaving the scope closes and joins all
 /// lanes and returns a nonzero status on child cleanup failure.
+// The callback runs synchronously on the caller. Only the explicit worker
+// forks may cross threads. Keep main-thread window services on the caller.
+@inline
 pub fn with_desktop(engine: str, path: str, body: ((mut Desktop) -> ()) -> u8 from { body }) -> u8 needs { DesktopHost } {
     if engine.is_empty() || engine.contains("\0") || !path.starts_with("/") || path.contains("\0") { return 2 }
     with_storage(StoreTarget { engine:engine.clone(),path:path.clone() },{ lane =>

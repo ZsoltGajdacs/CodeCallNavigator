@@ -12,6 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
+    Shell(ShellAction),
     Theme(Theme), Hover(Point), LeaveCanvas,
     Comparison(ComparisonAction), Flow(FlowAction), Explorer(ExplorerAction), Lookup(LookupAction), Source(SourceAction),
     Canvas(CanvasAction), Connection(ConnectionAction), Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
@@ -28,6 +29,7 @@ pub struct OpenFailure { project: str, message: str }
 // The active project remains usable while a different one is opening.
 // A request never owns a pointer into the frame that started it.
 pub struct Desktop {
+    priv window_width: f64 = 1420.0
     priv theme: Theme = .System
     priv pointer: Option<Point> = .None
     priv panel_revision: u64 = 0
@@ -80,6 +82,8 @@ pub fn desktop() -> Desktop {
     Desktop { settings: default_settings(), navigation: default_navigation(), roots: Vec.new<RootPath>(), here: Location {}, past: Vec.new<ProjectionRequest>(), future: Vec.new<ProjectionRequest>() }
 }
 
+pub fn Desktop.version(desk: Desktop) -> u64 { desk.revision }
+
 priv fn begin_open(mut desk: Desktop, path: str) -> bool {
     if path.contains("\0") || !path.starts_with("/") { return false }
     desk.ticket += 1
@@ -118,6 +122,7 @@ priv fn visit(mut desk: Desktop, move next: Location) {
 }
 
 priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
+    if action is .Shell(command) { return shell_action(mut desk,command) }
     if action is .Theme(theme) {
         if desk.theme == theme { return false }
         desk.theme = theme
@@ -250,6 +255,7 @@ pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
         },
         _ => {},
     }
+    preserve_restore(mut desk,action)
     desk.revision += 1
     true
 }

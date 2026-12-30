@@ -1,0 +1,29 @@
+namespace ccn_desktop
+
+// Resolve developer launch arguments outside the presentation package.
+// A dedicated workspace keeps the Rust application and Blood independent.
+pub bundle LaunchHost = { std.sys.Env }
+pub struct Launch { engine:str, workspace:str, fonts:str }
+
+pub fn launch() -> Option<Launch> needs { LaunchHost } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let engine = std.sys.Env.arg(0) ?? "ccnavigator"
+    let workspace = std.sys.Env.arg(1) ?? "${home}/.codecallnavigator-blood.sqlite3"
+    let fonts = std.sys.Env.arg(2) ?? "vendor/rune/crates/rune/assets"
+    if home.is_empty() && std.sys.Env.arg(1).is_none() { return .None }
+    if engine.is_empty() || !workspace.starts_with("/") || fonts.is_empty() { return .None }
+    .Some(Launch { engine,workspace,fonts })
+}
+
+// A final drag or toggle can arrive in the same event batch as Close.
+// Drain only pending storage work before the owner tears down its lanes.
+pub fn finish_writes(mut desk:Desktop,pump:(mut Desktop) -> ()) -> bool {
+    if storage_reading(desk.store) { return true }
+    desk.store.draining = true
+    let start = std.perf.now_ns()
+    while storage_busy(desk.store) {
+        pump(mut desk)
+        if (std.perf.now_ns()-start)/1000000 > 10000 { return false }
+    }
+    desk.store.error.is_none()
+}

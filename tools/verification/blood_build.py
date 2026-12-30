@@ -390,10 +390,11 @@ if __name__ == '__main__':
         workspace = scratch / 'control-workspace'
         stage_desktop(workspace)
         shutil.copyfile(ROOT / 'tools/verification/ui_controls.blood', workspace / 'ui/main.blood')
+        shutil.copyfile(ROOT / 'tools/verification/ui_shell_probe.blood', workspace / 'ui/shell_probe.blood')
         shutil.copyfile(ROOT / 'tools/verification/ui_access.m', workspace / 'ui/ui_access.m')
         manifest = workspace / 'ui/package.blood'
         manifest.write_text(manifest.read_text().replace(
-            '["ccn_system_dark"]', '["ccn_system_dark", "ccn_probe_appearance", "ccn_probe_controls"]'
+            '["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset"]', '["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_probe_appearance", "ccn_probe_controls", "ccn_probe_shell"]'
         ).replace('["appearance.m"]', '["appearance.m", "ui_access.m"]'))
         from blood_controls_desktop_acceptance import retain
         probe = Path(os.environ['CARGO_TARGET_DIR']) / 'ui-controls'

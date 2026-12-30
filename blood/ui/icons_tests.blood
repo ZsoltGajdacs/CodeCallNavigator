@@ -1,8 +1,8 @@
 namespace ccn_ui
 
-test "Rune icons produce eleven distinct transparent masks at 1x and 2x with straight RGBA tint" {
+test "Rune icons produce twelve distinct transparent masks at 1x and 2x with straight RGBA tint" {
     let glyphs: Vec<Glyph> = [.ArrowLeft, .ArrowRight, .Minus, .Plus, .LayoutRight, .LayoutLeft,
-        .Refresh, .Sliders, .Expand, .CodeSlash, .ChevronRight]
+        .Refresh, .Sliders, .Expand, .CodeSlash, .ChevronRight, .FileCode]
     for side in [20u64, 40u64] {
         let images: Vec<Vec<u8>> = []
         for glyph in glyphs {
@@ -25,7 +25,7 @@ test "Rune icons produce eleven distinct transparent masks at 1x and 2x with str
                 images.push(image.pixels.clone())
             }
         }
-        assert images.len() == 11
+        assert images.len() == 12
     }
 }
 

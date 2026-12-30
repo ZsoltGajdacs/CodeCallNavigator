@@ -1,0 +1,51 @@
+namespace ccn_ui
+
+@derive(Copy)
+priv struct ShellIcons {
+    files:ui.ImageId = ui.ImageId.none()
+    inspector:ui.ImageId = ui.ImageId.none()
+    back:ui.ImageId = ui.ImageId.none()
+    forward:ui.ImageId = ui.ImageId.none()
+    refresh:ui.ImageId = ui.ImageId.none()
+    filters:ui.ImageId = ui.ImageId.none()
+    code:ui.ImageId = ui.ImageId.none()
+    file_code:ui.ImageId = ui.ImageId.none()
+    fit:ui.ImageId = ui.ImageId.none()
+    plus:ui.ImageId = ui.ImageId.none()
+    minus:ui.ImageId = ui.ImageId.none()
+    activity:ui.ImageId = ui.ImageId.none()
+}
+
+priv fn shell_images(i:ShellIcons) -> Vec<ui.ImageId> {
+    [i.files,i.inspector,i.back,i.forward,i.refresh,i.filters,i.code,i.file_code,i.fit,i.plus,i.minus,i.activity]
+}
+
+priv fn free_icons(mut sh:ui.Window,i:ShellIcons) needs { ui.WindowHost } {
+    for id in shell_images(i) {
+        if !id.is_none() { sh.release_image(id) }
+    }
+}
+
+priv fn load_icons(mut sh:ui.Window, mut s:Shell, scale:u64) -> bool needs { ui.WindowHost } {
+    let p = palette(s.dark)
+    let i = ShellIcons {
+        files:upload_icon(mut sh,.LayoutLeft,18*scale,if s.files>0.0 { p.text_base } else { p.text_muted })
+        inspector:upload_icon(mut sh,.LayoutRight,18*scale,if s.inspector>0.0 { p.text_base } else { p.text_muted })
+        back:upload_icon(mut sh,.ArrowLeft,18*scale,p.text_muted)
+        forward:upload_icon(mut sh,.ArrowRight,18*scale,p.text_muted)
+        refresh:upload_icon(mut sh,.Refresh,16*scale,p.text_muted)
+        filters:upload_icon(mut sh,.Sliders,16*scale,p.text_base)
+        code:upload_icon(mut sh,.CodeSlash,16*scale,p.text_base)
+        file_code:upload_icon(mut sh,.FileCode,18*scale,p.text_base)
+        fit:upload_icon(mut sh,.Expand,16*scale,p.text_base)
+        plus:upload_icon(mut sh,.Plus,16*scale,p.text_muted)
+        minus:upload_icon(mut sh,.Minus,16*scale,p.text_muted)
+        activity:upload_icon(mut sh,.Refresh,24*scale,p.text_accent)
+    }
+    for id in shell_images(i) {
+        if id.is_none() { free_icons(mut sh,i); return false }
+    }
+    free_icons(mut sh,s.icons)
+    s.icons = i
+    true
+}

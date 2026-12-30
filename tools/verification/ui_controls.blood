@@ -99,6 +99,7 @@ priv fn capture_sheet(path: str, fonts: str, scale: u64, dark: bool, mut report:
 }
 
 priv extern service Probe {
+    fn shell(step:u64,width:u64,height:u64) -> u64 = "ccn_probe_shell"
     fn appearance(dark: u64) -> u64 = "ccn_probe_appearance"
     fn controls(dark: u64) -> u64 = "ccn_probe_controls"
 }
@@ -137,6 +138,10 @@ priv fn verify_access(fonts: str) -> u8 needs { ui.WindowHost, Appearance, Probe
 
 pub fn main() -> u8 needs { std.sys.Stdio,std.sys.Env } {
     let path = std.sys.Env.arg(0) ?? return 2
+    if path == "shell" {
+        let assets = std.sys.Env.arg(1) ?? return 3
+        return provide { ui.WindowHost,Appearance,Probe } { verify_window(assets) }
+    }
     if path == "access" {
         let assets = std.sys.Env.arg(1) ?? return 3
         return provide { ui.WindowHost, Appearance, Probe } { verify_access(assets) }
@@ -144,6 +149,11 @@ pub fn main() -> u8 needs { std.sys.Stdio,std.sys.Env } {
     let scale:u64 = if std.sys.Env.arg(1) == .Some("2") { 2 } else { 1 }
     let dark = std.sys.Env.arg(2) == .Some("dark")
     let fonts = std.sys.Env.arg(3) ?? return 3
+    if std.sys.Env.arg(4) is .Some(w) {
+        let width = std.num.parse_u64(w) ?? return 4
+        let height = std.num.parse_u64(std.sys.Env.arg(5) ?? "") ?? return 5
+        return provide { ui.WindowHost } { probe_shell(path,fonts,width,height,dark,scale) }
+    }
     let report = SheetMetrics {}
     let status = provide { ui.WindowHost } { capture_sheet(path,fonts,scale,dark,mut report) }
     if status != 0 { return status }

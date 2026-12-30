@@ -32,6 +32,7 @@ priv struct ViewStamps {
 }
 
 pub struct Prepared {
+    shell: ShellView
     graph: std.sync.Shared<GraphView>
     world: std.sync.Shared<WorldView>
     panels: std.sync.Shared<BrowseView>
@@ -131,7 +132,7 @@ priv fn assemble_view(desk: Desktop, frame: Frame, metrics: TextMetrics, reused:
     nav.camera = desk.camera
     std.sync.Shared.new(Prepared { graph, world, panels, flow, comparison, reused, stamps:view_stamps(desk),
         viewport:desk.canvas.view, visible, paint_offset:Point { x:desk.camera.x-desk.canvas.paint_origin.x, y:desk.camera.y-desk.canvas.paint_origin.y }, active:motion_active(desk.canvas.motion),
-        pending:desk.canvas.pending, theme:desk.theme, hover:current_hover(desk),
+        pending:desk.canvas.pending, theme:desk.theme, shell:shell_view(desk), hover:current_hover(desk),
         projection_error: desk.projection_error.clone(), grouping: desk.grouping,
         builds: build_view(desk), refresh: refresh_view(desk), settings: desk.settings.clone(), navigation: nav,
         saving: storage_busy(desk.store), retained: desk.store.marker.is_some(), storage_error: desk.store.error.clone(),

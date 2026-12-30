@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T15:42:28Z'
+updated_date: '2026-12-30T18:40:40Z'
 ---
 ## TASK-150 reference and restore
 
@@ -679,3 +679,11 @@ Compare text ink independently in the 640 × 360 pt sheets. Use logical x, y, wi
 Approved raster tolerance for TASK-195 is at most 1 pt of vertical ink displacement on control labels and 2 pt on standalone text. Recheck both scales and themes in TASK-208. This tolerance applies only to raster variation.
 
 Verification from 28fdbea passed all 80 macOS stages, including the native AX and appearance gate and paired control sheet. Both Linux ARM64 phases passed on matching code. TASK-195 records timings and the source snapshot. TASK-196 owns mounting these controls in the production shell.
+
+## TASK-196 · Native shell, panes and cached workspace
+
+The shell, panes and cached workspace cases passed from 268d5a6. Compare the empty Rune and Blood shells at 1050 × 680, 1420 × 900, 1717 × 1341 and 2100 × 900 in both appearances at 1× and the narrow dark case at 2×. The paired gate checks element bounds to half a physical pixel. The 48 pt allowance belongs to the pane width budget. The Rust shell draws no separate rail.
+
+On macOS changes-2c0qd8bt passed 69 stages and deferred four while locked. Changes-uhu_246w passed all four on the same packages, including the native Blood window, menu and accessibility checks, resize, full screen and return, keyboard routing and focus restoration. The window probe mounts the production view with controlled state. The independent real SQLite restart test covers saved pane widths and visibility using both CLIs. Linux arm64 passed both phases. See TASK-196 for timing and doc-38 for the titlebar, appearance and motion adapters.
+
+Review the lighter text, platform icon substitutions and shadow differences again in TASK-208. Project, filter, search and activity content belongs to the feature cases that follow. The native shell result does not qualify project loading or canvas interaction.

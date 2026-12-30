@@ -106,7 +106,15 @@ class DesktopSession(AnalysisFixture, unittest.TestCase):
                     db.commit()
                 self.check_view(self.invoke(engine, path), '/latest', False)
                 self.check_view(self.invoke(engine, path, mode='save'), '/latest', True)
-                self.check_view(self.invoke(engine, path), '/latest', True)
+                baseline = self.invoke(engine, path)
+                self.check_view(baseline, '/latest', True)
+                # A separate process must restore the hidden inspector's last drag
+                # width without restoring the previous window size or losing cache.
+                self.assertEqual((baseline['files'], baseline['inspector']), (352, 300))
+                expected = baseline | dict(sidebar_width=325, files=325, inspector_width=369,
+                                           inspector_open=False, inspector=0)
+                self.assertEqual(self.invoke(engine, path, mode='panes'), expected | dict(window_width=1200))
+                self.assertEqual(self.invoke(engine, path), expected)
                 self.verify_untouched()
 
     def test_reject_foreign_formats_and_failed_save(self):

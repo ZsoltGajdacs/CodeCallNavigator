@@ -466,28 +466,41 @@ fn reference_metrics(runtime: &mut Runtime<State>, dark: bool, scale: f32) -> se
     serde_json::json!({"dark": dark, "scale": scale, "bounds": bounds, "labels": labels})
 }
 
-fn blood_control_capture(output: &Path, theme: &str, scale: u32) -> serde_json::Value {
+fn blood_control_capture(
+    output: &Path,
+    theme: &str,
+    scale: u32,
+    window: Option<(u32, u32)>,
+) -> serde_json::Value {
     let binary =
         std::path::PathBuf::from(std::env::var_os("CARGO_TARGET_DIR").unwrap()).join("ui-controls");
-    let base = output.join(format!("blood-controls-{theme}-{scale}x"));
+    let (width, height) = window.unwrap_or((640, 360));
+    let base = output.join(match window {
+        Some(_) => format!("blood-empty-{theme}-{width}x{height}-{scale}x"),
+        None => format!("blood-controls-{theme}-{scale}x"),
+    });
     let image = base.with_extension("png");
-    let run = std::process::Command::new(binary)
+    let mut command = std::process::Command::new(binary);
+    command
         .arg(&image)
         .arg(scale.to_string())
         .arg(theme)
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/rune/crates/rune/assets"))
-        .output()
-        .unwrap();
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/rune/crates/rune/assets"));
+    if window.is_some() {
+        command.arg(width.to_string()).arg(height.to_string());
+    }
+    let run = command.output().unwrap();
     assert!(
         run.status.success(),
-        "Blood offscreen capture {theme} {scale}x: {} {}",
+        "Blood offscreen capture {theme} {width}×{height} {scale}x: {} {} {}",
         run.status,
+        String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
     let bytes = fs::read(image).unwrap();
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-    assert_eq!(&bytes[16..20], &(640 * scale).to_be_bytes());
-    assert_eq!(&bytes[20..24], &(360 * scale).to_be_bytes());
+    assert_eq!(&bytes[16..20], &(width * scale).to_be_bytes());
+    assert_eq!(&bytes[20..24], &(height * scale).to_be_bytes());
     let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
     fs::write(
         base.with_extension("json"),
@@ -530,7 +543,7 @@ fn native_metal_control_fidelity_captures() {
                 serde_json::to_vec_pretty(&metrics).unwrap(),
             )
             .unwrap();
-            let blood = blood_control_capture(&output, theme, scale as u32);
+            let blood = blood_control_capture(&output, theme, scale as u32, None);
             for (key, rect) in metrics["bounds"].as_object().unwrap() {
                 let actual = &blood["bounds"][key];
                 assert_eq!(actual.as_array().unwrap().len(), 4);
@@ -565,6 +578,123 @@ fn native_metal_control_fidelity_captures() {
             }
         }
     }
+    empty_workspace_captures(&output);
+}
+
+// Use the production initial state before jobs::setup opens the user's session.
+// The first layout feeds the actual split width and canvas viewport back into
+// the app, which can constrain the panes and change the footer's row count.
+fn empty_workspace_bounds(
+    output: &Path,
+    theme: &str,
+    (width, height): (u32, u32),
+    scale: u32,
+) -> serde_json::Value {
+    let size = (width as f32, height as f32);
+    let dark = theme == "dark";
+    let mut runtime = Runtime::new(State::new(), view::view, size, Env::new(dark, scale as f32));
+    for _ in 0..4 {
+        runtime.frame(1.0 / 60.0);
+        runtime.settle_all();
+    }
+    runtime.frame(0.0);
+    let base = output.join(format!("rune-empty-{theme}-{width}x{height}-{scale}x"));
+    capture(
+        &mut runtime,
+        ((width * scale) as f32, (height * scale) as f32),
+        &base.with_extension("png"),
+    );
+    let mut bounds = serde_json::Map::new();
+    for key in [
+        "workspace-identity-band",
+        "workspace-action-band",
+        "project-picker-trigger",
+        "workspace-identity",
+        "drawer-repository",
+        "graph-toolbar",
+        "back",
+        "forward",
+        "workspace-breadcrumb",
+        "overview",
+        "compare-flows",
+        "collapse-all",
+        "open-search",
+        "graph-filters",
+        "toggle-inspector",
+        "drawer",
+        "close-files",
+        "explorer-refresh",
+        "drawer-scroll",
+        "explorer-filter",
+        "close-inspector",
+        "inspector-scroll",
+        "graph-canvas",
+        "empty-canvas",
+        "floating-controls",
+        "floating-graph-controls",
+        "graph-footer",
+        "status-bar",
+        "activity-details",
+        "view-mode-trigger",
+        "depth-trigger",
+        "direction",
+        "fit",
+        "zoom-in",
+        "zoom-out",
+    ] {
+        let frame = rect(&runtime, key);
+        // The flexible breadcrumb can collapse completely at the minimum width.
+        if key != "workspace-breadcrumb" || frame[2] > 0.0 {
+            assert_inside(frame, [0.0, 0.0, size.0, size.1], key);
+        }
+        bounds.insert(key.to_owned(), serde_json::json!(frame));
+    }
+    let report = serde_json::json!({"dark":dark,"scale":scale,"bounds":bounds});
+    fs::write(
+        base.with_extension("json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    report
+}
+
+fn empty_workspace_captures(output: &Path) {
+    let mut differences = Vec::new();
+    for theme in ["light", "dark"] {
+        for (width, height, scale) in [
+            (1050, 680, 1),
+            (1420, 900, 1),
+            (1717, 1341, 1),
+            (2100, 900, 1),
+            (1050, 680, 2),
+        ] {
+            if theme == "light" && scale == 2 {
+                continue;
+            }
+            let size = (width, height);
+            let reference = empty_workspace_bounds(output, theme, size, scale);
+            let blood = blood_control_capture(output, theme, scale, Some(size));
+            for (key, rect) in reference["bounds"].as_object().unwrap() {
+                let expected: [f32; 4] = serde_json::from_value(rect.clone()).unwrap();
+                let actual: [f32; 4] = serde_json::from_value(blood["bounds"][key].clone())
+                    .unwrap_or_else(|e| panic!("Invalid Blood shell bounds for {key}: {e}"));
+                // Allow half a device pixel of layout rounding. A misplaced
+                // control must fail independently of glyph antialiasing.
+                if expected
+                    .iter()
+                    .zip(actual)
+                    .any(|(a, b)| (a - b).abs() > 0.5 / scale as f32)
+                {
+                    differences.push(format!("{theme} {width}×{height} {scale}x {key}: Rune {expected:?}, Blood {actual:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "Workspace layout differences:\n{}",
+        differences.join("\n")
+    );
 }
 
 /// Risk: clipping, compositing and pixel output cannot be proved by view-tree tests.

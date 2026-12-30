@@ -1,0 +1,200 @@
+namespace ccn_ui
+
+// The shell and its inputs are production code. Only lookup of the public
+// comparison keys and capture of the settled offscreen frame live here.
+@derive(std.Json)
+priv struct ShellReport {
+    bounds: Map<str,Vec<f64>> = Map.new<str,Vec<f64>>()
+}
+
+priv fn shell_probe_bounds(scene:ui.Scene<ShellMsg>,mut report:ShellReport) -> u8 needs { std.sys.Stdio } {
+    let band = band_id()
+    let project = band.child("project-picker-trigger")
+    let navigation = band.child("graph-toolbar")
+    let panes = split_id().child("panes")
+    let drawer = panes.child("drawer")
+    let files_header = drawer.child("files-header")
+    let files = drawer.child("drawer-scroll")
+    let inspector = panes.child("inspector")
+    let inspector_header = inspector.child("inspector-header")
+    let canvas = canvas_id()
+    let workspace = canvas.child("canvas-workspace")
+    let graph = workspace.child("graph-canvas")
+    let floating = shell_floating_id(canvas)
+    let controls = floating.child("footer-slot").child("floating-graph-controls")
+    let footer = controls.child("graph-footer")
+    let controls_scope = shell_scope_id(canvas)
+    let zoom = footer.child("zoom")
+    let status = floating.child("activity-slot").child("status-bar")
+    let activity = shell_activity_id(canvas)
+    let missing = false
+    for (name,id) in [
+        ("application",application_id()),
+        ("workspace-identity-band",application_id().child("workspace-identity-band")),
+        ("workspace-action-band",band),
+        ("project-picker-trigger",project),
+        ("workspace-identity",project.child("content").child("workspace-identity")),
+        ("drawer-repository",band.child("drawer-repository")),
+        ("graph-toolbar",navigation),
+        ("back",navigation.child("back")),
+        ("forward",navigation.child("forward")),
+        ("workspace-breadcrumb",navigation.child("workspace-breadcrumb")),
+        ("overview",navigation.child("overview")),
+        ("compare-flows",navigation.child("compare-flows")),
+        ("collapse-all",navigation.child("collapse-all")),
+        ("open-search",band.child("open-search")),
+        ("graph-filters",band.child("graph-filters")),
+        ("toggle-inspector",band.child("toggle-inspector")),
+        ("drawer",drawer),
+        ("drawer-scroll",files),
+        ("files-header",files_header),
+        ("explorer-refresh",files_header.child("explorer-refresh")),
+        ("close-files",files_header.child("close-files")),
+        ("explorer-filter",files.child("search").child("explorer-filter")),
+        ("explorer-scroll",files.child("explorer-scroll")),
+        ("inspector",inspector),
+        ("inspector-header",inspector_header),
+        ("close-inspector",inspector_header.child("close-inspector")),
+        ("inspector-scroll",inspector.child("inspector-scroll")),
+        ("sidebar-grip",split_id().child("files-grip").child("divider")),
+        ("inspector-grip",split_id().child("inspector-grip").child("divider")),
+        ("canvas",canvas),
+        ("canvas-workspace",workspace),
+        ("graph-canvas",graph),
+        ("empty-canvas",graph.child("empty-canvas")),
+        ("floating-controls",floating),
+        ("floating-graph-controls",controls),
+        ("graph-footer",footer),
+        ("view-mode-trigger",controls_scope.child("view-mode-trigger")),
+        ("direction",controls_scope.child("direction")),
+        ("depth-trigger",controls_scope.child("depth-trigger")),
+        ("fit",zoom.child("fit")),
+        ("zoom-in",zoom.child("zoom-in")),
+        ("zoom-out",zoom.child("zoom-out")),
+        ("status-bar",status),
+        ("activity-details",activity),
+        ("activity-indicator",activity.child("activity-indicator")),
+        ("activity-title",activity.child("summary").child("activity-title")),
+        ("status-message",activity.child("summary").child("status-message")),
+    ] {
+        let .Some(r) = scene.rect_of(id) else {
+            std.sys.Stdio.write_out_no_sigpipe("Missing shell element: ${name}\n") ?? return 3
+            missing = true
+            continue
+        }
+        report.bounds.insert(name.clone(),[r.x.to_f64(),r.y.to_f64(),r.w.to_f64(),r.h.to_f64()])
+    }
+    if missing { return 13 }
+    0
+}
+
+priv fn probe_shell(path:str,fonts:str,width:u64,height:u64,dark:bool,scale:u64) -> u8 needs { ui.WindowHost,std.sys.Stdio } {
+    if scale != 1 && scale != 2 { return 2 }
+    let mode = ui.SurfaceMode.Headless { scale:if scale == 1 { .Scale1x } else { .Retina2x } }
+    let sh = ui.Window.open(width.to_f32(),height.to_f32(),"CodeCallNavigator",if dark { .Dark } else { .Light },mode)
+    if !sh.is_open() { return 10 }
+    defer sh.close()
+    if !install_fonts(mut sh,fonts) { return 15 }
+    let metrics = measure(sh,"CodeCallNavigator",font(.Body)) ?? return 14
+    let desk = ccn_desktop.desktop()
+    let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(width.to_f64())))
+    let frame = ccn_desktop.Frame { width:width.to_f64(),height:height.to_f64(),scale:scale.to_f64(),now_ms:0 }
+    let state = Shell { dark }
+    let view = ccn_desktop.publish(desk,frame,metrics)
+    view.with({ v => sync_shell(mut state,v) })
+    ccn_desktop.release_view(move view)
+    if !load_icons(mut sh,mut state,scale) { return 11 }
+    let scene = ui.Scene.new<ShellMsg>(width.to_f32(),height.to_f32())
+    let kind = scene.step_host_with(state,mut sh,draw_shell)
+    let _ = sh.present_offscreen(mut scene,kind,false)
+    let saved = sh.screenshot(path)
+    free_icons(mut sh,state.icons)
+    if !saved { return 12 }
+    let report = ShellReport {}
+    let code = shell_probe_bounds(scene,mut report)
+    if code != 0 { return code }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n") ?? return 3
+    0
+}
+
+priv fn verify_window(fonts:str) -> u8 needs { ui.WindowHost,Appearance,Probe } {
+    let sh = open_shell(true,false)
+    if !sh.is_open() { return 50 }
+    defer sh.close()
+    if !install_fonts(mut sh,fonts) { return 51 }
+    let desk = ccn_desktop.desktop()
+    let s = Shell {}
+    let scene = ui.Scene.new<ShellMsg>(1420.0,900.0)
+    let measured = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 52
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    sh.set_visible(true)
+    for step in 0u64..5u64 {
+        let start = std.perf.now_ns()
+        let dark = step == 1 || step == 3
+        if Probe.appearance(if dark { 1 } else { 0 }) == 0 { return 53 }
+        loop {
+            if (std.perf.now_ns()-start)/1000000 > 15000 { return 60+step.to_u8() }
+            let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+            if !sh.poll_inputs_with(16,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell) { return 54 }
+            let prior_dark = s.dark
+            shell_preferences(mut sh,mut s,mut scene,mut desk)
+            if s.dark != dark { return 55 }
+            let size = scene.vp()
+            let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(size.w.to_f64())))
+            let frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:2.0,now_ms:0 }
+            let view = ccn_desktop.publish(desk,frame,measured)
+            view.with({ v => sync_shell(mut s,v) })
+            ccn_desktop.release_view(move view)
+            if (s.icons.files.is_none() || prior_dark != s.dark) && !load_icons(mut sh,mut s,2) { return 56 }
+            scene.invalidate()
+            let kind = scene.step_host_with(s,mut sh,draw_shell)
+            let _ = sh.present(mut scene,kind,false)
+            let rc = Probe.shell(step,size.w.to_u64(),size.h.to_u64())
+            if rc > 1 { return rc.to_u8() }
+            if rc == 1 { continue }
+            if step == 0 {
+                let keys = verify_shell_keys(mut sh,mut scene,mut s)
+                if keys != 0 { return keys }
+                motion_preference(mut s,mut scene,mut desk,true)
+                if !scene.clock().is_frozen() { return 76 }
+                motion_preference(mut s,mut scene,mut desk,false)
+                if scene.clock().is_frozen() { return 77 }
+            }
+            if step == 1 && (size.w != 1050.0 || size.h != 680.0) { continue }
+            if step == 3 && s.inset != 0.0 { return 65 }
+            if step == 4 && s.inset <= 0.0 { return 66 }
+            let r = scene.rect_of(canvas_id()) ?? return 57
+            if r.w != size.w-s.files-s.inspector || r.y != 90.0 { return 58 }
+            break
+        }
+    }
+    free_icons(mut sh,s.icons)
+    0
+}
+
+// Deliver to the window inbox rather than posting global keyboard events.
+priv fn verify_shell_keys(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell) -> u8 needs { ui.WindowHost } {
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let trigger = popup_trigger(.Project)
+    for code in [ui.engine.HOST_KEY_TAB,ui.engine.HOST_KEY_ENTER,ui.engine.HOST_KEY_ESCAPE] {
+        if !sh.post_event(ui.engine.EV_KEY,0,code,0) { return 70 }
+        let start = std.perf.now_ns()
+        loop {
+            let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+            if !sh.poll_inputs_with(16,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell) { return 71 }
+            place_popup(mut s,mut scene)
+            let kind = scene.step_host_with(s,mut sh,draw_shell)
+            let _ = sh.present(mut scene,kind,false)
+            if code == ui.engine.HOST_KEY_ENTER {
+                if s.popup == .Project {
+                    let panel = scene.rect_of(ui.key("root").child("overlay").child("placement").child("panel")) ?? return 72
+                    if panel.x != s.anchor.x || panel.y != s.anchor.y+s.anchor.h+12.0 { return 73 }
+                    if panel.x+panel.w > scene.vp().w || panel.y+panel.h > scene.vp().h { return 74 }
+                    break
+                }
+            } else if s.popup == .None && scene.focused() == trigger { break }
+            if (std.perf.now_ns()-start)/1000000 > 2000 { return 75 }
+        }
+    }
+    0
+}

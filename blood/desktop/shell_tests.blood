@@ -1,0 +1,84 @@
+namespace ccn_desktop
+
+test "pane grips round clamp collapse and reopen independently of navigation and projection" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/one","a")?)?
+    assert dispatch(mut desk,.Project(.GroupBy(.Method)))
+    assert dispatch(mut desk,.Back)
+    assert dispatch(mut desk,.Pan(12.0,5.0))
+    let before = publish(desk,example_frame(),example_metrics())
+    assert dispatch(mut desk,.Shell(.Resize(.Files,344.5)))
+    assert desk.settings.sidebar_width == 345.0
+    assert dispatch(mut desk,.Shell(.Resize(.Files,119.9)))
+    assert !desk.settings.sidebar_open && desk.settings.sidebar_width == 345.0
+    assert dispatch(mut desk,.Shell(.Resize(.Files,120.0)))
+    assert desk.settings.sidebar_open && desk.settings.sidebar_width == 240.0
+    assert dispatch(mut desk,.Shell(.Resize(.Inspector,999.0)))
+    assert desk.settings.inspector_width == 420.0
+    assert dispatch(mut desk,.Shell(.Reset(.Files)))
+    assert dispatch(mut desk,.Shell(.Reset(.Inspector)))
+    assert !dispatch(mut desk,.Shell(.Resize(.Inspector,std.f64.NAN)))
+    assert !dispatch(mut desk,.Shell(.Constrain(std.f64.INFINITY)))
+    let after = republish(desk,example_frame(),example_metrics(),before)
+    assert after.with({ v => v.shell.files == 280.0 && v.shell.inspector == 300.0 &&
+        v.reused.graph && v.reused.world && v.commands.forward && !v.commands.back &&
+        before.with({ old => old.camera.x == v.camera.x && old.camera.y == v.camera.y && old.generation == v.generation }) })
+    release_view(move before)
+    release_view(move after)
+    assert dispatch(mut desk,.Forward) && desk.grouping == .Method
+}
+
+test "window constraint reserves 448 points plus rail and never shrinks hidden preferences" {
+    let desk = desktop()
+    assert dispatch(mut desk,.Shell(.Resize(.Files,400.0)))
+    assert dispatch(mut desk,.Shell(.Resize(.Inspector,420.0)))
+    assert dispatch(mut desk,.Shell(.Toggle(.Files)))
+    assert dispatch(mut desk,.Shell(.Constrain(1050.0)))
+    assert shell_view(desk).files == 0.0 && desk.settings.sidebar_width == 400.0 && desk.settings.inspector_width == 420.0
+    assert dispatch(mut desk,.Shell(.Toggle(.Files)))
+    assert desk.settings.sidebar_width == 267.0 && desk.settings.inspector_width == 287.0
+    assert !dispatch(mut desk,.Shell(.Constrain(1050.0)))
+    assert dispatch(mut desk,.Shell(.Constrain(900.0)))
+    assert desk.settings.sidebar_width == 240.0 && desk.settings.inspector_width == 260.0
+}
+
+test "saved panes restore across queued and running window events at the actual width" {
+    let initial = desktop()
+    assert dispatch(mut initial,.Shell(.Resize(.Files,368.0)))
+    assert dispatch(mut initial,.Shell(.Toggle(.Inspector)))
+    assert dispatch(mut initial,.Save)
+    let request = take_storage(mut initial) ?? fail protocol("Missing save")
+    let .Write(session) = request.request else { fail protocol("Expected workspace write") }
+    let restored = decode_workspace(encode_workspace(session))?
+    let desk = desktop()
+    assert dispatch(mut desk,.Restore) && shell_view(desk).restoring
+    assert dispatch(mut desk,.Theme(.Dark))
+    assert dispatch(mut desk,.Shell(.Constrain(1050.0)))
+    let read = take_storage(mut desk) ?? fail protocol("Initial resize cancelled queued restore")
+    assert dispatch(mut desk,.Canvas(.Viewport(Viewport { width:640.0,height:480.0 })))
+    assert dispatch(mut desk,.Canvas(.Reduced(true)))
+    let pending = publish(desk,example_frame(),example_metrics())
+    assert pending.with({ v => v.shell.restoring })
+    release_view(move pending)
+    let version = desk.version()
+    assert accept_storage(mut desk,StoreReply { id:read.id,result:.Ok(.Opened(Restored { session:move restored,loaded:.None })) })
+    assert desk.version() > version
+    let view = publish(desk,example_frame(),example_metrics())
+    assert view.with({ v => !v.shell.restoring && v.shell.window_width == 1050.0 && v.shell.files == 368.0 &&
+        v.shell.inspector == 0.0 && v.settings.inspector_width == 300.0 && v.theme == .Dark })
+    release_view(move view)
+    assert dispatch(mut desk,.Shell(.Toggle(.Inspector)))
+    assert shell_view(desk).files + shell_view(desk).inspector <= 554.0
+}
+
+test "passive shell events cannot revive a restore superseded by a user edit" {
+    let desk = desktop()
+    assert dispatch(mut desk,.Restore)
+    let read = take_storage(mut desk) ?? fail protocol("Missing restore")
+    assert dispatch(mut desk,.Shell(.Toggle(.Inspector)))
+    assert dispatch(mut desk,.Shell(.Constrain(1200.0)))
+    let version = desk.version()
+    assert !accept_storage(mut desk,StoreReply { id:read.id,result:.Err(protocol("Old workspace")) })
+    assert desk.version() > version
+    assert !shell_view(desk).restoring && !desk.settings.inspector_open && desk.store.error.is_none()
+}

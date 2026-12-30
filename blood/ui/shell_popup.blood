@@ -1,0 +1,80 @@
+namespace ccn_ui
+
+priv fn popup_trigger(which:Popup) -> ui.Id {
+    match which {
+        .Project => band_id().child("project-picker-trigger")
+        .Search => band_id().child("open-search")
+        .Filters => band_id().child("graph-filters")
+        .Mode => shell_scope_id(canvas_id()).child("view-mode-trigger").child("action")
+        .Depth => shell_scope_id(canvas_id()).child("depth-trigger").child("action")
+        .Activity => shell_activity_id(canvas_id())
+        .None => ui.NO_KEY
+    }
+}
+
+priv fn place_popup(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
+    if s.popup == .None { return }
+    let id = popup_trigger(s.popup)
+    let .Some(anchor) = scene.rect_of(id) else { s.popup = .None; scene.invalidate(); return }
+    s.return_focus = id
+    if s.anchor != anchor { s.anchor = anchor; scene.invalidate() }
+}
+
+priv fn popup_layer(s:Shell,mut v:ui.View<ShellMsg>) {
+    let a = s.anchor
+    let vw = v.width()
+    let vh = v.height()
+    let w = std.f32.min(vw-24.0,match s.popup {
+        .Activity => 480.0, .Project => 400.0, .Search => 540.0, .Filters => 360.0, _ => 192.0
+    })
+    let h = std.f32.min(vh-24.0,if s.popup == .Depth { 206.0 } else { 132.0 })
+    let x = if s.popup == .Filters { a.x+a.w-w } else { a.x }
+    let y = if a.y+a.h+12.0+h > vh-12.0 { a.y-h-12.0 } else { a.y+a.h+12.0 }
+    let pad = ui.Insets { left:std.f32.clamp(x,12.0,vw-w-12.0),top:std.f32.clamp(y,12.0,vh-h-12.0),right:0.0,bottom:0.0 }
+    let layer = v.style(ui.Style { overlay:true,blocks_input:true })
+    let p = palette(s.dark)
+    v.stack("overlay",ui.Box { style:layer,h:.Fill }) { mut v =>
+        v.key(.Escape,ui.Mods {},.Dismiss)
+        let clear = v.style(ui.Style { bg:.Some(ui.Color.clear()) })
+        v.rect("backdrop",ui.Box { style:clear,h:.Fill })
+        v.on_click(.Dismiss)
+        v.decorative()
+        v.col("placement",ui.Box { h:.Fill,pad }) { mut v =>
+            let panel = v.style(ui.Style { overlay:true,blocks_input:true,clip_children:true,..floating_surface(p,s.dark) })
+            v.col("panel",ui.Box { style:panel,w:ui.Sizing.fixed(w),h:ui.Sizing.fixed(h),pad:ui.Insets.all(12.0),gap:8.0 }) { mut v =>
+                popup_body(s,p,mut v)
+            }
+        }
+    }
+}
+
+priv fn popup_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let st = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+    let ghost = ActionSpec { kind:.Ghost,size:.Large }
+    if s.popup == .Mode {
+        action(mut v,p,"project","Project",ghost,.PickMode(.Project))
+        action(mut v,p,"entries","Entry Points",ghost,.PickMode(.EntryPoints))
+        action(mut v,p,"boundaries","Boundaries",ghost,.PickMode(.Boundaries))
+    } else if s.popup == .Depth {
+        v.scroll("depths",ui.Box.fill()) { mut v =>
+            for i in 1u64..65u64 {
+                v.row_ix(i,ui.Box {}) { mut v =>
+                    action(mut v,p,"depth","$i",ActionSpec { selected:s.depth.to_u64()==i,..ghost },.PickDepth(i))
+                }
+            }
+        }
+    } else {
+        let title = match s.popup { .Search => "Find a symbol…", .Project => "Project folder",
+            .Filters => "Filters", _ => "Analysis details" }
+        v.text("title",title,st)
+        if s.popup == .Activity || s.popup == .Project {
+            let path = if s.project.is_empty() { "Choose a project folder." } else { s.project.clone() }
+            v.text("project",path,st)
+        }
+        if s.failed && s.popup == .Activity {
+            action(mut v,p,"restore","Retry workspace restore",ghost,.Restore)
+        } else {
+            action(mut v,p,"close","Close",ghost,.Dismiss)
+        }
+    }
+}

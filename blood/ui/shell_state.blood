@@ -1,0 +1,162 @@
+namespace ccn_ui
+
+@derive(Copy, Eq)
+priv enum Popup { None, Project, Search, Filters, Mode, Depth, Activity }
+
+priv enum ShellMsg {
+    Toggle(bool), Drag(bool,ui.DragEvent), Reset(bool), RefreshFiles,
+    Project, Back, Forward, Overview, Compare, Collapse, Search, Filters,
+    Activity, Fit, Zoom(bool), Depth, Mode, Direction(bool), Dismiss,
+    Analysis, FocusSelected, Restore, Edit(ui.FieldChange), PickMode(ccn_desktop.Mode), PickDepth(u64)
+}
+
+@derive(Copy)
+priv struct SplitDrag { files:bool, initial:f32, moved:bool = false }
+
+priv struct Shell {
+    dark:bool = false
+    reduced:bool = false
+    inset:f32 = 0.0
+    files:f32 = 0.0
+    inspector:f32 = 0.0
+    project:str = ""
+    phase:str = ""
+    container:str = ""
+    selected_label:str = ""
+    filters_changed:bool = false
+    back:bool = false
+    forward:bool = false
+    graph:bool = false
+    restoring:bool = false
+    failed:bool = false
+    analysis:bool = false
+    selected:Option<str> = .None
+    mode:ccn_desktop.Mode = .Project
+    callers:bool = false
+    depth:u32 = 1
+    zoom:u32 = 100
+    icons:ShellIcons = ShellIcons {}
+    revision:u64 = 0
+    popup:Popup = .None
+    return_focus:ui.Id = ui.NO_KEY
+    anchor:ui.Rect = ui.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    filter:ui.TextField = ui.TextField {}
+    drag:Option<SplitDrag> = .None
+    click:Option<bool> = .None
+    clicked_ms:u64 = 0
+    now_ms:u64 = 0
+    actions:Vec<ccn_desktop.Action> = []
+    center:ccn_desktop.Point = ccn_desktop.Point { x:0.0,y:0.0 }
+}
+
+priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
+    s.revision = v.revision
+    s.files = v.shell.files.to_f32()
+    s.inspector = v.shell.inspector.to_f32()
+    s.back = v.commands.back
+    s.forward = v.commands.forward
+    s.graph = v.commands.graph
+    s.restoring = v.shell.restoring
+    s.failed = v.storage_error.is_some()
+    s.mode = v.location.mode
+    s.selected = v.selection.clone()
+    s.callers = v.navigation.direction == .Callers
+    s.depth = v.navigation.depth.to_u32()
+    s.zoom = (v.camera.zoom*100.0+0.5).to_u32()
+    s.phase = if v.progress is .Some(progress) { progress.message.clone() } else { "" }
+    if s.failed { s.phase = "Workspace unavailable" }
+    let path = v.settings.active_folder.clone() ?? v.project.clone()
+    s.project = ""
+    for part in path.split("/") { if !part.is_empty() { s.project = part.clone() } }
+    s.center = ccn_desktop.Point { x:(v.frame.width-v.shell.files-v.shell.inspector)*0.5,y:(v.frame.height-90.0)*0.5 }
+}
+
+// Route a single native batch against the last painted revision. Drain
+// before pumping workers so no asynchronous completion can retarget it.
+priv fn apply_shell(mut s:Shell,mut desk:ccn_desktop.Desktop) {
+    if s.restoring || desk.version() != s.revision { s.actions.clear(); return }
+    for action in s.actions {
+        if s.failed && !(action is .Restore) { continue }
+        let rev = desk.version()
+        if ccn_desktop.dispatch_at(mut desk,rev,action) && action is .Shell(_) {
+            let _ = ccn_desktop.dispatch(mut desk,.Save)
+        }
+    }
+    s.actions.clear()
+}
+
+priv fn side(files:bool) -> ccn_desktop.ShellSide {
+    if files { .Files } else { .Inspector }
+}
+
+priv fn drag_pane(mut s:Shell,files:bool,event:ui.DragEvent) {
+    if event.kind == .Start {
+        s.drag = .Some(SplitDrag { files,initial:if files { s.files } else { s.inspector } })
+        return
+    }
+    let .Some(d) = s.drag else { return }
+    if d.files != files { return }
+    if event.kind == .Cancel {
+        s.actions.push(.Shell(.Resize(side(files),d.initial.to_f64())))
+        s.drag = .None
+        s.click = .None
+        return
+    }
+    if d.moved || event.dx > 1.0 || event.dx < -1.0 {
+        let width = if files { d.initial+event.dx } else { d.initial-event.dx }
+        s.actions.push(.Shell(.Resize(side(files),width.to_f64())))
+        s.click = .None
+        s.drag = .Some(SplitDrag { moved:true,..d })
+    } else if event.kind == .End {
+        if s.click == .Some(files) && s.now_ms >= s.clicked_ms && s.now_ms-s.clicked_ms <= 500 {
+            s.actions.push(.Shell(.Reset(side(files))))
+            s.click = .None
+        } else {
+            s.click = .Some(files)
+            s.clicked_ms = s.now_ms
+        }
+    }
+    if event.kind == .End { s.drag = .None }
+}
+
+priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> ui.Cmds<ShellMsg> {
+    match msg {
+        .Toggle(files) => {
+            if files { s.popup = .None }
+            s.actions.push(.Shell(.Toggle(side(files))))
+        }
+        .Drag(files,event) => drag_pane(mut s,files,event)
+        .Reset(files) => s.actions.push(.Shell(.Reset(side(files))))
+        .Edit(edit) => {
+            if s.filter.apply_change(edit) == .Changed { s.actions.push(.Explorer(.Filter(s.filter.value.clone()))) }
+        }
+        .Restore => { s.actions.push(.Restore); s.popup = .None }
+        .Analysis => s.analysis = !s.analysis
+        .FocusSelected => { if s.selected is .Some(id) { s.actions.push(.Focus(id.clone())) } }
+        .RefreshFiles => s.actions.push(.Explorer(.Refresh))
+        .Back => { if s.back { s.actions.push(.Back) } }
+        .Forward => { if s.forward { s.actions.push(.Forward) } }
+        .Collapse => s.actions.push(.Project(.CollapseAll))
+        .Overview => s.actions.push(.Project(.Overview))
+        .Compare => s.actions.push(.Comparison(.Open))
+        .Fit => s.actions.push(.Canvas(.Fit))
+        .Zoom(plus) => s.actions.push(.Canvas(.Zoom(s.center,if plus { 1.25 } else { 0.8 })))
+        .Direction(callers) => {
+            focus_segment(mut cmds,shell_scope_id(canvas_id()).child("direction"),if callers { 0 } else { 1 })
+            s.actions.push(.Project(.Direction(if callers { .Callers } else { .Callees })))
+        }
+        .Project => s.popup = .Project
+        .Filters => s.popup = .Filters
+        .Activity => s.popup = .Activity
+        .Mode => s.popup = .Mode
+        .Depth => s.popup = .Depth
+        .Search => s.popup = .Search
+        .PickMode(mode) => { s.actions.push(.Navigate(mode)); s.popup = .None; cmds.focus(s.return_focus) }
+        .PickDepth(depth) => { s.actions.push(.Project(.Depth(depth))); s.popup = .None; cmds.focus(s.return_focus) }
+        .Dismiss => {
+            if s.popup != .None { s.popup = .None; cmds.focus(s.return_focus) }
+            else { s.actions.push(.Project(.Overview)) }
+        }
+    }
+    cmds
+}

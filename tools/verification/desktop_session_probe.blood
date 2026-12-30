@@ -14,8 +14,20 @@ priv fn workspace_case(lane: StoreLane, source: str, mode: str) -> str needs { P
     let desk = desktop()
     let action: Action = if source == "-" { .Restore } else { .ImportCopy(source.clone()) }
     if !dispatch(mut desk, action) { fail protocol("Cannot restore workspace") }
+    if mode == "panes" {
+        // Host events may arrive both before scheduling and during the read.
+        if !dispatch(mut desk,.Theme(.Dark)) { fail protocol("Cannot set initial appearance") }
+        pump_storage(mut desk,lane)
+        if !dispatch(mut desk,.Shell(.Constrain(1200.0))) { fail protocol("Cannot set initial window width") }
+    }
     settle_workspace(mut desk, lane)?
-    if mode == "save" || mode == "queue" {
+    if mode == "panes" {
+        if !dispatch(mut desk,.Shell(.Resize(.Files,324.5))) ||
+            !dispatch(mut desk,.Shell(.Resize(.Inspector,369.25))) ||
+            !dispatch(mut desk,.Shell(.Toggle(.Inspector))) ||
+            !dispatch(mut desk,.Save) { fail protocol("Cannot save pane preferences") }
+        settle_workspace(mut desk,lane)?
+    } else if mode == "save" || mode == "queue" {
         if !dispatch(mut desk, .Retain) { fail protocol("Missing graph to retain") }
         pump_storage(mut desk, lane)
         if mode == "queue" {
@@ -34,6 +46,9 @@ priv fn workspace_case(lane: StoreLane, source: str, mode: str) -> str needs { P
         let text = "{\"project\":${std.json.encode(v.project)},\"generation\":${std.json.encode(v.generation)}"
         text.push(",\"root\":${std.json.encode(v.settings.root)},\"active_folder\":${std.json.encode(v.settings.active_folder)}")
         text.push(",\"recents\":${std.json.encode(v.settings.recent_projects)},\"sidebar_width\":${std.json.encode(v.settings.sidebar_width)}")
+        text.push(",\"files\":${std.json.encode(v.shell.files)},\"inspector\":${std.json.encode(v.shell.inspector)}")
+        text.push(",\"inspector_width\":${std.json.encode(v.settings.inspector_width)},\"inspector_open\":${std.json.encode(v.settings.inspector_open)}")
+        text.push(",\"window_width\":${std.json.encode(v.shell.window_width)}")
         text.push(",\"depth\":${v.navigation.depth},\"cache\":${std.json.encode(v.retained)}}")
         text
     })

@@ -41,7 +41,7 @@ def _package_spec(member):
         }'''
     if member == 'ui':
         fields += ''' ffi: Ffi {
-        symbols: ["ccn_system_dark"]
+        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset"]
         macos: Link { c_sources: ["appearance.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
         linux: Link { c_sources: ["appearance_linux.c"] }
     }'''
@@ -78,6 +78,8 @@ def check_source(member, text):
         # Treat its complete declaration as a unit, including its link name.
         text = text.replace('''priv extern service Appearance {
     fn dark() -> u64 = "ccn_system_dark"
+    fn reduced() -> u64 = "ccn_reduced_motion"
+    fn inset() -> u64 = "ccn_titlebar_inset"
 }''', '', 1)
     check_view_source(member, text)
     allowed = {member, DEPENDENCY[member]}
