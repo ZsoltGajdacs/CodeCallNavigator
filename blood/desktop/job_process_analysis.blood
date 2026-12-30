@@ -3,16 +3,18 @@ namespace ccn_desktop
 priv struct JobAnalysis {
     pending: Vec<u8> = []
     hello: bool = false
-    progress: str = ""
-    digest: Option<str> = .None
+    request: JobCommand = .Analyze
+    messages: Vec<str> = []
+    terminal: Option<JobTerminal> = .None
     failure: Option<ClientError> = .None
 }
 
-priv fn analysis_input(descriptor: Descriptor, targets: [ccn_core.BuildTarget]) -> Vec<u8> fails { ClientError } {
+priv fn analysis_input(descriptor: Descriptor, targets: [ccn_core.BuildTarget], version: u32) -> Vec<u8> fails { ClientError } {
     if targets.is_empty() { fail protocol("Select a build target") }
     let linked = Vec.new<str>()
     for root in descriptor.roots { linked.push("[${std.json.encode(root.name)},${std.json.encode(root.path)}]") }
-    let request = "{\"version\":2,\"command\":\"analyze\",\"failure_version\":2,\"infer_linked_roots\":false"
+    let infer = descriptor.generation.is_none()
+    let request = "{\"version\":2,\"command\":\"analyze\",\"failure_version\":$version,\"infer_linked_roots\":$infer"
     request.push(",\"project\":${std.json.encode(descriptor.project)},\"roots\":[${std.text.join(linked, ",")}]")
     request.push(",\"targets\":${std.json.encode(targets.to_vec())},\"expected_generation\":${std.json.encode(descriptor.generation)}}\n")
     if !request_fits(request.len()) { fail ClientError { kind: .Limit, message: "Analysis request exceeds 4 MiB" } }
@@ -21,13 +23,31 @@ priv fn analysis_input(descriptor: Descriptor, targets: [ccn_core.BuildTarget]) 
     input
 }
 
-// The worker cannot install a result produced with a different addressing map.
-priv fn completed_digest(descriptor: Descriptor, row: std.json.DocNode) -> str fails { ClientError } {
+priv fn analysis_retention(row: std.json.DocNode) -> Option<str> fails { ClientError } {
+    let value = row.get("retention") ?? return .None
+    if value.is_null() { return .None }
+    match string_value(value, "status")? {
+        "verified" => {
+            if !ccn_core.history_commit(string_value(value, "commit")?) || string_value(value, "snapshot")?.is_empty() {
+                fail protocol("Invalid verified snapshot")
+            }
+        },
+        "working_only" => { let _ = string_value(value, "reason")? },
+        _ => fail protocol("Unknown analysis retention"),
+    }
+    .Some(value.encode())
+}
+
+// A first publication can add inferred roots. A refresh must reproduce
+// the pinned address, preserving its original ordering on installation.
+priv fn completed_analysis(descriptor: Descriptor, row: std.json.DocNode) -> AnalysisSuccess fails { ClientError } {
     let digest = string_value(row, "digest")?
     if !ccn_core.history_digest(digest) { fail protocol("Invalid analysis digest") }
     let _ = nav_list(row, "fingerprints")?
     let _ = string_value(row, "engine_versions")?
-    if !attribute(row, "metrics")?.is_object() { fail protocol("Invalid analysis metrics") }
+    let metrics = attribute(row, "metrics")?
+    if !metrics.is_object() { fail protocol("Invalid analysis metrics") }
+    let linked = Vec.new<RootPath>()
     let expected = Map.new<str,str>()
     expected.insert("repo", descriptor.project.clone())
     for root in descriptor.roots { expected.insert(root.name.clone(), root.path.clone()) }
@@ -39,17 +59,23 @@ priv fn completed_digest(descriptor: Descriptor, row: std.json.DocNode) -> str f
         let path = pair.at(1) ?? fail protocol("Missing analysis root path")
         let key = name.as_str() ?? fail protocol("Invalid analysis root name")
         let actual = path.as_str() ?? fail protocol("Invalid analysis root path")
-        if expected.remove(key) != .Some(actual) {
-            fail protocol("Analysis roots differ from selected project")
+        if expected.remove(key) is .Some(selected) {
+            if selected != actual { fail protocol("Analysis roots differ from selected project") }
+        } else if key == "repo" || descriptor.generation.is_some() {
+            fail protocol("Unexpected analysis root")
         }
+        if key != "repo" { linked.push(RootPath { name: key, path: actual }) }
     }
     if !expected.is_empty() { fail protocol("Missing analysis root") }
-    digest
+    if descriptor.generation.is_some() { linked = descriptor.roots.clone() }
+    let bound = descriptor_for(descriptor.project, linked, .Some(digest))?
+    AnalysisSuccess { descriptor: bound, metrics: metrics.encode(), retention: analysis_retention(row)? }
 }
 
-priv fn analysis_terminal(state: JobAnalysis) -> bool { state.digest.is_some() || state.failure.is_some() }
+priv fn analysis_terminal(state: JobAnalysis) -> bool { state.terminal.is_some() || state.failure.is_some() }
 
 priv fn analysis_event(mut state: JobAnalysis, descriptor: Descriptor, line: str) fails { ClientError } {
+    if analysis_terminal(state) { fail protocol("Duplicate terminal event") }
     let doc = client_document(line)?
     let row = doc.root()
     let event = string_value(row, "event")?
@@ -59,14 +85,40 @@ priv fn analysis_event(mut state: JobAnalysis, descriptor: Descriptor, line: str
         return
     }
     match event {
-        "progress" => { state.progress = string_value(row, "message")? },
-        "complete" => { state.digest = .Some(completed_digest(descriptor, row)?) },
+        "progress" => { state.messages.push(string_value(row, "message")?) },
+        "complete" => {
+            if state.request != .Analyze { fail protocol("Unexpected analysis result") }
+            state.terminal = .Some(.Analysis(completed_analysis(descriptor, row)?))
+        },
+        "discovered" => {
+            if state.request != .Discover { fail protocol("Unexpected discovery result") }
+            state.terminal = .Some(.Discovered(discovered_builds(row)?))
+        },
+        "cache_cleared" => {
+            let removed = number_value(row, "removed_files")?
+            if state.request != .Clear || removed > 4294967295 { fail protocol("Invalid cache result") }
+            state.terminal = .Some(.Cleared(removed))
+        },
         "failed" => {
-            let code = string_value(row, "code")?
+            let code = if state.request == .Analyze || row.get("code").is_some() {
+                string_value(row, "code")?
+            } else { "failed" }
             let message = string_value(row, "message")?
-            if code.is_empty() || message.is_empty() { fail protocol("Incomplete analysis failure") }
-            let kind = if code == "cancelled" { FailureKind.Cancelled } else { FailureKind.Engine }
-            state.failure = .Some(ClientError { kind, code, message })
+            if message.is_empty() { fail protocol("Incomplete analysis failure") }
+            let kind = match code {
+                "busy" | "inputs_changed" | "generation_changed" | "failed" => FailureKind.Engine,
+                "cancelled" => FailureKind.Cancelled,
+                _ => fail protocol("Unknown analysis failure code"),
+            }
+            if row.get("target") is .Some(target) && target.is_object() {
+                let phase = string_value(target, "phase")?
+                let path = string_value(attribute(target, "target")?, "path")?
+                state.messages.push("$phase: $path")
+            }
+            if row.get("details") is .Some(details) && details.is_object() {
+                state.messages.push(string_value(details, "origin")?)
+            }
+            state.failure = .Some(ClientError { kind, code, message, messages: state.messages.clone(), failure: .Some(row.encode()) })
         },
         _ => fail protocol("Unexpected analysis event $event"),
     }
@@ -90,9 +142,17 @@ priv fn analysis_chunk(mut state: JobAnalysis, descriptor: Descriptor, chunk: [u
     }
 }
 
-priv fn analysis_result(state: JobAnalysis, status: i64, diagnostic: str) -> str fails { ClientError } {
+priv fn analysis_result(move state: JobAnalysis, status: i64, diagnostic: str) -> JobTerminal fails { ClientError } {
     if !state.pending.is_empty() { fail protocol("Incomplete analysis event") }
     if state.failure is .Some(error) { fail error.clone() }
     if status != 0 { fail transport_error("Analysis exited ($status) $diagnostic") }
-    state.digest.clone() ?? fail protocol("Analysis exited without a result")
+    let terminal = state.terminal.take() ?? fail protocol("Analysis exited without a result")
+    match terminal {
+        .Analysis(value) => {
+            value.messages = move state.messages
+            .Analysis(move value)
+        },
+        .Cleared(count) => .Cleared(count),
+        .Discovered(builds) => .Discovered(move builds),
+    }
 }

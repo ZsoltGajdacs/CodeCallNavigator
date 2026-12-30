@@ -1,7 +1,7 @@
 Package {
     name: "ccn_desktop"
     entry: "ccn_desktop.main"
-    caps: []
+    caps: [.Stdio, .Env, .Fs]
     ffi: Ffi {
         symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
             "ccn_proc_close", "ccn_proc_pause", "ccn_sql_open", "ccn_sql_close",

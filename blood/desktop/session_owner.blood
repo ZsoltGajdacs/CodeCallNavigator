@@ -81,6 +81,8 @@ priv fn restore_session(mut desk: Desktop, move restored: Restored) -> bool {
         if desk.loaded.is_some() { return false }
         desk.store.unavailable = session.context.clone()
     }
+    revoke_refresh(mut desk)
+    desk.picker = Picker {}
     desk.settings = session.settings
     desk.navigation = session.navigation
     desk.store.marker = session.marker

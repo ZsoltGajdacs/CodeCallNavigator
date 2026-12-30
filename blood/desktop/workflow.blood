@@ -1,0 +1,120 @@
+namespace ccn_desktop
+
+priv fn build_action(mut desk: Desktop, command: BuildAction) -> bool {
+    let allowed = build_commands(desk)
+    match command {
+        .Scan(path) => {
+            if !allowed.can_scan || !path.starts_with("/") || path.contains("\0") { return false }
+            desk.picker.pending = .Some(.Discover(path.clone()))
+        },
+        .Analyze => {
+            if !allowed.can_analyze { return false }
+            desk.picker.confirming = true
+        },
+        .Confirm => {
+            if !allowed.confirming || allowed.busy || desk.picker.selected.is_empty() { return false }
+            let targets = selected_targets(desk)
+            desk.picker.pending = .Some(.Analyze(move targets))
+            desk.picker.confirming = false
+        },
+        .Cancel => {
+            if !allowed.can_cancel { return false }
+            desk.picker.confirming = false
+            desk.picker.pending = .None
+            desk.picker.cancelling = desk.picker.running != 0
+            desk.picker.message = if desk.picker.cancelling { "Cancelling" } else { "Cancelled" }
+        },
+        .ClearCache => {
+            if !allowed.can_clear { return false }
+            desk.picker.pending = .Some(.ClearCache)
+        },
+        .Choose(choice, selected) => {
+            if !allowed.can_edit { return false }
+            let key = choice_key(choice)
+            let known = false
+            for target in desk.picker.targets {
+                if ccn_core.build_identity(target) == key { known = true
+                    break }
+            }
+            if !known || desk.picker.selected.contains(key) == selected { return false }
+            if selected { desk.picker.selected.insert(move key) } else { desk.picker.selected.remove(key) }
+            save_choices(mut desk)
+            mark_refresh_selection(mut desk)
+        },
+        .Cargo(settings) => {
+            if !allowed.can_edit { return false }
+            let has_cargo = false
+            for item in desk.picker.targets {
+                if ccn_core.is_cargo(item) { has_cargo = true
+                    break }
+            }
+            if !has_cargo { return false }
+            let options = ccn_core.CargoOptions { features: settings.features.clone(),
+                no_default_features: settings.no_default_features, target_triple: settings.target_triple.clone() }
+            if (try ccn_core.normalize_cargo(mut options)).is_err() { return false }
+            desk.settings.cargo_options = .Some(CargoSettings { features: move options.features,
+                no_default_features: options.no_default_features, target_triple: move options.target_triple })
+            mark_refresh_selection(mut desk)
+        },
+        .Roots(roots) => {
+            if !allowed.can_edit { return false }
+            for root in roots { if root.name == "repo" { return false } }
+            let address = descriptor_for(desk.picker.project, roots, .None) ?? return false
+            desk.settings.linked_roots.insert(project_identity(desk.picker.folder), move address.roots)
+            mark_refresh_selection(mut desk)
+        },
+    }
+    desk.picker.problem = .None
+    desk.picker.failure = .None
+    true
+}
+
+priv fn workflow_request(mut desk: Desktop, engine: str, work: Work) -> Job fails { ClientError } {
+    let project = if work is .Discover(folder) { folder.clone() } else { desk.picker.project.clone() }
+    let roots = project_roots(desk.settings, desk.picker.folder)
+    let pin: Option<Descriptor> = if project == desk.project && roots == desk.roots { desk.saved.clone() } else { .None }
+    let context = pin ?? descriptor_for(project, roots, .None)?
+    schedule(mut desk, engine, context, work)?
+}
+
+priv fn pump_workflow(mut desk: Desktop, monitor: Monitor, workers: Workers, engine: str) {
+    pump_observer(mut desk, monitor, workers, engine)
+    if desk.picker.cancelling { let _ = cancel_job(workers.foreground) }
+    if workers.foreground.progress.try_recv() is .Ok(note) && note.id == desk.picker.running {
+        let _ = report_open(mut desk, note.ticket, note.message)
+    }
+    if poll(workers.foreground) is .Some(done) {
+        let current = desk.picker.running == done.job.id
+        if current {
+            desk.picker.running = 0
+            if desk.picker.cancelling {
+                desk.picker.cancelling = false
+                desk.picker.message = "Cancelled"
+                desk.progress = .None
+                desk.revision += 1
+                return
+            }
+        }
+        let _ = receive_job(mut desk, workers, move done)
+    }
+    if desk.refresh.cleanup_failed && desk.picker.pending.is_some() {
+        desk.picker.pending = .None
+        desk.picker.failure = .Some("Cannot verify observer cleanup")
+        desk.revision += 1
+        return
+    }
+    if desk.closing || !monitor_paused(desk) || lane_busy(workers.foreground) { return }
+    let work = desk.picker.pending.take() ?? return
+    match try workflow_request(mut desk, engine, work) {
+        .Ok(job) => {
+            let id = job.id
+            if submit(workers.foreground, move job) { desk.picker.running = id }
+            else {
+                desk.picker.failure = .Some("Worker stopped")
+                desk.progress = .None
+            }
+        },
+        .Err(reason) => desk.picker.failure = .Some(reason.message.clone()),
+    }
+    desk.revision += 1
+}

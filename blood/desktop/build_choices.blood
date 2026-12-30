@@ -1,0 +1,145 @@
+namespace ccn_desktop
+
+pub enum BuildAction {
+    Scan(str), Choose(BuildChoice, bool), Cargo(CargoSettings), Roots(Vec<RootPath>),
+    Analyze, Confirm, Cancel, ClearCache,
+}
+pub struct BuildRow { choice: BuildChoice, label: str, language: str, selected: bool }
+pub struct StageCount { name: str, calls: u64, milliseconds: f64 }
+pub struct AnalysisReport {
+    stages: Vec<StageCount> = []
+    messages: Vec<str> = []
+    nodes: u64 = 0
+    edges: u64 = 0
+    elapsed_ms: f64 = 0.0
+    retention: str = ""
+}
+pub struct BuildView {
+    project: str
+    rows: Vec<BuildRow>
+    busy: bool
+    confirming: bool
+    can_scan: bool
+    can_analyze: bool
+    can_clear: bool
+    can_edit: bool
+    can_cancel: bool
+    report: AnalysisReport
+    message: str
+    problem: Option<ClientError> = .None
+    failure: Option<str>
+}
+priv struct Picker {
+    project: str = ""
+    folder: str = ""
+    targets: Vec<ccn_core.BuildTarget> = []
+    selected: Set<ccn_core.BuildIdentity> = Set.new()
+    pending: Option<Work> = .None
+    running: u64 = 0
+    confirming: bool = false
+    cancelling: bool = false
+    report: AnalysisReport = AnalysisReport {}
+    message: str = ""
+    problem: Option<ClientError> = .None
+    failure: Option<str> = .None
+}
+
+priv fn choice_of(target: ccn_core.BuildTarget) -> BuildChoice {
+    BuildChoice { path: target.path.clone(), kind: target.kind.clone() }
+}
+
+priv fn choice_key(choice: BuildChoice) -> ccn_core.BuildIdentity {
+    ccn_core.BuildIdentity { path: choice.path.clone(), kind: choice.kind.clone() }
+}
+
+priv fn root_target(project: str, target: ccn_core.BuildTarget) -> bool {
+    if target.kind == "gradle" || target.kind == "maven" { return target.path == project }
+    (std.path.parent(target.path) ?? "") == project
+}
+
+priv fn save_choices(mut desk: Desktop) {
+    let choices = Vec.new<BuildChoice>()
+    desk.settings.selected_builds.clear()
+    for target in desk.picker.targets {
+        if desk.picker.selected.contains(ccn_core.build_identity(target)) {
+            choices.push(choice_of(target))
+            desk.settings.selected_builds.push(target.path.clone())
+        }
+    }
+    desk.settings.selected_targets = .Some(move choices)
+}
+
+priv fn install_builds(mut desk: Desktop, folder: str, project: str, move targets: Vec<ccn_core.BuildTarget>) {
+    let rescan = project == desk.picker.project
+    let restoring = desk.settings.active_folder == .Some(folder.clone())
+    let previous = Set.new<ccn_core.BuildIdentity>()
+    if rescan {
+        for target in desk.picker.targets { previous.insert(ccn_core.build_identity(target)) }
+    }
+    let top = Vec.new<ccn_core.BuildTarget>()
+    for target in targets { if root_target(project, target) { top.push(target.clone()) } }
+    let defaults = ccn_core.default_selection(top)
+    let selected = Set.new<ccn_core.BuildIdentity>()
+    for target in targets {
+        let id = ccn_core.build_identity(target)
+        let on = if rescan && previous.contains(id) { desk.picker.selected.contains(id) }
+            else if !rescan && restoring && desk.settings.selected_targets is .Some(saved) { saved.contains(choice_of(target)) }
+            else if !rescan && restoring && !desk.settings.selected_builds.is_empty() {
+                target.kind != "maven" && desk.settings.selected_builds.contains(target.path)
+            } else { defaults.contains(id) }
+        if on { selected.insert(move id) }
+    }
+    if rescan && selected != desk.picker.selected { mark_refresh_selection(mut desk) }
+    if !rescan { revoke_refresh(mut desk) }
+    if !restoring { desk.settings.cargo_options = .None }
+    desk.settings.active_folder = .Some(folder.clone())
+    desk.settings.root = folder.clone()
+    remember_project(mut desk.settings, folder)
+    desk.picker.folder = folder.clone()
+    desk.picker.project = project.clone()
+    desk.picker.targets = move targets
+    desk.picker.selected = move selected
+    save_choices(mut desk)
+}
+
+priv fn selected_targets(desk: Desktop) -> Vec<ccn_core.BuildTarget> {
+    let out = Vec.new<ccn_core.BuildTarget>()
+    for target in desk.picker.targets {
+        if !desk.picker.selected.contains(ccn_core.build_identity(target)) { continue }
+        let item = target.clone()
+        if ccn_core.is_cargo(item) && desk.settings.cargo_options is .Some(cargo) {
+            item.cargo = .Some(ccn_core.CargoOptions { features: cargo.features.clone(),
+                no_default_features: cargo.no_default_features, target_triple: cargo.target_triple.clone() })
+        }
+        out.push(move item)
+    }
+    out
+}
+
+priv fn workflow_busy(desk: Desktop) -> bool {
+    desk.picker.pending.is_some() || desk.picker.running != 0 || desk.progress.is_some()
+}
+
+priv fn build_commands(desk: Desktop) -> BuildView {
+    let busy = workflow_busy(desk)
+    let idle = !busy && !desk.closing && !desk.refresh.cleanup_failed && !desk.picker.confirming &&
+        desk.store.read.is_none() && !(desk.store.active is .Some(stamp) && stamp.reading)
+    let ready = idle && !desk.picker.project.is_empty() && desk.picker.folder == desk.settings.root
+    let cancel = desk.picker.pending.is_some() || desk.picker.running != 0 || desk.picker.confirming
+    BuildView { project: desk.picker.project.clone(), rows: [], confirming: desk.picker.confirming,
+        busy, can_scan: idle, can_edit: ready, can_clear: ready, can_analyze: ready && !desk.picker.selected.is_empty(),
+        can_cancel: cancel && !desk.picker.cancelling, report: AnalysisReport {}, message: "", failure: .None }
+}
+
+priv fn build_view(desk: Desktop) -> BuildView {
+    let view = build_commands(desk)
+    for target in desk.picker.targets {
+        view.rows.push(BuildRow { choice: choice_of(target), label: target.label.clone(),
+            language: target.language.clone(), selected: desk.picker.selected.contains(ccn_core.build_identity(target)) })
+    }
+    view.report = desk.picker.report.clone()
+    view.message = desk.picker.message.clone()
+    view.problem = desk.picker.problem.clone()
+    view.failure = desk.picker.failure.clone()
+    view
+}

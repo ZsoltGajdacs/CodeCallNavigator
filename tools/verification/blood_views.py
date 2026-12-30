@@ -47,7 +47,7 @@ _NATIVE = re.compile(
     r'NS(?:Window|View|Application)\w*|MTL[A-Z]\w*|std\.ffi|'
     r'(?:Native|Window|Texture|View|Surface)Handle|(?:native|window|texture|view|surface)_handle)\b')
 _ACCESS = re.compile(
-    r'\b(?:std\.(?:os|ffi|fs_ops|ReadMap|db|sys\.(?:Process|Fs|Host|Db|Child|ProcSys|spawn\w*|command|write_text|exec_replace|run_batch))|'
+    r'\b(?:std\.(?:os|ffi|fs_ops|ReadMap|db|sys\.(?:Process|Fs|SystemFs|FsSys|Env|Stdio|Host|Db|Child|ProcSys|spawn\w*|command|write_text|exec_replace|run_batch))|'
     r'b?sqlite\w*|storage|extern\s+service)\b', re.IGNORECASE)
 _DECLARATION = re.compile(
     r'\b(?:(priv|pub)\s+)?(?:linear\s+)?(fn|type|struct|enum|trait|service|const|test|namespace)\b')
@@ -68,6 +68,10 @@ def _check_exports(source):
         end = declarations[index + 1].start() if index + 1 < len(declarations) else len(source)
         signature = source[declaration.end():end]
         if kind == 'fn':
+            # Only the standalone command entry point owns filesystem effects.
+            if ' '.join(signature.split()).startswith(
+                    'main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {'):
+                continue
             signature = _EFFECTS.sub(r' \1 ', signature).partition('{')[0]
         if _HOST_TYPE.search(signature):
             raise ValueError('Desktop public interfaces cannot expose core or host types')

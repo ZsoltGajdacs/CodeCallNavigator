@@ -1,0 +1,93 @@
+namespace ccn_desktop
+
+@derive(std.Json)
+priv struct HeadlessStage { calls: u64, milliseconds: f64 }
+
+@derive(std.Json)
+priv struct HeadlessReport {
+    schema: str = "codecallnavigator.performance.v1"
+    complete: bool = false
+    elapsed_milliseconds: f64 = 0.0
+    stages: Map<str,HeadlessStage> = Map.new()
+    counters: Map<str,u64> = Map.new()
+}
+
+priv fn elapsed_ms(start: u64) -> f64 { (std.perf.now_ns()-start).to_f64() / 1000000.0 }
+
+// The parent owns the wall clock. CLI stages may nest, including discovery.
+priv fn absorb_metrics(mut report: HeadlessReport, text: str) fails { ClientError } {
+    let doc = client_document(text)?
+    let stages = saved_value<Map<str,HeadlessStage>>(doc.root(), "stages") ?? fail protocol("Invalid analysis timings")
+    let counters = saved_value<Map<str,u64>>(doc.root(), "counters") ?? fail protocol("Invalid analysis counters")
+    for name in stages.keys() {
+        let stage = stages.lookup(name) ?? fail protocol("Missing analysis timing")
+        if report.stages.lookup(name) is .Some(previous) {
+            if stage.calls > std.u64.MAX - previous.calls { fail protocol("Invalid analysis call count") }
+            stage.calls += previous.calls
+            stage.milliseconds += previous.milliseconds
+        }
+        if stage.milliseconds < 0.0 || !stage.milliseconds.is_finite() { fail protocol("Invalid analysis duration") }
+        report.stages.insert(name.clone(), move stage)
+    }
+    report.counters = move counters
+}
+
+priv fn desktop_data_home() -> str needs { std.sys.Env } fails { ClientError } {
+    if std.os.target() != .MacOs && std.sys.Env.var("XDG_DATA_HOME") is .Some(data) && data.starts_with("/") {
+        return data.clone()
+    }
+    let home = std.sys.Env.var("HOME") ?? fail transport_error("Cannot locate home directory")
+    if !home.starts_with("/") { fail transport_error("Invalid home directory") }
+    if std.os.target() is .MacOs { return std.path.join(home, "Library/Application Support") }
+    std.path.join(home, ".local/share")
+}
+
+priv fn headless_catalog() -> str needs { std.sys.Env, std.sys.Fs } fails { ClientError } {
+    let folder = if std.sys.Env.var("CODECALLNAVIGATOR_BLOOD_DATA_DIR") is .Some(data) {
+        data.clone()
+    } else {
+        let path = std.path.join(desktop_data_home()?, "CodeCallNavigatorBlood")
+        std.sys.Fs.make_dir_all(path) ?? fail transport_error("Cannot create desktop data directory")
+        path
+    }
+    let root = headless_path(folder)?
+    if !root.directory { fail transport_error("Desktop data path must be a directory") }
+    std.path.join(root.path, "ccn-blood-v1.sqlite3")
+}
+
+priv fn checked_report(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { ClientError } {
+    let library = std.sys.Env.var("CODECALLNAVIGATOR_GRAPH_LIBRARY") ??
+        std.path.join(desktop_data_home()?, "CodeCallNavigator/graphs/v1")
+    if !std.path.is_abs(library) { fail protocol("CODECALLNAVIGATOR_GRAPH_LIBRARY must be an absolute path") }
+    let canonical = std.sys.Fs.resolve(library) ?? fail transport_error("Cannot resolve graph library")
+    let parent = std.path.parent(path) ?? "."
+    let folder = headless_path(if parent.is_empty() { "." } else { parent.clone() })?
+    if !folder.directory { fail protocol("Timing report must name a file") }
+    let leaf = std.path.file_name(path) ?? fail protocol("Timing report must name a file")
+    let destination = std.path.join(folder.path, leaf)
+    let reserved = protocol("Timing reports cannot overwrite reserved graph files")
+    // Resolve a preexisting link to its real destination. Validate that name
+    // again immediately before atomic replacement, leaving the alias intact.
+    let output = match try std.sys.Fs.lstat(destination) {
+        .Ok(stat) => {
+            if stat.kind == .Symlink {
+                let target = std.sys.Fs.resolve(destination) ?? fail reserved
+                let info = std.sys.Fs.stat(target) ?? fail reserved
+                if info.kind != .File || info.nlink > 1 { fail reserved }
+                target
+            } else {
+                if stat.kind != .File || stat.nlink > 1 { fail reserved }
+                destination.clone()
+            }
+        },
+        .Err(error) => {
+            if error.kind != .NotFound { fail transport_error("Cannot access timing report $path") }
+            destination.clone()
+        },
+    }
+    let name = std.path.file_name(output) ?? fail reserved
+    if under_directory(output, canonical) || ccn_core.generated_graph_output(output) ||
+        name == "ccn-blood-v1.sqlite3" || name.starts_with("ccn-blood-v1.sqlite3-") ||
+        name == "catalog.sqlite3" || name.starts_with("catalog.sqlite3-") { fail reserved }
+    output
+}

@@ -150,7 +150,7 @@ priv fn probe_jobs_case(workers: Workers, projects: ProbeProjects, scenario: str
     "{\"initial\":\"$initial\",\"second\":\"$second\",\"generation\":\"$generation\"}"
 }
 
-priv fn jobs_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, Processes, std.tasks.Tasks } {
+priv fn jobs_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
     let scenario = std.sys.Env.arg(1) ?? return 2
     let projects = ProbeProjects { engine: std.sys.Env.arg(2) ?? return 2, first: std.sys.Env.arg(3) ?? return 2,
         second: std.sys.Env.arg(4) ?? return 2 }

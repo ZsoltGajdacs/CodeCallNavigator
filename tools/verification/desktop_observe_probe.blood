@@ -1,0 +1,98 @@
+namespace ccn_desktop
+
+// The harness gates file edits on observable desktop state. All transitions,
+// CLI negotiation and publication decisions remain in the desktop package.
+priv fn observation_command(mut desk: Desktop, key: u8) fails { ClientError } {
+    let action: RefreshAction = match key {
+        'A' => .Enable, 'C' => .CancelAttempt, 'D' => .Disable, 'R' => .Retry, 'L' => .Reload,
+        'I' | 'S' | 'P' | 'N' | 'F' | 'X' => return,
+        _ => fail protocol("Unknown observation probe command"),
+    }
+    if !dispatch(mut desk, .Refresh(action)) { fail protocol("Unavailable refresh command $key") }
+}
+
+priv fn observation_ready(desk: Desktop, key: u8, previous: str) -> bool fails { ClientError } {
+    let state = desk.refresh
+    if key == 'X' { return refresh_view(desk).can_retry }
+    if state.failure is .Some(e) { fail e.clone() }
+    if desk.picker.failure is .Some(message) { fail protocol(message) }
+    if desk.issue is .Some(e) { fail protocol(e.message) }
+    let phase = state.activity.phase
+    if phase == .Unavailable || (phase == .Failed && key != 'F' && state.activity.runs == 1) {
+        fail protocol(state.activity.message)
+    }
+    match key {
+        'I' => refresh_view(desk).can_enable && (desk.saved.is_none() || state.report.is_some()),
+        'S' => state.report is .Some(report) && report.status == .Stale,
+        'N' => refresh_view(desk).can_reload,
+        'L' => !workflow_busy(desk) && desk.generation != previous,
+        'R' | 'D' => !state.retiring && state.running != 0 && state.report.is_some(),
+        'A' => phase == .Running,
+        'C' => phase == .Cancelled,
+        'F' => phase == .Failed,
+        'P' => !workflow_busy(desk) && phase == .Published && desk.generation != previous,
+        _ => false,
+    }
+}
+
+priv fn observation_response(desk: Desktop) -> str {
+    let frame = Frame { width: 800.0, height: 600.0, scale: 2.0, now_ms: 10 }
+    let metrics = TextMetrics { width: 50.0, ascent: 12.0, descent: 4.0 }
+    let rendered = publish(desk, frame, metrics)
+    let text = rendered.with({ view =>
+        let state = view.refresh
+        let observed = if state.report is .Some(row) { row.generation.clone() } else { "" }
+        let out = "{\"loaded\":\"${view.generation}\",\"observed\":\"$observed\",\"enabled\":${state.enabled}"
+        out.push(",\"can_reload\":${state.can_reload},\"can_cancel\":${state.can_cancel},\"can_retry\":${state.can_retry}")
+        out.push(",\"code\":${std.json.encode(state.activity.code)},\"message\":${std.json.encode(state.activity.message)}")
+        out.push(",\"runs\":${state.activity.runs},\"metrics\":${state.activity.metrics.is_some()}}")
+        out
+    })
+    rendered.release()
+    text
+}
+
+priv fn observation_probe_loop(monitor: Monitor, workers: Workers, engine: str, project: str, selected: bool)
+    needs { Processes, std.sys.Stdio } fails { ClientError } {
+    let desk = desktop()
+    if selected {
+        if !dispatch(mut desk, .Build(.Scan(project.clone()))) { fail protocol("Cannot discover project") }
+    } else { probe_open(mut desk, workers, engine, project)? }
+    loop {
+        let input = std.bytes.Bytes.new()
+        let count = std.sys.Stdio.read_in_max(mut input, 1) ?? fail protocol("Cannot read observation command")
+        if count == 0 { break }
+        let key = input.view_of()[0]
+        let previous = desk.generation.clone()
+        observation_command(mut desk, key)?
+        let started = std.perf.now_ns()
+        loop {
+            pump_workflow(mut desk, monitor, workers, engine)
+            if observation_ready(desk, key, previous)? { break }
+            if std.perf.now_ns()-started > 60000000000 { fail protocol("Observation timeout $key: ${observation_response(desk)}") }
+            Processes.pause()
+        }
+        let text = observation_response(desk)
+        std.sys.Stdio.write_out_no_sigpipe("$text\n") ?? fail protocol("Cannot write observation state")
+    }
+    close_workspace(mut desk, workers)
+    pump_observer(mut desk, monitor, workers, engine)
+}
+
+priv fn observe_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let project = std.sys.Env.arg(2) ?? return 2
+    let selected = std.sys.Env.arg(3) == .Some("selected")
+    with_monitor({ monitor =>
+        with_workers({ workers =>
+            match try observation_probe_loop(monitor, workers, engine, project, selected) {
+                .Ok(_) => 0u8,
+                .Err(reason) => {
+                    let text = probe_error(reason)
+                    let _ = try std.sys.Stdio.write_out_no_sigpipe("$text\n")
+                    1u8
+                },
+            }
+        })
+    })
+}

@@ -4,4 +4,6 @@ pub fn supports_query(version: u32) -> bool {
     version == ccn_core.query_version()
 }
 
-pub fn main() {}
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    provide { Processes, SessionDb } { desktop_main() }
+}

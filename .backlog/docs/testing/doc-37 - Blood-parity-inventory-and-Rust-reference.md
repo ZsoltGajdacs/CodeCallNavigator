@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-29T22:00:31Z'
+updated_date: '2026-12-30T00:03:46Z'
 ---
 ## TASK-150 reference and restore
 
@@ -584,3 +584,11 @@ Blood uses a separate ccn-blood-v1.sqlite3 file in the supplied directory, a ver
 macOS arm64 Blood 0.0.26 focused final changes-9bp0phrq passed all 16 stages after development, including 51 desktop units and 21 integration checks. Setup 11.47 s, compilation 178.23 s, tests 78.66 s, cleanup 2.76 s, other 0.15 s. DesktopSession tested both CLI implementations, new store, alias, draft, malformed navigation, restart, marker loss and replacement, foreign format refusal, rollback journal failure and byte-identical originals. Full-base native and tooling checks remain for phase end.
 
 pkg/cache offers memory eviction and weighted entries. It lacks durable SQLite restart and atomic session marker semantics. Replace this adapter when a standard storage layer passes the same immutable import, failed-write, invalidation and restart tests. In-memory eviction alone cannot replace the durable single-entry cache.
+
+## TASK-187 desktop discovery, analysis and refresh
+
+Matches src/build_discovery.rs, src/analysis_feedback, src/automatic_refresh.rs, src/freshness_workspace, src/engine_client/observation_process.rs and src/cli.rs. Discovery keeps path and kind choices, normalizes Cargo configuration, follows the selected folder and requires confirmation. Manual work waits for observer retirement. Session-only opt-in, attempt cancellation, disable, retry and pinned reload have separate transitions. No implicit analysis on browsing. Desktop publishes stage times, counts, messages and failures.
+
+Blood 0.0.26 macOS arm64 focused final changes-nq5gj99l passed 18 stages including 65 desktop units and 26 integration cases. Setup 13.72 s, compilation 230.01 s, tests 105.39 s, cleanup 3.38 s, other 0.24 s. DesktopWorkflow verified alias discovery, rescan, linked roots, manual analysis and cache clearing against both CLIs. DesktopObserve killed and reconnected a passive monitor, reloaded a newer generation, exercised authorized refresh, cancellation, failure, repair and disable. DesktopHeadless checked real analyze, layer totals, session readback and successful and failed timing output including protected paths. Phase-wide tooling and native checks remain at the end.
+
+The desktop command uses CODECALLNAVIGATOR_ENGINE and a separate CodeCallNavigatorBlood data location or CODECALLNAVIGATOR_BLOOD_DATA_DIR. The executable replays successful messages on stderr at completion. Interactive workers publish progress during the run. Blood needs a separate root build for service-bearing main and matching dependency capability ceilings. UI direct filesystem, environment, process and stdio usage remains forbidden by the boundary checks. Remove staging when the same service entry builds as a dependency and the consumer and headless tests still pass. Keep the process adapter until standard streams preserve bounded cancellation, event ordering, process ownership and reaping.

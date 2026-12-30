@@ -1,0 +1,209 @@
+namespace ccn_desktop
+
+@derive(std.Json)
+pub struct RefreshReason {
+    code: str
+    @std.Json(omit_empty)
+    path: Option<str> = .None
+    @std.Json(omit_empty)
+    operation: Option<str> = .None
+    @std.Json(omit_empty)
+    detail: Option<str> = .None
+    @std.Json(omit_empty)
+    recovery: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub enum InputState { Match, Stale, Unverifiable }
+pub struct InputReport {
+    generation: str
+    revision: Option<str>
+    status: InputState
+    valid: bool
+    complete: bool
+    reasons: Vec<RefreshReason>
+    omitted: u64
+    milliseconds: f64
+}
+
+@derive(Copy, Eq)
+pub enum RefreshPhase { Idle, Watching, Debouncing, Running, Busy, Published, Failed, Cancelled, Unavailable }
+pub struct RefreshActivity {
+    phase: RefreshPhase = .Idle
+    runs: u64 = 0
+    run: Option<u64> = .None
+    revision: Option<str> = .None
+    message: str = ""
+    code: str = ""
+    milliseconds: f64 = 0.0
+    metrics: Option<str> = .None
+    retention: Option<str> = .None
+    target: Option<str> = .None
+    details: Option<str> = .None
+}
+
+priv struct ObservationStream {
+    selected: bool = false
+    sequence: u64 = 0
+    runs: u64 = 0
+    generation: Option<str> = .None
+    revision: Option<str> = .None
+}
+
+priv enum MonitorNotice {
+    Capabilities { observation: bool, automatic: bool },
+    Observation(InputReport),
+    Activity { activity: RefreshActivity, publication: Option<Descriptor> },
+    Stopped(Option<ClientError>),
+}
+
+priv fn observation_time(n: std.json.DocNode, key: str) -> f64 fails { ClientError } {
+    let ms = attribute(n, key)?.as_f64() ?? fail protocol("Expected refresh duration")
+    if !ms.is_finite() || ms < 0.0 { fail protocol("Invalid refresh duration") }
+    ms
+}
+
+priv fn observation_revision(n: std.json.DocNode) -> Option<str> fails { ClientError } {
+    let revision = rev_text(n, "input_revision")?
+    if revision is .Some(value) && !ccn_core.history_digest(value) { fail protocol("Invalid input revision") }
+    revision
+}
+
+priv fn observation_error(n: std.json.DocNode) -> ClientError fails { ClientError } {
+    let row = attribute(n, "error")?
+    let code = string_value(row, "code")?
+    let message = string_value(row, "message")?
+    if code.is_empty() || message.is_empty() { fail protocol("Malformed observation failure") }
+    ClientError { kind: .Engine, code, message }
+}
+
+priv fn observation_report(n: std.json.DocNode) -> InputReport fails { ClientError } {
+    let generation = string_value(n, "generation")?
+    let revision = observation_revision(n)?
+    let valid = rev_bool(n, "contract_valid")?
+    let status: InputState = match string_value(n, "input_status")? {
+        "match" => .Match, "stale" => .Stale, "unverifiable" => .Unverifiable,
+        _ => fail protocol("Unknown input status"),
+    }
+    let coverage = attribute(n, "coverage")?
+    let complete = rev_bool(coverage, "complete")?
+    let mode = attribute(n, "mode")?
+    if number_value(n, "version")? != 1 || !ccn_core.history_digest(generation) || (!valid && status != .Unverifiable) ||
+        (complete && revision.is_none()) || rev_bool(coverage, "certifies_build")? || !rev_bool(mode, "limited")? ||
+        string_value(coverage, "kind")? != "observed_inputs" || string_value(mode, "kind")? != "verified_polling" {
+        fail protocol("Contradictory observation coverage")
+    }
+    let rows = nav_list(n, "reasons")?
+    let total = number_value(n, "reasons_total")?
+    let omitted = number_value(n, "omitted_reasons")?
+    if rows.len() > 50 || rows.raw_bytes().len() > 8192 || total < rows.len() || total - rows.len() != omitted {
+        fail protocol("Invalid observation reasons")
+    }
+    let reasons = std.json.decode_bytes<Vec<RefreshReason>>(rows.raw_bytes()) ?? fail protocol("Invalid observation reason")
+    InputReport { generation, revision, valid, complete, status, reasons, omitted, milliseconds: observation_time(n, "verification_milliseconds")? }
+}
+
+priv fn observation_publication(n: std.json.DocNode) -> Descriptor fails { ClientError } {
+    let roots = nav_list(n, "roots")?
+    let entries = Vec.new<RootPath>()
+    let project = ""
+    let it = roots.elems()
+    while it.next(roots) is .Some(pair) {
+        if !pair.is_array() || pair.len() != 2 { fail protocol("Invalid publication roots") }
+        let name_node = pair.at(0) ?? fail protocol("Missing root name")
+        let path_node = pair.at(1) ?? fail protocol("Missing root path")
+        let name = name_node.as_str() ?? fail protocol("Invalid root name")
+        let path = path_node.as_str() ?? fail protocol("Invalid root path")
+        if name == "repo" {
+            if !project.is_empty() || !path.starts_with("/") { fail protocol("Invalid publication project") }
+            project = path
+        } else { entries.push(RootPath { name, path }) }
+    }
+    if !attribute(n, "metrics")?.is_object() { fail protocol("Invalid publication metrics") }
+    descriptor_for(project, entries, .Some(string_value(n, "generation")?))?
+}
+
+priv fn observation_activity(n: std.json.DocNode, previous: u64) -> MonitorNotice fails { ClientError } {
+    let runs = number_value(n, "runs_started")?
+    let run = rev_index(n, "run")?
+    if number_value(n, "version")? != 1 || runs < previous { fail protocol("Invalid refresh counter") }
+    if run is .Some(id) && (id == 0 || id > runs) { fail protocol("Invalid refresh attempt") }
+    let phase: RefreshPhase = match string_value(n, "state")? {
+        "watching" => .Watching, "debouncing" => .Debouncing, "running" => .Running, "busy" => .Busy,
+        "published" => .Published, "failed" => .Failed, "cancelled" => .Cancelled, "unavailable" => .Unavailable,
+        _ => fail protocol("Unknown refresh activity"),
+    }
+    if run.is_none() && (phase == .Running || phase == .Published || phase == .Failed) { fail protocol("Missing refresh attempt") }
+    let activity = RefreshActivity { phase, runs, run, revision: observation_revision(n)? }
+    let publication: Option<Descriptor> = .None
+    if phase == .Failed || phase == .Unavailable {
+        let problem = observation_error(n)?
+        activity.code = problem.code
+        activity.message = problem.message
+        if n.get("target") is .Some(target) && !target.is_null() { activity.target = .Some(target.encode()) }
+        if n.get("details") is .Some(details) { activity.details = .Some(details.encode()) }
+    }
+    match phase {
+        .Running => {
+            activity.milliseconds = observation_time(n, "wait_milliseconds")?
+            let _ = observation_time(n, "debounce_milliseconds")?
+            if rev_text(n, "progress_message")? is .Some(text) {
+                let characters = 0u64
+                for c in text.chars() {
+                    characters += 1
+                    if c < 32 || (c >= 127 && c <= 159) || characters > 1024 { fail protocol("Invalid refresh progress") }
+                }
+                if text.trim().is_empty() { fail protocol("Blank refresh progress") }
+                activity.message = text.clone()
+            }
+        },
+        .Debouncing => activity.milliseconds = number_value(n, "remaining_milliseconds")?.to_f64(),
+        .Busy => {
+            let _ = number_value(n, "retry_milliseconds")?
+            activity.milliseconds = observation_time(n, "wait_milliseconds")?
+        },
+        .Published | .Failed | .Cancelled => {
+            activity.milliseconds = observation_time(n, "analysis_milliseconds")?
+            if phase == .Cancelled { activity.code = rev_tag(n, "reason", ["superseded", "user_cancelled", "shutdown"])? }
+            if phase == .Published {
+                publication = .Some(observation_publication(n)?)
+                activity.metrics = .Some(attribute(n, "metrics")?.encode())
+                activity.retention = analysis_retention(n)?
+            }
+        },
+        _ => {},
+    }
+    .Activity { activity, publication }
+}
+
+// Validate before advancing. The CLI may coalesce events but heartbeats
+// cannot change either identity, and only a selected session can start cold.
+priv fn observe_frame(mut stream: ObservationStream, line: str) -> MonitorNotice fails { ClientError } {
+    let doc = client_document(line)?
+    let row = doc.root()
+    let sequence = number_value(row, "sequence")?
+    if number_value(row, "version")? != 1 || sequence <= stream.sequence || (stream.sequence == 0 && sequence != 1) {
+        fail protocol("Invalid observation sequence")
+    }
+    let kind = string_value(row, "kind")?
+    if kind == "failed" { fail observation_error(row)? }
+    if kind == "activity" {
+        if !stream.selected && stream.generation.is_none() { fail protocol("Activity preceded observation") }
+        let notice = observation_activity(attribute(row, "activity")?, stream.runs)?
+        if notice is .Activity { activity, .. } { stream.runs = activity.runs }
+        stream.sequence = sequence
+        return notice
+    }
+    let report = observation_report(attribute(row, "observation")?)?
+    let valid = match kind {
+        "initial" => stream.generation.is_none() && (stream.selected || sequence == 1),
+        "change" => stream.generation.is_some(),
+        "heartbeat" => stream.generation == .Some(report.generation.clone()) && stream.revision == report.revision,
+        _ => false,
+    }
+    if !valid { fail protocol("Invalid observation transition") }
+    stream.sequence = sequence
+    stream.generation = .Some(report.generation.clone())
+    stream.revision = report.revision.clone()
+    .Observation(move report)
+}

@@ -1,0 +1,156 @@
+namespace ccn_desktop
+
+priv struct MonitorRequest {
+    id: u64
+    engine: str
+    context: Descriptor
+    automatic: bool
+    selected: Vec<ccn_core.BuildTarget>
+    probe: bool
+}
+
+priv struct MonitorEvent { id: u64, notice: MonitorNotice }
+priv struct Monitor {
+    current: std.sync.Atomic<u64>
+    cancel: std.sync.Atomic<u64>
+    incoming: std.sync.Channel<MonitorRequest>
+    events: std.sync.Channel<MonitorEvent>
+}
+
+priv fn observation_input(request: MonitorRequest) -> Vec<u8> fails { ClientError } {
+    let line = if request.selected.is_empty() {
+        let address = request.context.clone()
+        address.generation = .None
+        desktop_request(address, .Freshness, r#"{"observation_version":1}"#)?
+    } else {
+        let roots = Vec.new<str>()
+        for item in request.context.roots { roots.push("[${std.json.encode(item.name)},${std.json.encode(item.path)}]") }
+        let text = "{\"version\":1,\"session\":{\"version\":1,\"project\":${std.json.encode(request.context.project)}"
+        text.push(",\"roots\":[${std.text.join(roots, ",")}],\"targets\":${std.json.encode(request.selected)}")
+        text.push(",\"infer_linked_roots\":${roots.is_empty()},\"expected_generation\":null}}")
+        text
+    }
+    transport_input("query-session", line)?
+}
+
+priv fn monitor_emit(lane: Monitor, id: u64, move notice: MonitorNotice) fails { ClientError } {
+    // Reserve one slot for termination. A flood is an explicit protocol
+    // failure, never an unbounded allocation or a dropped publication.
+    if lane.events.len() >= 63 { fail protocol("Observation queue overflow") }
+    if lane.events.try_send(MonitorEvent { id, notice: move notice }).is_err() { fail job_stopped() }
+}
+
+priv fn monitor_read(lane: Monitor, id: u64, mut stream: ObservationStream, mut line: Vec<u8>, bytes: [u8])
+    -> bool fails { ClientError } {
+    let complete = false
+    for byte in bytes {
+        if line.len() >= 65535 { fail protocol("Observation frame exceeds 64 KiB") }
+        if byte == 10 {
+            let text = std.bytes.to_str(line) ?? fail protocol("Invalid observation encoding")
+            let notice = observe_frame(mut stream, text)?
+            monitor_emit(lane, id, move notice)?
+            line.clear()
+            complete = true
+        } else { line.push(byte) }
+    }
+    complete
+}
+
+priv fn monitor_stream(lane: Monitor, request: MonitorRequest, handle: u64, move bytes: Vec<u8>)
+    needs { Processes } fails { ClientError } {
+    let buffer = Vec.filled<u8>(32768, 0)
+    let line = Vec.new<u8>()
+    let state = ObservationStream { selected: !request.selected.is_empty() }
+    let sent = 0u64
+    let last = std.perf.now_ns()
+    while lane.current.load(.Acquire) == request.id {
+        let status = Processes.poll(handle)
+        if status < -1 { fail transport_error("Lost observer process ownership") }
+        if (std.perf.now_ns()-last)/1000000 >= 30000 {
+            fail ClientError { kind: .Timeout, message: "Observer missed its heartbeat" }
+        }
+        let err = Processes.io(handle, 2, mut buffer)
+        let count = Processes.io(handle, 1, mut buffer)
+        if count < -1 || err < -1 { fail transport_error("Cannot read observer pipes") }
+        if count > 0 && monitor_read(lane, request.id, mut state, mut line, buffer[..count.to_u64()])? {
+            last = std.perf.now_ns()
+        }
+        if count == 0 || (status >= 0 && count < 0) { fail transport_error("Observer disconnected") }
+        if sent == bytes.len() && lane.cancel.swap(0, .AcqRel) == request.id {
+            bytes.clear()
+            bytes.push_str("{\"version\":1,\"command\":\"cancel_refresh\"}\n")
+            sent = 0
+        }
+        let before = sent
+        if sent < bytes.len() { sent = send_chunk(handle, mut bytes, sent, true)? }
+        if count <= 0 && err <= 0 && before == sent { Processes.pause() }
+    }
+}
+
+// EOF lets the coordinator stop an owned compiler before forced cleanup.
+// Drain both pipes while waiting so backpressure cannot hold a child open.
+priv fn monitor_disconnect(mut pipe: Transport) needs { Processes } fails { ClientError } {
+    let handle = pipe.handle
+    let missed = Processes.poll(handle) == -1 && Processes.capture(handle) != 0 && Processes.poll(handle) < 0
+    let empty = Vec.new<u8>()
+    let _ = Processes.io(handle, 0, mut empty)
+    let buffer = Vec.filled<u8>(32768, 0)
+    let since = std.perf.now_ns()
+    while Processes.poll(handle) == -1 && (std.perf.now_ns()-since)/1000000 < 5000 {
+        let _ = Processes.io(handle, 2, mut buffer)
+        let _ = Processes.io(handle, 1, mut buffer)
+        Processes.pause()
+    }
+    disconnect(mut pipe)
+    if missed || pipe.cleanup_failed { fail cleanup_error("Could not verify observer cleanup") }
+}
+
+priv fn run_monitor(lane: Monitor, request: MonitorRequest) needs { Processes } fails { ClientError } {
+    let pipe = Transport { engine: request.engine.clone() }
+    let outcome = try exchange(mut pipe, "capabilities", "", { => lane.current.load(.Acquire) != request.id })
+    if pipe.cleanup_failed { fail cleanup_error("Could not verify capability probe cleanup") }
+    let wire = match outcome { .Ok(text) => text, .Err(e) => fail e }
+    let caps = desktop_capabilities(wire)?
+    monitor_emit(lane, request.id, .Capabilities { observation: caps.observation, automatic: caps.automatic_refresh })?
+    if !caps.observation || (request.automatic && !caps.automatic_refresh) { fail incompatible("Unsupported observation capabilities") }
+    if request.probe || lane.current.load(.Acquire) != request.id { return }
+    let bytes = observation_input(request)?
+    let argv = "${request.engine}\0observe\0"
+    if request.automatic { argv.push("--auto-refresh\0") }
+    let child = Processes.spawn(argv, [], 1, [])
+    if child <= 0 { fail transport_error("Cannot start observer") }
+    pipe.handle = child.to_u64()
+    let result = try monitor_stream(lane, request, pipe.handle, move bytes)
+    monitor_disconnect(mut pipe)?
+    if result is .Err(reason) { fail reason.clone() }
+}
+
+priv fn monitor_loop(lane: Monitor) -> bool needs { Processes } {
+    let clean = true
+    loop {
+        let request = lane.incoming.recv() ?? break
+        let result = try run_monitor(lane, request)
+        let problem = result.err()
+        if problem is .Some(reason) && reason.code == "worker_cleanup_failed" { clean = false }
+        let event = MonitorEvent { id: request.id, notice: .Stopped(problem) }
+        if lane.events.try_send(move event).is_err() { break }
+    }
+    clean
+}
+
+priv fn with_monitor(body: Monitor -> u8 from { body }) -> u8 needs { Processes, std.tasks.Tasks } {
+    let lane = Monitor { current: std.sync.Atomic.new(0u64), cancel: std.sync.Atomic.new(0u64),
+        incoming: std.sync.Channel.new<MonitorRequest>(1), events: std.sync.Channel.new<MonitorEvent>(64) }
+    let status = scope(max_concurrency = 1) {
+        let worker = fork { monitor_loop(lane) }
+        let outcome = body(lane)
+        lane.current.store(0, .Release)
+        lane.incoming.close()
+        lane.events.close()
+        if std.tasks.Task.join_ok(move worker) { outcome } else { 2u8 }
+    }
+    let Monitor { incoming, events, .. } = move lane
+    std.sync.Channel.release(move incoming)
+    std.sync.Channel.release(move events)
+    status
+}

@@ -8,7 +8,7 @@ priv fn job_descriptor() -> Descriptor {
 test "analysis request pins the prior digest and selected compiler inputs" {
     let descriptor = job_descriptor()
     let target = ccn_core.BuildTarget { label: "tsconfig", path: "/app/tsconfig.json", language: "typescript", kind: "typescript" }
-    let bytes = analysis_input(descriptor, [target])?
+    let bytes = analysis_input(descriptor, [target], 2)?
     assert bytes[bytes.len()-1] == 10
     let doc = client_document(std.bytes.to_str(bytes)?)?
     let row = doc.root()
@@ -38,7 +38,7 @@ test "analysis parses split progress and accepts only one bound terminal" {
     bytes.push_str(done)
     analysis_chunk(mut state, descriptor, bytes[..split])?
     analysis_chunk(mut state, descriptor, bytes[split..])?
-    assert state.progress == "Analyzing…" && state.digest == .Some(digest.clone())
+    assert state.messages == ["Analyzing…"] && state.terminal is .Some(.Analysis(item)) && item.descriptor.generation == .Some(digest.clone())
     assert (try analysis_chunk(mut state, descriptor, done)).is_err()
     for line in [hello.clone(), done.replace("/common", "/else"), done.replace(digest, "bad")] {
         let other = JobAnalysis {}
@@ -51,7 +51,7 @@ test "analysis failure retains the CLI diagnostic even with nonzero exit" {
     let state = JobAnalysis {}
     let frames = "{\"event\":\"hello\",\"version\":2}\n{\"event\":\"failed\",\"message\":\"changed\",\"code\":\"generation_changed\"}\n"
     analysis_chunk(mut state, job_descriptor(), frames)?
-    match try analysis_result(state, 1, "") {
+    match try analysis_result(move state, 1, "") {
         .Ok(_) => fail protocol("Accepted failure"),
         .Err(error) => {
             assert error.kind == .Engine && error.code == "generation_changed" && error.message == "changed"
@@ -69,4 +69,70 @@ test "plain layout requires complete finite geometry and matching identities" {
     }
     assert (try plain_layout(lines, 2, 2, { => false })).is_err()
     assert (try plain_layout(lines, 2, 1, { => true })).is_err()
+}
+
+test "unpinned analysis requests inferred roots and preserves outcome metadata" {
+    let descriptor = descriptor_for("/app", [], .None)?
+    let target = ccn_core.BuildTarget { path: "/app/tsconfig.json", language: "typescript", kind: "typescript" }
+    let bytes = analysis_input(descriptor, [target], 1)?
+    let doc = client_document(std.bytes.to_str(bytes)?)?
+    assert number_value(doc.root(), "failure_version")? == 1
+    assert attribute(doc.root(), "infer_linked_roots")?.as_bool() == .Some(true)
+    let digest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let state = JobAnalysis { hello: true }
+    let done = "{\"event\":\"complete\",\"digest\":\"$digest\",\"roots\":[[\"repo\",\"/app\"],[\"shared\",\"/common\"]],\"fingerprints\":[],\"engine_versions\":\"v1\",\"metrics\":{\"files\":7},\"retention\":{\"status\":\"working_only\",\"reason\":\"local\"}}"
+    analysis_event(mut state, descriptor, done)?
+    let .Analysis(result) = analysis_result(move state, 0, "")? else { fail protocol("Expected analysis") }
+    assert result.descriptor.roots == job_descriptor().roots && result.descriptor.generation == .Some(digest.clone())
+    assert result.metrics == r#"{"files":7}"# && result.retention.is_some()
+    let pinned = descriptor_for("/app", [], .Some(digest))?
+    let terminal = client_document(done)?
+    assert (try completed_analysis(pinned, terminal.root())).is_err()
+    for broken in [done.replace("/app", "/else"), done.replace("working_only", "unknown"), done.replace("shared", "repo")] {
+        let other = JobAnalysis { hello: true }
+        assert (try analysis_event(mut other, descriptor, broken)).is_err()
+    }
+}
+
+test "desktop discovery preserves explicit selection and rejects dangling or duplicate identities" {
+    let row = r#"{"event":"discovered","targets":[{"path":"/app/Cargo.toml","label":"cargo","language":"rust","kind":"cargo"}],"default_selection":[]}"#
+    let doc = client_document(row)?
+    let builds = discovered_builds(doc.root())?
+    assert builds.targets.len() == 1 && builds.default_selection.is_empty()
+    let legacy = client_document(row.replace(",\"default_selection\":[]", ""))?
+    assert discovered_builds(legacy.root())?.default_selection.len() == 1
+    for invalid in [row.replace("[]", r#"[{"path":"/absent","kind":"cargo"}]"#),
+        row.replace("[]", r#"[{"path":"/app/Cargo.toml","kind":"cargo"},{"path":"/app/Cargo.toml","kind":"cargo"}]"#),
+        row.replace("\"rust\"", "\"java\"")] {
+        let other = client_document(invalid)?
+        assert (try discovered_builds(other.root())).is_err()
+    }
+}
+
+test "cache clear accepts only a matching terminal and a bounded removal count" {
+    let descriptor = job_descriptor()
+    let state = JobAnalysis { hello: true, request: .Clear }
+    let event = r#"{"event":"cache_cleared","removed_files":2}"#
+    assert (try analysis_event(mut state, descriptor, event.replace(":2", ":4294967296"))).is_err()
+    analysis_event(mut state, descriptor, event)?
+    assert analysis_result(move state, 0, "")? is .Cleared(n) && n == 2
+    let wrong = JobAnalysis { hello: true }
+    assert (try analysis_event(mut wrong, descriptor, event)).is_err()
+    let quiet = JobAnalysis { hello: true, request: .Discover }
+    analysis_event(mut quiet, descriptor, r#"{"event":"failed","message":"Unknown folder"}"#)?
+    assert quiet.failure is .Some(error) && error.code == "failed"
+}
+
+test "analysis preserves typed failure details and rejects untyped analyzer errors" {
+    let descriptor = job_descriptor()
+    let state = JobAnalysis { hello: true }
+    let missing = r#"{"event":"failed","message":"Analysis failed"}"#
+    assert (try analysis_event(mut state, descriptor, missing)).is_err()
+    let failure = r#"{"event":"failed","message":"Compiler failed","code":"failed","target":{"target":{"path":"/app/tsconfig.json","kind":"typescript"},"phase":"compilation","logs":"/app/compiler.log"},"details":{"origin":"analysis_engine"}}"#
+    analysis_event(mut state, descriptor, failure)?
+    assert state.messages == ["compilation: /app/tsconfig.json", "analysis_engine"]
+    let error = state.failure.take() ?? fail protocol("Expected typed failure")
+    let raw = error.failure.take() ?? fail protocol("Expected CLI diagnostics")
+    let doc = client_document(raw)?
+    assert string_value(attribute(doc.root(), "target")?, "logs")? == "/app/compiler.log"
 }

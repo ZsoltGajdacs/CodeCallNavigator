@@ -1,0 +1,252 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum RefreshAction { Retry, Enable, Disable, CancelAttempt, Reload }
+
+pub struct RefreshView {
+    enabled: bool
+    connected: bool
+    can_enable: bool
+    can_disable: bool
+    can_retry: bool
+    can_cancel: bool
+    can_reload: bool
+    report: Option<InputReport>
+    activity: RefreshActivity
+    failure: Option<ClientError>
+}
+
+priv struct RefreshState {
+    supported: bool = false
+    automatic: bool = false
+    authorized: Option<str> = .None
+    changed: bool = false
+    selected: Vec<ccn_core.BuildTarget> = []
+    running: u64 = 0
+    retiring: bool = false
+    cleanup_failed: bool = false
+    cancel: bool = false
+    cancelling: bool = false
+    report: Option<InputReport> = .None
+    activity: RefreshActivity = RefreshActivity {}
+    failure: Option<ClientError> = .None
+    publication: Option<Descriptor> = .None
+    attempted: Option<str> = .None
+    reload: bool = false
+    reload_ticket: u64 = 0
+}
+
+priv fn monitor_paused(desk: Desktop) -> bool {
+    desk.refresh.running == 0 && !desk.refresh.cleanup_failed
+}
+
+priv fn revoke_refresh(mut desk: Desktop) {
+    // Keep ownership until the monitor actually finishes. Commands from an
+    // old stream can never grant authorization to a new project.
+    let running = desk.refresh.running
+    let failed = desk.refresh.cleanup_failed
+    let error: Option<ClientError> = if failed { desk.refresh.failure.clone() } else { .None }
+    desk.refresh = RefreshState { running, retiring: running != 0, cleanup_failed: failed, failure: error }
+}
+
+priv fn mark_refresh_selection(mut desk: Desktop) {
+    revoke_refresh(mut desk)
+    desk.refresh.changed = true
+}
+
+priv fn refresh_selected(desk: Desktop) -> bool {
+    desk.saved.is_none() || desk.refresh.changed ||
+        (!desk.picker.project.is_empty() && desk.picker.project != desk.project)
+}
+
+priv fn refresh_project(desk: Desktop) -> str {
+    if refresh_selected(desk) { desk.picker.project.clone() } else { desk.project.clone() }
+}
+
+priv fn refresh_available(desk: Desktop) -> bool {
+    if !refresh_selected(desk) { return desk.saved.is_some() }
+    !desk.picker.project.is_empty() && !desk.picker.selected.is_empty() && desk.picker.folder == desk.settings.root
+}
+
+priv fn observed_generation(desk: Desktop) -> Option<str> {
+    let .Some(report) = desk.refresh.report else { return .None }
+    if !report.valid || report.generation == desk.generation { return .None }
+    .Some(report.generation.clone())
+}
+
+priv fn refresh_view(desk: Desktop) -> RefreshView {
+    let state = desk.refresh
+    let enabled = state.authorized.is_some()
+    let idle = !desk.closing && !workflow_busy(desk) && !state.cleanup_failed && !desk.picker.confirming &&
+        desk.store.read.is_none() && !(desk.store.active is .Some(stamp) && stamp.reading)
+    let available = refresh_available(desk)
+    let connected = state.running != 0 && !state.retiring
+    let phase = state.activity.phase
+    let active = phase == .Running || phase == .Busy || phase == .Debouncing
+    RefreshView { enabled, connected, report: state.report.clone(), activity: state.activity.clone(),
+        failure: state.failure.clone(), can_enable: idle && available && state.automatic && !enabled,
+        can_disable: !desk.closing && enabled,
+        can_cancel: !desk.closing && enabled && connected && active && !state.cancelling,
+        can_retry: idle && available && (state.failure.is_some() || phase == .Unavailable),
+        can_reload: idle && connected && state.failure.is_none() && !state.reload && desk.saved.is_some() &&
+            state.selected.is_empty() && observed_generation(desk).is_some() }
+}
+
+priv fn refresh_action(mut desk: Desktop, command: RefreshAction) -> bool {
+    let view = refresh_view(desk)
+    match command {
+        .Enable => {
+            if !view.can_enable { return false }
+            let project = refresh_project(desk)
+            if refresh_selected(desk) { desk.refresh.selected = selected_targets(desk) }
+            desk.refresh.authorized = .Some(project)
+        },
+        .Disable => {
+            if !view.can_disable { return false }
+            desk.refresh.authorized = .None
+            desk.refresh.selected.clear()
+        },
+        .Retry => { if !view.can_retry { return false } },
+        .CancelAttempt => {
+            if !view.can_cancel { return false }
+            desk.refresh.cancel = true
+            desk.refresh.cancelling = true
+            return true
+        },
+        .Reload => {
+            if !view.can_reload { return false }
+            desk.refresh.reload = true
+            return true
+        },
+    }
+    desk.refresh.retiring = desk.refresh.running != 0
+    desk.refresh.report = .None
+    desk.refresh.reload = false
+    desk.refresh.activity = RefreshActivity {}
+    desk.refresh.publication = .None
+    desk.refresh.attempted = .None
+    desk.refresh.cancel = false
+    desk.refresh.cancelling = false
+    if !desk.refresh.cleanup_failed { desk.refresh.failure = .None }
+    true
+}
+
+priv fn monitor_accept(mut state: RefreshState, move event: MonitorEvent) -> bool {
+    if state.running == 0 || state.running != event.id { return false }
+    if event.notice is .Stopped(problem) {
+        state.running = 0
+        if problem is .Some(e) && e.code == "worker_cleanup_failed" { state.cleanup_failed = true }
+        if !state.retiring || state.cleanup_failed { state.failure = problem.clone() }
+        if state.retiring {
+            state.report = .None
+            state.activity = RefreshActivity {}
+            state.publication = .None
+            state.attempted = .None
+        }
+        state.retiring = false
+        state.cancel = false
+        state.cancelling = false
+        return true
+    }
+    if state.retiring { return false }
+    match event.notice {
+        .Capabilities { observation, automatic } => {
+            state.supported = observation
+            state.automatic = automatic
+        },
+        .Observation(report) => {
+            state.report = .Some(move report)
+        },
+        .Activity { activity, publication } => {
+            if state.authorized.is_none() { return false }
+            if publication is .Some(address) {
+                if state.authorized != .Some(address.project.clone()) {
+                    state.failure = .Some(protocol("Publication belongs to another project"))
+                    state.retiring = true
+                    return true
+                }
+                state.publication = .Some(address.clone())
+            }
+            if activity.phase != .Running && activity.phase != .Busy && activity.phase != .Debouncing {
+                state.cancelling = false
+                state.cancel = false
+            }
+            state.activity = move activity
+        },
+        .Stopped(_) => return false,
+    }
+    true
+}
+
+priv fn monitor_start(mut desk: Desktop, lane: Monitor, engine: str) {
+    if desk.refresh.cleanup_failed || desk.refresh.failure.is_some() || desk.refresh.running != 0 { return }
+    let automatic = desk.refresh.authorized.is_some()
+    let selected = !desk.refresh.selected.is_empty()
+    let probe = !automatic && desk.saved.is_none()
+    if probe && (desk.refresh.supported || !refresh_available(desk)) { return }
+    let context = if selected || probe {
+        let project = desk.picker.project
+        descriptor_for(project, project_roots(desk.settings, desk.picker.folder), .None) ?? return
+    } else { desk.saved.clone() ?? return }
+    if automatic && desk.refresh.authorized != .Some(context.project.clone()) { return }
+    desk.sequence += 1
+    let id = desk.sequence
+    let request = MonitorRequest { id, engine: engine.clone(), context, automatic, selected: desk.refresh.selected.clone(), probe }
+    lane.current.store(id, .Release)
+    if lane.incoming.try_send(move request).is_err() {
+        desk.refresh.failure = .Some(transport_error("Monitor stopped"))
+    } else { desk.refresh.running = id }
+    desk.revision += 1
+}
+
+priv fn monitor_adopt(mut desk: Desktop, workers: Workers, engine: str) {
+    let state = desk.refresh
+    if state.failure.is_some() || state.retiring || state.running == 0 { return }
+    let automatic = state.authorized.is_some()
+    if !state.reload && !automatic { return }
+    let target = if !state.selected.is_empty() {
+        state.publication.clone() ?? return
+    } else {
+        let generation = observed_generation(desk) ?? return
+        let context = desk.saved.clone() ?? return
+        context.generation = .Some(generation)
+        context
+    }
+    if target.generation == .Some(desk.generation.clone()) || (!state.reload && target.generation == state.attempted) { return }
+    let work: Work = if desk.project == target.project && desk.roots == target.roots { .Reload } else { .Open }
+    desk.refresh.reload = false
+    desk.refresh.attempted = target.generation.clone()
+    let job = schedule(mut desk, engine, target, work) ?? return
+    desk.refresh.reload_ticket = job.ticket
+    if !submit(workers.foreground, move job) {
+        let ticket = desk.ticket
+        let _ = fail_open(mut desk, ticket, "Reload worker stopped")
+    }
+}
+
+// One coordinator drains only complete notices. Group cancellation is kept
+// separate from the per-attempt cancel control so a new edit remains eligible.
+priv fn pump_observer(mut desk: Desktop, monitor: Monitor, workers: Workers, engine: str) {
+    if desk.store.read.is_some() || (desk.store.active is .Some(stamp) && stamp.reading) { return }
+    let busy = workflow_busy(desk)
+    let pause = desk.closing || (busy && (desk.refresh.reload_ticket == 0 || desk.ticket != desk.refresh.reload_ticket ||
+        desk.picker.pending.is_some() || desk.picker.running != 0))
+    if pause && desk.refresh.running != 0 { desk.refresh.retiring = true }
+    while monitor.events.try_recv() is .Ok(event) {
+        if monitor_accept(mut desk.refresh, move event) { desk.revision += 1 }
+    }
+    if desk.refresh.retiring {
+        monitor.current.store(0, .Release)
+        return
+    }
+    if pause { return }
+    if desk.refresh.cancel && desk.refresh.running != 0 {
+        monitor.cancel.store(desk.refresh.running, .Release)
+        desk.refresh.cancel = false
+    }
+    if !busy {
+        desk.refresh.reload_ticket = 0
+        monitor_start(mut desk, monitor, engine)
+        monitor_adopt(mut desk, workers, engine)
+    }
+}

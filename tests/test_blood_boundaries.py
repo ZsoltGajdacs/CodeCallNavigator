@@ -19,7 +19,7 @@ def manifest(member, dependency='', extra=''):
             common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite"] }
         }'''
     if member == 'ui':
-        dep = f'Dep {{ name: "ccn_{dependency}", allow_ffi: true }}'
+        dep = f'Dep {{ name: "ccn_{dependency}", caps: [.Stdio, .Env, .Fs], allow_ffi: true }}'
     if member == 'mcp':
         native = '''ffi: Ffi {
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
@@ -32,6 +32,8 @@ def manifest(member, dependency='', extra=''):
     if member == 'core' and not dependency:
         dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }'
     caps = '[.Stdio, .Env, .Process, .Fs]' if member == 'engine' else '[]'
+    if member in ('desktop', 'ui'):
+        caps = '[.Stdio, .Env, .Fs]'
     if member == 'mcp':
         caps = '[.Stdio, .Env]'
     return f'''Package {{
@@ -91,7 +93,7 @@ class BloodBoundary(unittest.TestCase):
         for change in (desktop.replace('ccn_proc_io', 'ccn_file_read'),
                        desktop.replace('ccn_proc_spawn', 'ccn_proc_*'),
                        desktop.replace('ccn_process', 'ccn_engine'),
-                       desktop.replace('caps: []', 'caps: [.Process]')):
+                       desktop.replace('caps: [.Stdio, .Env, .Fs]', 'caps: [.Process]')):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check_manifest('desktop', change)
         for dependency in ('engine', 'core'):
@@ -127,7 +129,9 @@ class BloodBoundary(unittest.TestCase):
                 check_workspace_manifest(workspace.replace('0.0.26', version))
 
     def test_public_views_do_not_expose_core_types_or_handles(self):
+        check_source('desktop', 'pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {}')
         for declaration in (
+            'pub fn other() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {}',
             'pub fn edges() -> Vec<ccn_core.Edge> { [] }',
             'fn accept(\n e: ccn_core.Edge\n) {}',
             'pub type ResultEdge = ccn_core.Edge',
@@ -145,7 +149,8 @@ class BloodBoundary(unittest.TestCase):
                 check_source('desktop', declaration)
 
     def test_presentation_cannot_start_processes_or_access_stores(self):
-        for operation in ('std.sys.Process.run(cmd)', 'std.sys.Fs.read_text(path)',
+        for operation in ('std.sys.Env.arg(0)', 'std.sys.Stdio.read_in(data)', 'std.sys.SystemFs',
+                          'std.sys.Process.run(cmd)', 'std.sys.Fs.read_text(path)',
                           'std.sys.spawn_io(cmd)', 'std.os.Libc', 'sqlite.open(path)',
                           'provide { std.sys.Host } {}', 'std.ffi.Ptr<u8>'):
             with self.subTest(operation=operation), self.assertRaises(ValueError):

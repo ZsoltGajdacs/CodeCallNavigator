@@ -1,0 +1,91 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+priv enum JobCommand { Analyze, Discover, Clear }
+
+priv enum JobTerminal {
+    Analysis(AnalysisSuccess)
+    Discovered(ccn_core.BuildDiscovery)
+    Cleared(u64)
+}
+
+priv struct AnalysisSuccess {
+    descriptor: Descriptor
+    metrics: str
+    retention: Option<str>
+    messages: Vec<str> = []
+}
+
+priv fn ignore_progress(message: str) {}
+
+priv fn project_command(engine: str, project: str, command: JobCommand, cancelled: () -> bool)
+    -> JobTerminal needs { Processes } fails { ClientError } {
+    let descriptor = descriptor_for(project, [], .None)?
+    let name = if command == .Discover { "discover" } else { "clear_cache" }
+    let input = Vec.new<u8>()
+    input.push_str("{\"version\":2,\"command\":\"$name\",\"project\":${std.json.encode(project)}}\n")
+    if !request_fits(input.len()) { fail ClientError { kind: .Limit, message: "Project request exceeds 4 MiB" } }
+    serve_job(engine, command, descriptor, move input, cancelled, ignore_progress)?
+}
+
+priv fn discover_builds(engine: str, project: str, cancelled: () -> bool)
+    -> ccn_core.BuildDiscovery needs { Processes } fails { ClientError } {
+    let .Discovered(builds) = project_command(engine, project, .Discover, cancelled)? else {
+        fail protocol("Expected discovery result")
+    }
+    builds
+}
+
+priv fn discover_targets(engine: str, project: str, cancelled: () -> bool)
+    -> Vec<ccn_core.BuildTarget> needs { Processes } fails { ClientError } {
+    let builds = discover_builds(engine, project, cancelled)?
+    move builds.targets
+}
+
+priv fn clear_project_cache(engine: str, project: str, cancelled: () -> bool)
+    -> str needs { Processes } fails { ClientError } {
+    let .Cleared(count) = project_command(engine, project, .Clear, cancelled)? else {
+        fail protocol("Expected cache removal count")
+    }
+    "$count"
+}
+
+priv fn discovered_builds(row: std.json.DocNode) -> ccn_core.BuildDiscovery fails { ClientError } {
+    let targets = std.json.decode_bytes<Vec<ccn_core.BuildTarget>>(nav_list(row, "targets")?.raw_bytes()) ??
+        fail protocol("Malformed discovery result")
+    let available = Set.new<ccn_core.BuildIdentity>()
+    for target in targets {
+        if !target.path.starts_with("/") || target.path.contains("\0") ||
+            !ccn_core.supported_build_kind(target.language, target.kind) ||
+            !available.insert(ccn_core.build_identity(target)) {
+            fail protocol("Invalid discovered target")
+        }
+    }
+    // Cargo workspace defaults are known to the engine, not derivable from paths.
+    if row.get("default_selection") is .Some(items) && !items.is_null() {
+        let defaults = std.json.decode_bytes<Vec<ccn_core.BuildIdentity>>(items.raw_bytes()) ??
+            fail protocol("Malformed default target selection")
+        for choice in defaults {
+            if !available.remove(choice) { fail protocol("Invalid default target identity") }
+        }
+        return ccn_core.BuildDiscovery { targets, default_selection: defaults }
+    }
+    ccn_core.build_discovery(move targets)
+}
+
+priv fn manual_analysis(engine: str, descriptor: Descriptor, targets: [ccn_core.BuildTarget], cancelled: () -> bool)
+    -> AnalysisSuccess needs { Processes } fails { ClientError } {
+    analysis_with_progress(engine, descriptor, targets, cancelled, ignore_progress)?
+}
+
+priv fn analysis_with_progress(engine: str, descriptor: Descriptor, targets: [ccn_core.BuildTarget],
+    cancelled: () -> bool, progress: str -> ()) -> AnalysisSuccess needs { Processes } fails { ClientError } {
+    let pipe = Transport { engine: engine.clone() }
+    let text = exchange(mut pipe, "capabilities", "", cancelled)?
+    let caps = desktop_capabilities(text)?
+    let input = analysis_input(descriptor, targets, caps.analysis_failure_version)?
+    let .Analysis(result) = serve_job(engine, .Analyze, descriptor, move input, cancelled, progress)? else {
+        fail protocol("Expected analysis result")
+    }
+    result
+}

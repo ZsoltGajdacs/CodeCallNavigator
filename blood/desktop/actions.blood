@@ -12,6 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
+    Build(BuildAction), Refresh(RefreshAction),
     Open(str), Retry, Cancel, Restore, ImportCopy(str), Save, Retain, EditRoot(str),
     Pan(f64, f64), Navigate(Mode), Inspect(str), Focus(str), Back, Forward,
     ShowSource(str, Origin), ShowFlow(str), Compare(str, str), Graph,
@@ -25,6 +26,8 @@ pub struct OpenFailure { project: str, message: str }
 // The active project remains usable while a different one is opening.
 // A request never owns a pointer into the frame that started it.
 pub struct Desktop {
+    priv picker: Picker = Picker {}
+    priv refresh: RefreshState = RefreshState {}
     priv settings: ProjectSettings
     priv navigation: SavedNavigation
     priv store: StorageState = StorageState {}
@@ -93,6 +96,13 @@ priv fn visit(mut desk: Desktop, move next: Location) {
 }
 
 priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
+    if action is .Build(command) { return build_action(mut desk, command) }
+    if action is .Refresh(command) { return refresh_action(mut desk, command) }
+    if action is .Cancel && build_commands(desk).can_cancel { return build_action(mut desk, .Cancel) }
+    if (desk.picker.confirming || desk.picker.running != 0 || desk.picker.pending.is_some()) &&
+        (action is .EditRoot(_) || action is .Open(_) || action is .Restore || action is .Retry || action is .ImportCopy(_)) {
+        return false
+    }
     if action is .Restore { return queue_storage(mut desk, .Read(.None)) }
     if action is .ImportCopy(path) {
         if !path.starts_with("/") || !path.ends_with("/catalog.sqlite3") || path.contains("\0") { return false }
@@ -102,6 +112,7 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
     if action is .Retain { return queue_storage(mut desk, .Retain) }
     if action is .EditRoot(path) {
         if path.contains("\0") { return false }
+        if desk.settings.root != path { revoke_refresh(mut desk) }
         desk.settings.root = path.clone()
         return true
     }

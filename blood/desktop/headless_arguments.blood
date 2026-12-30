@@ -1,0 +1,125 @@
+namespace ccn_desktop
+
+priv struct HeadlessArguments {
+    paths: Vec<str> = []
+    project: Option<str> = .None
+    timings: Option<str> = .None
+    layers: Option<str> = .None
+    layer_root: Option<str> = .None
+}
+
+priv fn headless_arguments(args: [str]) -> HeadlessArguments fails { ClientError } {
+    let options = HeadlessArguments {}
+    let positional = false
+    let i = 0u64
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if !positional && key == "--" {
+            positional = true
+            continue
+        }
+        if positional || (key != "--project" && key != "--timings" && key != "--layers" && key != "--layer-root") {
+            options.paths.push(key.clone())
+            continue
+        }
+        if i == args.len() {
+            if key == "--project" { fail protocol("--project requires a path") }
+            if key == "--timings" { fail protocol("--timings requires a JSON output path") }
+            fail protocol("$key requires a value")
+        }
+        let value = args[i]
+        i += 1
+        let repeated = protocol("$key may only be specified once")
+        match key {
+            "--project" => {
+                if options.project.is_some() { fail repeated }
+                options.project = .Some(value.clone())
+            },
+            "--timings" => {
+                if options.timings.is_some() { fail repeated }
+                options.timings = .Some(value.clone())
+            },
+            "--layers" => {
+                if options.layers.is_some() { fail repeated }
+                let preset = match value {
+                    "none" => "None", "react" => "React", "spring" => "Spring", "repository" => "Repository",
+                    _ => fail protocol("--layers requires none, spring, react or repository"),
+                }
+                options.layers = .Some(preset)
+            },
+            _ => {
+                if options.layer_root.is_some() { fail repeated }
+                options.layer_root = .Some(value.clone())
+            },
+        }
+    }
+    if options.paths.is_empty() {
+        fail protocol("Usage: codecallnavigator analyze [--project ROOT] [--timings REPORT.json] [--layers PRESET --layer-root ROOT] SOLUTION_OR_PROJECT_OR_POM_OR_TSCONFIG_OR_BUILD_ROOT...")
+    }
+    if options.layer_root.is_some() && options.layers.is_none() { fail protocol("--layer-root requires --layers") }
+    options
+}
+
+priv fn under_directory(path: str, root: str) -> bool {
+    root == "/" || path == root || path.starts_with("$root/")
+}
+
+priv fn common_owner(first: str, next: str) -> str fails { ClientError } {
+    let root = first.clone()
+    while !under_directory(next, root) {
+        root = std.path.parent(root) ?? fail protocol("Analysis paths have no common project root")
+    }
+    root
+}
+
+priv struct BuildPath { path: str, directory: bool }
+
+priv fn headless_path(path: str) -> BuildPath needs { std.sys.Fs } fails { ClientError } {
+    let error = transport_error("Cannot open $path")
+    if path.is_empty() { fail error }
+    let canonical = std.sys.Fs.resolve(path) ?? fail error
+    let info = std.sys.Fs.stat(canonical) ?? fail error
+    if info.kind != .Dir && info.kind != .File { fail error }
+    BuildPath { path: canonical, directory: info.kind == .Dir }
+}
+
+priv fn headless_project(paths: [BuildPath], root: Option<str>) -> str fails { ClientError } {
+    if root is .Some(explicit) { return explicit.clone() }
+    let common = ""
+    for entry in paths {
+        let path = if entry.directory { entry.path.clone() }
+            else { std.path.parent(entry.path) ?? fail protocol("Build path has no parent") }
+        common = if common.is_empty() { path.clone() } else { common_owner(common, path)? }
+    }
+    if common.is_empty() { fail protocol("No analysis paths") }
+    common
+}
+
+priv fn headless_paths(options: HeadlessArguments) -> Vec<BuildPath> needs { std.sys.Fs } fails { ClientError } {
+    let paths = Vec.new<BuildPath>()
+    for path in options.paths {
+        if options.project is .Some(project) && !std.path.is_abs(path) {
+            paths.push(headless_path(std.path.join(project, path))?)
+        } else { paths.push(headless_path(path)?) }
+    }
+    paths
+}
+
+priv fn headless_discover(engine: str, paths: [BuildPath]) -> Vec<ccn_core.BuildTarget>
+    needs { std.sys.Fs, Processes } fails { ClientError } {
+    let selected = Vec.new<ccn_core.BuildTarget>()
+    for build in paths {
+        if build.directory {
+            let targets = discover_builds(engine, build.path, { => false })?
+            selected.append_move(ccn_core.default_targets(move targets))
+        } else {
+            let bytes = std.sys.Fs.read(build.path) ?? fail transport_error("Cannot read ${build.path}")
+            let entry = ccn_core.SnapshotEntry { path: build.path.clone(), kind: .File, bytes }
+            let tree = ccn_core.snapshot([entry]) ?? fail protocol("Invalid build file path")
+            let target = ccn_core.target_from_file(tree, build.path) ?? fail protocol("Unsupported build file: ${build.path}")
+            selected.push(move target)
+        }
+    }
+    selected
+}

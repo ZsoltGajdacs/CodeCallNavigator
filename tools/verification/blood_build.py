@@ -176,7 +176,7 @@ def stage_mcp(workspace: Path):
 
 
 def stage_desktop(workspace: Path, *, optimize=True):
-    """Use one headless workspace for the desktop library and its UI consumer."""
+    """Stage the desktop library and its UI consumer with shared archives."""
     for member in ('core', 'desktop', 'ui'):
         shutil.copytree(WORKSPACE / member, workspace / member, ignore=shutil.ignore_patterns('native'))
     shutil.copyfile(WORKSPACE / 'package.lock', workspace / 'package.lock')
@@ -186,22 +186,38 @@ def stage_desktop(workspace: Path, *, optimize=True):
     stage_sqlite(workspace / 'desktop', optimize=optimize)
 
 
-def stage_desktop_probe(source: Path, workspace: Path):
-    # The probe exercises package-private operations. Keep its process entry
-    # and stdio/environment grants out of both production binaries.
+def stage_desktop_command(source: Path, workspace: Path):
+    # Blood 0.0.26 requires a main with services to be a root. As for the
+    # engine command, reuse the exact library sources and native archives.
     shutil.copytree(source, workspace, ignore=shutil.ignore_patterns('ui'))
     (workspace / 'workspace.blood').write_text(
         f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "desktop"] }}\n')
+
+
+def stage_desktop_probe(source: Path, workspace: Path):
+    # The probe exercises package-private operations. Keep its process entry
+    # and test scheduler grant out of both production binaries.
+    stage_desktop_command(source, workspace)
     desktop = workspace / 'desktop'
-    for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood', 'desktop_session_probe.blood'):
+    for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood', 'desktop_session_probe.blood',
+                  'desktop_workflow_probe.blood', 'desktop_observe_probe.blood'):
         shutil.copyfile(ROOT / 'tools/verification' / probe, desktop / probe)
     manifest = desktop / 'package.blood'
-    manifest.write_text(manifest.read_text().replace('caps: []', 'caps: [.Stdio, .Env, .Scheduler]'))
+    manifest.write_text(manifest.read_text().replace('caps: [.Stdio, .Env, .Fs]', 'caps: [.Stdio, .Env, .Fs, .Scheduler]'))
     main = desktop / 'main.blood'
-    entry = 'pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } { provide { Processes, SessionDb, std.tasks.PoolTasks } { match std.sys.Env.arg(0) { .Some("jobs") => jobs_probe(), .Some("workspace") => workspace_probe(), _ => desktop_probe(), } } }'
-    if main.read_text().count('pub fn main() {}') != 1:
+    entry = """provide { Processes, SessionDb, std.tasks.PoolTasks } {
+        match std.sys.Env.arg(0) {
+            .Some("jobs") => jobs_probe(),
+            .Some("workspace") => workspace_probe(),
+            .Some("workflow") => workflow_probe(),
+            .Some("observe") => observe_probe(),
+            _ => desktop_probe(),
+        }
+    }"""
+    production = 'provide { Processes, SessionDb } { desktop_main() }'
+    if main.read_text().count(production) != 1:
         raise ValueError('Expected the headless desktop entry point')
-    main.write_text(main.read_text().replace('pub fn main() {}', entry))
+    main.write_text(main.read_text().replace(production, entry))
 
 
 def stage_probe_engine(workspace):
@@ -262,9 +278,11 @@ def compile_blood(build, mode, members):
     engine = scratch / 'engine-workspace'
     mcp = scratch / 'mcp-workspace'
     desktop = scratch / 'desktop-workspace'
+    command = scratch / 'desktop-command'
     if mode == 'cold' and ('desktop' in members or 'ui' in members):
         stage_desktop(desktop)
         if 'desktop' in members:
+            stage_desktop_command(desktop, command)
             probe_root = scratch / 'desktop-probe-workspace'
             stage_desktop_probe(desktop, probe_root)
             build_entry(probe_root, 'ccn_desktop.main', output / 'desktop-probe', scratch / 'stores/desktop-probe')
@@ -280,7 +298,7 @@ def compile_blood(build, mode, members):
             shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'codecallnavigator-rust-analyzer', 'rust_locked_probe.blood', 'java_build_probe.blood', 'ts_session_probe.blood'))
             (engine / 'workspace.blood').write_text(
                 f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
-    staged = {'engine': engine, 'mcp': mcp, 'desktop': desktop, 'ui': desktop}
+    staged = {'engine': engine, 'mcp': mcp, 'desktop': command, 'ui': desktop}
     for member in members:
         build_entry(staged.get(member, WORKSPACE), f'ccn_{member}.main', output / member, scratch / 'stores' / member)
     if probe:

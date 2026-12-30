@@ -1,0 +1,30 @@
+namespace ccn_desktop
+
+test "headless arguments reserve each option once and honor the terminator" {
+    let args = headless_arguments(["--project", "app", "build", "--timings", "report.json", "--", "--layers", "other"])?
+    assert args.project == .Some("app") && args.timings == .Some("report.json")
+    assert args.paths == ["build", "--layers", "other"] && args.layers.is_none()
+    assert (try headless_arguments([])).is_err()
+    assert (try headless_arguments(["--layers", "new", "app"])).is_err()
+    assert (try headless_arguments(["--layers", "spring", "--layers", "none", "app"])).is_err()
+    assert (try headless_arguments(["--layer-root", "root", "app"])).is_err()
+    assert (try headless_arguments(["--project", "one", "--project", "two", "app"])).is_err()
+    assert (try headless_arguments(["app", "--timings"])).is_err()
+    assert (try headless_arguments(["app", "--timings", "one", "--timings", "two"])).is_err()
+}
+
+test "headless ownership follows whole directory components" {
+    assert common_owner("/app/ui", "/app/ui-lib")? == "/app"
+    assert common_owner("/app/ui", "/app/ui/lib")? == "/app/ui"
+    assert common_owner("/app", "/other")? == "/"
+}
+
+test "headless reports accumulate nested discovery without replacing elapsed time" {
+    let report = HeadlessReport {}
+    report.stages.insert("discovery", HeadlessStage { calls: 1, milliseconds: 2.0 })
+    absorb_metrics(mut report, r#"{"stages":{"analysis":{"calls":1,"milliseconds":12.5},"discovery":{"calls":1,"milliseconds":1.5}},"counters":{"methods":12}}"#)?
+    let discovery = report.stages.lookup("discovery") ?? fail protocol("Missing discovery timing")
+    assert discovery.calls == 2 && discovery.milliseconds == 3.5
+    assert report.counters.lookup("methods") == .Some(12u64)
+    assert (try absorb_metrics(mut report, "{}")).is_err()
+}

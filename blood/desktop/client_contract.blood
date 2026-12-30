@@ -2,7 +2,7 @@ namespace ccn_desktop
 
 @derive(Copy, Eq)
 pub enum FailureKind { Transport, Cancelled, Timeout, Limit, Protocol, Stale, Capability, Engine }
-pub struct ClientError { kind: FailureKind, code: str = "", message: str }
+pub struct ClientError { kind: FailureKind, code: str = "", message: str, messages: Vec<str> = [], priv failure: Option<str> = .None }
 @derive(Eq)
 pub struct RootPath { name: str, path: str }
 @derive(Eq)

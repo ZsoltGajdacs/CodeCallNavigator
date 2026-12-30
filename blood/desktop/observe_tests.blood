@@ -1,0 +1,78 @@
+namespace ccn_desktop
+
+priv fn example_observation(sequence: u64, kind: str, generation: str) -> str {
+    let line = "{\"version\":1,\"sequence\":$sequence,\"kind\":\"$kind\",\"observation\":{"
+    line.push("\"version\":1,\"contract_valid\":true,\"generation\":\"$generation\",\"input_revision\":\"$generation\",")
+    line.push(r#""input_status":"match","reasons":[],"reasons_total":0,"omitted_reasons":0,"coverage":{"kind":"observed_inputs","complete":true,"certifies_build":false},"mode":{"kind":"verified_polling","limited":true,"reconcile_milliseconds":250},"verification_milliseconds":0.5}}"#)
+    line
+}
+
+test "observation sequence may skip frames but heartbeat cannot silently rebind" {
+    let state = ObservationStream {}
+    let a = ccn_core.graph_digest("first")
+    let b = ccn_core.graph_digest("next")
+    let first = example_observation(1, "initial", a)
+    assert (try observe_frame(mut state, example_observation(2, "initial", a))).is_err()
+    assert (try observe_frame(mut state, example_observation(1, "change", a))).is_err()
+    assert (try observe_frame(mut state, first.replace("certifies_build\":false", "certifies_build\":true"))).is_err()
+    assert (try observe_frame(mut state, first.replace("omitted_reasons\":0", "omitted_reasons\":1"))).is_err()
+    let _ = observe_frame(mut state, first)?
+    assert (try observe_frame(mut state, first)).is_err()
+    assert (try observe_frame(mut state, example_observation(2, "heartbeat", b))).is_err()
+    let _ = observe_frame(mut state, example_observation(3, "heartbeat", a))?
+    let _ = observe_frame(mut state, example_observation(4, "change", b))?
+    assert state.generation == .Some(b.clone()) && state.sequence == 4
+}
+
+test "only a selected session can announce early work and counters never regress" {
+    let state = ObservationStream {}
+    let line = r#"{"version":1,"sequence":1,"kind":"activity","activity":{"version":1,"state":"running","runs_started":2,"run":2,"input_revision":null,"wait_milliseconds":0,"debounce_milliseconds":300,"progress_message":"Compiling"}}"#
+    assert (try observe_frame(mut state, line)).is_err()
+    state.selected = true
+    assert (try observe_frame(mut state, line.replace("Compiling", "   "))).is_err()
+    assert (try observe_frame(mut state, line.replace("run\":2", "run\":3"))).is_err()
+    let _ = observe_frame(mut state, line)?
+    let next = r#"{"version":1,"sequence":2,"kind":"activity","activity":{"version":1,"state":"watching","runs_started":1}}"#
+    assert (try observe_frame(mut state, next)).is_err()
+    assert state.runs == 2 && state.sequence == 1
+}
+
+test "automatic refresh is volatile, scoped and distinct from cancel-attempt" {
+    let desk = desktop()
+    assert !dispatch(mut desk, .Refresh(.Enable))
+    let a = job_context("/app", "first")?
+    install_example(mut desk, a)?
+    assert !dispatch(mut desk, .Refresh(.Enable))
+    desk.refresh.automatic = true
+    desk.refresh.supported = true
+    assert dispatch(mut desk, .Refresh(.Enable))
+    assert !dispatch(mut desk, .Refresh(.Enable))
+    assert !dispatch(mut desk, .Refresh(.CancelAttempt))
+    desk.refresh.activity = RefreshActivity { phase: .Running, runs: 1 }
+    desk.refresh.running = 7
+    desk.refresh.retiring = false
+    assert dispatch(mut desk, .Refresh(.CancelAttempt))
+    assert !dispatch(mut desk, .Refresh(.CancelAttempt)) && refresh_view(desk).enabled
+    assert dispatch(mut desk, .Refresh(.Disable))
+    assert !refresh_view(desk).enabled && !monitor_paused(desk)
+    assert !dispatch(mut desk, .Refresh(.Disable))
+    assert dispatch(mut desk, .Refresh(.Enable))
+    install_example(mut desk, job_context("/app", "new")?)?
+    assert refresh_view(desk).enabled
+    install_example(mut desk, job_context("/another", "other")?)?
+    assert !refresh_view(desk).enabled
+}
+
+test "a retired worker and a foreign publication cannot replace an authorized project" {
+    let state = RefreshState { authorized: .Some("/authorized"), running: 2 }
+    let outdated = MonitorEvent { id: 1, notice: .Stopped(.Some(protocol("stale"))) }
+    assert !monitor_accept(mut state, move outdated)
+    assert state.running == 2 && state.failure.is_none()
+    let context = job_context("/foreign", "other")?
+    let activity = RefreshActivity { phase: .Published, runs: 1, run: .Some(1) }
+    let event = MonitorEvent { id: 2, notice: .Activity { activity, publication: .Some(context) } }
+    assert monitor_accept(mut state, move event)
+    assert state.retiring && state.failure.is_some() && state.publication.is_none()
+    assert monitor_accept(mut state, MonitorEvent { id: 2, notice: .Stopped(.None) })
+    assert state.running == 0 && state.failure.is_some()
+}

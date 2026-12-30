@@ -1,11 +1,21 @@
 namespace ccn_desktop
 
-priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool)
-    -> Output needs { Processes } fails { ClientError } {
+priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool, progress: str -> ())
+    -> Output needs { Processes, std.sys.Fs } fails { ClientError } {
     if cancelled() { fail job_stopped() }
+    if job.work is .Discover(folder) {
+        let project = std.sys.Fs.resolve(folder) ?? fail protocol("Cannot resolve project folder")
+        let builds = discover_targets(job.engine, project, cancelled)?
+        return .Discovered(project, move builds)
+    }
+    if job.work is .ClearCache {
+        return .Cleared(clear_project_cache(job.engine, job.descriptor.project, cancelled)?)
+    }
+    let report: Option<AnalysisReport> = .None
     if job.work is .Analyze(targets) {
-        let digest = analyze_project(job.engine, job.descriptor, targets, cancelled)?
-        client.descriptor.generation = .Some(move digest)
+        let result = analysis_with_progress(job.engine, job.descriptor, targets, cancelled, progress)?
+        report = .Some(analysis_report(result)?)
+        client.descriptor = result.descriptor
     }
     if job.work is .Preview(path) {
         let encoded = std.json.encode(path)
@@ -21,11 +31,17 @@ priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool)
         return .Layout(layout_graph(index, cancelled)?)
     }
     let graph = client.graph.take() ?? fail protocol("Missing graph")
-    .Adopt(Loaded { descriptor: client.descriptor.clone(), graph })
+    if report.take() is .Some(summary) {
+        let measured = summary
+        measured.nodes = graph.data.nodes.len()
+        measured.edges = graph.data.edges.len()
+        report = .Some(move measured)
+    }
+    .Adopt(Loaded { descriptor: client.descriptor.clone(), graph, report })
 }
 
-priv fn run_job(mut session: Option<QueryClient>, job: Job, cancelled: () -> bool)
-    -> Output needs { Processes } fails { ClientError } {
+priv fn run_job(mut session: Option<QueryClient>, job: Job, cancelled: () -> bool, progress: str -> ())
+    -> Output needs { Processes, std.sys.Fs } fails { ClientError } {
     let reuse = job.work is .Preview(_) || job.work is .Layout
     if session is .Some(old) && (!reuse || old.descriptor != job.descriptor || old.pipe.engine != job.engine) {
         let previous = session.take() ?? fail protocol("Missing worker")
@@ -36,7 +52,7 @@ priv fn run_job(mut session: Option<QueryClient>, job: Job, cancelled: () -> boo
     let client = session.take() ?? QueryClient {
         pipe: Transport { engine: job.engine.clone() }, descriptor: job.descriptor.clone()
     }
-    let result = try execute_job(mut client, job, cancelled)
+    let result = try execute_job(mut client, job, cancelled, progress)
     if reuse && result.is_ok() && !cancelled() {
         session = .Some(move client)
     } else {
@@ -51,8 +67,27 @@ priv fn run_job(mut session: Option<QueryClient>, job: Job, cancelled: () -> boo
     }
 }
 
-priv fn perform_job(mut session: Option<QueryClient>, move job: Job, cancelled: () -> bool)
-    -> Completion needs { Processes } {
-    let result = try run_job(mut session, job, cancelled)
+priv fn perform_job(mut session: Option<QueryClient>, move job: Job, cancelled: () -> bool, progress: str -> ())
+    -> Completion needs { Processes, std.sys.Fs } {
+    let result = try run_job(mut session, job, cancelled, progress)
     Completion { job, result }
+}
+
+priv fn analysis_report(success: AnalysisSuccess) -> AnalysisReport fails { ClientError } {
+    let doc = client_document(success.metrics)?
+    let row = doc.root()
+    let report = AnalysisReport { messages: success.messages.clone() }
+    report.elapsed_ms = attribute(row, "elapsed_milliseconds")?.as_f64() ?? fail protocol("Missing analysis timing")
+    let stages = attribute(row, "stages")?
+    if !stages.is_object() { fail protocol("Missing analysis stages") }
+    let it = stages.fields()
+    while it.next(stages) is .Some(entry) {
+        let elapsed = attribute(entry.value, "milliseconds")?.as_f64() ?? fail protocol("Invalid stage timing")
+        report.stages.push(StageCount { name: entry.key_str(), calls: number_value(entry.value, "calls")?, milliseconds: elapsed })
+    }
+    if success.retention is .Some(text) {
+        let retention = client_document(text)?
+        report.retention = string_value(retention.root(), "status")?
+    }
+    report
 }

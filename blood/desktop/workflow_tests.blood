@@ -1,0 +1,67 @@
+namespace ccn_desktop
+
+priv fn picker_target(path: str, kind: str) -> ccn_core.BuildTarget {
+    let language = if kind == "cargo" { "rust" } else { "java" }
+    ccn_core.BuildTarget { path: path.clone(), kind: kind.clone(), language, label: path.clone() }
+}
+
+test "rescan retains deselection by build kind and selects new root defaults only" {
+    let desk = desktop()
+    assert !dispatch(mut desk, .Build(.Analyze))
+    assert !dispatch(mut desk, .Build(.ClearCache))
+    assert dispatch(mut desk, .Build(.Scan("/app")))
+    assert !dispatch(mut desk, .Build(.Scan("/app")))
+    assert dispatch(mut desk, .Build(.Cancel))
+    let gradle = picker_target("/app", "gradle")
+    let maven = picker_target("/app", "maven")
+    let child = picker_target("/app/sub", "gradle")
+    install_builds(mut desk, "/app", "/app", [gradle.clone(), maven.clone(), child.clone()])
+    assert selected_targets(desk) == [gradle.clone()]
+    let identity = BuildChoice { path: "/app", kind: "gradle" }
+    assert dispatch(mut desk, .Build(.Choose(identity.clone(), false)))
+    assert !dispatch(mut desk, .Build(.Analyze))
+    let cargo = picker_target("/app/Cargo.toml", "cargo")
+    install_builds(mut desk, "/app", "/app", [maven.clone(), gradle.clone(), child, cargo.clone()])
+    assert selected_targets(desk) == [cargo.clone()]
+    let bad = CargoSettings { features: ["--arg"] }
+    assert !dispatch(mut desk, .Build(.Cargo(bad)))
+    assert dispatch(mut desk, .Build(.Cargo(CargoSettings { features: ["beta", "alpha", "beta"] })))
+    let chosen = selected_targets(desk)
+    assert chosen[0].cargo is .Some(opts) && opts.features == ["alpha", "beta"]
+    assert !dispatch(mut desk, .Build(.Roots([RootPath { name: "repo", path: "/other" }])))
+    assert dispatch(mut desk, .Build(.Roots([RootPath { name: "lib", path: "/common" }])))
+    assert dispatch(mut desk, .Build(.Analyze))
+    assert dispatch(mut desk, .Build(.Confirm))
+    assert !dispatch(mut desk, .Build(.Choose(identity.clone(), true)))
+    assert !dispatch(mut desk, .Build(.ClearCache)) && !dispatch(mut desk, .Build(.Scan("/app")))
+    assert !dispatch(mut desk, .EditRoot("/other"))
+    let view = publish(desk, example_frame(), example_metrics())
+    assert view.with({ v => v.builds.busy && !v.builds.can_analyze && v.builds.rows.len() == 4 })
+    view.release()
+    assert dispatch(mut desk, .Build(.Cancel))
+}
+
+test "path-only saved selection cannot select Maven and initial discovery does not analyze" {
+    let desk = desktop()
+    desk.settings.active_folder = .Some("/app")
+    desk.settings.selected_builds = ["/app"]
+    install_builds(mut desk, "/app", "/app", [picker_target("/app", "maven")])
+    assert selected_targets(desk).is_empty() && !workflow_busy(desk)
+    assert desk.loaded.is_none() && desk.progress.is_none()
+    assert dispatch(mut desk, .Build(.Choose(BuildChoice { path: "/app", kind: "maven" }, true)))
+    assert dispatch(mut desk, .Build(.Analyze))
+    assert dispatch(mut desk, .Build(.Cancel))
+    assert !dispatch(mut desk, .Build(.Confirm))
+}
+
+test "uncertain observer cleanup blocks writers and retired notices cannot trigger a new reload" {
+    let desk = desktop()
+    desk.refresh.running = 17
+    desk.refresh.retiring = true
+    desk.refresh.publication = .Some(job_context("/a", "old")?)
+    let event = MonitorEvent { id: 17, notice: .Stopped(.Some(cleanup_error("lost worker"))) }
+    assert monitor_accept(mut desk.refresh, move event)
+    assert desk.refresh.publication.is_none() && desk.refresh.cleanup_failed
+    assert !build_view(desk).can_scan
+    assert !dispatch(mut desk, .Build(.Scan("/app")))
+}

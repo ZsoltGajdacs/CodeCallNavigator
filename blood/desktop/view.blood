@@ -1,6 +1,8 @@
 namespace ccn_desktop
 
 pub struct Prepared {
+    builds: BuildView
+    refresh: RefreshView
     settings: ProjectSettings
     navigation: SavedNavigation
     saving: bool
@@ -46,7 +48,7 @@ pub fn publish(desk: Desktop, frame: Frame, metrics: TextMetrics) -> std.sync.Sh
     nav.location = desk.here.clone()
     nav.selection = desk.selection.clone()
     nav.camera = desk.camera
-    std.sync.Shared.new(Prepared { settings: desk.settings.clone(), navigation: nav,
+    std.sync.Shared.new(Prepared { builds: build_view(desk), refresh: refresh_view(desk), settings: desk.settings.clone(), navigation: nav,
         saving: storage_busy(desk.store), retained: desk.store.marker.is_some(), storage_error: desk.store.error.clone(),
         preview_file, layout: desk.layout, epoch: desk.epoch, camera: desk.camera, revision: desk.revision, project: desk.project.clone(),
         generation: desk.generation.clone(), progress: desk.progress.clone(), issue: desk.issue.clone(),

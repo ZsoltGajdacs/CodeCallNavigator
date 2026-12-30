@@ -2,7 +2,9 @@ namespace ccn_desktop
 
 // A single coordinator submits and polls. The worker exclusively owns the CLI
 // session and publishes only completed values. IDs are positive and never reused.
+priv struct ProgressNote { id: u64, ticket: u64, message: str }
 priv struct WorkerLane {
+    progress: std.sync.Channel<ProgressNote>
     current: std.sync.Atomic<u64>
     cancelled: std.sync.Atomic<u64>
     running: std.sync.Atomic<u64>
@@ -18,6 +20,7 @@ priv struct Workers {
 
 priv fn new_lane() -> WorkerLane {
     WorkerLane {
+        progress: std.sync.Channel.new<ProgressNote>(1)
         current: std.sync.Atomic.new(0u64)
         cancelled: std.sync.Atomic.new(0u64)
         running: std.sync.Atomic.new(0u64)
@@ -99,7 +102,7 @@ priv fn release_session(mut session: Option<QueryClient>) -> bool needs { Proces
     !client.pipe.cleanup_failed
 }
 
-priv fn worker_loop(lane: WorkerLane) -> bool needs { Processes } {
+priv fn worker_loop(lane: WorkerLane) -> bool needs { Processes, std.sys.Fs } {
     let clean = true
     let session: Option<QueryClient> = .None
     loop {
@@ -111,8 +114,12 @@ priv fn worker_loop(lane: WorkerLane) -> bool needs { Processes } {
         let id = job.id
         if lane.current.load(.Acquire) != id { continue }
         lane.running.store(id, .Release)
+        let ticket = job.ticket
         let reply = perform_job(mut session, move job, { =>
             lane.current.load(.Acquire) != id || lane.cancelled.load(.Acquire) == id
+        }, { message =>
+            let _ = lane.progress.try_recv()
+            let _ = lane.progress.try_send(ProgressNote { id, ticket, message: message.clone() })
         })
         if reply.result is .Err(reason) && reason.code == "worker_cleanup_failed" { clean = false }
         if lane.current.load(.Acquire) == id {
@@ -139,12 +146,13 @@ priv fn stop_workers(workers: Workers) {
 }
 
 priv fn release_lane(move lane: WorkerLane) {
-    let WorkerLane { incoming, completed, .. } = move lane
+    let WorkerLane { incoming, completed, progress, .. } = move lane
+    std.sync.Channel.release(move progress)
     std.sync.Channel.release(move incoming)
     std.sync.Channel.release(move completed)
 }
 
-priv fn with_workers(body: Workers -> u8 from { body }) -> u8 needs { Processes, std.tasks.Tasks } {
+priv fn with_workers(body: Workers -> u8 from { body }) -> u8 needs { Processes, std.sys.Fs, std.tasks.Tasks } {
     let workers = Workers { foreground: new_lane(), preview: new_lane(), layout: new_lane() }
     let status = scope(max_concurrency = 3) {
         let foreground = fork { worker_loop(workers.foreground) }

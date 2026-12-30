@@ -1,0 +1,134 @@
+namespace ccn_desktop
+
+priv fn headless_layers(mut client: QueryClient, args: HeadlessArguments)
+    needs { Processes, std.sys.Fs, std.sys.Stdio } fails { ClientError } {
+    let selection = args.layers ?? return
+    if selection == "None" { return }
+    let root = headless_path(args.layer_root ?? ".") ?? fail transport_error("Cannot open layer configuration root")
+    let fields = "{\"selection\":${std.json.encode(selection)},\"configuration_root\":${std.json.encode(root.path)}}"
+    let reply = query_cli(mut client, .Architecture, fields, { => false })?
+    let .Boundary(.Layers(page)) = reply.answer else { fail protocol("Expected layer assignments") }
+    let .Some(assignments) = page.assignments else { return }
+    let counts = Map.new<str,u64>()
+    for file in assignments.files.keys() {
+        let item = assignments.files.lookup(file) ?? fail protocol("Missing file layer")
+        let count = counts.lookup(item.layer) ?? 0
+        counts.insert(item.layer.clone(), count+1)
+    }
+    let names = counts.keys()
+    names.sort()
+    let text = "Layers: ${assignments.origin}\n"
+    for name in names {
+        let count = counts.lookup(name) ?? fail protocol("Missing layer count")
+        text.push("  $name: $count source files\n")
+    }
+    std.sys.Stdio.write_out_no_sigpipe(text) ?? fail transport_error("Cannot write layer report")
+}
+
+priv fn headless_snapshot(mut client: QueryClient, options: HeadlessArguments)
+    -> CapturedSnapshot needs { Processes, std.sys.Fs, std.sys.Stdio } fails { ClientError } {
+    let reply = query_cli(mut client, .Snapshot, "{}", { => false })?
+    headless_layers(mut client, options)?
+    let graph = client.graph.take() ?? fail protocol("Missing desktop graph")
+    let loaded = Loaded { descriptor: client.descriptor.clone(), graph }
+    CapturedSnapshot { loaded, wire: move reply.wire }
+}
+
+priv fn headless_save(snapshot: CapturedSnapshot, targets: [ccn_core.BuildTarget])
+    needs { SessionDb, std.sys.Env, std.sys.Fs } fails { ClientError } {
+    let path = headless_catalog()?
+    let saved = decode_workspace(read_workspace(path)? ?? "{}")?
+    let context = snapshot.loaded.descriptor
+    let marker = marker_for(context)?
+    retain_snapshot(path, marker.cache_generation, snapshot.wire)?
+    saved.context = .Some(context.clone())
+    saved.marker = .Some(move marker)
+    saved.settings.root = context.project.clone()
+    saved.settings.active_folder = .Some(context.project.clone())
+    remember_project(mut saved.settings, context.project)
+    saved.settings.selected_builds.clear()
+    let choices = Vec.new<BuildChoice>()
+    for target in targets {
+        saved.settings.selected_builds.push(target.path.clone())
+        choices.push(BuildChoice { path: target.path.clone(), kind: target.kind.clone() })
+    }
+    saved.settings.selected_targets = .Some(move choices)
+    write_workspace(path, encode_workspace(saved))?
+}
+
+priv fn headless_summary(snapshot: CapturedSnapshot, retention: Option<str>) needs { std.sys.Stdio } fails { ClientError } {
+    let generation = snapshot.loaded.descriptor.generation ?? fail protocol("CLI omitted generation")
+    let graph = snapshot.loaded.graph.data
+    let line = "Published $generation: ${graph.nodes.len()} symbols, ${graph.edges.len()} relationships\n"
+    std.sys.Stdio.write_out_no_sigpipe(line) ?? fail transport_error("Cannot write analysis report")
+    if retention is .Some(text) {
+        let doc = client_document(text)?
+        let row = doc.root()
+        if string_value(row, "status")? == "verified" {
+            let commit = string_value(row, "commit")?
+            std.sys.Stdio.eprintln("Saved a verified snapshot for $commit.")
+        } else {
+            let reason = string_value(row, "reason")?
+            std.sys.Stdio.eprintln("Saved working graph only. $reason")
+        }
+    }
+    for message in graph.diagnostics { std.sys.Stdio.eprintln("Analysis note: $message") }
+}
+
+priv fn headless_run(options: HeadlessArguments, mut report: HeadlessReport)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, SessionDb } fails { ClientError } {
+    let root: Option<str> = .None
+    if options.project is .Some(folder) {
+        let owner = headless_path(folder)?
+        if !owner.directory { fail protocol("--project must name a directory") }
+        root = .Some(owner.path)
+    }
+    let paths = headless_paths(options)?
+    let project = headless_project(paths, root)?
+    let engine = std.sys.Env.var("CODECALLNAVIGATOR_ENGINE") ?? "codecallnavigator-engine"
+    let start = std.perf.now_ns()
+    let outcome = try headless_discover(engine, paths)
+    report.stages.insert("discovery", HeadlessStage { calls: 1, milliseconds: elapsed_ms(start) })
+    let targets = match outcome { .Ok(value) => value, .Err(error) => fail error }
+    let result = manual_analysis(engine, descriptor_for(project, [], .None)?, targets, { => false })?
+    for message in result.messages { std.sys.Stdio.eprintln(message) }
+    absorb_metrics(mut report, result.metrics)?
+    let client = QueryClient { descriptor: result.descriptor.clone(), pipe: Transport { engine: engine.clone() } }
+    let loaded = try headless_snapshot(mut client, options)
+    disconnect(mut client.pipe)
+    if client.pipe.cleanup_failed { fail cleanup_error("Headless CLI did not exit") }
+    let snapshot = match loaded { .Ok(value) => value, .Err(error) => fail error }
+    headless_save(snapshot, targets)?
+    headless_summary(snapshot, result.retention)?
+}
+
+priv fn headless_entry() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, SessionDb } fails { ClientError } {
+    let args = Vec.new<str>()
+    while std.sys.Env.arg_bytes(args.len()) is .Some(raw) {
+        args.push(raw.to_str() ?? fail protocol("Invalid argument encoding"))
+    }
+    if args.is_empty() { return }
+    if args[0] != "analyze" { fail protocol("Expected analyze command") }
+    let options = headless_arguments(args[1..])?
+    if options.timings is .Some(path) { let _ = checked_report(path)? }
+    let report = HeadlessReport {}
+    let start = std.perf.now_ns()
+    let outcome = try headless_run(options, mut report)
+    report.elapsed_milliseconds = elapsed_ms(start)
+    report.complete = true
+    if options.timings is .Some(path) {
+        let output = checked_report(path)?
+        std.sys.Fs.write_atomic(output, std.json.encode(report)) ?? fail transport_error("Cannot write timing report $path")
+    }
+    if outcome is .Err(error) { fail error.clone() }
+}
+
+priv fn desktop_main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, SessionDb } {
+    match try headless_entry() {
+        .Ok(_) => 0,
+        .Err(reason) => {
+            std.sys.Stdio.eprintln(reason.message)
+            1
+        },
+    }
+}

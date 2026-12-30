@@ -2,8 +2,8 @@ namespace ccn_desktop
 
 @derive(Copy)
 pub struct Camera { x: f64 = 24.0, y: f64 = 24.0, zoom: f64 = 1.0 }
-priv struct Loaded { descriptor: Descriptor, graph: ccn_core.GraphIndex }
-priv enum Work { Open, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str), Layout }
+priv struct Loaded { descriptor: Descriptor, graph: ccn_core.GraphIndex, report: Option<AnalysisReport> = .None }
+priv enum Work { Discover(str), ClearCache, Open, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str), Layout }
 priv struct Job {
     id: u64
     epoch: u64
@@ -13,7 +13,7 @@ priv struct Job {
     descriptor: Descriptor
     work: Work
 }
-priv enum Output { Adopt(Loaded), Preview(SourceText), Layout(LayoutSize) }
+priv enum Output { Discovered(str, Vec<ccn_core.BuildTarget>), Cleared(str), Adopt(Loaded), Preview(SourceText), Layout(LayoutSize) }
 priv struct Completion { job: Job, result: Result<Output, ClientError> }
 
 priv fn schedule(mut desk: Desktop, engine: str, descriptor: Descriptor, work: Work) -> Job fails { ClientError } {
@@ -30,8 +30,12 @@ priv fn schedule(mut desk: Desktop, engine: str, descriptor: Descriptor, work: W
                 fail protocol("Reload requires an active project and a target generation")
             }
             if !dispatch(mut desk, .Open(descriptor.project.clone())) { fail protocol("Cannot start open") }
-            if work is .Analyze(_) { let token = desk.ticket
-                let _ = report_open(mut desk, token, "Analyzing project") }
+            let token = desk.ticket
+            let label = match work {
+                .Analyze(_) => "Analyzing project", .Discover(_) => "Discovering builds",
+                .ClearCache => "Clearing cache", _ => "Opening project",
+            }
+            let _ = report_open(mut desk, token, label)
         },
     }
     desk.sequence = id
@@ -70,11 +74,18 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
         desk.past = retained_locations(loaded.graph, desk.past, desk.here)
         desk.future = retained_locations(loaded.graph, desk.future, desk.here)
     } else {
+        let authorized = desk.refresh.reload_ticket == ticket &&
+            desk.refresh.authorized == .Some(loaded.descriptor.project.clone()) &&
+            desk.refresh.publication == .Some(loaded.descriptor.clone())
+        if !desk.project.is_empty() && !authorized { revoke_refresh(mut desk) }
         desk.navigation = default_navigation()
-        desk.settings.selected_builds.clear()
-        desk.settings.selected_targets = .None
-        desk.settings.cargo_options = .None
-        desk.settings.root = task.project.clone()
+        if desk.picker.project != loaded.descriptor.project {
+            desk.picker = Picker {}
+            desk.settings.selected_builds.clear()
+            desk.settings.selected_targets = .None
+            desk.settings.cargo_options = .None
+            desk.settings.root = loaded.descriptor.project.clone()
+        }
         desk.here = Location {}
         desk.past.clear()
         desk.future.clear()
@@ -82,8 +93,16 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
         desk.camera = Camera {}
         desk.auto_fit = true
     }
+    if loaded.report.take() is .Some(report) {
+        desk.refresh.changed = false
+        desk.picker.report = move report
+        desk.picker.message = "Analysis complete"
+    }
     desk.store.unavailable = .None
-    let key = project_identity(loaded.descriptor.project)
+    let folder = if desk.picker.project == loaded.descriptor.project {
+        desk.picker.folder.clone()
+    } else { loaded.descriptor.project.clone() }
+    let key = project_identity(folder)
     if loaded.descriptor.roots.is_empty() {
         let _ = desk.settings.linked_roots.remove(key)
     } else {
@@ -91,8 +110,8 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
     }
     desk.store.marker = .None
     desk.store.retain = false
-    desk.settings.active_folder = .Some(loaded.descriptor.project.clone())
-    remember_project(mut desk.settings, loaded.descriptor.project)
+    desk.settings.active_folder = .Some(folder.clone())
+    remember_project(mut desk.settings, folder)
     desk.project = loaded.descriptor.project.clone()
     desk.generation = digest.clone()
     desk.roots = loaded.descriptor.roots.clone()
@@ -135,10 +154,31 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
         _ => {
             if job.ticket != desk.ticket || desk.progress.is_none() { return false }
             match result {
-                .Err(e) => return fail_open(mut desk, job.ticket, e.message),
+                .Err(e) => {
+                    desk.picker.problem = .Some(e.clone())
+                    desk.picker.failure = .Some(e.message.clone())
+                    return fail_open(mut desk, job.ticket, e.message)
+                },
+                .Ok(.Discovered(project, targets)) => {
+                    let .Discover(folder) = job.work else { return false }
+                    install_builds(mut desk, folder, project, move targets)
+                    desk.picker.message = "Discovery complete"
+                    desk.progress = .None
+                },
+                .Ok(.Cleared(count)) => {
+                    if !(job.work is .ClearCache) { return false }
+                    desk.picker.message = "Cache entries removed: $count"
+                    desk.progress = .None
+                },
                 .Ok(.Adopt(loaded)) => {
-                    if loaded.descriptor.project != job.descriptor.project ||
-                        loaded.descriptor.roots != job.descriptor.roots { return false }
+                    if loaded.descriptor.project != job.descriptor.project { return false }
+                    let infer = job.work is .Analyze(_) && job.descriptor.generation.is_none()
+                    if !infer && loaded.descriptor.roots != job.descriptor.roots { return false }
+                    if infer {
+                        for root in job.descriptor.roots {
+                            if !loaded.descriptor.roots.contains(root) { return false }
+                        }
+                    }
                     if !(job.work is .Analyze(_)) && job.descriptor.generation.is_some() &&
                         loaded.descriptor.generation != job.descriptor.generation { return false }
                     return adopt(mut desk, job.ticket, move loaded)

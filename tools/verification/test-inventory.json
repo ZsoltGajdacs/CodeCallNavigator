@@ -25005,6 +25005,111 @@
       "purpose": "Exercise immutable foreign catalog rejection and a real SQLite journal failure while preserving the previous committed workspace."
     },
     {
+      "id": "tests/test_blood_desktop_headless.py::DesktopHeadless.test_headless_analyze_layers_timings_and_session",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_headless.py",
+      "test_name": "test_blood_desktop_headless.DesktopHeadless.test_headless_analyze_layers_timings_and_session",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only a production desktop process can prove argument parsing, actual discovery, CLI analysis and retained session agree on layer counts and timings."
+    },
+    {
+      "id": "tests/test_blood_desktop_headless.py::DesktopHeadless.test_reserved_timing_paths_and_failed_reports",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_headless.py",
+      "test_name": "test_blood_desktop_headless.DesktopHeadless.test_reserved_timing_paths_and_failed_reports",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Use real paths and failure reports to prove CLI errors cannot overwrite graph outputs or the snapshot library."
+    },
+    {
+      "id": "tests/test_blood_desktop_workflow.py::DesktopWorkflow.test_scan_rescan_analyze_clear",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_workflow.py",
+      "test_name": "test_blood_desktop_workflow.DesktopWorkflow.test_scan_rescan_analyze_clear",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Exercise alias discovery, explicit root mapping, confirmation, publication and cache clearing with real compiler workers."
+    },
+    {
+      "id": "tests/test_blood_desktop_observe.py::DesktopObserve.test_passive_reconnect_and_pinned_reload",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_observe.py",
+      "test_name": "test_blood_desktop_observe.DesktopObserve.test_passive_reconnect_and_pinned_reload",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only an actual observer stream can prove reconnect and digest-specific reload without implicit analysis."
+    },
+    {
+      "id": "tests/test_blood_desktop_observe.py::DesktopObserve.test_opt_in_cancel_failure_recovery_and_disable",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_observe.py",
+      "test_name": "test_blood_desktop_observe.DesktopObserve.test_opt_in_cancel_failure_recovery_and_disable",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Exercise the CLI automatic refresh child, cancellation, failure, repair and authorization withdrawal on actual edits."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

@@ -25,6 +25,8 @@ def _package_spec(member):
     name = f'ccn_{member}'
     dependency = DEPENDENCY[member]
     caps = '[.Stdio, .Env, .Process, .Fs]' if member == 'engine' else '[]'
+    if member in ('desktop', 'ui'):
+        caps = '[.Stdio, .Env, .Fs]'
     if member == 'mcp':
         caps = '[.Stdio, .Env]'
     fields = f'name: "{name}" entry: "{name}.main" caps: {caps}'
@@ -37,7 +39,7 @@ def _package_spec(member):
             common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite"] }
         }'''
     if member == 'ui':
-        dep = 'Dep { name: "ccn_desktop", allow_ffi: true }'
+        dep = 'Dep { name: "ccn_desktop", caps: [.Stdio, .Env, .Fs], allow_ffi: true }'
     if member == 'engine':
         fields += ' ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_source_open", "ccn_file_source_read", "ccn_file_source_stamp", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] } }'
     if member == 'mcp' and not dependency:

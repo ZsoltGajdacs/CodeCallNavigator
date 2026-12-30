@@ -1,0 +1,63 @@
+namespace ccn_desktop
+
+priv fn wait_manual(mut desk: Desktop, monitor: Monitor, workers: Workers, engine: str)
+    needs { Processes } fails { ClientError } {
+    let start = std.perf.now_ns()
+    while workflow_busy(desk) {
+        pump_workflow(mut desk, monitor, workers, engine)
+        if std.perf.now_ns() - start > 120000000000 { fail protocol("Workflow deadline exceeded") }
+        Processes.pause()
+    }
+    if desk.picker.failure is .Some(reason) { fail protocol(reason) }
+}
+
+priv fn manual_case(monitor: Monitor, workers: Workers, engine: str, folder: str, linked: str)
+    -> str needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    if !dispatch(mut desk, .Build(.Scan(folder.clone()))) { fail protocol("Scan rejected") }
+    wait_manual(mut desk, monitor, workers, engine)?
+    if selected_targets(desk).len() != 1 || desk.loaded.is_some() { fail protocol("Unexpected discovery selection") }
+    let choice = choice_of(selected_targets(desk)[0])
+    if !dispatch(mut desk, .Build(.Choose(choice.clone(), false))) ||
+        !dispatch(mut desk, .Build(.Scan(folder.clone()))) { fail protocol("Rescan rejected") }
+    wait_manual(mut desk, monitor, workers, engine)?
+    if dispatch(mut desk, .Build(.Analyze)) || !dispatch(mut desk, .Build(.Choose(choice.clone(), true))) {
+        fail protocol("Rescan lost user selection")
+    }
+    if !dispatch(mut desk, .Build(.Roots([RootPath { name: "shared", path: linked.clone() }]))) ||
+        !dispatch(mut desk, .Build(.Analyze)) || !dispatch(mut desk, .Build(.Confirm)) ||
+        dispatch(mut desk, .Build(.ClearCache)) { fail protocol("Bad confirmation or conflicting command") }
+    wait_manual(mut desk, monitor, workers, engine)?
+    if desk.roots.is_empty() || desk.roots[0].path != linked || desk.generation.is_empty() ||
+        desk.picker.report.stages.is_empty() || desk.picker.report.messages.is_empty() { fail protocol("Incomplete analysis") }
+    if !dispatch(mut desk, .Build(.ClearCache)) { fail protocol("Cache clearing disabled") }
+    wait_manual(mut desk, monitor, workers, engine)?
+    let view = publish(desk, Frame { width: 800.0, height: 600.0, scale: 2.0, now_ms: 10 },
+        TextMetrics { width: 50.0, ascent: 12.0, descent: 4.0 })
+    let report = view.with({ v =>
+        let summary = v.builds.report
+        let text = "{\"generation\":\"${v.generation}\",\"nodes\":${summary.nodes},\"edges\":${summary.edges}"
+        text.push(",\"log\":${std.json.encode(summary.messages)},\"ms\":${std.json.encode(summary.elapsed_ms)}")
+        text.push(",\"cache\":${std.json.encode(v.builds.message)},\"ready\":${std.json.encode(v.builds.can_analyze)}}")
+        text
+    })
+    view.release()
+    report
+}
+
+priv fn workflow_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let folder = std.sys.Env.arg(2) ?? return 2
+    let linked = std.sys.Env.arg(3) ?? return 2
+    with_monitor({ monitor =>
+        with_workers({ workers =>
+            let result = try manual_case(monitor, workers, engine, folder, linked)
+            let status: u8 = if result.is_err() { 1 } else { 0 }
+            let text = match result { .Ok(report) => report, .Err(reason) => probe_error(reason) }
+            match try std.sys.Stdio.write_out_no_sigpipe("$text\n") {
+                .Ok(_) => status,
+                .Err(_) => 3,
+            }
+        })
+    })
+}

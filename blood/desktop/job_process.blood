@@ -6,8 +6,8 @@ priv fn cleanup_error(message: str) -> ClientError {
 
 priv fn job_stopped() -> ClientError { ClientError { kind: .Cancelled, message: "Desktop job cancelled" } }
 
-priv fn job_exit(handle: u64, move result: Result<str, ClientError>, cancelled: () -> bool)
-    -> str needs { Processes } fails { ClientError } {
+priv fn job_exit<T>(handle: u64, move result: Result<T, ClientError>, cancelled: () -> bool)
+    -> T needs { Processes } fails { ClientError } {
     let owner = Transport { engine: "", handle }
     disconnect(mut owner)
     if owner.cleanup_failed { fail cleanup_error("Worker could not confirm descendant cleanup") }
@@ -15,23 +15,22 @@ priv fn job_exit(handle: u64, move result: Result<str, ClientError>, cancelled: 
     match result { .Ok(value) => value, .Err(error) => fail error }
 }
 
-priv fn analyze_project(engine: str, descriptor: Descriptor, targets: [ccn_core.BuildTarget], cancelled: () -> bool)
-    -> str needs { Processes } fails { ClientError } {
+priv fn serve_job(engine: str, command: JobCommand, descriptor: Descriptor, move input: Vec<u8>,
+    cancelled: () -> bool, progress: str -> ()) -> JobTerminal needs { Processes } fails { ClientError } {
     if cancelled() { fail job_stopped() }
     if engine.is_empty() || engine.contains("\0") { fail protocol("Invalid analysis executable") }
-    let input = analysis_input(descriptor, targets)?
     let child = Processes.spawn("$engine\0serve-once\0", [], 1, [])
     if child <= 0 { fail transport_error("Cannot launch serve-once ($child)") }
     let handle = child.to_u64()
-    let result = try run_analysis_job(handle, descriptor, move input, cancelled)
+    let result = try run_analysis_job(handle, command, descriptor, move input, cancelled, progress)
     job_exit(handle, move result, cancelled)?
 }
 
 // Unlike a one-shot query, EOF here is a cancellation request. Keep stdin
 // open and append at most one explicit cancel frame after the full request.
-priv fn run_analysis_job(handle: u64, descriptor: Descriptor, move input: Vec<u8>, cancelled: () -> bool)
-    -> str needs { Processes } fails { ClientError } {
-    let state = JobAnalysis {}
+priv fn run_analysis_job(handle: u64, command: JobCommand, descriptor: Descriptor, move input: Vec<u8>,
+    cancelled: () -> bool, progress: str -> ()) -> JobTerminal needs { Processes } fails { ClientError } {
+    let state = JobAnalysis { request: command }
     let started = std.perf.now_ns()
     let finishing: Option<u64> = .None
     let stopping = false
@@ -65,12 +64,16 @@ priv fn run_analysis_job(handle: u64, descriptor: Descriptor, move input: Vec<u8
         }
         let n = Processes.io(handle, 1, mut scratch)
         if n < -1 { fail transport_error("Cannot read analysis events") }
-        if n > 0 { analysis_chunk(mut state, descriptor, scratch[..n.to_u64()])? }
+        if n > 0 {
+            let prior = state.messages.len()
+            analysis_chunk(mut state, descriptor, scratch[..n.to_u64()])?
+            for i in prior..state.messages.len() { progress(state.messages[i]) }
+        }
         if finishing.is_none() && (analysis_terminal(state) || n == 0 || status >= 0) { finishing = .Some(now) }
         if status >= 0 && n <= 0 && err <= 0 {
             if stopping { fail job_stopped() }
             if sent != input.len() { fail protocol("Analysis closed before receiving the request") }
-            return analysis_result(state, status, diagnostic.into_str_lossy())?
+            return analysis_result(move state, status, diagnostic.into_str_lossy())?
         }
         let before = sent
         if status < 0 && sent < input.len() && !analysis_terminal(state) {

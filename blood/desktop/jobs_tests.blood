@@ -94,7 +94,7 @@ test "cancel before worker execution starts no process" {
     let desk = desktop()
     let job = schedule(mut desk, "cli", job_context("/a", "initial")?, .Open)?
     let session: Option<QueryClient> = .None
-    let done = provide { Processes } { perform_job(mut session, move job, { => true }) }
+    let done = provide { Processes, std.sys.SystemFs } { perform_job(mut session, move job, { => true }, ignore_progress) }
     assert done.result is .Err(reason) && reason.kind == .Cancelled
     assert session.is_none()
 }
