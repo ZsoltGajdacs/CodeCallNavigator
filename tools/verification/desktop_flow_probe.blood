@@ -1,0 +1,154 @@
+namespace ccn_desktop
+
+priv fn drain_flow(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    let start = std.perf.now_ns()
+    while desk.flow.pending.is_some() {
+        pump_flow(mut desk,workers,engine)
+        if std.perf.now_ns()-start > 30000000000 { fail protocol("Flow worker deadline expired") }
+        if desk.flow.pending.is_some() { Processes.pause() }
+    }
+}
+
+priv fn probe_flow_page(mut desk: Desktop, workers: Workers, engine: str, symbol: str, expanded: bool)
+    -> FlowView needs { Processes } fails { ClientError } {
+    drain_flow(mut desk,workers,engine)?
+    let view = flow_view(desk.flow)
+    if view.problem is .Some(reason) { fail reason.clone() }
+    if view.symbol != symbol || view.expanded != expanded || view.steps.is_empty() ||
+        view.scene.nodes.len() != view.steps.len() || view.scene.links.is_empty() {
+        fail protocol("Invalid flow page for $symbol")
+    }
+    for link in view.scene.links { if link.points.len() < 4 { fail protocol("Missing flow route") } }
+    view
+}
+
+priv fn probe_flow_source(view: FlowView, content: str) fails { ClientError } {
+    let .Some(source) = view.source else { fail protocol("No flow source") }
+    if source.origin != .Analyzed || source.content != content { fail protocol("Wrong analyzed source") }
+}
+
+priv fn probe_flow_call(view: FlowView, symbol: str) -> u64 fails { ClientError } {
+    for i in 0..view.steps.len() {
+        let calls = view.steps[i].calls
+        if calls.is_empty() || calls[0].targets.is_empty() { continue }
+        let target = calls[0].targets[0]
+        if target.symbol != symbol { continue }
+        if !target.can_open || target.provenance != "compiler" || target.certainty != "direct" ||
+            calls[0].timing != "synchronous" || !calls[0].isolated_ordered { fail protocol("Lost call facts") }
+        return i
+    }
+    fail protocol("Missing call to $symbol")
+}
+
+priv fn probe_flow_history(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    if !dispatch(mut desk,.ShowFlow("a")) { fail protocol("Cannot show flow") }
+    let view = probe_flow_page(mut desk,workers,engine,"a",false)?
+    probe_flow_source(view,"beta() // café")?
+    let step = probe_flow_call(view,"b")?
+    let rect = view.scene.nodes[step].rect
+    let point = screen_point(view.camera,Point { x:rect.x+rect.width/2.0,y:rect.y+rect.height/2.0 })
+    if !view.can_expand || !dispatch(mut desk,.Flow(.Hit(point))) || desk.flow.current.selected != .Some(step) ||
+        desk.flow.current.center != .Some(0u64) || !dispatch(mut desk,.Flow(.Pan(24.0,12.0))) ||
+        !dispatch(mut desk,.Flow(.Scroll(Point { x:0.0,y:8.0 }))) { fail protocol("Flow interaction failed") }
+    let camera = desk.flow.current.camera
+    if !dispatch(mut desk,.Flow(.Follow(0,0))) { fail protocol("Cannot follow call") }
+    pump_flow(mut desk,workers,engine)
+    let late = probe_success(workers.flow)?
+    if !dispatch(mut desk,.Flow(.Previous)) || receive_job(mut desk,workers,move late) ||
+        desk.flow.current.symbol != "a" { fail protocol("Late call replaced prior chart") }
+    if !dispatch(mut desk,.Flow(.Follow(0,0))) { fail protocol("Cannot reopen target") }
+    let child = probe_flow_page(mut desk,workers,engine,"b",false)?
+    probe_flow_source(child,"done() // λ")?
+    if !child.previous || !dispatch(mut desk,.Flow(.Previous)) || desk.flow.current.selected != .Some(step) ||
+        desk.flow.current.camera.x != camera.x || desk.flow.current.camera.y != camera.y ||
+        desk.flow.current.scroll.y != 8.0 { fail protocol("Flow history lost local state") }
+}
+
+priv fn probe_flow_expand(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    if !dispatch(mut desk,.Flow(.Start)) { fail protocol("Expansion not supported") }
+    pump_flow(mut desk,workers,engine)
+    let held = probe_success(workers.flow)?
+    if !dispatch(mut desk,.Flow(.Cancel)) || receive_job(mut desk,workers,move held) { fail protocol("Cancel lost race") }
+    let prior = flow_view(desk.flow)
+    if prior.expanded || !prior.can_retry || prior.steps.is_empty() || !dispatch(mut desk,.Flow(.Retry)) {
+        fail protocol("Cancellation discarded previous page")
+    }
+    let initial = probe_flow_page(mut desk,workers,engine,"a",true)?
+    let step = probe_flow_call(initial,"b")?
+    if initial.occurrences.len() != 1 || !initial.steps[step].calls[0].targets[0].can_expand ||
+        !dispatch(mut desk,.Flow(.Select(step))) || !dispatch(mut desk,.Flow(.Edit(.Expand(step,0,0)))) {
+        fail protocol("Cannot expand call")
+    }
+    let expanded = probe_flow_page(mut desk,workers,engine,"a",true)?
+    let child = probe_flow_call(expanded,"a")?
+    if expanded.occurrences.len() != 2 || expanded.occurrences[1].outcome != "expanded" ||
+        expanded.steps[child].occurrence != 1 || expanded.steps[child].collapse != .Some(1u64) ||
+        !dispatch(mut desk,.Flow(.Select(child))) { fail protocol("Cannot select expanded body") }
+    let mounted = flow_view(desk.flow)
+    probe_flow_source(mounted,"done() // λ")?
+    if mounted.source_index != 1 || mounted.scroll.y != 0.0 ||
+        !dispatch(mut desk,.Flow(.Edit(.Expand(child,0,0)))) { fail protocol("Cannot expand recursive site") }
+    let cycle = probe_flow_page(mut desk,workers,engine,"a",true)?
+    if cycle.occurrences.len() != 3 || cycle.occurrences[2].reason != "cycle" ||
+        cycle.occurrences[2].badge != "Cycle" || cycle.occurrences[2].parent != .Some(1u64) {
+        fail protocol("Recursion was not marked")
+    }
+    // The recursive call is now a stop marker whose own collapse target is 2.
+    let inside = cycle.occurrences[1].entry ?? fail protocol("Missing callee entry")
+    if !dispatch(mut desk,.Flow(.Select(inside))) || !dispatch(mut desk,.Flow(.Edit(.Collapse(1)))) {
+        fail protocol("Cannot collapse subtree")
+    }
+    let collapsed = probe_flow_page(mut desk,workers,engine,"a",true)?
+    if collapsed.occurrences.len() != 1 || collapsed.scroll.y != 8.0 { fail protocol("Collapse lost source offset") }
+    let .Some(page) = desk.flow.current.ready else { fail protocol("No expansion") }
+    let selections = flow_edit(page.data,.Expand(probe_flow_call(collapsed,"b")?,0,0))?
+    flow_queue(mut desk.flow,.Expand { symbol:"a", selections, limits:ccn_core.ExpansionLimits { depth:0 } })
+    let budget = probe_flow_page(mut desk,workers,engine,"a",true)?
+    if budget.occurrences.len() != 2 || budget.occurrences[1].reason != "limit" ||
+        budget.occurrences[1].limit != "depth" || budget.occurrences[1].badge != "Depth limit" ||
+        !dispatch(mut desk,.Flow(.Ordinary)) { fail protocol("Missing depth limit") }
+    let ordinary = flow_view(desk.flow)
+    if ordinary.expanded || ordinary.selected.is_none() || ordinary.scroll.y != 8.0 { fail protocol("Lost original chart") }
+}
+
+priv fn flow_case(workers: Workers, engine: str, project: str) needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    probe_open(mut desk,workers,engine,project)?
+    let graph = desk.camera
+    probe_flow_history(mut desk,workers,engine)?
+    probe_flow_expand(mut desk,workers,engine)?
+    if !dispatch(mut desk,.Flow(.Close)) || desk.pane != .Graph || desk.camera.x != graph.x ||
+        desk.camera.y != graph.y || desk.camera.zoom != graph.zoom || !desk.past.is_empty() {
+        fail protocol("Flow changed graph navigation")
+    }
+    let _ = dispatch(mut desk,.Flow(.Tick(100)))
+    if dispatch(mut desk,.Flow(.Tick(60099))) || desk.flow.cache.len() == 0 ||
+        !dispatch(mut desk,.Flow(.Tick(60100))) { fail protocol("Wrong flow idle deadline") }
+    drain_flow(mut desk,workers,engine)?
+    if desk.flow.release_error is .Some(reason) { fail reason.clone() }
+    if !desk.flow.released || desk.flow.cache.len() != 0 || !dispatch(mut desk,.ShowFlow("a")) ||
+        desk.flow.pending.is_none() { fail protocol("Flow residency did not expire") }
+    let reloaded = probe_flow_page(mut desk,workers,engine,"a",false)?
+    probe_flow_source(reloaded,"beta() // café")?
+    if !dispatch(mut desk,.ShowFlow("c")) { fail protocol("Missing graph method") }
+    drain_flow(mut desk,workers,engine)?
+    let missing = flow_view(desk.flow)
+    let .Some(error) = missing.problem else { fail protocol("Unavailable method reported success") }
+    if error.code != "flow_unavailable" || !missing.steps.is_empty() || !dispatch(mut desk,.Flow(.Previous)) ||
+        desk.flow.current.symbol != "a" { fail protocol("Wrong unavailable body response") }
+}
+
+priv fn flow_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let project = std.sys.Env.arg(2) ?? return 2
+    with_workers({ workers =>
+        let outcome = try flow_case(workers,engine,project)
+        stop_workers(workers)
+        if outcome is .Err(reason) {
+            let _ = try std.sys.Stdio.write_out_no_sigpipe(probe_error(reason))
+            return 1
+        }
+        let _ = try std.sys.Stdio.write_out_no_sigpipe("ok")
+        0
+    })
+}

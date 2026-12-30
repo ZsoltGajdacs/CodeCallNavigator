@@ -1,0 +1,94 @@
+namespace ccn_desktop
+
+priv fn check_flow_range(data: FlowData, step: FlowStepView, span: ccn_core.SourceSpan) fails { ClientError } {
+    if span.start == 0 && span.end == 0 { return }
+    let id = step.source ?? fail protocol("Unbound flow range")
+    if data.expanded {
+        let owner = data.occurrences[step.occurrence].span
+        if owner.end != 0 && (span.start < owner.start || span.end > owner.end) {
+            fail protocol("Step outside callable source")
+        }
+    }
+    let source = data.sources[id]
+    if span.start > span.end || span.end > source.content.len() ||
+        !std.text.is_char_boundary(source.content,span.start) || !std.text.is_char_boundary(source.content,span.end) {
+        fail protocol("Flow step outside its analyzed source")
+    }
+}
+
+priv fn flow_prepare(move data: FlowData, move keys: Vec<str>, cancelled: () -> bool)
+    -> FlowReady needs { Processes } fails { ClientError } {
+    if data.sources.is_empty() || keys.len() != data.sources.len() { fail protocol("Missing flow source") }
+    let steps = flow_steps(data)?
+    for i in 0..steps.len() {
+        if cancelled() { fail job_stopped() }
+        if steps[i].source is .Some(source) && source >= data.sources.len() { fail protocol("Unknown step source") }
+        let step = data.chart.steps[i]
+        check_flow_range(data,steps[i],step.span)?
+        for call in step.sites { check_flow_range(data,steps[i],call.span)? }
+    }
+    let occurrences = flow_occurrences(data)
+    let scene = layout_flow(data.chart,cancelled)?
+    FlowReady { data, scene, steps, occurrences, keys }
+}
+
+priv fn ordinary_ready(move value: RevisionFlow, cancelled: () -> bool)
+    -> FlowReady needs { Processes } fails { ClientError } {
+    let source = prepare_source(value.source,cancelled)?
+    let key = value.chart.symbol.clone()
+    flow_prepare(FlowData { chart:move value.chart, sources:[move source] },[move key],cancelled)?
+}
+
+priv fn query_expanded(client: QueryClient, symbol: str, selections: [ccn_core.RequestedCall],
+    limits: ccn_core.ExpansionLimits, cancelled: () -> bool) -> FlowReady needs { Processes } fails { ClientError } {
+    // Expansion may run against a large immutable body inventory. Give it a
+    // short-lived connection, independent of the ordinary residency timer.
+    let isolated = QueryClient { descriptor:client.descriptor.clone(), pipe:Transport { engine:client.pipe.engine.clone() } }
+    let fields = expansion_fields_for(symbol,selections,limits)
+    let result = try query_cli(mut isolated,.FlowExpansion,fields,cancelled)
+    disconnect(mut isolated.pipe)
+    if isolated.pipe.cleanup_failed { fail cleanup_error("Expansion process cleanup failed") }
+    let reply = match result { .Ok(value) => value, .Err(reason) => fail reason }
+    let .Revision(.Expansion { chart,sources,occurrences,steps,blocked,.. }) = reply.answer else {
+        fail protocol("Missing flow expansion")
+    }
+    let views = Vec.new<SourceView>()
+    let keys = Vec.new<str>()
+    for source in sources {
+        if cancelled() { fail job_stopped() }
+        let owner = std.json.encode(source.owner)
+        keys.push(ccn_core.graph_digest("[$owner,\"${source.digest}\"]"))
+        let text = SourceText { file:source.owner.file.clone(), content:source.content.clone(), origin:"analyzed" }
+        views.push(prepare_source(text,cancelled)?)
+    }
+    let chosen = Vec.new<ccn_core.RequestedCall>()
+    for choice in selections { chosen.push(choice.clone()) }
+    let data = FlowData { chart, sources:move views, expanded:true, selections:move chosen,
+        occurrences, origins:steps, blocked }
+    let ready = flow_prepare(move data,move keys,cancelled)?
+    let .Some(caps) = isolated.capabilities else { fail incompatible("Missing expansion capabilities") }
+    ready.supported = true
+    ready.languages = caps.flow_languages.clone()
+    ready
+}
+
+priv fn flow_query(mut client: QueryClient, work: FlowRequest, cancelled: () -> bool)
+    -> FlowResult needs { Processes } fails { ClientError } {
+    let ready = match work {
+        .Release => {
+            let activity = client.activity
+            return .Released(release_idle(mut client,activity,cancelled)?)
+        },
+        .Load(symbol) => {
+            let reply = query_cli(mut client,.Flow,"{\"symbol\":${std.json.encode(symbol)}}",cancelled)?
+            let .Revision(.Flow(value)) = reply.answer else { fail protocol("Missing flow") }
+            ordinary_ready(move value,cancelled)?
+        },
+        .Expand { symbol,selections,limits } => return .Ready(query_expanded(client,symbol,selections,limits,cancelled)?),
+    }
+    if client.capabilities is .Some(caps) {
+        ready.supported = available(caps,.FlowExpansion)
+        ready.languages = caps.flow_languages.clone()
+    }
+    .Ready(move ready)
+}

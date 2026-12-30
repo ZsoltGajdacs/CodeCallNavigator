@@ -1,0 +1,76 @@
+namespace ccn_desktop
+
+priv fn flow_targets(graph: ccn_core.GraphIndex, mut ready: FlowReady) {
+    for i in 0..ready.steps.len() {
+        for j in 0..ready.steps[i].calls.len() {
+            for k in 0..ready.steps[i].calls[j].targets.len() {
+                let symbol = ready.steps[i].calls[j].targets[k].symbol
+                let index = ccn_core.node_index(graph,symbol) ?? continue
+                let target = graph.data.nodes[index.to_u64()]
+                let supported = ready.languages.contains(target.language)
+                ready.steps[i].calls[j].targets[k].can_open = supported
+            }
+        }
+    }
+}
+
+priv fn flow_failure(mut state: FlowState, move reason: ClientError) {
+    state.id = 0
+    if state.pending is .Some(.Release) {
+        state.pending = .None
+        state.release_error = .Some(move reason)
+    } else {
+        state.current.retry = state.pending.take()
+        state.current.problem = .Some(move reason)
+    }
+    state.revision += 1
+}
+
+priv fn deliver_flow(mut desk: Desktop, move result: Result<Output,ClientError>) -> bool {
+    if desk.flow.pending.is_none() { return false }
+    match result {
+        .Ok(.Flow(.Released(released))) => {
+            if !(desk.flow.pending is .Some(.Release)) { return false }
+            desk.flow.released = released
+            desk.flow.release_error = .None
+        },
+        .Ok(.Flow(.Ready(page))) => {
+            if desk.flow.current.symbol != page.data.chart.symbol ||
+                page.data.expanded != (desk.flow.pending is .Some(.Expand { .. })) { return false }
+            let .Some(snapshot) = desk.loaded else { return false }
+            let ready = move page
+            flow_targets(snapshot.graph,mut ready)
+            if !ready.data.expanded {
+                if desk.flow.cache.len() >= 32 { desk.flow.cache.clear() }
+                desk.flow.cache.insert(ready.data.chart.symbol.clone(),ready.clone())
+            }
+            flow_install(mut desk.flow,move ready)
+        },
+        .Err(reason) => {
+            flow_failure(mut desk.flow,move reason)
+            return true
+        },
+        _ => return false,
+    }
+    desk.flow.id = 0
+    desk.flow.pending = .None
+    true
+}
+
+priv fn submit_flow(mut desk: Desktop, workers: Workers, engine: str) fails { ClientError } {
+    let descriptor = desk.saved.clone() ?? fail protocol("Inactive flow workspace")
+    let work = desk.flow.pending.clone() ?? fail protocol("No flow request")
+    let job = schedule(mut desk,engine,descriptor,.Flow(move work))?
+    if !submit(workers.flow,move job) { fail transport_error("Flow worker stopped") }
+}
+
+priv fn pump_flow(mut desk: Desktop, workers: Workers, engine: str) {
+    if desk.closing { return }
+    if desk.flow.id == 0 && lane_busy(workers.flow) { invalidate(workers.flow) }
+    if poll(workers.flow) is .Some(reply) { let _ = receive_job(mut desk,workers,move reply) }
+    if desk.flow.id != 0 || desk.flow.pending.is_none() { return }
+    if (try submit_flow(mut desk,workers,engine)) is .Err(reason) {
+        flow_failure(mut desk.flow,move reason)
+        desk.revision += 1
+    }
+}

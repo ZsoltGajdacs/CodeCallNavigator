@@ -12,7 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
-    Explorer(ExplorerAction), Lookup(LookupAction), Source(SourceAction),
+    Flow(FlowAction), Explorer(ExplorerAction), Lookup(LookupAction), Source(SourceAction),
     Canvas(CanvasAction), Connection(ConnectionAction), Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
     Open(str), Retry, Cancel, Restore, ImportCopy(str), Save, Retain, EditRoot(str),
     Pan(f64, f64), Navigate(Mode), Inspect(str), Focus(str), Back, Forward,
@@ -27,6 +27,7 @@ pub struct OpenFailure { project: str, message: str }
 // The active project remains usable while a different one is opening.
 // A request never owns a pointer into the frame that started it.
 pub struct Desktop {
+    priv flow: FlowState = FlowState {}
     priv tree: TreeState = TreeState {}
     priv lookup: LookupState = LookupState {}
     priv browse: BrowseState = BrowseState {}
@@ -110,6 +111,7 @@ priv fn visit(mut desk: Desktop, move next: Location) {
 }
 
 priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
+    if action is .Flow(command) { return flow_action(mut desk,command) }
     if action is .Explorer(command) { return explorer_action(mut desk,command) }
     if action is .Lookup(command) { return lookup_action(mut desk,command) }
     if action is .Source(command) { return preview_action(mut desk,command) }
@@ -169,10 +171,7 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
             if !open_preview(mut desk,.Symbol(id.clone(),origin),true) { return false }
             desk.pane = .Source(id.clone(), origin)
         },
-        .ShowFlow(id) => {
-            if id.is_empty() { return false }
-            desk.pane = .Flow(id.clone())
-        },
+        .ShowFlow(id) => return flow_open(mut desk,id),
         .Compare(base, head) => {
             if base.is_empty() || head.is_empty() { return false }
             desk.pane = .Comparison(base.clone(), head.clone())
@@ -185,6 +184,9 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
 
 pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
     if desk.closing || !apply_action(mut desk, action) { return false }
+    if action is .Flow(_) { desk.flow.revision += 1 }
+    if desk.pane is .Comparison(_,_) { flow_active(mut desk.flow) }
+    else if !(desk.pane is .Flow(_)) && !desk.flow.current.symbol.is_empty() { flow_close(mut desk.flow) }
     match action {
         .Connection(_) | .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {
             invalidate_projection(mut desk)

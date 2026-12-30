@@ -13,6 +13,7 @@ priv struct WorkerLane {
 }
 
 priv struct Workers {
+    flow: WorkerLane
     foreground: WorkerLane
     preview: WorkerLane
     layout: WorkerLane
@@ -81,6 +82,7 @@ priv fn receive_job(mut desk: Desktop, workers: Workers, move reply: Completion)
     if epoch != desk.epoch {
         retire_lane(workers.preview)
         retire_lane(workers.layout)
+        retire_lane(workers.flow)
     }
     true
 }
@@ -143,6 +145,7 @@ priv fn stop_workers(workers: Workers) {
     stop_lane(workers.foreground)
     stop_lane(workers.preview)
     stop_lane(workers.layout)
+    stop_lane(workers.flow)
 }
 
 priv fn release_lane(move lane: WorkerLane) {
@@ -153,8 +156,9 @@ priv fn release_lane(move lane: WorkerLane) {
 }
 
 priv fn with_workers(body: Workers -> u8 from { body }) -> u8 needs { Processes, std.sys.Fs, std.tasks.Tasks } {
-    let workers = Workers { foreground: new_lane(), preview: new_lane(), layout: new_lane() }
-    let status = scope(max_concurrency = 3) {
+    let workers = Workers { flow:new_lane(), foreground: new_lane(), preview: new_lane(), layout: new_lane() }
+    let status = scope(max_concurrency = 4) {
+        let flow = fork { worker_loop(workers.flow) }
         let foreground = fork { worker_loop(workers.foreground) }
         let preview = fork { worker_loop(workers.preview) }
         let layout = fork { worker_loop(workers.layout) }
@@ -163,9 +167,11 @@ priv fn with_workers(body: Workers -> u8 from { body }) -> u8 needs { Processes,
         let first = std.tasks.Task.join_ok(move foreground)
         let second = std.tasks.Task.join_ok(move preview)
         let third = std.tasks.Task.join_ok(move layout)
-        if first && second && third { outcome } else { 2u8 }
+        let fourth = std.tasks.Task.join_ok(move flow)
+        if first && second && third && fourth { outcome } else { 2u8 }
     }
-    let Workers { foreground, preview, layout } = move workers
+    let Workers { foreground, preview, layout, flow } = move workers
+    release_lane(move flow)
     release_lane(move foreground)
     release_lane(move preview)
     release_lane(move layout)

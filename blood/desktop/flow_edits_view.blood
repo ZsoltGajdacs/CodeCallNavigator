@@ -1,0 +1,142 @@
+namespace ccn_desktop
+
+pub struct FlowTarget {
+    symbol: str, kind: str, certainty: str, provenance: str
+    selected: bool = false
+    can_open: bool = false
+    can_expand: bool = false
+    can_collapse: bool = false
+}
+
+pub struct FlowCallView {
+    label: str, start: u64, end: u64
+    diagnostic: Option<str>
+    timing: str
+    dispatch: str
+    isolated_ordered: bool
+    targets: Vec<FlowTarget> = []
+}
+
+pub struct FlowStepView {
+    kind: str, label: str, start: u64, end: u64
+    source: Option<u64> = .Some(0)
+    occurrence: u64 = 0
+    role: str = "original"
+    calls: Vec<FlowCallView> = []
+    markers: Vec<u64> = []
+    badge: str = ""
+    collapse: Option<u64> = .None
+}
+
+pub struct FlowOccurrenceView {
+    id: u64, symbol: str, parent: Option<u64>, source: Option<u64>
+    outcome: str, reason: str, limit: str, message: str, badge: str
+    call: Option<u64>, entry: Option<u64>, marker: Option<u64>
+    returns: Vec<u64>, throws: Vec<u64>
+    can_collapse: bool
+    blocked: u64 = 0
+}
+
+priv fn flow_badge(row: OccurrenceRow) -> str {
+    match row.reason {
+        "cycle" => "Cycle",
+        "ineligible" => "Not expanded",
+        "unavailable" => "Body unavailable",
+        "unselected" => "Not selected",
+        "limit" => match row.limit {
+            "depth" => "Depth limit", "requests" => "Request limit",
+            "steps" => "Step limit", "links" => "Link limit", "source_bytes" => "Source limit",
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+priv fn flow_occurrences(data: FlowData) -> Vec<FlowOccurrenceView> {
+    let rows = Vec.new<FlowOccurrenceView>()
+    for id in 0..data.occurrences.len() {
+        let row = data.occurrences[id]
+        let refs = row.boundaries
+        rows.push(FlowOccurrenceView { id, symbol: row.symbol.clone(), parent: row.parent, source: row.source,
+            outcome: row.outcome.clone(), reason: row.reason.clone(), limit: row.limit.clone(),
+            message: row.message.clone(), badge: flow_badge(row), call: refs.call, entry: refs.entry,
+            marker: refs.marker, returns: refs.returns.clone(), throws: refs.throws.clone(),
+            can_collapse: row.parent.is_some() && flow_selected(data,row.path) })
+    }
+    for blocked in data.blocked {
+        if blocked.ancestor < rows.len() { rows[blocked.ancestor].blocked += 1 }
+    }
+    rows
+}
+
+priv fn flow_call_view(data: FlowData, step: u64, call: u64, site: ccn_core.CallSite) -> FlowCallView {
+    let timing = match site.invocation.timing {
+        .Synchronous => "synchronous", .Deferred => "deferred", .Unknown => "unknown",
+    }
+    let dispatch = match site.invocation.dispatch {
+        .Direct => "direct", .Candidate => "candidate", .Virtual => "virtual", .Unknown => "unknown",
+    }
+    let view = FlowCallView { label: site.label.clone(), start: site.span.start, end: site.span.end,
+        diagnostic: site.diagnostic.clone(), timing, dispatch, isolated_ordered: site.invocation.isolated_ordered }
+    for target in site.targets {
+        let selected = false
+        if data.expanded {
+            let origin = data.origins[step]
+            let caller = data.occurrences[origin.occurrence].path
+            for row in data.selections {
+                if row.caller == caller && row.choice.site == origin.calls[call] && row.choice.target == target {
+                    selected = true
+                    break
+                }
+            }
+        }
+        view.targets.push(FlowTarget { symbol: target.symbol.clone(), kind: target.kind.clone(),
+            certainty: ccn_core.certainty_tag(target.certainty), provenance: target.provenance.clone(),
+            selected, can_expand: data.expanded && !selected, can_collapse: selected })
+    }
+    view
+}
+
+priv fn flow_origin(data: FlowData, i: u64, mut view: FlowStepView) fails { ClientError } {
+    let origin = data.origins[i]
+    if origin.occurrence >= data.occurrences.len() || origin.calls.len() != data.chart.steps[i].sites.len() {
+        fail protocol("Invalid flow step origin")
+    }
+    view.source = origin.source
+    view.occurrence = origin.occurrence
+    view.role = match origin.role {
+        .Original => "original", .Call => "call", .Return => "return", .Throw => "throw", .Marker => "marker",
+    }
+    let owner = data.occurrences[origin.occurrence]
+    if owner.parent.is_some() && flow_selected(data,owner.path) { view.collapse = .Some(origin.occurrence) }
+}
+
+// A marker belongs to its caller's source. A single stopped occurrence
+// overrides the collapse action only. Shared markers require an exact choice.
+priv fn flow_steps(data: FlowData) -> Vec<FlowStepView> fails { ClientError } {
+    if data.expanded && data.chart.steps.len() != data.origins.len() { fail protocol("Missing flow step origins") }
+    let rows = Vec.new<FlowStepView>()
+    for i in 0..data.chart.steps.len() {
+        let step = data.chart.steps[i]
+        if step.calls != step.sites.len() { fail protocol("Missing flow call information") }
+        let view = FlowStepView { kind: step.kind.clone(), label: step.label.clone(), start: step.span.start, end: step.span.end }
+        if data.expanded { flow_origin(data,i,mut view)? }
+        for j in 0..step.sites.len() { view.calls.push(flow_call_view(data,i,j,step.sites[j])) }
+        rows.push(move view)
+    }
+    for id in 0..data.occurrences.len() {
+        let row = data.occurrences[id]
+        let .Some(marker) = row.boundaries.marker else { continue }
+        if marker >= rows.len() || row.outcome != "stopped" { fail protocol("Invalid flow marker") }
+        rows[marker].markers.push(id)
+        let count = rows[marker].markers.len()
+        if count == 1 {
+            rows[marker].badge = flow_badge(row)
+            rows[marker].collapse = if flow_selected(data,row.path) { .Some(id) } else { .None }
+        } else {
+            rows[marker].badge = "Stopped choices ($count)"
+            rows[marker].collapse = .None
+        }
+    }
+    rows
+}

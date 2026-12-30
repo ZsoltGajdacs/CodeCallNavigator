@@ -1,0 +1,66 @@
+namespace ccn_desktop
+
+priv fn flow_geometry_chart() -> RevisionChart {
+    RevisionChart { symbol: "a", file: "a.rs", entry: 0, steps: [
+        RevisionStep { kind: "decision", label: "if (x); }; secret", calls: 0 },
+        RevisionStep { kind: "action", label: "run", calls: 0 }
+    ], links: [RevisionLink { from_step: 0, to_step: 1, kind: "exception", label: "failure" }] }
+}
+
+priv fn flow_geometry_output() -> str {
+    r#"{"bb":"0,0,288,160","objects":[{"name":"n1","_gvid":2,"pos":"144,29"},{"name":"n0","_gvid":1,"pos":"144,131"}],"edges":[{"id":"e0","tail":1,"head":2,"_draw_":[{"op":"b","points":[[144,102],[144,91],[144,80],[144,68]]}]}]}"#
+}
+
+test "flow DOT ranks only entry, releases back constraints and never emits labels" {
+    let chart = flow_geometry_chart()
+    chart.links.push(RevisionLink { from_step: 1, to_step: 0, kind: "back", label: "again" })
+    let text = std.bytes.to_str(flow_dot(chart, { => false })?)?
+    assert text.contains("rankdir=TB,nodesep=0.4,ranksep=0.55") && text.contains("width=4.0,height=0.8")
+    assert text.contains("{rank=min;n0;}") && text.contains("n0 -> n1 [id=\"e0\",constraint=true];")
+    assert text.contains("n1 -> n0 [id=\"e1\",constraint=false];")
+    assert !text.contains("secret") && !text.contains("failure") && !text.contains("again")
+    assert (try flow_dot(chart, { => true })).is_err()
+    chart.entry = 2
+    assert (try flow_dot(chart, { => false })).is_err()
+    chart.entry = 0
+    chart.links[1].to_step = 2
+    assert (try flow_dot(chart, { => false })).is_err()
+}
+
+test "flow steps keep fixed dimensions, semantic labels, dashed cubics and screen-space label offsets" {
+    let chart = flow_geometry_chart()
+    let scene = flow_decode(chart, flow_geometry_output(), { => false })?
+    assert scene.bounds.width == 320.0 && scene.bounds.height == 192.0
+    assert scene.nodes.len() == 2 && scene.entry == 0 && scene.nodes[0].semantic && !scene.nodes[1].semantic
+    assert scene.nodes[0].label == chart.steps[0].label && scene.nodes[1].kind == "action"
+    let rect = scene.nodes[0].rect
+    assert rect.width == 288.0 && rect.height == 57.6 && rect.x == 16.0
+    assert std.f64.abs(rect.y-16.2) < 0.00001
+    let link = scene.links[0]
+    assert link.dashed && link.source == 0 && link.target == 1 && link.label == "failure"
+    assert link.points.len() == 4 && link.points[2].x == 160.0 && link.points[2].y == 96.0
+    let camera = Camera { x: 80.0, y: -20.0, zoom: 2.0 }
+    let label = flow_label_position(link, camera) ?? fail protocol("Missing label")
+    assert label.x == 404.0 && label.y == 158.0
+    assert flow_hit(scene, camera, Point { x: 400.0, y: 70.0 }) == .Some(0u64)
+    assert flow_hit(scene, camera, Point { x: 400.0, y: 242.0 }) == .Some(1u64)
+    assert flow_hit(scene, camera, Point { x: 400.0, y: 172.0 }).is_none()
+    assert flow_hit(scene, Camera { zoom: 0.0 }, Point { x: 0.0, y: 0.0 }).is_none()
+    for kind in ["deferred", "unknown", "back", "normal"] {
+        chart.links[0].kind = kind.clone()
+        chart.links[0].label = ""
+        let item = flow_decode(chart, flow_geometry_output(), { => false })?
+        assert item.links[0].dashed == (kind == "deferred" || kind == "unknown")
+        assert flow_label_position(item.links[0], camera).is_none()
+    }
+}
+
+test "flow geometry refuses mismatched identities and missing or cancelled routes" {
+    let chart = flow_geometry_chart()
+    let raw = flow_geometry_output()
+    assert (try flow_decode(chart, raw, { => true })).is_err()
+    for bad in [raw.replace("n1","n0"), raw.replace("\"head\":2","\"head\":1"),
+        raw.replace("e0","e2"), raw.replace(",[144,68]",""), raw.replace("144,29","-1,29")] {
+        assert (try flow_decode(chart, bad, { => false })).is_err()
+    }
+}

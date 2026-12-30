@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T09:19:11Z'
+updated_date: '2026-12-30T09:31:54Z'
 ---
 ## TASK-150 reference and restore
 
@@ -624,3 +624,9 @@ DesktopBrowse and DesktopLookup exercise the Rust and Blood CLIs on the same sav
 Blood 0.0.26 macOS arm64 focused final changes-v__b9vy2 passed 18 stages with 130 desktop units and 36 integration cases. Setup 10.96 s, compilation 160.61 s, tests 105.87 s, cleanup 2.59 s, other 0.20 s. Native and cloud checks remain at the phase boundary.
 
 For 10,000 candidates the worker substring sample took 0.104 ms for Blood indexed symbol lookup after a 1.512 ms index build, 0.718 ms for loaded explorer filtering, 0.271 ms for SDK fuzzy and 0.200 ms for SDK exact. These are single in-process samples of the Rust-compatible paths, excluding IPC. Both SDK modes changed equal-name order and Unicode final sigma matching. Keep fuzzy test-only until all six cases preserve offsets. The SDK lexer covers Rust and TypeScript. Retain the Java and C# scanner and TSX masking until standard support passes multiline and exact byte tests. Native styling remains unverified.
+
+## TASK-192 ordinary and expanded flow workspaces
+
+The DesktopFlow journey compares src/flow_workspace and flow_residency.rs behavior using Rust and Blood sessions, immutable source bodies that differ from disk, and real Graphviz. Verified fixed flow box layout, link curves and hit testing, per-visit camera and scroll, previous method and graph return, body unavailable, cancellation and retry, stale publication, occurrence-specific calls and source mounting, recursion, depth stop, collapse and recovery of ordinary selection. Unit checks cover malformed spans and addresses, stop badges, cleanup, blocked selections, shared markers and retaining resources while comparison is visible. The test clock advances 59,999 then 60,000 ms and checks an acknowledged CLI unload, empty desktop cache and a fresh successful load. The CLI has no idle deadline.
+
+Blood 0.0.26 macOS arm64 focused final changes-09cahoku passed 17 stages with 143 desktop units and 37 integration tests. Setup 11.53 s, compilation 177.58 s, tests 108.18 s, cleanup 2.74 s, other 0.12 s. Full core and native checks remain at the phase boundary. Comparison detail uses its own pair and target identities in TASK-193. Ordinary cache entries and history currently copy source data. TASK-214 must measure and bound retention. Preserve structural call identity, source byte ownership and typed stop reasons when replacing the wire glue or manual Graphviz adapter.

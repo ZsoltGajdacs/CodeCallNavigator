@@ -1,0 +1,145 @@
+namespace ccn_desktop
+
+priv fn flow_queue(mut state: FlowState, move request: FlowRequest) {
+    state.id = 0
+    state.pending = .Some(move request)
+    state.current.retry = .None
+    state.current.problem = .None
+    state.revision += 1
+}
+
+priv fn flow_active(mut state: FlowState) {
+    state.hidden = .None
+    state.used = true
+    state.released = false
+    if state.pending is .Some(.Release) {
+        state.pending = .None
+        state.id = 0
+    }
+}
+
+priv fn flow_close(mut state: FlowState) {
+    state.current = FlowVisit {}
+    state.original = .None
+    state.history.clear()
+    state.id = 0
+    state.pending = .None
+    state.revision += 1
+}
+
+priv fn flow_idle(mut desk: Desktop, now: u64) -> bool {
+    if desk.pane is .Flow(_) || desk.pane is .Comparison(_,_) {
+        flow_active(mut desk.flow)
+        return false
+    }
+    if !desk.flow.used { return false }
+    let .Some(since) = desk.flow.hidden else {
+        desk.flow.hidden = .Some(now)
+        return false
+    }
+    if now < since || now-since < 60000 { return false }
+    desk.flow.cache.clear()
+    desk.flow.used = false
+    desk.flow.hidden = .None
+    flow_queue(mut desk.flow,.Release)
+    true
+}
+
+priv fn flow_camera(view: Viewport, bounds: Rect) -> Camera {
+    let cam = fit_scene(view, LayoutSize { width:bounds.width,height:bounds.height },false)
+    camera_center(cam,view,bounds)
+}
+
+priv fn flow_save_scroll(mut visit: FlowVisit) {
+    let .Some(ready) = visit.ready else { return }
+    let key = ready.keys[visit.source].clone()
+    visit.offsets.insert(key,visit.scroll)
+}
+
+priv fn flow_mount(mut visit: FlowVisit, index: u64) {
+    if visit.source == index { return }
+    flow_save_scroll(mut visit)
+    let .Some(ready) = visit.ready else { return }
+    visit.source = index
+    visit.scroll = match visit.offsets.get_view(ready.keys[index]) {
+        .Some(saved) => saved.to_owned(), .None => Point { x:0.0,y:0.0 },
+    }
+}
+
+priv fn flow_install(mut state: FlowState, move ready: FlowReady) {
+    let source = 0u64
+    let scroll = Point { x:0.0,y:0.0 }
+    if ready.data.expanded {
+        source = ready.data.occurrences[0].source ?? 0
+        if state.original.is_none() {
+            let previous = std.mem.replace(mut state.current,FlowVisit { symbol:ready.data.chart.symbol.clone() })
+            state.current.offsets.insert(ready.keys[source].clone(),previous.scroll)
+            state.original = .Some(move previous)
+        } else { flow_save_scroll(mut state.current) }
+        if state.current.offsets.get_view(ready.keys[source]) is .Some(saved) { scroll = saved.to_owned() }
+    } else {
+        let line = source_line_index(ready.data.sources[0],ready.data.chart.span.start) ?? 0
+        scroll.y = line.to_f64()*20.0
+    }
+    state.current.scroll = scroll
+    state.current.source = source
+    state.current.selected = .None
+    state.current.center = .None
+    state.current.fit_pending = !state.measured
+    state.current.camera = flow_camera(state.viewport,ready.scene.bounds)
+    state.current.ready = .Some(move ready)
+    state.current.problem = .None
+    state.current.retry = .None
+    state.revision += 1
+}
+
+priv fn flow_open(mut desk: Desktop, symbol: str) -> bool {
+    if symbol.is_empty() || desk.saved.is_none() { return false }
+    flow_active(mut desk.flow)
+    desk.pane = .Flow(symbol.clone())
+    if desk.flow.current.symbol == symbol { return true }
+    let prior = std.mem.replace(mut desk.flow.current,FlowVisit { symbol:symbol.clone() })
+    if !prior.symbol.is_empty() {
+        let original = desk.flow.original.take()
+        desk.flow.history.push(FlowHistory { visit:move prior, original })
+        if desk.flow.history.len() > 100 { let _ = try desk.flow.history.remove(0) }
+    }
+    desk.flow.pending = .None
+    desk.flow.id = 0
+    if desk.flow.cache.get_view(symbol) is .Some(page) {
+        let copy = page.to_owned()
+        flow_install(mut desk.flow,move copy)
+    }
+    else { flow_queue(mut desk.flow,.Load(symbol.clone())) }
+    true
+}
+
+priv fn flow_previous(mut desk: Desktop) -> bool {
+    let previous = desk.flow.history.pop() ?? return dispatch(mut desk,.Graph)
+    desk.flow.pending = .None
+    desk.flow.id = 0
+    desk.flow.current = move previous.visit
+    desk.flow.original = move previous.original
+    let symbol = desk.flow.current.symbol.clone()
+    desk.pane = .Flow(symbol.clone())
+    if desk.flow.current.ready.is_none() { flow_queue(mut desk.flow,.Load(move symbol)) }
+    true
+}
+
+priv fn flow_select(mut visit: FlowVisit, index: u64) -> bool {
+    let .Some(page) = visit.ready else { return false }
+    if index >= page.steps.len() { return false }
+    let step = page.steps[index]
+    let source = step.source
+    let start = step.start
+    let end = step.end
+    visit.selected = .Some(index)
+    visit.center = .None
+    if source is .Some(id) && end > 0 {
+        flow_mount(mut visit,id)
+        if visit.ready is .Some(current) {
+            visit.center = (try source_line_index(current.data.sources[id],start)).ok()
+        }
+    }
+    true
+}

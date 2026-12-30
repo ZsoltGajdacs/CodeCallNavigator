@@ -1,0 +1,101 @@
+namespace ccn_desktop
+
+priv fn flow_follow(visit: FlowVisit, call: u64, target: u64) -> Option<str> {
+    let .Some(page) = visit.ready else { return .None }
+    let index = visit.selected ?? return .None
+    let calls = page.steps[index].calls
+    if call >= calls.len() || target >= calls[call].targets.len() { return .None }
+    let link = calls[call].targets[target]
+    if !link.can_open { return .None }
+    .Some(link.symbol.clone())
+}
+
+priv fn flow_expand(mut state: FlowState, edit: Option<FlowEdit>) -> bool {
+    if state.pending.is_some() { return false }
+    let .Some(page) = state.current.ready else { return false }
+    if !page.supported || edit.is_some() != page.data.expanded { return false }
+    let selections = Vec.new<ccn_core.RequestedCall>()
+    if edit is .Some(command) {
+        if command is .Expand(step,_,_) && state.current.selected != .Some(step) { return false }
+        if command is .Collapse(id) {
+            let selected = state.current.selected ?? return false
+            if page.steps[selected].collapse != .Some(id) { return false }
+        }
+        selections = flow_edit(page.data,command) ?? return false
+    }
+    let symbol = state.current.symbol.clone()
+    flow_queue(mut state,.Expand { symbol, selections, limits:ccn_core.ExpansionLimits {} })
+    true
+}
+
+priv fn flow_action(mut desk: Desktop, command: FlowAction) -> bool {
+    if command is .Tick(now) { return flow_idle(mut desk,now) }
+    if !(desk.pane is .Flow(_)) { return false }
+    let cam = desk.flow.current.camera
+    match command {
+        .Close => return dispatch(mut desk,.Graph),
+        .Previous => return flow_previous(mut desk),
+        .Cancel => {
+            let request = desk.flow.pending.take() ?? return false
+            desk.flow.id = 0
+            desk.flow.current.retry = .Some(move request)
+            desk.flow.current.problem = .Some(job_stopped())
+        },
+        .Retry => {
+            let request = desk.flow.current.retry.take() ?? return false
+            flow_queue(mut desk.flow,move request)
+        },
+        .Start => return flow_expand(mut desk.flow,.None),
+        .Edit(edit) => return flow_expand(mut desk.flow,.Some(edit.clone())),
+        .Ordinary => {
+            let previous = desk.flow.original.take() ?? return false
+            desk.flow.current = move previous
+            desk.flow.id = 0
+            desk.flow.pending = .None
+        },
+        .Select(index) => return flow_select(mut desk.flow.current,index),
+        .Hit(point) => {
+            let .Some(page) = desk.flow.current.ready else { return false }
+            let index = flow_hit(page.scene,cam,point) ?? return false
+            return flow_select(mut desk.flow.current,index)
+        },
+        .Follow(call,target) => {
+            let symbol = flow_follow(desk.flow.current,call,target) ?? return false
+            return dispatch(mut desk,.ShowFlow(move symbol))
+        },
+        .Size(view) => {
+            if !valid_viewport(view) { return false }
+            desk.flow.viewport = view
+            desk.flow.measured = true
+            if desk.flow.current.fit_pending && desk.flow.current.ready is .Some(page) {
+                desk.flow.current.camera = flow_camera(view,page.scene.bounds)
+                desk.flow.current.fit_pending = false
+            }
+        },
+        .Fit => {
+            let .Some(page) = desk.flow.current.ready else { return false }
+            desk.flow.current.fit_pending = false
+            desk.flow.current.camera = flow_camera(desk.flow.viewport,page.scene.bounds)
+        },
+        .Zoom(point,factor) => {
+            if !point.x.is_finite() || !point.y.is_finite() || !factor.is_finite() || factor <= 0.0 { return false }
+            let next = camera_zoom(cam,point,factor,false)
+            if !next.x.is_finite() || !next.y.is_finite() { return false }
+            desk.flow.current.fit_pending = false
+            desk.flow.current.camera = next
+        },
+        .Pan(x,y) => {
+            if !(cam.x+x).is_finite() || !(cam.y+y).is_finite() { return false }
+            desk.flow.current.fit_pending = false
+            desk.flow.current.camera.x += x
+            desk.flow.current.camera.y += y
+        },
+        .Scroll(point) => {
+            if !point.x.is_finite() || !point.y.is_finite() || point.x < 0.0 || point.y < 0.0 { return false }
+            desk.flow.current.scroll = point
+            desk.flow.current.center = .None
+        },
+        .Tick(_) => return false,
+    }
+    true
+}

@@ -3,17 +3,31 @@ namespace ccn_desktop
 priv enum RevisionAnswer {
     Snapshots { commit: str, cache_path: str, records: Vec<ccn_core.RevisionRecord> },
     Flow(RevisionFlow),
-    Expansion { chart: RevisionChart, sources: Vec<ccn_core.SourceSnapshot>, occurrences: Vec<OccurrenceRow>, origins: Vec<u64> },
+    Expansion { chart: RevisionChart, sources: Vec<ccn_core.SourceSnapshot>, occurrences: Vec<OccurrenceRow>,
+        origins: Vec<u64>, steps: Vec<ccn_core.StepOrigin>, blocked: Vec<ccn_core.BlockedSelection> },
     Compared { base: RevisionSide, head: RevisionSide, comparison_id: Option<str>, detail: RevisionDetail },
 }
 
 priv struct RevisionSide { reference: str, commit: Option<str>, digest: Option<str>, snapshot: Option<ccn_core.RevisionRecord> }
 priv struct RevisionPage { offset: u64, total: u64, next: Option<u64> }
 priv struct RevisionFlow { chart: RevisionChart, source: SourceText }
-priv struct RevisionChart { symbol: str, file: str, entry: u64, steps: Vec<RevisionStep>, links: Vec<RevisionLink> }
-priv struct RevisionStep { kind: str, label: str, calls: u64 }
+priv struct RevisionChart {
+    symbol: str, file: str, entry: u64, steps: Vec<RevisionStep>, links: Vec<RevisionLink>
+    span: ccn_core.SourceSpan = ccn_core.SourceSpan { start: 0, end: 0 }
+}
+priv struct RevisionStep {
+    kind: str, label: str, calls: u64
+    span: ccn_core.SourceSpan = ccn_core.SourceSpan { start: 0, end: 0 }
+    sites: Vec<ccn_core.CallSite> = []
+}
 priv struct RevisionLink { from_step: u64, to_step: u64, kind: str, label: str }
-priv struct OccurrenceRow { symbol: str, parent: Option<u64>, source: Option<u64>, outcome: str }
+priv struct OccurrenceRow {
+    symbol: str, parent: Option<u64>, source: Option<u64>, outcome: str
+    span: ccn_core.SourceSpan = ccn_core.SourceSpan { start: 0, end: 0 }
+    path: Vec<ccn_core.CallChoice> = []
+    boundaries: ccn_core.BoundaryRefs = ccn_core.BoundaryRefs {}
+    reason: str = "", limit: str = "", message: str = ""
+}
 priv struct RevisionChange { id: str, name: str, file: str, kind: str, status: str }
 priv struct RevisionClass { id: str, name: str, before: bool, after: bool, status: str }
 priv struct RevisionCall { caller: str, callee: str, before: Map<str,u64>, after: Map<str,u64> }
@@ -146,8 +160,9 @@ priv fn rev_chart(n: std.json.DocNode, symbol: str) -> RevisionChart fails { Cli
     let it = rows.elems()
     while it.next(rows) is .Some(row) {
         if number_value(row, "id")? != steps.len() { fail protocol("Invalid flow step index") }
+        let sites = ccn_core.decode_step_calls(row) ?? fail protocol("Invalid flow calls")
         steps.push(RevisionStep { kind: string_value(row, "kind")?, label: string_value(row, "label")?,
-            calls: nav_list(row, "calls")?.len() })
+            span: rev_range(row)?, calls: sites.len(), sites })
     }
     let links = Vec.new<RevisionLink>()
     let iter = edges.elems()
@@ -157,14 +172,20 @@ priv fn rev_chart(n: std.json.DocNode, symbol: str) -> RevisionChart fails { Cli
         if start >= steps.len() || end >= steps.len() { fail protocol("Flow link leaves chart") }
         links.push(RevisionLink { from_step: start, to_step: end, kind: string_value(edge, "kind")?, label: string_value(edge, "label")? })
     }
-    RevisionChart { symbol: symbol.clone(), file: string_value(n, "file")?, entry, steps, links }
+    RevisionChart { symbol: symbol.clone(), file: string_value(n, "file")?, entry, steps, links, span: rev_range(n)? }
 }
 
-priv fn rev_span(n: std.json.DocNode, content: str) fails { ClientError } {
+priv fn rev_range(n: std.json.DocNode) -> ccn_core.SourceSpan fails { ClientError } {
     let span = attribute(n, "span")?
     let start = number_value(span, "start")?
     let end = number_value(span, "end")?
-    if start > end || end > content.len() || !std.text.is_char_boundary(content, start) || !std.text.is_char_boundary(content, end) {
+    if start > end { fail protocol("Invalid flow span") }
+    ccn_core.SourceSpan { start, end }
+}
+
+priv fn rev_span(n: std.json.DocNode, content: str) fails { ClientError } {
+    let span = rev_range(n)?
+    if span.end > content.len() || !std.text.is_char_boundary(content, span.start) || !std.text.is_char_boundary(content, span.end) {
         fail protocol("Flow span outside analyzed source")
     }
 }
@@ -182,6 +203,16 @@ priv fn rev_flow(n: std.json.DocNode, symbol: str) -> RevisionFlow fails { Clien
     RevisionFlow { chart, source }
 }
 
+priv fn rev_path(row: std.json.DocNode, key: str) -> Vec<ccn_core.CallChoice> fails { ClientError } {
+    let rows = nav_list(row,key)?
+    let path = Vec.new<ccn_core.CallChoice>()
+    let it = rows.elems()
+    while it.next(rows) is .Some(item) {
+        path.push(ccn_core.decode_call_choice(item) ?? fail protocol("Invalid occurrence choice"))
+    }
+    path
+}
+
 priv fn rev_occurrences(n: std.json.DocNode, chart: RevisionChart, sources: [ccn_core.SourceSnapshot])
     -> Vec<OccurrenceRow> fails { ClientError } {
     let rows = nav_list(n, "occurrences")?
@@ -193,8 +224,9 @@ priv fn rev_occurrences(n: std.json.DocNode, chart: RevisionChart, sources: [ccn
         let parent = rev_index(row, "parent")?
         let source = rev_index(row, "source")?
         let symbol = string_value(row, "symbol")?
-        let outcome = rev_tag(attribute(row, "outcome")?, "kind", ["root", "expanded", "stopped"])?
-        if id != occurrences.len() || (id == 0) != (outcome == "root") ||
+        let detail = attribute(row, "outcome")?
+        let outcome = rev_tag(detail, "kind", ["root", "expanded", "stopped"])?
+        if symbol.is_empty() || id != occurrences.len() || (id == 0) != (outcome == "root") ||
             (id == 0 && (symbol != chart.symbol || parent.is_some())) || (id != 0 && (parent ?? id) >= id) {
             fail protocol("Inconsistent expansion ancestry")
         }
@@ -204,9 +236,90 @@ priv fn rev_occurrences(n: std.json.DocNode, chart: RevisionChart, sources: [ccn
             if sources[index].owner != owner || (id == 0 && owner.file != chart.file) { fail protocol("Expansion source owner mismatch") }
             rev_span(row, sources[index].content)?
         } else if outcome != "stopped" { fail protocol("Missing expansion source") }
-        occurrences.push(OccurrenceRow { symbol, parent, source, outcome })
+        let boundaries = std.json.decode_bytes<ccn_core.BoundaryRefs>(attribute(row,"boundaries")?.raw_bytes()) ??
+            fail protocol("Invalid occurrence boundaries")
+        let item = OccurrenceRow { symbol, parent, source, outcome, boundaries, span: rev_range(row)?, path: rev_path(row,"path")? }
+        if item.parent is .Some(p) {
+            let ancestor = occurrences[p]
+            if ancestor.outcome == "stopped" || item.path.len() != ancestor.path.len()+1 ||
+                !flow_prefix(item.path,ancestor.path) || item.path[ancestor.path.len()].target.symbol != item.symbol {
+                fail protocol("Invalid occurrence path")
+            }
+        } else if !item.path.is_empty() || item.span != chart.span || item.boundaries.entry != .Some(chart.entry) {
+            fail protocol("Invalid expansion root address")
+        }
+        if item.outcome == "stopped" {
+            let reason = attribute(detail,"reason")?
+            item.reason = rev_tag(reason,"kind",["unselected","ineligible","unavailable","cycle","limit"])?
+            if item.reason == "limit" { item.limit = rev_tag(reason,"limit",["depth","steps","links","source_bytes","requests"])? }
+            item.message = string_value(detail,"message")?
+            if item.message.trim().is_empty() || item.span.end != 0 { fail protocol("Invalid stopped occurrence") }
+        }
+        occurrences.push(move item)
     }
     occurrences
+}
+
+priv fn rev_reference(steps: [ccn_core.StepOrigin], id: u64, owner: u64, role: ccn_core.OriginRole) fails { ClientError } {
+    if id >= steps.len() || steps[id].occurrence != owner || steps[id].role != role {
+        fail protocol("Inconsistent expansion boundary")
+    }
+}
+
+priv struct RevisionSlot { step: u64, slot: u64 }
+
+priv fn rev_boundaries(chart: RevisionChart, rows: [OccurrenceRow], steps: [ccn_core.StepOrigin],
+    calls: Map<str,RevisionSlot>) -> Set<str> fails { ClientError } {
+    let seen = Set.new<str>()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if !seen.insert(ccn_core.encode_caller(row.path)) { fail protocol("Duplicate occurrence address") }
+        let refs = row.boundaries
+        if refs.entry is .Some(entry) { rev_reference(steps,entry,i,.Original)? }
+        for id in refs.returns { rev_reference(steps,id,i,.Return)? }
+        for id in refs.throws { rev_reference(steps,id,i,.Throw)? }
+        if refs.call is .Some(id) { rev_reference(steps,id,row.parent ?? fail protocol("Root has a caller"),.Call)? }
+        if row.parent is .Some(parent) {
+            let choice = row.path[row.path.len()-1]
+            let address = ccn_core.encode_site(choice.site)
+            let place = calls.lookup("$parent/$address") ?? fail protocol("Unknown parent call")
+            if (refs.call ?? place.step) != place.step || !chart.steps[place.step].sites[place.slot].targets.contains(choice.target) {
+                fail protocol("Call target does not match occurrence")
+            }
+        }
+        if row.outcome == "stopped" {
+            let marker = refs.marker ?? fail protocol("Missing stop marker")
+            if marker >= steps.len() || (steps[marker].occurrence != i && row.parent != .Some(steps[marker].occurrence)) ||
+                steps[marker].role != .Marker || chart.steps[marker].label.trim().is_empty() || refs.entry.is_some() ||
+                !refs.returns.is_empty() || !refs.throws.is_empty() { fail protocol("Invalid stop marker") }
+        } else if refs.marker.is_some() || refs.entry.is_none() || (i != 0 && refs.call.is_none()) {
+            fail protocol("Missing expansion boundaries")
+        }
+    }
+    seen
+}
+
+priv fn rev_blocked(n: std.json.DocNode, rows: [OccurrenceRow], rendered: Set<str>)
+    -> Vec<ccn_core.BlockedSelection> fails { ClientError } {
+    let blocked = Vec.new<ccn_core.BlockedSelection>()
+    if n.get("blocked_selections").is_none() { return blocked }
+    let items = nav_list(n,"blocked_selections")?
+    let seen = Set.new<str>()
+    let it = items.elems()
+    while it.next(items) is .Some(item) {
+        let ancestor = number_value(item,"ancestor")?
+        let caller = rev_path(item,"caller")?
+        let choice = ccn_core.decode_call_choice(attribute(item,"choice")?) ?? fail protocol("Invalid blocked choice")
+        let key = ccn_core.encode_caller(caller)
+        let site = ccn_core.encode_site(choice.site)
+        if ancestor >= rows.len() || rows[ancestor].outcome != "stopped" || !flow_prefix(caller, rows[ancestor].path) ||
+            !seen.insert("$key/$site") { fail protocol("Invalid blocked ancestor") }
+        caller.push(choice.clone())
+        if rendered.contains(ccn_core.encode_caller(caller)) { fail protocol("Blocked choice is also rendered") }
+        caller.truncate(caller.len()-1)
+        blocked.push(ccn_core.BlockedSelection { caller, choice, ancestor })
+    }
+    blocked
 }
 
 priv fn rev_expansion(args: std.json.DocNode, n: std.json.DocNode) -> RevisionAnswer fails { ClientError } {
@@ -216,25 +329,51 @@ priv fn rev_expansion(args: std.json.DocNode, n: std.json.DocNode) -> RevisionAn
     let chart = rev_chart(attribute(n, "chart")?, symbol)?
     let sources = std.json.decode_bytes<Vec<ccn_core.SourceSnapshot>>(nav_list(n, "sources")?.raw_bytes()) ??
         fail protocol("Invalid analyzed source inventory")
+    let owners = Set.new<str>()
     for source in sources {
+        let owner = source.owner
+        if owner.build.trim().is_empty() || owner.project.trim().is_empty() || owner.language.trim().is_empty() ||
+            owner.file.trim().is_empty() || !owners.insert(std.json.encode(owner)) { fail protocol("Invalid expansion source owner") }
         if ccn_core.graph_digest(source.content) != source.digest { fail protocol("Expansion source digest mismatch") }
     }
     let occurrences = rev_occurrences(n, chart, sources)?
     let rows = nav_list(n, "step_origins")?
     if rows.len() != chart.steps.len() { fail protocol("Missing expansion origins") }
     let origins = Vec.new<u64>()
+    let steps = Vec.new<ccn_core.StepOrigin>()
+    let calls = Map.new<str,RevisionSlot>()
     let it = rows.elems()
     while it.next(rows) is .Some(row) {
         let index = number_value(row, "occurrence")?
         if index >= occurrences.len() || nav_list(row, "calls")?.len() != chart.steps[origins.len()].calls {
             fail protocol("Invalid expansion origin")
         }
-        if rev_index(row, "source")? is .Some(source) && (source >= sources.len() || occurrences[index].source != .Some(source)) {
+        let source = rev_index(row, "source")?
+        if source != occurrences[index].source {
             fail protocol("Inconsistent step source")
         }
+        let role: ccn_core.OriginRole = match string_value(row,"role")? {
+            "original" => .Original, "call" => .Call, "return" => .Return, "throw" => .Throw, "marker" => .Marker,
+            _ => fail protocol("Unknown step role"),
+        }
+        let origin = ccn_core.StepOrigin { occurrence: index, source, role }
+        let addresses = nav_list(row,"calls")?
+        if source.is_none() && (role != .Marker || addresses.len() != 0) { fail protocol("Unbound expansion step") }
+        let sites = addresses.elems()
+        while sites.next(addresses) is .Some(item) {
+            let site = ccn_core.decode_site_address(item) ?? fail protocol("Invalid expansion address")
+            let address = ccn_core.encode_site(site)
+            let key = "$index/$address"
+            if calls.contains(key) { fail protocol("Duplicate expansion call") }
+            calls.insert(key, RevisionSlot { step: steps.len(), slot: origin.calls.len() })
+            origin.calls.push(move site)
+        }
+        steps.push(move origin)
         origins.push(index)
     }
-    .Expansion { chart, sources, occurrences, origins }
+    let rendered = rev_boundaries(chart,occurrences,steps,calls)?
+    let blocked = rev_blocked(n,occurrences,rendered)?
+    .Expansion { chart, sources, occurrences, origins, steps, blocked }
 }
 
 priv fn rev_counts(n: std.json.DocNode, key: str, classes: Set<str>, caller: str, callee: str)

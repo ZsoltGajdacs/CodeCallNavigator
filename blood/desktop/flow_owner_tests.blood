@@ -1,0 +1,57 @@
+namespace ccn_desktop
+
+test "previous function retains independent camera while prior work is discarded" {
+    let desk = desktop()
+    let context = job_context("/demo","a")?
+    install_example(mut desk,context)?
+    assert dispatch(mut desk,.ShowFlow("a"))
+    assert dispatch(mut desk,.Flow(.Pan(8.0,12.0)))
+    let prior = desk.flow.current.camera
+    let old = schedule(mut desk,"cli",context,.Flow(.Load("a")))?
+    assert dispatch(mut desk,.ShowFlow("z"))
+    assert !deliver(mut desk,Completion { job:old,result:.Err(protocol("late")) })
+    assert desk.flow.current.symbol == "z" && desk.flow.current.problem.is_none()
+    assert dispatch(mut desk,.Flow(.Previous))
+    assert desk.flow.current.symbol == "a" && desk.flow.current.camera.x == prior.x
+    assert desk.camera.x == 24.0 && desk.past.is_empty()
+    assert dispatch(mut desk,.Flow(.Cancel))
+    assert dispatch(mut desk,.Flow(.Retry))
+    assert dispatch(mut desk,.Flow(.Previous))
+    assert desk.pane == .Graph && desk.flow.history.is_empty()
+}
+
+test "idle clock ignores visible comparison and an old unload cannot retire new work" {
+    let desk = desktop()
+    let context = job_context("/demo","a")?
+    install_example(mut desk,context)?
+    assert dispatch(mut desk,.ShowFlow("a"))
+    assert dispatch(mut desk,.Graph)
+    let _ = dispatch(mut desk,.Flow(.Tick(100)))
+    assert !dispatch(mut desk,.Flow(.Tick(60099)))
+    assert dispatch(mut desk,.Compare("HEAD","WORKTREE"))
+    let _ = dispatch(mut desk,.Flow(.Tick(60100)))
+    assert desk.flow.pending.is_none()
+    assert dispatch(mut desk,.Graph)
+    let _ = dispatch(mut desk,.Flow(.Tick(61000)))
+    assert dispatch(mut desk,.Flow(.Tick(121000)))
+    let late = schedule(mut desk,"cli",context,.Flow(.Release))?
+    assert dispatch(mut desk,.ShowFlow("z"))
+    assert !deliver(mut desk,Completion { job:late,result:.Ok(.Flow(.Released(true))) })
+    assert desk.flow.pending is .Some(.Load(_))
+}
+
+test "a flow range stays inside its occurrence and source character boundaries" {
+    let source = SourceView { content:"xπ()\n" }
+    let data = FlowData { chart:flow_geometry_chart(), expanded:true, sources:[source],
+        occurrences:[OccurrenceRow { symbol:"a",parent:.None,source:.Some(0),outcome:"root",
+            span:ccn_core.SourceSpan { start:1,end:5 } }] }
+    let step = FlowStepView { kind:"action", label:"π()", start:1,end:5 }
+    let span = ccn_core.SourceSpan { start:1,end:5 }
+    check_flow_range(data,step,span)?
+    for start in [0u64,2u64] {
+        assert (try check_flow_range(data,step,ccn_core.SourceSpan { start,end:5 })).is_err()
+    }
+    step.source = .None
+    assert (try check_flow_range(data,step,span)).is_err()
+    check_flow_range(data,step,ccn_core.SourceSpan { start:0,end:0 })?
+}

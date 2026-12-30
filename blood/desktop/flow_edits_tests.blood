@@ -1,0 +1,126 @@
+namespace ccn_desktop
+
+priv fn edit_choice(slot: u64, provenance: str) -> ccn_core.CallChoice {
+    ccn_core.CallChoice {
+        site: ccn_core.SiteAddress { path: [.Field("body"),.Index(0),.Field("value")], call_slot: slot },
+        target: ccn_core.CallTarget { symbol: "child", certainty: .Possible, provenance: provenance.clone() }
+    }
+}
+
+priv fn edit_site() -> ccn_core.CallSite fails { ClientError } {
+    let row = client_document(r#"{"calls":[{"invocation":{"timing":"synchronous","dispatch":"candidate","isolated_ordered":true},"label":"call()","span":{"start":1,"end":7},"targets":[{"symbol":"child","certainty":"possible","provenance":"compiler A"},{"symbol":"child","certainty":"possible","provenance":"compiler B"}]}]}"#)?
+    let sites = ccn_core.decode_step_calls(row.root()) ?? fail protocol("Expected a call site")
+    sites[0].clone()
+}
+
+priv fn edit_fixture() -> FlowData fails { ClientError } {
+    let site = edit_site()?
+    let a = edit_choice(0,"compiler A")
+    let b = edit_choice(1,"compiler A")
+    let span = ccn_core.SourceSpan { start: 0, end: 8 }
+    let chart = RevisionChart { symbol: "root", file: "a.rs", entry: 0, links: [], span,
+        steps: [
+            RevisionStep { kind: "action", label: "invoke", span, calls: 2, sites: [site.clone(),site.clone()] },
+            RevisionStep { kind: "action", label: "nested", span, calls: 1, sites: [site] }
+        ] }
+    FlowData { chart, expanded: true, sources: [SourceView { content: " call();" },SourceView { content: " call();" }],
+        selections: [
+            ccn_core.RequestedCall { choice: a.clone() },
+            ccn_core.RequestedCall { caller: [a.clone()], choice: a.clone() },
+            ccn_core.RequestedCall { choice: b.clone() }
+        ],
+        occurrences: [
+            OccurrenceRow { symbol: "root", parent: .None, source: .Some(0), outcome: "root" },
+            OccurrenceRow { symbol: "child", parent: .Some(0), source: .Some(1), outcome: "expanded",
+                path: [a.clone()], boundaries: ccn_core.BoundaryRefs { call: .Some(0), entry: .Some(1) } },
+            OccurrenceRow { symbol: "child", parent: .Some(1), source: .None, outcome: "stopped",
+                path: [a.clone(),a.clone()], boundaries: ccn_core.BoundaryRefs { marker: .Some(1) },
+                reason: "cycle", message: "Same child already active" },
+            OccurrenceRow { symbol: "child", parent: .Some(0), source: .None, outcome: "stopped",
+                path: [b.clone()], boundaries: ccn_core.BoundaryRefs { marker: .Some(0) },
+                reason: "limit", limit: "depth", message: "Too deep" }
+        ],
+        origins: [
+            ccn_core.StepOrigin { occurrence: 0, source: .Some(0), role: .Call, calls: [a.site.clone(),b.site.clone()] },
+            ccn_core.StepOrigin { occurrence: 1, source: .Some(1), role: .Marker, calls: [a.site.clone()] }
+        ] }
+}
+
+test "flow candidate replacement keeps the sibling even for repeated spans and same target" {
+    let data = edit_fixture()?
+    let steps = flow_steps(data)?
+    assert steps[0].calls[0].targets[0].can_collapse && steps[0].calls[0].targets[1].can_expand
+    assert steps[0].calls[0].targets[1].certainty == "possible" && steps[0].calls[0].targets[1].provenance == "compiler B"
+    let replaced = flow_edit(data,.Expand(0,0,1))?
+    assert replaced.len() == 2 && replaced[0] == data.selections[2]
+    assert replaced[1].caller.is_empty() && replaced[1].choice == edit_choice(0,"compiler B")
+    let collapsed = flow_edit(data,.Expand(0,0,0))?
+    assert collapsed.len() == 1 && collapsed[0] == data.selections[2]
+    assert collapsed == flow_edit(data,.Collapse(1))?
+    assert data.selections.len() == 3 && flow_edit(data,.Reset)?.is_empty()
+}
+
+test "stopped child collapse uses explicit marker identity, not its parent step source" {
+    let data = edit_fixture()?
+    let steps = flow_steps(data)?
+    assert steps[1].badge == "Cycle" && steps[1].collapse == .Some(2)
+    assert steps[1].occurrence == 1 && steps[1].source == .Some(1)
+    assert steps[0].badge == "Depth limit" && steps[0].collapse == .Some(3)
+    let edited = flow_edit(data,.Collapse(2))?
+    assert edited.len() == 2 && edited[0] == data.selections[0] && edited[1] == data.selections[2]
+    assert edited == flow_edit(data,.Expand(1,0,0))?
+    let rows = flow_occurrences(data)
+    assert rows[2].message == "Same child already active" && rows[2].can_collapse && !rows[0].can_collapse
+    data.occurrences[3].boundaries.marker = .Some(1)
+    let ambiguous = flow_steps(data)?
+    assert ambiguous[1].badge == "Stopped choices (2)" && ambiguous[1].collapse.is_none()
+    assert ambiguous[1].markers == [2,3]
+}
+
+test "ordinary flow does not infer a site and invalid step or call indices fail closed" {
+    let data = edit_fixture()?
+    assert (try flow_edit(data,.Collapse(0))).is_err()
+    assert (try flow_edit(data,.Collapse(4))).is_err()
+    assert (try flow_edit(data,.Expand(2,0,0))).is_err()
+    assert (try flow_edit(data,.Expand(0,2,0))).is_err()
+    assert (try flow_edit(data,.Expand(0,0,2))).is_err()
+    data.origins[0].calls.clear()
+    assert (try flow_steps(data)).is_err()
+    assert (try flow_edit(data,.Expand(0,0,0))).is_err()
+    data.expanded = false
+    data.selections.clear()
+    data.occurrences.clear()
+    data.origins.clear()
+    let rows = flow_steps(data)?
+    assert rows[0].source == .Some(0) && !rows[0].calls[0].targets[0].can_expand
+    assert (try flow_edit(data,.Expand(0,0,0))).is_err()
+}
+
+test "flow wire preserves inherited context and default limits including cleanup copies" {
+    let choice = edit_choice(0,"compiler A")
+    choice.site.cleanup.push(ccn_core.CleanupCopy { site: .Finally([.Field("body"),.Index(0),.Field("finally")]), route: .Throw })
+    let request = ccn_core.RequestedCall { caller: [choice.clone()], choice: choice.clone() }
+    let wire = expansion_fields_for("a", [request.clone()], ccn_core.ExpansionLimits {})
+    let doc = client_document(wire)?
+    let limits = attribute(doc.root(),"limits")?
+    assert number_value(limits,"source_bytes")? == 16777216 && number_value(limits,"requests")? == 64
+    assert number_value(limits,"depth")? == 8 && number_value(limits,"steps")? == 1500 && number_value(limits,"links")? == 6000
+    assert number_value(doc.root(),"expansion_version")? == 1 && string_value(doc.root(),"symbol")? == "a"
+    assert wire.contains(ccn_core.encode_caller(request.caller)) && wire.contains(ccn_core.encode_choice(choice))
+}
+
+test "blocked descendants follow the exact stopped ancestor through collapse" {
+    let data = edit_fixture()?
+    let blocked = ccn_core.BlockedSelection { caller: [data.selections[2].choice.clone()],
+        choice: edit_choice(0,"compiler A"), ancestor: 3 }
+    data.selections.push(ccn_core.RequestedCall { caller: blocked.caller.clone(), choice: blocked.choice.clone() })
+    data.blocked.push(move blocked)
+    let rows = flow_occurrences(data)
+    assert rows[3].blocked == 1 && rows[2].blocked == 0
+    let retained = flow_edit(data,.Collapse(3))?
+    assert retained.len() == 2 && retained[0] == data.selections[0] && retained[1] == data.selections[1]
+    let wire = expansion_fields_for("root",retained,ccn_core.ExpansionLimits { requests: 1, depth: 0 })
+    let doc = client_document(wire)?
+    let decoded = ccn_core.decode_expansion(doc.root())?
+    assert decoded.selections == retained && decoded.limits.depth == 0 && decoded.limits.requests == 1
+}

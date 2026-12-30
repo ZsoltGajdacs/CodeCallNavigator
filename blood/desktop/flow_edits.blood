@@ -1,0 +1,84 @@
+namespace ccn_desktop
+
+/// Indices address the current published chart only. The owner checks the
+/// presentation revision before resolving them into structural call choices.
+pub enum FlowEdit { Expand(u64,u64,u64), Collapse(u64), Reset }
+
+priv fn flow_prefix(path: [ccn_core.CallChoice], prefix: [ccn_core.CallChoice]) -> bool {
+    if path.len() < prefix.len() { return false }
+    for i in 0..prefix.len() { if path[i] != prefix[i] { return false } }
+    true
+}
+
+priv fn flow_matches(row: ccn_core.RequestedCall, path: [ccn_core.CallChoice]) -> bool {
+    row.caller.len()+1 == path.len() && row.choice == path[row.caller.len()] && flow_prefix(path,row.caller)
+}
+
+priv fn flow_selected(data: FlowData, path: [ccn_core.CallChoice]) -> bool {
+    for row in data.selections { if flow_matches(row,path) { return true } }
+    false
+}
+
+priv fn flow_remove(data: FlowData, path: [ccn_core.CallChoice]) -> Vec<ccn_core.RequestedCall> {
+    let kept = Vec.new<ccn_core.RequestedCall>()
+    for row in data.selections {
+        if !flow_matches(row,path) && !flow_prefix(row.caller,path) { kept.push(row.clone()) }
+    }
+    kept
+}
+
+priv fn flow_choice(data: FlowData, step: u64, call: u64, target: u64) -> ccn_core.RequestedCall fails { ClientError } {
+    if step >= data.chart.steps.len() || step >= data.origins.len() { fail protocol("Unknown flow step") }
+    let origin = data.origins[step]
+    let sites = data.chart.steps[step].sites
+    if origin.occurrence >= data.occurrences.len() || call >= sites.len() || call >= origin.calls.len() ||
+        target >= sites[call].targets.len() { fail protocol("Unknown flow call choice") }
+    let choice = ccn_core.CallChoice { site: origin.calls[call].clone(), target: sites[call].targets[target].clone() }
+    ccn_core.RequestedCall { caller: data.occurrences[origin.occurrence].path.clone(), choice }
+}
+
+// Switching an explicit candidate removes its old descendants, including
+// blocked choices. Selecting the same candidate again collapses it.
+priv fn flow_replace(data: FlowData, move request: ccn_core.RequestedCall) -> Vec<ccn_core.RequestedCall> {
+    for row in data.selections {
+        if row.caller != request.caller || row.choice.site != request.choice.site { continue }
+        let path = row.caller.clone()
+        path.push(row.choice.clone())
+        let kept = flow_remove(data,path)
+        if row.choice != request.choice { kept.push(move request) }
+        return kept
+    }
+    let selections = data.selections.clone()
+    selections.push(move request)
+    selections
+}
+
+priv fn flow_edit(data: FlowData, command: FlowEdit) -> Vec<ccn_core.RequestedCall> fails { ClientError } {
+    if !data.expanded { fail protocol("Enter expanded flow before editing call choices") }
+    match command {
+        .Reset => [],
+        .Collapse(id) => {
+            if id >= data.occurrences.len() { fail protocol("Unknown flow occurrence") }
+            let row = data.occurrences[id]
+            if row.parent.is_none() || row.path.is_empty() || !flow_selected(data,row.path) {
+                fail protocol("Flow occurrence cannot be collapsed")
+            }
+            flow_remove(data,row.path)
+        },
+        .Expand(step,call,target) => flow_replace(data,flow_choice(data,step,call,target)?),
+    }
+}
+
+// Encode only the query fields. The desktop client supplies the operation,
+// generation and roots. The CLI owns eligibility and all budget outcomes.
+priv fn expansion_fields_for(symbol: str, selections: [ccn_core.RequestedCall], limits: ccn_core.ExpansionLimits) -> str {
+    let out = "{\"expansion_version\":1,\"symbol\":${std.json.encode(symbol)},\"selections\":["
+    for i in 0..selections.len() {
+        if i > 0 { out.push(",") }
+        let row = selections[i]
+        out.push("{\"caller\":${ccn_core.encode_caller(row.caller)},\"choice\":${ccn_core.encode_choice(row.choice)}}")
+    }
+    out.push("],\"limits\":{\"depth\":${limits.depth},\"requests\":${limits.requests},\"steps\":${limits.steps},")
+    out.push("\"links\":${limits.links},\"source_bytes\":${limits.source_bytes}}}")
+    out
+}

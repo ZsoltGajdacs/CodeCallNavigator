@@ -12,13 +12,18 @@ priv fn layout_projection_deadline(view: Projection, horizontal: bool, overview:
         return WorldGeometry {}
     }
     let input = dot_program(view, horizontal, overview, areas, cancelled)?
+    let output = run_dot(move input, deadline_ms, cancelled)?
+    dot_decode(view, overview, areas, output, cancelled)?
+}
+
+priv fn run_dot(move input: Vec<u8>, deadline_ms: u64, cancelled: () -> bool)
+    -> str needs { Processes } fails { ClientError } {
     if cancelled() { fail job_stopped() }
     let child = Processes.spawn("dot\0-Tjson\0", [], 1, [])
     if child <= 0 { fail transport_error("Cannot launch Graphviz dot ($child)") }
     let handle = child.to_u64()
     let result = try run_transport(handle, "dot", move input, std.perf.now_ns(), deadline_ms, cancelled)
-    let output = job_exit(handle, move result, cancelled)?
-    dot_decode(view, overview, areas, output, cancelled)?
+    job_exit(handle, move result, cancelled)?
 }
 
 priv fn layout_projection(view: Projection, horizontal: bool, overview: bool, areas: [Area], cancelled: () -> bool)

@@ -17,6 +17,7 @@ priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool, pr
         report = .Some(analysis_report(result)?)
         client.descriptor = result.descriptor
     }
+    if job.work is .Flow(work) { return .Flow(flow_query(mut client,work,cancelled)?) }
     if job.work is .Browse(work) { return .Browsed(browse_query(mut client,work,cancelled)?) }
     if job.work is .Preview(path) {
         let encoded = std.json.encode(path)
@@ -41,7 +42,7 @@ priv fn execute_job(mut client: QueryClient, job: Job, cancelled: () -> bool, pr
 
 priv fn run_job(mut session: Option<QueryClient>, job: Job, cancelled: () -> bool, progress: str -> ())
     -> Output needs { Processes, std.sys.Fs } fails { ClientError } {
-    let reuse = job.work is .Browse(_) || job.work is .Connections(_) || job.work is .Project(_) || job.work is .Preview(_)
+    let reuse = job.work is .Flow(_) || job.work is .Browse(_) || job.work is .Connections(_) || job.work is .Project(_) || job.work is .Preview(_)
     if session is .Some(old) && (!reuse || old.descriptor != job.descriptor || old.pipe.engine != job.engine) {
         let previous = session.take() ?? fail protocol("Missing worker")
         disconnect(mut previous.pipe)

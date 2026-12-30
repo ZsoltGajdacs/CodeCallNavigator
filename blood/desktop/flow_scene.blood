@@ -1,0 +1,95 @@
+namespace ccn_desktop
+
+pub struct FlowScene {
+    nodes: Vec<FlowBox> = []
+    links: Vec<FlowLink> = []
+    bounds: Rect = Rect { x: 0.0, y: 0.0, width: 400.0, height: 300.0 }
+    entry: u64 = 0
+}
+
+pub struct FlowBox { rect: Rect, kind: str, label: str, semantic: bool }
+
+pub struct FlowLink {
+    source: u64
+    target: u64
+    kind: str
+    label: str
+    dashed: bool
+    points: Vec<Point>
+}
+
+// Only numeric identities cross the process boundary. The original source
+// labels stay with the corresponding steps and links in chart order.
+priv fn flow_dot(chart: RevisionChart, cancelled: () -> bool) -> Vec<u8> fails { ClientError } {
+    if chart.entry >= chart.steps.len() { fail protocol("Unknown flow entry") }
+    let source = Vec.new<u8>()
+    source.push_str("digraph Flow { graph [rankdir=TB,nodesep=0.4,ranksep=0.55]; node [label=\"\",shape=box,fixedsize=true,width=4.0,height=0.8];\n")
+    for i in 0..chart.steps.len() {
+        if cancelled() { fail job_stopped() }
+        source.push_str("n$i;\n")
+    }
+    source.push_str("{rank=min;n${chart.entry};}\n")
+    for i in 0..chart.links.len() {
+        if cancelled() { fail job_stopped() }
+        let link = chart.links[i]
+        if link.from_step >= chart.steps.len() || link.to_step >= chart.steps.len() { fail protocol("Unknown flow step") }
+        let constrain = link.kind != "back"
+        source.push_str("n${link.from_step} -> n${link.to_step} [id=\"e$i\",constraint=$constrain];\n")
+    }
+    source.push_str("}")
+    source
+}
+
+priv fn flow_decode(chart: RevisionChart, text: str, cancelled: () -> bool) -> FlowScene fails { ClientError } {
+    if chart.entry >= chart.steps.len() { fail protocol("Unknown flow entry") }
+    let cards = Vec.filled<Rect>(chart.steps.len(), Rect { x: 0.0, y: 0.0, width: 288.0, height: 57.6 })
+    let edges = Vec.new<Connector>()
+    for link in chart.links {
+        if cancelled() { fail job_stopped() }
+        edges.push(Connector { source: link.from_step, target: link.to_step })
+    }
+    let world = dot_geometry(move cards, edges, false, [], text, cancelled)?
+    let bounds = Rect { x: 0.0, y: 0.0, width: world.size.width, height: world.size.height }
+    let scene = FlowScene { bounds, entry: chart.entry }
+    for i in 0..chart.steps.len() {
+        if cancelled() { fail job_stopped() }
+        let step = chart.steps[i]
+        let semantic = step.kind == "decision" || step.kind == "switch" || step.kind == "loop"
+        scene.nodes.push(FlowBox { rect: world.cards[i], kind: step.kind.clone(), label: step.label.clone(), semantic })
+    }
+    for i in 0..chart.links.len() {
+        if cancelled() { fail job_stopped() }
+        let link = chart.links[i]
+        let dashed = link.kind == "exception" || link.kind == "deferred" || link.kind == "unknown"
+        scene.links.push(FlowLink {
+            source: link.from_step, target: link.to_step, kind: link.kind.clone(), label: link.label.clone(), dashed
+            points: std.mem.replace(mut world.routes[i], [])
+        })
+    }
+    scene
+}
+
+priv fn layout_flow(chart: RevisionChart, cancelled: () -> bool) -> FlowScene needs { Processes } fails { ClientError } {
+    if cancelled() { fail job_stopped() }
+    if chart.steps.is_empty() && chart.links.is_empty() { return FlowScene {} }
+    let input = flow_dot(chart, cancelled)?
+    let output = run_dot(move input, 15000, cancelled)?
+    flow_decode(chart, output, cancelled)?
+}
+
+pub fn flow_label_position(link: FlowLink, camera: Camera) -> Option<Point> {
+    if link.label.is_empty() || link.points.is_empty() { return .None }
+    let p = screen_point(camera, link.points[link.points.len()/2])
+    .Some(Point { x: p.x+4.0, y: p.y-14.0 })
+}
+
+priv fn flow_hit(scene: FlowScene, camera: Camera, point: Point) -> Option<u64> {
+    if camera.zoom <= 0.0 || !camera.zoom.is_finite() { return .None }
+    let local = world_point(camera, point)
+    let i = scene.nodes.len()
+    while i > 0 {
+        i -= 1
+        if scene_inside(scene.nodes[i].rect, local) { return .Some(i) }
+    }
+    .None
+}

@@ -21,8 +21,71 @@ test "revision pages reject a non advancing cursor and mismatched offset" {
 }
 
 test "flow chart links cannot index another chart" {
-    let chart = client_document(r#"{"symbol":"f","file":"x","entry":0,"steps":[{"id":0,"kind":"entry","label":"f","calls":[]}],"links":[{"from":0,"to":1,"kind":"normal","label":""}]}"#)?
+    let chart = client_document(r#"{"symbol":"f","file":"x","entry":0,"span":{"start":0,"end":1},"steps":[{"id":0,"kind":"entry","label":"f","span":{"start":0,"end":1},"calls":[]}],"links":[{"from":0,"to":1,"kind":"normal","label":""}]}"#)?
     assert (try rev_chart(chart.root(), "f")).is_err()
+}
+
+priv fn revision_expansion_fixture() -> ccn_core.ExpandedFlow fails { ClientError } {
+    let span = ccn_core.SourceSpan { start: 0, end: 3 }
+    let owner = ccn_core.SourceOwner { file: "@repo/f.ts", project: "demo", build: "@repo/tsconfig.json", language: "typescript" }
+    let site = ccn_core.SiteAddress { path: [.Field("body"),.Index(1)], call_slot: 0 }
+    let target = ccn_core.CallTarget { symbol: "g", certainty: .Direct, provenance: "compiler" }
+    let choice = ccn_core.CallChoice { site: site.clone(), target }
+    let row = client_document(r#"{"calls":[{"span":{"start":0,"end":3},"label":"g()","targets":[{"symbol":"g","certainty":"direct","provenance":"compiler"}]}]}"#)?
+    let calls = ccn_core.decode_step_calls(row.root()) ?? fail protocol("Expected a call site")
+    let chart = ccn_core.FlowChart { symbol: "f", file: owner.file.clone(), span, steps: [
+        ccn_core.FlowStep { kind: "entry", label: "f" },
+        ccn_core.FlowStep { id: 1, kind: "action", label: "g()", span, calls },
+        ccn_core.FlowStep { id: 2, kind: "marker", label: "Depth exhausted" }
+    ] }
+    let root = ccn_core.FlowOccurrence { id: 0, symbol: "f", span, source: .Some(0), owner: .Some(owner.clone()),
+        outcome: .Root, boundaries: ccn_core.BoundaryRefs { entry: .Some(0) } }
+    let stopped = ccn_core.FlowOccurrence { id: 1, symbol: "g", path: [choice.clone()], parent: .Some(0),
+        outcome: .Stopped { reason: .Limit { limit: .Depth }, message: "Depth exhausted" },
+        boundaries: ccn_core.BoundaryRefs { marker: .Some(2) } }
+    ccn_core.ExpandedFlow { root_symbol: "f", chart, occurrences: [root, stopped],
+        sources: [ccn_core.SourceSnapshot { owner, content: "g()", digest: ccn_core.graph_digest("g()") }],
+        step_origins: [ccn_core.StepOrigin { occurrence: 0, source: .Some(0) },
+            ccn_core.StepOrigin { occurrence: 0, source: .Some(0), calls: [site] },
+            ccn_core.StepOrigin { occurrence: 1, role: .Marker }],
+        blocked_selections: [ccn_core.BlockedSelection { caller: [choice.clone()], choice, ancestor: 1 }] }
+}
+
+priv fn revision_expansion_answer(value: ccn_core.ExpandedFlow) -> RevisionAnswer fails { ClientError } {
+    let args = client_document(r#"{"symbol":"f","expansion_version":1}"#)?
+    let doc = client_document(ccn_core.encode_expanded(value))?
+    rev_expansion(args.root(),doc.root())?
+}
+
+test "expanded chart retains structural addresses, source spans, stops and blocked requests" {
+    let flow = revision_expansion_fixture()?
+    let result = revision_expansion_answer(flow)?
+    let .Expansion { chart, occurrences, steps, blocked, .. } = result else { fail protocol("Expected expansion") }
+    assert chart.span == flow.chart.span && chart.steps[1].span == flow.chart.steps[1].span
+    assert chart.steps[1].sites == flow.chart.steps[1].calls
+    assert steps[1].calls == flow.step_origins[1].calls && steps[2].role == .Marker
+    assert occurrences[1].reason == "limit" && occurrences[1].limit == "depth"
+    assert occurrences[1].message == "Depth exhausted" && occurrences[1].boundaries.marker == .Some(2)
+    assert occurrences[1].path == flow.occurrences[1].path && blocked[0].caller == occurrences[1].path
+}
+
+test "expanded chart rejects substituted addresses and misbound origins and boundaries" {
+    let flow = revision_expansion_fixture()?
+    flow.step_origins[1].calls[0].call_slot = 1
+    assert (try revision_expansion_answer(flow)).is_err()
+    flow.step_origins[1].calls[0].call_slot = 0
+    flow.step_origins[1].source = .None
+    assert (try revision_expansion_answer(flow)).is_err()
+    flow.step_origins[1].source = .Some(0)
+    flow.occurrences[1].boundaries.marker = .Some(1)
+    assert (try revision_expansion_answer(flow)).is_err()
+    flow.occurrences[1].boundaries.marker = .Some(2)
+    flow.blocked_selections[0].ancestor = 0
+    assert (try revision_expansion_answer(flow)).is_err()
+    flow.blocked_selections[0].ancestor = 1
+    let duplicate = flow.sources[0].clone()
+    flow.sources.push(move duplicate)
+    assert (try revision_expansion_answer(flow)).is_err()
 }
 
 test "class graph checks each side of a call independently" {

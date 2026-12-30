@@ -1,0 +1,101 @@
+namespace ccn_desktop
+
+pub enum FlowAction {
+    Select(u64), Hit(Point), Follow(u64,u64), Previous, Close, Retry, Cancel,
+    Start, Edit(FlowEdit), Ordinary, Tick(u64),
+    Size(Viewport), Fit, Pan(f64,f64), Zoom(Point,f64), Scroll(Point),
+}
+
+pub struct FlowView {
+    symbol: str = ""
+    scene: FlowScene = FlowScene {}
+    steps: Vec<FlowStepView> = []
+    occurrences: Vec<FlowOccurrenceView> = []
+    source: Option<SourceView> = .None
+    source_index: u64 = 0
+    selected: Option<u64> = .None
+    camera: Camera = Camera {}
+    scroll: Point = Point { x:0.0, y:0.0 }
+    center_line: Option<u64> = .None
+    pending: bool = false
+    problem: Option<ClientError> = .None
+    can_retry: bool = false
+    can_expand: bool = false
+    expanded: bool = false
+    previous: bool = false
+    revision: u64 = 0
+}
+
+priv struct FlowData {
+    chart: RevisionChart
+    sources: Vec<SourceView>
+    expanded: bool = false
+    selections: Vec<ccn_core.RequestedCall> = []
+    occurrences: Vec<OccurrenceRow> = []
+    origins: Vec<ccn_core.StepOrigin> = []
+    blocked: Vec<ccn_core.BlockedSelection> = []
+}
+
+priv struct FlowReady {
+    data: FlowData
+    scene: FlowScene
+    steps: Vec<FlowStepView>
+    occurrences: Vec<FlowOccurrenceView>
+    keys: Vec<str>
+    supported: bool = false
+    languages: Vec<str> = []
+}
+
+priv enum FlowRequest {
+    Load(str)
+    Expand { symbol:str, selections:Vec<ccn_core.RequestedCall>, limits:ccn_core.ExpansionLimits }
+    Release
+}
+priv enum FlowResult { Ready(FlowReady), Released(bool) }
+
+priv struct FlowVisit {
+    symbol: str = ""
+    camera: Camera = Camera {}
+    selected: Option<u64> = .None
+    fit_pending: bool = false
+    scroll: Point = Point { x:0.0,y:0.0 }
+    center: Option<u64> = .None
+    source: u64 = 0
+    offsets: Map<str,Point> = Map.new<str,Point>()
+    ready: Option<FlowReady> = .None
+    problem: Option<ClientError> = .None
+    retry: Option<FlowRequest> = .None
+}
+priv struct FlowHistory { visit: FlowVisit, original: Option<FlowVisit> }
+
+priv struct FlowState {
+    current: FlowVisit = FlowVisit {}
+    original: Option<FlowVisit> = .None
+    history: Vec<FlowHistory> = []
+    cache: Map<str,FlowReady> = Map.new<str,FlowReady>()
+    measured: bool = false
+    viewport: Viewport = Viewport { width:800.0,height:600.0 }
+    pending: Option<FlowRequest> = .None
+    id: u64 = 0
+    revision: u64 = 0
+    used: bool = false
+    hidden: Option<u64> = .None
+    released: bool = false
+    release_error: Option<ClientError> = .None
+}
+
+priv fn flow_view(state: FlowState) -> FlowView {
+    let v = state.current
+    let view = FlowView { symbol:v.symbol.clone(), camera:v.camera, selected:v.selected, scroll:v.scroll,
+        center_line:v.center, source_index:v.source, pending:state.pending.is_some() && !v.symbol.is_empty(),
+        problem:v.problem.clone(), can_retry:v.retry.is_some(), previous:!state.history.is_empty(), revision:state.revision }
+    if v.ready is .Some(page) {
+        view.scene = page.scene.clone()
+        view.steps = page.steps.clone()
+        view.occurrences = page.occurrences.clone()
+        view.source = .Some(page.data.sources[v.source].clone())
+        view.expanded = page.data.expanded
+        view.can_expand = page.supported && !view.pending && !view.expanded
+    }
+    view
+}

@@ -62,17 +62,39 @@ priv fn read_cleanup_copy(node: std.json.DocNode) -> CleanupCopy fails { FlowErr
     CleanupCopy { site: scope, route: pending }
 }
 
-priv fn read_choice(node: std.json.DocNode) -> CallChoice fails { FlowError } {
-    expansion_fields(node, ["site", "target"], false)?
-    let site = node.get("site") ?? fail bad_flow("site")
-    let target = node.get("target") ?? fail bad_flow("target")
+priv fn read_site_address(site: std.json.DocNode) -> SiteAddress fails { FlowError } {
     expansion_fields(site, ["path", "call_slot", "cleanup"], false)?
-    expansion_fields(target, ["kind", "symbol", "certainty", "provenance"], false)?
     let address = SiteAddress { path: read_ir_path(site, "path")?, call_slot: flow_number(site, "call_slot")? }
     let cleanup = expansion_array(site, "cleanup")?
     let copies = cleanup.elems()
     while copies.next(cleanup) is .Some(copy) { address.cleanup.push(read_cleanup_copy(copy)?) }
-    CallChoice { site: address, target: read_target(target)? }
+    address
+}
+
+priv fn read_choice(node: std.json.DocNode) -> CallChoice fails { FlowError } {
+    expansion_fields(node, ["site", "target"], false)?
+    let site = node.get("site") ?? fail bad_flow("site")
+    let target = node.get("target") ?? fail bad_flow("target")
+    expansion_fields(target, ["kind", "symbol", "certainty", "provenance"], false)?
+    CallChoice { site: read_site_address(site)?, target: read_target(target)? }
+}
+
+// Unlike the two-stage request decoder, a reply must already contain valid addresses.
+pub fn decode_site_address(node: std.json.DocNode) -> SiteAddress fails { FlowError } {
+    let site = read_site_address(node)?
+    validate_site(site)?
+    site
+}
+
+pub fn decode_call_choice(node: std.json.DocNode) -> CallChoice fails { FlowError } {
+    let choice = read_choice(node)?
+    validate_choice(choice)?
+    choice
+}
+
+pub fn decode_step_calls(row: std.json.DocNode) -> Vec<CallSite> fails { FlowError } {
+    let _ = expansion_array(row, "calls")?
+    read_calls(row, "calls")?
 }
 
 priv fn expansion_limits(node: std.json.DocNode) -> ExpansionLimits fails { FlowError } {

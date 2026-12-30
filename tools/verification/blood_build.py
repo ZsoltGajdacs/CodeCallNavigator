@@ -221,7 +221,7 @@ def stage_desktop_probe(source: Path, workspace: Path):
     stage_desktop_command(source, workspace)
     desktop = workspace / 'desktop'
     for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood', 'desktop_browse_probe.blood', 'desktop_fuzzy_probe.blood',
-                  'desktop_lookup_probe.blood', 'desktop_session_probe.blood',
+                  'desktop_lookup_probe.blood', 'desktop_flow_probe.blood', 'desktop_session_probe.blood',
                   'desktop_workflow_probe.blood', 'desktop_observe_probe.blood', 'desktop_projection_probe.blood'):
         shutil.copyfile(ROOT / 'tools/verification' / probe, desktop / probe)
     manifest = desktop / 'package.blood'
@@ -235,6 +235,7 @@ def stage_desktop_probe(source: Path, workspace: Path):
         match std.sys.Env.arg(0) {
             .Some("browse") => browse_probe(),
             .Some("lookup") => lookup_probe(),
+            .Some("flow") => flow_probe(),
             .Some("fuzzy") => fuzzy_probe(),
             .Some("jobs") => jobs_probe(),
             .Some("workspace") => workspace_probe(),
