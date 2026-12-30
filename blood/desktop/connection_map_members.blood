@@ -126,8 +126,8 @@ priv fn map_member_order(nodes: [Card], members: [u64], forward: [Vec<u64>], rev
     result
 }
 
-priv fn map_free_card(desired: Rect, occupied: [Rect], limit: f64, bottom: f64) -> Rect {
-    let candidates: Vec<f64> = [desired.x,24.0,limit]
+priv fn map_free_card(desired: Rect, occupied: [Rect], limit: f64, bottom: f64, left: f64, floor: f64) -> Rect {
+    let candidates: Vec<f64> = [desired.x,left,limit]
     let start = if occupied.len() > 4 { occupied.len()-4 } else { 0u64 }
     for i in start..occupied.len() {
         candidates.push(occupied[i].x+occupied[i].width+24.0)
@@ -138,10 +138,10 @@ priv fn map_free_card(desired: Rect, occupied: [Rect], limit: f64, bottom: f64) 
     let score = std.f64.INFINITY
     for x in candidates {
         let r = desired
-        r.x = std.f64.clamp(x,24.0,limit)
+        r.x = std.f64.clamp(x,left,limit)
         let blocks = Vec.new<MapBlock>()
         for item in occupied { map_forbid(mut blocks,r,item,24.0) }
-        r.y = map_closest(mut blocks,desired.y,240.0)
+        r.y = map_closest(mut blocks,std.f64.max(floor,desired.y),floor)
         let cost = std.f64.abs(r.x-desired.x)+0.7*std.f64.abs(r.y-desired.y)+0.4*std.f64.max(0.0,r.y+r.height-bottom)
         if cost < score {
             score = cost
@@ -208,7 +208,7 @@ priv fn map_pack(canvas: ConnectionCanvas, members: [u64], forward: [Vec<u64>], 
             r.x /= count
             r.y /= count
         }
-        let placed = map_free_card(r,occupied,24.0+width-r.width,bottom)
+        let placed = map_free_card(r,occupied,24.0+width-r.width,bottom,24.0,240.0)
         cards[i] = placed
         occupied.push(placed)
         right = std.f64.max(right,placed.x+placed.width)

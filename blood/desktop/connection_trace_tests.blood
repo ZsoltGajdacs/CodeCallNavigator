@@ -1,0 +1,73 @@
+namespace ccn_desktop
+
+priv fn trace_example() -> ConnectionCanvas {
+    let canvas = example_map()
+    canvas.template = .Adaptive
+    canvas.areas[0].key = "region"
+    canvas.areas[0].members.push(3)
+    canvas.projection.edges.push(Connector { source:0,target:1,count:1 })
+    canvas.projection.edges.push(Connector { source:3,target:0,count:1 })
+    canvas
+}
+
+priv fn install_trace_example(mut desk:Desktop) fails { ClientError } {
+    let canvas = trace_example()
+    canvas.trace = desk.connections.trace.clone()
+    arrange_connection(mut canvas,desk.connections.selected,1,desk.camera.zoom)?
+    let scene = boundary_scene(canvas)?
+    adopt_connections(mut desk,ConnectionPage {canvas})
+    install_scene(mut desk,move scene)
+}
+
+priv fn trace_position(desk:Desktop, i:u64) -> Point {
+    let r = desk.canvas.shown.cards[i]
+    screen_point(desk.camera,map_p(r.x,r.y))
+}
+
+test "expanded trace anchors the selected class through switches and restores the original zoom-adjusted camera" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/repo","trace")?)?
+    assert dispatch(mut desk,.Navigate(.Boundaries))
+    install_trace_example(mut desk)?
+    let start = trace_position(desk,0)
+    let cards = desk.canvas.shown.cards.clone()
+    assert !dispatch(mut desk,.Connection(.Trace(.Some("c"))))
+    assert dispatch(mut desk,.Connection(.Trace(.Some("a"))))
+    install_trace_example(mut desk)?
+    let held = trace_position(desk,0)
+    assert std.f64.abs(held.x-start.x) < 0.001 && std.f64.abs(held.y-start.y) < 0.001
+    let shown = desk.canvas.shown.cards
+    assert shown[3].x < shown[0].x && shown[0].x < shown[1].x
+    assert !map_overlap(shown[0],shown[3]) && !map_overlap(shown[0],shown[1])
+    let revision = desk.canvas.geometry_revision
+    assert dispatch(mut desk,.Connection(.Bundle("route-0")))
+    assert desk.connection is .Some(page) && page.canvas.expanded_bundle == .Some("route-0")
+    assert dispatch(mut desk,.Connection(.Bundle("route-0")))
+    assert desk.canvas.geometry_revision == revision && !desk.canvas.pending
+    let other = trace_position(desk,1)
+    assert dispatch(mut desk,.Connection(.Trace(.Some("b"))))
+    install_trace_example(mut desk)?
+    let anchor = trace_position(desk,1)
+    assert std.f64.abs(other.x-anchor.x) < 0.001 && std.f64.abs(other.y-anchor.y) < 0.001
+    assert desk.canvas.geometry_revision > revision
+    assert dispatch(mut desk,.Canvas(.Zoom(map_p(180.0,100.0),1.25)))
+    let base = trace_base_camera(desk)
+    assert dispatch(mut desk,.Connection(.Trace(.None)))
+    install_trace_example(mut desk)?
+    assert desk.camera.x == base.x && desk.camera.y == base.y && desk.camera.zoom == base.zoom
+    for i in 0..cards.len() {
+        assert desk.canvas.shown.cards[i].x == cards[i].x && desk.canvas.shown.cards[i].y == cards[i].y
+    }
+}
+
+test "class trace rejects compact templates and cancelled geometry cannot replace the map" {
+    let canvas = trace_example()
+    canvas.trace = .Some("a")
+    assert (try arrange_traced(mut canvas,.Some("a"),1,1.0,LayoutMetrics {},{ => true })).is_err()
+    let desk = desktop()
+    install_example(mut desk,job_context("/repo","compact")?)?
+    assert dispatch(mut desk,.Navigate(.Boundaries))
+    desk.connection = .Some(ConnectionPage {canvas:example_map()})
+    assert !dispatch(mut desk,.Connection(.Trace(.Some("a"))))
+    assert !dispatch(mut desk,.Connection(.Bundle("route-0")))
+}

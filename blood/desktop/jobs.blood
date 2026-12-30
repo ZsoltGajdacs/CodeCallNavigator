@@ -42,6 +42,7 @@ priv fn schedule(mut desk: Desktop, engine: str, descriptor: Descriptor, work: W
             }
             if !dispatch(mut desk, .Open(descriptor.project.clone())) { fail protocol("Cannot start open") }
             let token = desk.ticket
+            desk.submitted_ticket = token
             let label = match work {
                 .Analyze(_) => "Analyzing project", .Discover(_) => "Discovering builds",
                 .ClearCache => "Clearing cache", _ => "Opening project",
@@ -49,6 +50,10 @@ priv fn schedule(mut desk: Desktop, engine: str, descriptor: Descriptor, work: W
             let _ = report_open(mut desk, token, label)
         },
     }
+    issue_job(mut desk,id,engine,descriptor,work)
+}
+
+priv fn issue_job(mut desk: Desktop, id: u64, engine: str, descriptor: Descriptor, work: Work) -> Job {
     desk.sequence = id
     let metrics = if work is .Project(_) { desk.canvas.metrics.clone() } else { LayoutMetrics {} }
     Job { id, metrics, epoch: desk.epoch, ticket: desk.ticket, binding: desk.saved.clone(),
@@ -117,7 +122,11 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
     desk.settings.active_folder = .Some(folder.clone())
     remember_project(mut desk.settings, folder)
     desk.project = loaded.descriptor.project.clone()
-    if desk.generation != digest { desk.connections.selected = .None }
+    if desk.generation != digest {
+        desk.camera = trace_base_camera(desk)
+        trace_reset(mut desk.connections)
+        desk.connections.selected = .None
+    }
     desk.generation = digest.clone()
     desk.roots = loaded.descriptor.roots.clone()
     desk.saved = .Some(loaded.descriptor.clone())

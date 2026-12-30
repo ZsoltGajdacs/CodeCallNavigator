@@ -7,6 +7,8 @@ pub struct Area {
     gateway: Option<SavedClass> = .None
 }
 pub struct ConnectionCanvas {
+    trace: Option<str> = .None
+    expanded_bundle: Option<str> = .None
     projection: Projection = Projection {}
     areas: Vec<Area> = []
     template: BoundaryTemplate = .Adaptive
@@ -43,6 +45,7 @@ pub struct ConnectionPage {
     architecture: Option<ArchitectureReport> = .None
 }
 priv struct ConnectionRequest {
+    trace: Option<str> = .None
     metrics: LayoutMetrics = LayoutMetrics {}
     navigation: SavedNavigation
     search: Option<str> = .None
@@ -116,7 +119,8 @@ priv fn query_connections(mut client: QueryClient, request: ConnectionRequest, c
             }
         }
         if !entry && page.canvas.overview {
-            arrange_measured(mut page.canvas, request.selected, depth, nav.camera.zoom, request.metrics)?
+            page.canvas.trace = request.trace.clone()
+            arrange_traced(mut page.canvas, request.selected, depth, nav.camera.zoom, request.metrics, cancelled)?
         }
     }
     for i in 0..page.rows.len() {

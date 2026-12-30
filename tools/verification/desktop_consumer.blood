@@ -1,0 +1,168 @@
+namespace ccn_ui
+
+// This entry point replaces only the staged UI executable. All returned facts
+// and all commands cross the same public boundary as a presentation client.
+@derive(std.Json)
+priv struct Measurements { first_ns: u64 = 0, repeat_ns: Vec<u64> = [], switched: bool = false }
+
+priv fn frame() -> ccn_desktop.Frame {
+    ccn_desktop.Frame { width:1280.0, height:800.0, scale:2.0, now_ms:std.perf.now_ns()/1000000 }
+}
+
+priv fn metrics() -> ccn_desktop.TextMetrics {
+    ccn_desktop.TextMetrics { width:88.0, ascent:12.0, descent:4.0 }
+}
+
+priv fn send(mut desk: ccn_desktop.Desktop, action: ccn_desktop.Action) -> bool {
+    let view = ccn_desktop.publish(desk,frame(),metrics())
+    let revision = view.with({ v => v.revision })
+    ccn_desktop.release_view(move view)
+    ccn_desktop.dispatch_at(mut desk,revision,action)
+}
+
+priv enum Goal { Project(str), Methods(bool), Inspector(str), Flow(str), Saved }
+
+priv fn useful_graph(v: ccn_desktop.Prepared) -> bool {
+    if v.pane != .Graph || v.generation.is_empty() || v.pending || v.progress.is_some() ||
+        v.layout.is_none() || v.projection_error.is_some() { return false }
+    let count = v.graph.with({ g =>
+        if g.projection is .Some(page) { page.nodes.len() } else { 0u64 }
+    })
+    count > 0 && v.world.with({ w => w.geometry.cards.len() == count && w.labels.len() == count }) &&
+        v.visible.with({ scene => !scene.cards.is_empty() })
+}
+
+priv fn reached(v: ccn_desktop.Prepared, goal: Goal) -> bool {
+    match goal {
+        .Project(project) => v.project == project && useful_graph(v),
+        .Methods(filtered) => {
+            useful_graph(v) && v.grouping == .Method &&
+                v.navigation.filter.target_resolutions.contains(ccn_desktop.SavedResolution.Direct) != filtered &&
+                v.graph.with({ g =>
+                    let .Some(page) = g.projection else { return false }
+                    if filtered { page.edges.is_empty() } else { page.edges.len() == 1 }
+                })
+        },
+        .Inspector(id) => v.selection == .Some(id.clone()) && v.panels.with({ p =>
+            let info = p.inspector
+            info.symbol == .Some(id.clone()) && !info.loading && info.problem.is_none() &&
+                info.label == "run" && info.can_flow && info.outgoing.len() == 1 && info.outgoing[0].label == "leaf"
+        }),
+        .Flow(id) => v.pane == .Flow(id.clone()) && v.flow.with({ f =>
+            f.symbol == id && !f.pending && f.problem.is_none() && !f.steps.is_empty() &&
+                f.scene.nodes.len() == f.steps.len() && !f.scene.links.is_empty() &&
+                f.source is .Some(source) && source.content.contains("leaf()")
+        }),
+        .Saved => !v.saving && v.storage_error.is_none(),
+    }
+}
+
+priv fn settle(mut desk: ccn_desktop.Desktop, pump: (mut ccn_desktop.Desktop) -> (), goal: Goal) -> bool {
+    let start = std.perf.now_ns()
+    let current = ccn_desktop.publish(desk,frame(),metrics())
+    let wait = std.sync.WaitFlag.new()
+    let ready = false
+    while std.perf.now_ns()-start < 30000000000 {
+        pump(mut desk)
+        let next = ccn_desktop.republish(desk,frame(),metrics(),current)
+        let prior = std.mem.replace(mut current,move next)
+        ccn_desktop.release_view(move prior)
+        ready = current.with({ v => reached(v,goal) })
+        if ready || current.with({ v => v.issue.is_some() || v.projection_error.is_some() ||
+            v.storage_error.is_some() || v.panels.with({ p => p.inspector.problem.is_some() }) ||
+            v.flow.with({ f => f.problem.is_some() }) }) { break }
+        let _ = wait.wait_timeout(1000000)
+    }
+    wait.close()
+    ccn_desktop.release_view(move current)
+    ready
+}
+
+priv fn pan_reuses_layout(mut desk: ccn_desktop.Desktop) -> bool {
+    let before = ccn_desktop.publish(desk,frame(),metrics())
+    let revision = before.with({ v => v.revision })
+    let x = before.with({ v => v.camera.x })
+    let accepted = ccn_desktop.dispatch_at(mut desk,revision,.Pan(12.0,4.0))
+    let stale = ccn_desktop.dispatch_at(mut desk,revision,.Pan(5.0,0.0))
+    let after = ccn_desktop.republish(desk,frame(),metrics(),before)
+    let reused = after.with({ v => v.camera.x == x+12.0 && v.reused.graph && v.reused.world &&
+        v.graph.strong_count() == 2 && v.world.strong_count() == 2 })
+    ccn_desktop.release_view(move after)
+    let intact = before.with({ v => v.camera.x == x && v.graph.strong_count() == 1 && v.world.strong_count() == 1 })
+    ccn_desktop.release_view(move before)
+    accepted && !stale && reused && intact
+}
+
+priv fn history(mut desk: ccn_desktop.Desktop, pump: (mut ccn_desktop.Desktop) -> (), mut report: Measurements) -> bool {
+    let filter = ccn_desktop.SavedFilter { target_resolutions:[.Possible] }
+    if !send(mut desk,.Project(.Filters(move filter))) || !settle(mut desk,pump,.Methods(true)) { return false }
+    // Time identical forward navigations, including the real render query,
+    // layout, delivery and publication. Back must restore the directed edge.
+    for i in 0..3 {
+        if !send(mut desk,.Back) || !settle(mut desk,pump,.Methods(false)) { return false }
+        let start = std.perf.now_ns()
+        if !send(mut desk,.Forward) || !settle(mut desk,pump,.Methods(true)) { return false }
+        report.repeat_ns.push(std.perf.now_ns()-start)
+    }
+    send(mut desk,.Back) && settle(mut desk,pump,.Methods(false))
+}
+
+priv fn round_trip(mut desk: ccn_desktop.Desktop, pump: (mut ccn_desktop.Desktop) -> (),
+    project: str, other: str, symbol: str) -> bool {
+    let original = ccn_desktop.publish(desk,frame(),metrics())
+    let reader = original.share()
+    let epoch = original.with({ v => v.epoch })
+    let revision = original.with({ v => v.revision })
+    let generation = original.with({ v => v.generation.clone() })
+    ccn_desktop.release_view(move original)
+    let opened = send(mut desk,.Open(other.clone())) && settle(mut desk,pump,.Project(other.clone()))
+    let second = ccn_desktop.republish(desk,frame(),metrics(),reader)
+    let isolated = second.with({ v => v.epoch > epoch && v.generation != generation &&
+        !v.reused.graph && !v.reused.world && !v.reused.panels && !v.reused.flow &&
+        v.selection.is_none() && v.flow.with({ f => f.symbol.is_empty() }) &&
+        v.panels.with({ p => p.inspector.symbol.is_none() }) })
+    ccn_desktop.release_view(move second)
+    let returned = opened && isolated && send(mut desk,.Open(project.clone())) && settle(mut desk,pump,.Project(project.clone()))
+    let final_view = ccn_desktop.republish(desk,frame(),metrics(),reader)
+    let restored = final_view.with({ v => v.epoch >= epoch+2 && v.generation == generation &&
+        !v.reused.graph && !v.reused.panels && !v.reused.flow && v.selection.is_none() })
+    ccn_desktop.release_view(move final_view)
+    let intact = reader.strong_count() == 1 && reader.with({ v => reached(v,.Flow(symbol.clone())) &&
+        v.revision == revision && v.project == project && v.flow.strong_count() == 1 })
+    ccn_desktop.release_view(move reader)
+    returned && restored && intact && !ccn_desktop.dispatch_at(mut desk,revision,.Inspect(symbol.clone()))
+}
+
+priv fn journey(pump: (mut ccn_desktop.Desktop) -> (), project: str, other: str, symbol: str,
+    start: u64, mut report: Measurements) -> u8 {
+    let desk = ccn_desktop.desktop()
+    let viewport = ccn_desktop.Viewport { width:1280.0,height:800.0,scale:2.0 }
+    if !send(mut desk,.Canvas(.Viewport(viewport))) || !send(mut desk,.Canvas(.Reduced(true))) { return 10 }
+    if !send(mut desk,.Open(project.clone())) || !settle(mut desk,pump,.Project(project.clone())) { return 11 }
+    report.first_ns = std.perf.now_ns()-start
+    if !pan_reuses_layout(mut desk) { return 12 }
+    if !send(mut desk,.Project(.GroupBy(.Method))) || !settle(mut desk,pump,.Methods(false)) { return 13 }
+    if !history(mut desk,pump,mut report) { return 14 }
+    if !send(mut desk,.Inspect(symbol.clone())) || !settle(mut desk,pump,.Inspector(symbol.clone())) { return 15 }
+    if !send(mut desk,.Lookup(.Flow)) || !settle(mut desk,pump,.Flow(symbol.clone())) { return 16 }
+    if !round_trip(mut desk,pump,project,other,symbol) { return 17 }
+    report.switched = true
+    if !send(mut desk,.Save) || !settle(mut desk,pump,.Saved) { return 18 }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let engine = std.sys.Env.arg(0) ?? return 2
+    let db = std.sys.Env.arg(1) ?? return 2
+    let project = std.sys.Env.arg(2) ?? return 2
+    let other = std.sys.Env.arg(3) ?? return 2
+    let symbol = std.sys.Env.arg(4) ?? return 2
+    let report = Measurements {}
+    let start = std.perf.now_ns()
+    let status = provide { ccn_desktop.DesktopHost } {
+        ccn_desktop.with_desktop(engine,db,{ pump => journey(pump,project,other,symbol,start,mut report) })
+    }
+    if status != 0 { return status }
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n") ?? return 3
+    0
+}

@@ -43,7 +43,7 @@ class BloodBuild(unittest.TestCase):
 
     def test_ui_consumes_the_desktop_contract(self):
         # The minimal entry checks the real desktop decision across both package
-        # edges. It currently has no window capability or service grants.
+        # edges, including scheduler cleanup before any file or engine request.
         for mode in ('cold', 'warm'):
             binary = Path(os.environ['CARGO_TARGET_DIR']) / mode / 'ui'
             inspect_binary(binary)

@@ -1,0 +1,88 @@
+namespace ccn_desktop
+
+// Offsets are world units. A pan or zoom made during tracing remains useful
+// after clearing the trace, while the temporary camera adjustment disappears.
+priv fn trace_base_camera(desk:Desktop) -> Camera {
+    let base = desk.camera
+    base.x -= desk.connections.adjustment.x * base.zoom
+    base.y -= desk.connections.adjustment.y * base.zoom
+    base
+}
+
+priv fn trace_fitted(mut desk:Desktop) {
+    desk.connections.adjustment = map_p(0.0,0.0)
+}
+
+priv fn trace_reset(mut state:ConnectionState) {
+    state.trace = .None
+    state.anchor = .None
+    state.adjustment = map_p(0.0,0.0)
+}
+
+priv fn trace_member(canvas:ConnectionCanvas,key:str) -> Option<u64> {
+    for area in canvas.areas {
+        for id in area.members {
+            if canvas.projection.nodes[id].key == key { return .Some(id) }
+        }
+    }
+    .None
+}
+
+priv fn trace_action(mut desk:Desktop, key:Option<str>) -> bool {
+    if desk.here.mode != .Boundaries || desk.pane != .Graph { return false }
+    if key.is_none() || key == desk.connections.trace {
+        if desk.connections.trace.is_none() { return false }
+        desk.connections.trace = .None
+        desk.connections.anchor = .None
+    } else {
+        let .Some(page) = desk.connection else { return false }
+        if !page.canvas.overview || page.canvas.template == .CallMap { return false }
+        let name = key ?? return false
+        let index = trace_member(page.canvas,name) ?? return false
+        if index >= desk.canvas.shown.cards.len() { return false }
+        let card = desk.canvas.shown.cards[index]
+        desk.connections.anchor = .Some(map_p(card.x,card.y))
+        desk.connections.trace = key.clone()
+    }
+    desk.connections.selected = desk.connections.trace.clone()
+    desk.selection = .None
+    desk.auto_fit = false
+    true
+}
+
+priv fn trace_adopt(mut desk:Desktop, canvas:ConnectionCanvas) {
+    if desk.connections.trace.is_none() || canvas.trace != desk.connections.trace {
+        desk.camera = trace_base_camera(desk)
+        trace_fitted(mut desk)
+        desk.connections.anchor = .None
+        if desk.connections.trace != desk.connections.selected { desk.connections.trace = .None }
+        return
+    }
+    let anchor = desk.connections.anchor.take() ?? return
+    let key = canvas.trace ?? return
+    let index = trace_member(canvas,key) ?? return
+    let r = canvas.geometry.cards[index]
+    let delta = map_p(anchor.x-r.x,anchor.y-r.y)
+    desk.camera.x += delta.x * desk.camera.zoom
+    desk.camera.y += delta.y * desk.camera.zoom
+    desk.connections.adjustment.x += delta.x
+    desk.connections.adjustment.y += delta.y
+}
+
+priv fn trace_bundle(mut desk:Desktop,key:str) -> bool {
+    if desk.here.mode != .Boundaries || desk.pane != .Graph || desk.canvas.pending { return false }
+    let page = desk.connection.take() ?? return false
+    let found = false
+    if page.canvas.overview && page.canvas.template != .CallMap {
+        for route in page.canvas.geometry.routes {
+            if route.key == key {
+                let active = page.canvas.expanded_bundle == .Some(key.clone())
+                page.canvas.expanded_bundle = if active { .None } else { .Some(key.clone()) }
+                found = true
+                break
+            }
+        }
+    }
+    desk.connection = .Some(move page)
+    found
+}

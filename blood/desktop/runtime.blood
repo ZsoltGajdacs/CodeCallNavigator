@@ -1,0 +1,63 @@
+namespace ccn_desktop
+
+// .Open and .Retry already issued a ticket. Scheduling them a second time
+// would invalidate progress and race the next foreground request.
+priv fn requested_open(mut desk: Desktop, engine: str, project: str) -> Job fails { ClientError } {
+    let descriptor = descriptor_for(project,project_roots(desk.settings,project),.None)?
+    let id = desk.sequence+1
+    issue_job(mut desk,id,engine,descriptor,.Open)
+}
+
+priv fn pump_open(mut desk: Desktop, workers: Workers, engine: str) {
+    let .Some(task) = desk.progress else {
+        if desk.picker.running == 0 && lane_busy(workers.foreground) { invalidate(workers.foreground) }
+        return
+    }
+    if desk.submitted_ticket == desk.ticket { return }
+    let ticket = desk.ticket
+    if desk.refresh.cleanup_failed {
+        let _ = fail_open(mut desk,ticket,"Cannot verify observer cleanup")
+        return
+    }
+    if !monitor_paused(desk) { return }
+    let project = task.project.clone()
+    desk.submitted_ticket = ticket
+    match try requested_open(mut desk,engine,project) {
+        .Err(reason) => { let _ = fail_open(mut desk,ticket,reason.message) },
+        .Ok(job) => {
+            if !submit(workers.foreground,move job) { let _ = fail_open(mut desk,ticket,"Open worker stopped") }
+        },
+    }
+}
+
+priv fn pump_desktop(mut desk: Desktop, engine: str, lane: StoreLane, monitor: Monitor, workers: Workers) {
+    if desk.closing { return }
+    let epoch = desk.epoch
+    pump_storage(mut desk,lane)
+    if desk.epoch != epoch {
+        retire_lane(workers.foreground)
+        retire_readers(workers)
+    }
+    pump_workflow(mut desk,monitor,workers,engine)
+    pump_open(mut desk,workers,engine)
+    pump_projection(mut desk,workers,engine)
+    pump_browse(mut desk,workers,engine)
+    pump_flow(mut desk,workers,engine)
+    pump_compare(mut desk,workers,engine)
+}
+
+pub bundle DesktopHost = { Processes, SessionDb, std.sys.SystemFs, std.tasks.PoolTasks }
+
+/// Own the workers for the lifetime of one desktop. The caller pumps its
+/// single owner on the event loop. Leaving the scope closes and joins all
+/// lanes and returns a nonzero status on child cleanup failure.
+pub fn with_desktop(engine: str, path: str, body: ((mut Desktop) -> ()) -> u8 from { body }) -> u8 needs { DesktopHost } {
+    if engine.is_empty() || engine.contains("\0") || !path.starts_with("/") || path.contains("\0") { return 2 }
+    with_storage(StoreTarget { engine:engine.clone(),path:path.clone() },{ lane =>
+        with_monitor({ monitor =>
+            with_workers({ workers =>
+                body({ mut desk => pump_desktop(mut desk,engine,lane,monitor,workers) })
+            })
+        })
+    })
+}

@@ -25431,6 +25431,28 @@
       "purpose": "Measure incremental camera publications and allocation counters on the 300-card, 6000-edge Rust canvas fixture and a real saved graph with Graphviz."
     },
     {
+      "id": "tests/test_blood_desktop_consumer.py::DesktopConsumer.test_external_consumer_navigation_and_shutdown",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_consumer.py",
+      "test_name": "test_blood_desktop_consumer.DesktopConsumer.test_external_consumer_navigation_and_shutdown",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "graphviz",
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only a separately linked consumer proves the public headless runtime can navigate two real projects, persist the last view and shut down all worker processes without graphics."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

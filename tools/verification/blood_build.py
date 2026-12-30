@@ -217,7 +217,7 @@ def stage_desktop_command(source: Path, workspace: Path):
 
 def stage_desktop_probe(source: Path, workspace: Path):
     # The probe exercises package-private operations. Keep its process entry
-    # and test scheduler grant out of both production binaries.
+    # out of both production binaries.
     stage_desktop_command(source, workspace)
     desktop = workspace / 'desktop'
     for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood', 'desktop_browse_probe.blood', 'desktop_fuzzy_probe.blood',
@@ -226,7 +226,6 @@ def stage_desktop_probe(source: Path, workspace: Path):
                   'desktop_workflow_probe.blood', 'desktop_observe_probe.blood', 'desktop_projection_probe.blood'):
         shutil.copyfile(ROOT / 'tools/verification' / probe, desktop / probe)
     manifest = desktop / 'package.blood'
-    manifest.write_text(manifest.read_text().replace('caps: [.Stdio, .Env, .Fs]', 'caps: [.Stdio, .Env, .Fs, .Scheduler]'))
     # Only the benchmark executable imports the test-only fuzzy matcher.
     manifest.write_text(manifest.read_text().replace(']\n    test_deps: [Dep { name: "fuzzy"', ', Dep { name: "fuzzy"'))
     lock = workspace / 'package.lock'
@@ -319,6 +318,11 @@ def compile_blood(build, mode, members):
         stage_desktop(desktop)
         if 'desktop' in members:
             stage_desktop_command(desktop, command)
+            # Compile an external caller against the unmodified desktop package.
+            consumer = scratch / 'desktop-consumer-workspace'
+            shutil.copytree(desktop, consumer)
+            shutil.copyfile(ROOT / 'tools/verification/desktop_consumer.blood', consumer / 'ui/main.blood')
+            build_entry(consumer, 'ccn_ui.main', output / 'desktop-consumer', scratch / 'stores/desktop-consumer')
             probe_root = scratch / 'desktop-probe-workspace'
             stage_desktop_probe(desktop, probe_root)
             build_entry(probe_root, 'ccn_desktop.main', output / 'desktop-probe', scratch / 'stores/desktop-probe')

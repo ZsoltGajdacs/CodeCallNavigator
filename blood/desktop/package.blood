@@ -1,12 +1,12 @@
 Package {
     name: "ccn_desktop"
     entry: "ccn_desktop.main"
-    caps: [.Stdio, .Env, .Fs]
+    caps: [.Stdio, .Env, .Fs, .Scheduler]
     ffi: Ffi {
         symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
             "ccn_proc_close", "ccn_proc_pause", "ccn_sql_open", "ccn_sql_close",
             "ccn_sql_run", "ccn_sql_read", "ccn_sql_free"]
-        common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite"] }
+        common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite", "m"] }
     }
     deps: [Dep { name: "ccn_core" }, Dep { name: "motion", source: .Blood },
         Dep { name: "syntax", source: .Blood }]

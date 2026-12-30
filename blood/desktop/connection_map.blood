@@ -223,6 +223,12 @@ priv fn arrange_connection(mut canvas: ConnectionCanvas, selected: Option<str>, 
 
 priv fn arrange_measured(mut canvas: ConnectionCanvas, selected: Option<str>, depth: u64, zoom: f64,
     metrics: LayoutMetrics) fails { ClientError } {
+    arrange_traced(mut canvas,selected,depth,zoom,metrics,{ => false })?
+}
+
+priv fn arrange_traced(mut canvas: ConnectionCanvas, selected: Option<str>, depth: u64, zoom: f64,
+    metrics: LayoutMetrics, cancelled: () -> bool) fails { ClientError } {
+    if cancelled() { fail job_stopped() }
     if canvas.template != .CallMap { measure_projection(mut canvas.projection, metrics)? }
     if !zoom.is_finite() || zoom <= 0.0 { fail protocol("Invalid connection scale") }
     let g = ConnectionGeometry {}
@@ -235,7 +241,9 @@ priv fn arrange_measured(mut canvas: ConnectionCanvas, selected: Option<str>, de
         map_preview(canvas.projection.edges, mut g)?
     } else {
         map_place(canvas, owners, mut g)
+        if canvas.trace.is_some() && !trace_repack(canvas,owners,mut g,cancelled)? { canvas.trace = .None }
         map_routes(canvas, owners, mut g, zoom)
+        if canvas.trace.is_some() { trace_extent(mut g) }
     }
     canvas.geometry = move g
 }

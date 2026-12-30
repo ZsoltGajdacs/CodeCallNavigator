@@ -63,6 +63,7 @@ pub struct Desktop {
     priv camera: Camera = Camera {}
     priv auto_fit: bool = true
     priv ticket: u64 = 0
+    priv submitted_ticket: u64 = 0
     priv revision: u64 = 0
     priv project: str = ""
     priv generation: str = ""
@@ -228,6 +229,8 @@ pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
     if desk.pane is .Comparison(_,_) { flow_active(mut desk.flow) }
     else if !(desk.pane is .Flow(_)) && !desk.flow.current.symbol.is_empty() { flow_close(mut desk.flow) }
     match action {
+        .Connection(.Bundle(_)) => desk.canvas.graph_revision += 1,
+        .Canvas(.Fit) => trace_fitted(mut desk),
         .Connection(_) | .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {
             if action is .Inspect(_) && update_project_selection(mut desk) { desk.canvas.graph_revision += 1 }
             else { invalidate_projection(mut desk) }

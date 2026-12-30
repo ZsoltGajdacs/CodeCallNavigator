@@ -1,0 +1,157 @@
+namespace ccn_desktop
+
+priv fn trace_overlap(a:Rect,b:Rect,gap:f64) -> bool {
+    a.x < b.x+b.width+gap && b.x < a.x+a.width+gap && a.y < b.y+b.height+gap && b.y < a.y+a.height+gap
+}
+
+priv fn trace_clear(r:Rect,fixed:[Rect],gap:f64) -> bool {
+    for f in fixed { if trace_overlap(r,f,gap) { return false } }
+    true
+}
+
+// Gather callers on the left and callees on the right. Bidirectional
+// neighbors stay on their original side. Preserve unrelated cards if clear.
+priv fn trace_pack(canvas:ConnectionCanvas,members:[u64],id:u64,area:Rect,mut cards:Vec<Rect>,cancelled:()->bool)
+    -> bool fails { ClientError } {
+    let incoming = Set.new<u64>()
+    let outgoing = Set.new<u64>()
+    for edge in canvas.projection.edges {
+        if edge.source == edge.target { continue }
+        if edge.target == id { let _ = incoming.insert(edge.source) }
+        if edge.source == id { let _ = outgoing.insert(edge.target) }
+    }
+    let anchor = cards[id]
+    let occupied:Vec<Rect> = [anchor]
+    let left = area.x+24.0
+    let right = area.x+area.width-24.0
+    let floor = area.y + if canvas.template == .VerticalSlice { 72.0f64 } else { 240.0 }
+    let bottom = anchor.y+anchor.height
+    for i in members {
+        if cancelled() { fail job_stopped() }
+        let caller = incoming.contains(i)
+        let callee = outgoing.contains(i)
+        if !caller && !callee { continue }
+        let desired = cards[i]
+        let earlier = if caller == callee { desired.x < anchor.x } else { caller }
+        desired.x = if earlier { anchor.x-24.0-desired.width } else { anchor.x+anchor.width+24.0 }
+        desired.y = map_cy(anchor)-desired.height*0.5
+        let min_x = if earlier { std.f64.min(left,desired.x) } else { desired.x }
+        let max_x = if earlier { desired.x } else { std.f64.max(desired.x,right-desired.width) }
+        let r = map_free_card(desired,occupied,max_x,bottom,min_x,floor)
+        cards[i] = r
+        occupied.push(r)
+        left = std.f64.min(left,r.x)
+        right = std.f64.max(right,r.x+r.width)
+        bottom = std.f64.max(bottom,r.y+r.height)
+    }
+    if occupied.len() == 1 { return false }
+    let displaced = Vec.new<u64>()
+    for i in members {
+        if cancelled() { fail job_stopped() }
+        if i == id || incoming.contains(i) || outgoing.contains(i) { continue }
+        if trace_clear(cards[i],occupied,23.99) {
+            occupied.push(cards[i])
+            bottom = std.f64.max(bottom,cards[i].y+cards[i].height)
+        } else { displaced.push(i) }
+    }
+    for i in displaced {
+        if cancelled() { fail job_stopped() }
+        let r = map_free_card(cards[i],occupied,std.f64.max(left,right-cards[i].width),bottom,left,floor)
+        cards[i] = r
+        occupied.push(r)
+        bottom = std.f64.max(bottom,r.y+r.height)
+    }
+    true
+}
+
+priv fn trace_nearest(original:Rect,fixed:[Rect],cancelled:()->bool) -> Rect fails { ClientError } {
+    let best = original
+    let distance = std.f64.INFINITY
+    for r in fixed {
+        if cancelled() { fail job_stopped() }
+        let choices = [map_p(r.x-25.0-original.width,original.y),map_p(r.x+r.width+25.0,original.y),
+            map_p(original.x,r.y-25.0-original.height),map_p(original.x,r.y+r.height+25.0)]
+        for p in choices {
+            if p.x < 48.0 || p.y < 48.0 { continue }
+            let cost = std.f64.abs(p.x-original.x)+std.f64.abs(p.y-original.y)
+            if cost >= distance { continue }
+            let trial = Rect { x:p.x,y:p.y,width:original.width,height:original.height }
+            if trace_clear(trial,fixed,24.0) {
+                best = trial
+                distance = cost
+            }
+        }
+    }
+    if !distance.is_finite() { fail protocol("Cannot clear a boundary obstacle around the selected class") }
+    best
+}
+
+priv fn trace_move(mut cards:Vec<Rect>,members:[u64],dx:f64,dy:f64) {
+    for i in members {
+        cards[i].x += dx
+        cards[i].y += dy
+    }
+}
+
+// Rebuild from the immutable overview positions on every switch. Only the
+// traced area and obstacles in its enlarged footprint may move.
+priv fn trace_repack(canvas:ConnectionCanvas,owners:[u64],mut g:ConnectionGeometry,cancelled:()->bool)
+    -> bool fails { ClientError } {
+    if !canvas.overview || canvas.template == .CallMap { return false }
+    let key = canvas.trace ?? return false
+    let id = trace_member(canvas,key) ?? return false
+    let owner = owners[id]
+    let area = g.endpoints[owner].area ?? return false
+    let members = canvas.areas[area].members
+    let base = g.endpoints[owner].bounds
+    if !trace_pack(canvas,members,id,base,mut g.cards,cancelled)? { return false }
+    let left = base.x
+    let right = base.x+base.width
+    let bottom = base.y+base.height
+    for i in members {
+        let r = g.cards[i]
+        left = std.f64.min(left,r.x-24.0)
+        right = std.f64.max(right,r.x+r.width+24.0)
+        bottom = std.f64.max(bottom,r.y+r.height+24.0)
+    }
+    let shift = std.f64.max(0.0,48.0-left)
+    trace_move(mut g.cards,members,shift,0.0)
+    let grown = Rect { x:left+shift,y:base.y,width:right-left,height:bottom-base.y }
+    g.endpoints[owner].bounds = grown
+    let fixed:Vec<Rect> = [grown]
+    let blocked = Vec.new<u64>()
+    for i in 0..g.endpoints.len() {
+        if i == owner { continue }
+        let bounds = g.endpoints[i].bounds
+        if trace_overlap(grown,bounds,24.0) { blocked.push(i) } else { fixed.push(bounds) }
+    }
+    for i in blocked {
+        let original = g.endpoints[i].bounds
+        let r = trace_nearest(original,fixed,cancelled)?
+        if g.endpoints[i].area is .Some(other) {
+            trace_move(mut g.cards,canvas.areas[other].members,r.x-original.x,r.y-original.y)
+        }
+        if g.endpoints[i].card is .Some(card) { g.cards[card] = r }
+        g.endpoints[i].bounds = r
+        fixed.push(r)
+    }
+    true
+}
+
+priv fn trace_extent(mut g:ConnectionGeometry) {
+    let width = g.width
+    let height = g.height
+    for item in g.endpoints {
+        let r = item.bounds
+        width = std.f64.max(width,r.x+r.width+48.0)
+        height = std.f64.max(height,r.y+r.height+48.0)
+    }
+    for link in g.links {
+        for p in link {
+            width = std.f64.max(width,p.x+24.0)
+            height = std.f64.max(height,p.y+24.0)
+        }
+    }
+    g.width = width
+    g.height = height
+}

@@ -1,0 +1,26 @@
+namespace ccn_desktop
+
+test "runtime rejects malformed launch paths before starting any worker" {
+    provide { DesktopHost } {
+        assert with_desktop("", "/workspace/data", { _ => 1 }) == 2
+        assert with_desktop("cli", "relative", { _ => 1 }) == 2
+        assert with_desktop("cli", "/workspace/invalid\0db", { _ => 1 }) == 2
+    }
+}
+
+test "an explicitly requested open uses the original ticket and current linked roots" {
+    let desk = desktop()
+    assert dispatch(mut desk,.Open("/demo"))
+    desk.settings.linked_roots.insert("/demo",[RootPath { name:"lib",path:"/shared" }])
+    let ticket = desk.ticket
+    let job = requested_open(mut desk,"cli","/demo")?
+    assert job.ticket == ticket && desk.ticket == ticket && job.id == desk.sequence
+    assert job.descriptor.roots == [RootPath { name:"lib",path:"/shared" }]
+    assert fail_open(mut desk,ticket,"unavailable")
+    assert dispatch(mut desk,.Retry)
+    let retry = requested_open(mut desk,"cli","/demo")?
+    assert retry.ticket == ticket+1 && retry.id != job.id
+    assert dispatch(mut desk,.Cancel)
+    assert !deliver(mut desk,Completion { job:retry,result:.Err(protocol("late")) })
+    assert desk.issue.is_none() && desk.progress.is_none()
+}

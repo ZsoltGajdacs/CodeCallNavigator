@@ -80,13 +80,15 @@ priv fn retire_lane(lane: WorkerLane) {
 priv fn receive_job(mut desk: Desktop, workers: Workers, move reply: Completion) -> bool {
     let epoch = desk.epoch
     if !deliver(mut desk, move reply) { return false }
-    if epoch != desk.epoch {
-        retire_lane(workers.preview)
-        retire_lane(workers.layout)
-        retire_lane(workers.flow)
-        retire_lane(workers.comparison)
-    }
+    if epoch != desk.epoch { retire_readers(workers) }
     true
+}
+
+priv fn retire_readers(workers: Workers) {
+    retire_lane(workers.preview)
+    retire_lane(workers.layout)
+    retire_lane(workers.flow)
+    retire_lane(workers.comparison)
 }
 
 priv fn cancel_foreground(mut desk: Desktop, workers: Workers) -> bool {

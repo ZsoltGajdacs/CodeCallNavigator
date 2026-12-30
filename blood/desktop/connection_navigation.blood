@@ -1,12 +1,16 @@
 namespace ccn_desktop
 
 pub enum ConnectionAction {
+    Trace(Option<str>), Bundle(str),
     Listing(bool), Open(ConnectionTarget), Overview, Depth(Option<u64>),
     Visible(u64, u64, Point), Search(str, u64), Select(Option<str>),
     Style(SavedStyle), Page(u64), Filters(SavedFilter), AllModules(bool),
 }
 
 priv struct ConnectionState {
+    trace: Option<str> = .None
+    anchor: Option<Point> = .None
+    adjustment: Point = Point { x:0.0, y:0.0 }
     project: Camera = Camera {}
     project_filter: SavedFilter = SavedFilter {}
     entry_filter: SavedFilter = SavedFilter {}
@@ -23,7 +27,8 @@ priv fn connection_request(desk: Desktop) -> ConnectionRequest {
     let point = projection_request(desk)
     let state = point.connections
     let entries = desk.here.mode == .EntryPoints
-    ConnectionRequest { metrics: desk.canvas.metrics.clone(), navigation: move point.navigation, selected: state.selected.clone(),
+    let trace: Option<str> = if state.trace == state.selected { state.trace.clone() } else { .None }
+    ConnectionRequest { metrics: desk.canvas.metrics.clone(), navigation: move point.navigation, selected: state.selected.clone(), trace,
         search: state.search.clone(), offset: state.offset, count: state.count,
         first: if entries { state.entry_first } else { state.boundary_first } }
 }
@@ -53,6 +58,8 @@ priv fn change_mode(mut desk: Desktop, mode: Mode) {
     }
     let next = projection_request(desk)
     let nav = move next.navigation
+    nav.camera = trace_base_camera(desk)
+    trace_reset(mut next.connections)
     save_overview(mut nav)
     match desk.here.mode {
         .Project => {
@@ -116,15 +123,20 @@ priv fn open_connection(mut nav: SavedNavigation, target: ConnectionTarget, load
 priv fn connection_action(mut desk: Desktop, action: ConnectionAction) -> bool {
     if desk.here.mode == .Project { return false }
     let .Some(snapshot) = desk.loaded else { return false }
+    if action is .Trace(key) { return trace_action(mut desk,key) }
+    if action is .Bundle(key) { return trace_bundle(mut desk,key) }
     let next = projection_request(desk)
     let nav = move next.navigation
     let state = move next.connections
+    nav.camera = trace_base_camera(desk)
+    trace_reset(mut state)
     let entry = desk.here.mode == .EntryPoints
     let remember = true
     save_overview(mut nav)
     state.search = .None
     state.selected = .None
     match action {
+        .Trace(_) | .Bundle(_) => return false,
         .Listing(listing) => {
             clear_connection_detail(mut nav)
             if entry { nav.entries.listing = listing } else { nav.boundaries.listing = listing }
@@ -229,5 +241,6 @@ priv fn adopt_connections(mut desk: Desktop, move page: ConnectionPage) {
         desk.navigation.boundaries.camera = .None
         desk.auto_fit = true
     }
+    trace_adopt(mut desk,page.canvas)
     desk.connection = .Some(move page)
 }

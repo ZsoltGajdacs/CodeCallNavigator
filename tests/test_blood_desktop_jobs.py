@@ -4,12 +4,26 @@ Pure job transitions cannot show a worker outliving its compiler descendants,
 or a cancelled session racing with publication from another desktop lane.
 """
 import json
+import os
 import shutil
 import subprocess
 import time
 import unittest
 
 from test_blood_analysis import AnalysisFixture
+
+
+def is_node(pid, name):
+    if name in (b'node', b'nodejs'):
+        return True
+    # Linux comm can be the thread name (MainThread) on newer Node builds.
+    # Check only descendants and tolerate a process exiting between samples.
+    if name != b'MainThread':
+        return False
+    try:
+        return os.path.basename(os.readlink(f'/proc/{pid}/exe')) in ('node', 'nodejs')
+    except OSError:
+        return False
 
 
 def compiler_family(probe):
@@ -29,7 +43,7 @@ def compiler_family(probe):
             if pid not in family:
                 family[pid] = command
                 stack.append(pid)
-    return family if any(name in (b'node', b'nodejs') for name in family.values()) else None
+    return family if any(is_node(pid, name) for pid, name in family.items()) else None
 
 
 class DesktopJobs(AnalysisFixture, unittest.TestCase):

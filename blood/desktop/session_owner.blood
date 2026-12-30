@@ -45,7 +45,7 @@ priv fn current_session(desk: Desktop) -> WorkspaceSession {
     let nav = desk.navigation.clone()
     nav.location = desk.here.clone()
     nav.selection = desk.selection.clone()
-    nav.camera = desk.camera
+    nav.camera = trace_base_camera(desk)
     let context = if desk.loaded.is_some() { desk.saved.clone() } else { desk.store.unavailable.clone() }
     WorkspaceSession { settings: desk.settings.clone(), navigation: nav, context, marker: desk.store.marker.clone() }
 }

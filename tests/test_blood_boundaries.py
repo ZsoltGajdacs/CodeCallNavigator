@@ -18,10 +18,10 @@ def manifest(member, dependency='', extra=''):
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
                       "ccn_proc_close", "ccn_proc_pause", "ccn_sql_open", "ccn_sql_close",
             "ccn_sql_run", "ccn_sql_read", "ccn_sql_free"]
-            common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite"] }
+            common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite", "m"] }
         }'''
     if member == 'ui':
-        dep = f'Dep {{ name: "ccn_{dependency}", caps: [.Stdio, .Env, .Fs], allow_ffi: true }}'
+        dep = f'Dep {{ name: "ccn_{dependency}", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }}'
     if member == 'mcp':
         native = '''ffi: Ffi {
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
@@ -35,7 +35,7 @@ def manifest(member, dependency='', extra=''):
         dep = 'Dep { name: "regex", source: .Blood }, Dep { name: "yaml", source: .Blood }, Dep { name: "xml", source: .Blood }'
     caps = '[.Stdio, .Env, .Process, .Fs]' if member == 'engine' else '[]'
     if member in ('desktop', 'ui'):
-        caps = '[.Stdio, .Env, .Fs]'
+        caps = '[.Stdio, .Env, .Fs, .Scheduler]'
     if member == 'mcp':
         caps = '[.Stdio, .Env]'
     return f'''Package {{
@@ -95,7 +95,7 @@ class BloodBoundary(unittest.TestCase):
         for change in (desktop.replace('ccn_proc_io', 'ccn_file_read'),
                        desktop.replace('ccn_proc_spawn', 'ccn_proc_*'),
                        desktop.replace('ccn_process', 'ccn_engine'),
-                       desktop.replace('caps: [.Stdio, .Env, .Fs]', 'caps: [.Process]')):
+                       desktop.replace('caps: [.Stdio, .Env, .Fs, .Scheduler]', 'caps: [.Process]')):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check_manifest('desktop', change)
         for dependency in ('engine', 'core'):
