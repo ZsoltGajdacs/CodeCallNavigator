@@ -37,7 +37,7 @@ priv fn workspace_case(lane: StoreLane, source: str, mode: str) -> str needs { P
         text.push(",\"depth\":${v.navigation.depth},\"cache\":${std.json.encode(v.retained)}}")
         text
     })
-    view.release()
+    release_view(move view)
     report
 }
 

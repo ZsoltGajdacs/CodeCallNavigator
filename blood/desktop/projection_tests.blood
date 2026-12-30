@@ -37,7 +37,7 @@ test "drill down restores camera filter selection endpoints and expansion even a
         page.navigation.path_from == .Some("a") && page.navigation.path_to == .Some("z") &&
         page.navigation.filter.include_tests && page.selection == .Some("z") &&
         page.camera.x == 36.0 && page.camera.y == 27.0 && page.navigation.focus_target.is_none() })
-    view.release()
+    release_view(move view)
     assert dispatch(mut desk, .Forward)
     assert desk.camera.x == 14.0 && desk.navigation.focus_target == .Some(.GroupChildren(key.clone()))
 }

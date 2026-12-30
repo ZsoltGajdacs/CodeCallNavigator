@@ -29,16 +29,19 @@ priv fn pump_compare(mut desk: Desktop, workers: Workers, engine: str) {
         let writing = desk.comparison.writing
         desk.comparison = ComparisonState { writing }
         if desk.pane is .Comparison(_,_) { desk.pane = .Graph }
+        desk.compare_revision += 1
         desk.revision += 1
     }
     if desk.comparison.id == 0 && lane_busy(workers.comparison) { invalidate(workers.comparison) }
     if desk.comparison.pending.is_none() && desk.comparison.writing && !lane_busy(workers.comparison) {
         desk.comparison.writing = false
+        desk.compare_revision += 1
         desk.revision += 1
     }
     while workers.comparison.progress.try_recv() is .Ok(note) {
         if note.id != desk.comparison.id { continue }
         desk.comparison.progress = move note.message
+        desk.compare_revision += 1
         desk.revision += 1
     }
     if poll(workers.comparison) is .Some(reply) { let _ = receive_job(mut desk,workers,move reply) }
@@ -46,6 +49,7 @@ priv fn pump_compare(mut desk: Desktop, workers: Workers, engine: str) {
     if desk.comparison.writing {
         if desk.refresh.cleanup_failed {
             compare_failure(mut desk.comparison,cleanup_error("Cannot verify observer cleanup"))
+            desk.compare_revision += 1
             desk.revision += 1
             return
         }
@@ -58,5 +62,6 @@ priv fn pump_compare(mut desk: Desktop, workers: Workers, engine: str) {
         },
         .Err(reason) => compare_failure(mut desk.comparison,move reason),
     }
+    desk.compare_revision += 1
     desk.revision += 1
 }

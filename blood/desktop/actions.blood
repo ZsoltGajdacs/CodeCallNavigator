@@ -12,6 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
+    Theme(Theme), Hover(Point), LeaveCanvas,
     Comparison(ComparisonAction), Flow(FlowAction), Explorer(ExplorerAction), Lookup(LookupAction), Source(SourceAction),
     Canvas(CanvasAction), Connection(ConnectionAction), Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
     Open(str), Retry, Cancel, Restore, ImportCopy(str), Save, Retain, EditRoot(str),
@@ -27,6 +28,10 @@ pub struct OpenFailure { project: str, message: str }
 // The active project remains usable while a different one is opening.
 // A request never owns a pointer into the frame that started it.
 pub struct Desktop {
+    priv theme: Theme = .System
+    priv pointer: Option<Point> = .None
+    priv panel_revision: u64 = 0
+    priv compare_revision: u64 = 0
     priv comparison: ComparisonState = ComparisonState {}
     priv flow: FlowState = FlowState {}
     priv tree: TreeState = TreeState {}
@@ -112,6 +117,20 @@ priv fn visit(mut desk: Desktop, move next: Location) {
 }
 
 priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
+    if action is .Theme(theme) {
+        if desk.theme == theme { return false }
+        desk.theme = theme
+        return true
+    }
+    if action is .Hover(point) {
+        if !point.x.is_finite() || !point.y.is_finite() { return false }
+        desk.pointer = .Some(point)
+        return true
+    }
+    if action is .LeaveCanvas {
+        desk.pointer = .None
+        return true
+    }
     if action is .Comparison(command) { return comparison_action(mut desk,command) }
     if action is .Compare(base,head) {
         return open_comparison(mut desk,CompareRefs { base:base.clone(), head:head.clone() })
@@ -188,13 +207,31 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
 pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
     let comparing = desk.pane is .Comparison(_,_)
     if desk.closing || !apply_action(mut desk, action) { return false }
-    if comparing && !(desk.pane is .Comparison(_,_)) { stop_compare(mut desk.comparison) }
+    if comparing && !(desk.pane is .Comparison(_,_)) {
+        stop_compare(mut desk.comparison)
+        desk.comparison.pair = PairView {}
+        desk.comparison.history.clear()
+        desk.comparison.detail = false
+        desk.comparison.class_id = ""
+        desk.comparison.depth = 1
+        desk.compare_revision += 1
+    }
+    match action {
+        .Explorer(_) | .Lookup(_) | .Source(_) => desk.panel_revision += 1,
+        .Comparison(_) | .Compare(_,_) => {
+            desk.compare_revision += 1
+            if (action is .Comparison(.Open)) || action is .Compare(_,_) { desk.panel_revision += 1 }
+        },
+        _ => {},
+    }
     if action is .Flow(_) { desk.flow.revision += 1 }
     if desk.pane is .Comparison(_,_) { flow_active(mut desk.flow) }
     else if !(desk.pane is .Flow(_)) && !desk.flow.current.symbol.is_empty() { flow_close(mut desk.flow) }
     match action {
         .Connection(_) | .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {
-            invalidate_projection(mut desk)
+            if action is .Inspect(_) && update_project_selection(mut desk) { desk.canvas.graph_revision += 1 }
+            else { invalidate_projection(mut desk) }
+            desk.panel_revision += 1
             close_preview(mut desk)
             lookup_selection(mut desk)
             explorer_selection(mut desk)
@@ -202,6 +239,7 @@ pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
             desk.preview = .None
         },
         .ShowSource(_, _) | .ShowFlow(_) | .Graph | .Compare(_, _) => {
+            desk.panel_revision += 1
             lookup_cancel_reveal(mut desk)
             if !(action is .ShowSource(_,_)) { close_preview(mut desk) }
             desk.preview_id = 0

@@ -1,15 +1,52 @@
 namespace ccn_desktop
 
-pub struct Prepared {
-    comparison: ComparisonView
-    flow: FlowView
+@derive(Copy, Eq)
+pub enum Theme { System, Light, Dark }
+
+pub struct GraphView {
+    projection: Option<Projection>
+    connection: Option<ConnectionPage>
+}
+pub struct WorldView {
+    keys: Vec<str>
+    labels: Vec<str>
+    geometry: WorldGeometry
+    animation: MotionFrame
+}
+pub struct BrowseView {
     explorer: ExplorerView
     search: SearchView
     inspector: InspectorView
     source: SourcePreview
-    canvas: CanvasFrame
-    connection: Option<ConnectionPage>
-    projection: Option<Projection>
+}
+@derive(Copy)
+pub struct Reuse {
+    paint: bool = false, graph: bool = false, world: bool = false, panels: bool = false,
+    flow: bool = false, comparison: bool = false
+}
+
+@derive(Copy)
+priv struct ViewStamps {
+    paint: u64, graph: u64, world: u64, panels: u64, flow: u64, comparison: u64
+    prepare: bool, project_ready: bool
+}
+
+pub struct Prepared {
+    graph: std.sync.Shared<GraphView>
+    world: std.sync.Shared<WorldView>
+    panels: std.sync.Shared<BrowseView>
+    flow: std.sync.Shared<FlowView>
+    comparison: std.sync.Shared<ComparisonView>
+    priv stamps: ViewStamps
+    reused: Reuse
+    viewport: Viewport
+    visible: std.sync.Shared<VisibleScene>
+    // Apply this translation once to visible strokes and arrow triangles.
+    paint_offset: Point
+    active: bool
+    pending: bool
+    theme: Theme
+    hover: Option<SceneHit>
     projection_error: Option<ClientError>
     grouping: Grouping
     builds: BuildView
@@ -48,9 +85,42 @@ priv fn heading_role(desk: Desktop) -> Role {
     }
 }
 
-// Hold one owner until the next publication. Each painter shares that owner
-// and releases its own reference after drawing, even if a job was cancelled.
-pub fn publish(desk: Desktop, frame: Frame, metrics: TextMetrics) -> std.sync.Shared<Prepared> {
+
+priv fn graph_view(desk: Desktop) -> GraphView {
+    let connection = if desk.connection.is_some() { desk.connection.clone() } else { desk.canvas.previous_connection.clone() }
+    let projection = if desk.projection.is_some() { desk.projection.clone() } else { desk.canvas.previous.clone() }
+    GraphView { projection, connection }
+}
+
+priv fn world_view(state: CanvasState) -> WorldView {
+    WorldView { keys:state.scene.keys.clone(), labels:state.scene.labels.clone(),
+        geometry:state.shown.clone(), animation:motion_frame(state.motion) }
+}
+
+priv fn browse_view(desk: Desktop) -> BrowseView {
+    BrowseView { explorer:explorer_view(desk.tree), search:lookup_search(desk.lookup),
+        inspector:lookup_inspector(desk.lookup), source:desk.source.clone() }
+}
+
+priv fn current_hover(desk: Desktop) -> Option<SceneHit> {
+    let point = desk.pointer ?? return .None
+    canvas_hit(desk,point)
+}
+
+priv fn view_stamps(desk: Desktop) -> ViewStamps {
+    ViewStamps { paint:desk.canvas.revision, graph:desk.canvas.graph_revision, world:desk.canvas.geometry_revision,
+        panels:desk.panel_revision, flow:desk.flow.revision, comparison:desk.compare_revision,
+        prepare:build_commands(desk).can_analyze && desk.picker.project == comparison_project(desk),
+        project_ready:comparison_project(desk).starts_with("/") && !desk.closing }
+}
+
+priv fn assemble_view(desk: Desktop, frame: Frame, metrics: TextMetrics, reused: Reuse,
+    move visible: std.sync.Shared<VisibleScene>,
+    move graph: std.sync.Shared<GraphView>,
+    move world: std.sync.Shared<WorldView>,
+    move panels: std.sync.Shared<BrowseView>,
+    move flow: std.sync.Shared<FlowView>,
+    move comparison: std.sync.Shared<ComparisonView>) -> std.sync.Shared<Prepared> {
     let commands = Commands { back: !desk.past.is_empty(), forward: !desk.future.is_empty(),
         cancel: desk.progress.is_some(), retry: desk.issue.is_some(), graph: !desk.generation.is_empty() }
     let heading = measured_target(frame, heading_role(desk), Point { x: 8.0, y: 8.0 }, metrics)
@@ -59,17 +129,72 @@ pub fn publish(desk: Desktop, frame: Frame, metrics: TextMetrics) -> std.sync.Sh
     nav.location = desk.here.clone()
     nav.selection = desk.selection.clone()
     nav.camera = desk.camera
-    let connection = if desk.connection.is_some() { desk.connection.clone() } else { desk.canvas.previous_connection.clone() }
-    let projection = if desk.projection.is_some() { desk.projection.clone() } else { desk.canvas.previous.clone() }
-    std.sync.Shared.new(Prepared {
-        comparison: comparison_view(desk), flow: flow_view(desk.flow), explorer: explorer_view(desk.tree), search: lookup_search(desk.lookup),
-        inspector: lookup_inspector(desk.lookup), source: desk.source.clone(), canvas: canvas_frame(desk.canvas), connection, projection, projection_error: desk.projection_error.clone(), grouping: desk.grouping,
+    std.sync.Shared.new(Prepared { graph, world, panels, flow, comparison, reused, stamps:view_stamps(desk),
+        viewport:desk.canvas.view, visible, paint_offset:Point { x:desk.camera.x-desk.canvas.paint_origin.x, y:desk.camera.y-desk.canvas.paint_origin.y }, active:motion_active(desk.canvas.motion),
+        pending:desk.canvas.pending, theme:desk.theme, hover:current_hover(desk),
+        projection_error: desk.projection_error.clone(), grouping: desk.grouping,
         builds: build_view(desk), refresh: refresh_view(desk), settings: desk.settings.clone(), navigation: nav,
         saving: storage_busy(desk.store), retained: desk.store.marker.is_some(), storage_error: desk.store.error.clone(),
         preview_file, layout: desk.layout, epoch: desk.epoch, camera: desk.camera, revision: desk.revision, project: desk.project.clone(),
         generation: desk.generation.clone(), progress: desk.progress.clone(), issue: desk.issue.clone(),
         commands, location: desk.here.clone(), selection: desk.selection.clone(), pane: desk.pane.clone(),
         frame, heading })
+}
+
+
+pub fn publish(desk: Desktop, frame: Frame, metrics: TextMetrics) -> std.sync.Shared<Prepared> {
+    assemble_view(desk,frame,metrics,Reuse {},
+        std.sync.Shared.new(desk.canvas.visible.clone()),
+        std.sync.Shared.new(graph_view(desk)),
+        std.sync.Shared.new(world_view(desk.canvas)),
+        std.sync.Shared.new(browse_view(desk)),
+        std.sync.Shared.new(flow_view(desk.flow)),
+        std.sync.Shared.new(comparison_view(desk)))
+}
+
+// Pass a prior publication from the same desktop owner. Stamps are cumulative,
+// so a skipped frame or out-of-order reader cannot lose an invalidation.
+pub fn republish(desk: Desktop, frame: Frame, metrics: TextMetrics,
+    prior: std.sync.Shared<Prepared>) -> std.sync.Shared<Prepared> {
+    let now = view_stamps(desk)
+    let reuse = prior.with({ v =>
+        if desk.epoch != v.epoch || desk.project != v.project || desk.generation != v.generation ||
+            desk.revision < v.revision { return Reuse {} }
+        Reuse { paint:now.paint == v.stamps.paint && now.world == v.stamps.world, graph:now.graph == v.stamps.graph,
+            world:now.world == v.stamps.world,
+            panels:now.panels == v.stamps.panels,
+            flow:now.flow == v.stamps.flow,
+            comparison:now.comparison == v.stamps.comparison && now.prepare == v.stamps.prepare &&
+                now.project_ready == v.stamps.project_ready }
+    })
+    let visible = if reuse.paint { prior.with({ v => v.visible.share() }) }
+        else { std.sync.Shared.new(desk.canvas.visible.clone()) }
+    let graph = if reuse.graph { prior.with({ v => v.graph.share() }) }
+        else { std.sync.Shared.new(graph_view(desk)) }
+    let world = if reuse.world { prior.with({ v => v.world.share() }) }
+        else { std.sync.Shared.new(world_view(desk.canvas)) }
+    let panels = if reuse.panels { prior.with({ v => v.panels.share() }) }
+        else { std.sync.Shared.new(browse_view(desk)) }
+    let flow = if reuse.flow { prior.with({ v => v.flow.share() }) }
+        else { std.sync.Shared.new(flow_view(desk.flow)) }
+    let comparison = if reuse.comparison { prior.with({ v => v.comparison.share() }) }
+        else { std.sync.Shared.new(comparison_view(desk)) }
+    assemble_view(desk,frame,metrics,reuse,move visible, move graph, move world, move panels, move flow, move comparison)
+}
+
+priv fn discard_prepared(move value: Prepared) {
+    let Prepared { graph, world, panels, flow, comparison, visible, .. } = move value
+    visible.release()
+    graph.release()
+    world.release()
+    panels.release()
+    flow.release()
+    comparison.release()
+}
+
+/// The outer reader owns one reference to each section until its final release.
+pub fn release_view(move reader: std.sync.Shared<Prepared>) {
+    reader.release_with(discard_prepared)
 }
 
 pub fn dispatch_at(mut desk: Desktop, revision: u64, action: Action) -> bool {

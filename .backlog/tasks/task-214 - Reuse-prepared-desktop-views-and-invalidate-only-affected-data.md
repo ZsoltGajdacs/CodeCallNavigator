@@ -1,9 +1,11 @@
 ---
 id: TASK-214
 title: Reuse prepared desktop views and invalidate only affected data
-status: To Do
-assignee: []
+status: Done
+assignee:
+  - codex
 created_date: '2026-12-27T19:22:54Z'
+updated_date: '2026-12-30T10:06:18Z'
 labels:
   - blood
   - 04-desktop
@@ -31,12 +33,30 @@ Track generation, layout, geometry, appearance, selection and camera changes ind
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Compare incremental output and hit targets with a clean preparation after pan, zoom, hover, selection, theme, metrics, resize, filtering, expansion and generation swaps.
-- [ ] #2 Instrument 300 cards and 6000 edges and a saved graph. Ordinary pans update camera and visible ranges without full graph traversal, layout, route rebuild or full snapshot copies.
-- [ ] #3 Verify stale jobs cannot publish mixed revisions. Measure retained bytes after repeated switches and release of the final view reader, including flow and comparison panes.
+- [x] #1 Compare incremental output and hit targets with a clean preparation after pan, zoom, hover, selection, theme, metrics, resize, filtering, expansion and generation swaps.
+- [x] #2 Instrument 300 cards and 6000 edges and a saved graph. Ordinary pans update camera and visible ranges without full graph traversal, layout, route rebuild or full snapshot copies.
+- [x] #3 Verify stale jobs cannot publish mixed revisions. Measure retained bytes after repeated switches and release of the final view reader, including flow and comparison panes.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+- [x] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Split per-frame camera and visibility from immutable graph, geometry and pane sections. Track changes to scene, labels, selection, theme and content independently, reusing readers until the last release. Exercise clean versus incremental views and hit tests, measure 300/6000 and saved panning, stale work and retained payload through flow, comparison and project switches.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+See doc-37 for the Rust case, test coverage, timing and replacement conditions. The phase-wide macOS run from f7a5ab7 will cover the deferred native gates.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Split prepared graph, geometry, paint and pane readers. Reuse unchanged sections and translate unclipped paint. Added dense and saved graph measurements plus last-reader and stale-publication coverage.
+<!-- SECTION:FINAL_SUMMARY:END -->

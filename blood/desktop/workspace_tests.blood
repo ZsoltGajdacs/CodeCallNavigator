@@ -27,14 +27,17 @@ test "opening keeps the old snapshot readable until the final paint ends" {
     let current = desk.ticket
     assert finish_open(mut desk, current, "beta")
     let prior = std.mem.replace(mut published, publish(desk, example_frame(), example_metrics()))
-    prior.release()
+    release_view(move prior)
     assert reader.strong_count() == 1
     assert reader.with({ v => v.generation == ccn_core.graph_digest("alpha") && v.project == "/one" })
     assert published.with({ v => v.generation == ccn_core.graph_digest("beta") && v.project == "/two" })
     let retired = std.cell.Cell.new(false)
-    reader.release_with({ move old => retired.set(old.generation == ccn_core.graph_digest("alpha")) })
+    reader.release_with({ move old =>
+        retired.set(old.generation == ccn_core.graph_digest("alpha"))
+        discard_prepared(move old)
+    })
     assert retired.get()
-    published.release()
+    release_view(move published)
 }
 
 test "navigate, inspect and focus retain distinct history and drive typed panes" {
@@ -56,16 +59,16 @@ test "navigate, inspect and focus retain distinct history and drive typed panes"
     let source = publish(desk, example_frame(), example_metrics())
     assert source.with({ v => v.pane == .Source("method", .Analyzed) && v.commands.back })
     let revision = source.with({ v => v.revision })
-    source.release()
+    release_view(move source)
     assert dispatch_at(mut desk, revision, .ShowFlow("method"))
     assert !dispatch_at(mut desk, revision, .Graph)
     let flow = publish(desk, example_frame(), example_metrics())
     assert flow.with({ v => v.pane == .Flow("method") })
-    flow.release()
+    release_view(move flow)
     assert dispatch(mut desk, .Compare("release", "WORKTREE"))
     let comparison = publish(desk, example_frame(), example_metrics())
     assert comparison.with({ v => v.pane == .Comparison("release", "WORKTREE") })
-    comparison.release()
+    release_view(move comparison)
     assert dispatch(mut desk, .Open("/repo"))
     assert finish_open(mut desk, 2, "second")
     assert desk.here.mode == .EntryPoints && desk.here.focus.is_none()
@@ -94,6 +97,6 @@ test "progress, recoverable failure and retry are bound to the exact open reques
     assert finish_open(mut desk, 4, "beta")
     assert desk.project == "/new" && desk.issue.is_none()
     assert waiting.with({ v => v.commands.cancel })
-    waiting.release()
-    failed.release()
+    release_view(move waiting)
+    release_view(move failed)
 }

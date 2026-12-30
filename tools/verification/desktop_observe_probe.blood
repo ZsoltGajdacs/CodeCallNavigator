@@ -48,7 +48,7 @@ priv fn observation_response(desk: Desktop) -> str {
         out.push(",\"runs\":${state.activity.runs},\"metrics\":${state.activity.metrics.is_some()}}")
         out
     })
-    rendered.release()
+    release_view(move rendered)
     text
 }
 

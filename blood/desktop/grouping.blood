@@ -11,6 +11,7 @@ priv fn grouping_card(node: ccn_core.Node, id: u32, rep: Representative, starts:
 
 priv fn add_group_member(mut card: Card, node: ccn_core.Node, id: u32, selection: RenderSelection, nav: SavedNavigation) {
     grouping_metadata(mut card, node, id)
+    if card.group != .Method { card.members.push(id) }
     card.count += 1
     if selection.summary.cyclic.contains(id) { card.cyclic = true }
     if nav.selection is .Some(symbol) && symbol == node.id { card.selected = true }
@@ -58,6 +59,7 @@ priv fn aggregate(graph: ccn_core.GraphIndex, selection: RenderSelection, nav: S
     for i in 0..cards.len() {
         let old = indices.lookup(cards[i].key) ?? fail protocol("Unknown projection group")
         positions[old] = i
+        cards[i].members.sort()
         grouping_finish(mut cards[i])
     }
     let members = Map.new<u32,u64>()

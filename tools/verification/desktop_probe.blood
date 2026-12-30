@@ -1,5 +1,20 @@
 namespace ccn_desktop
 
+// Only count bytes whose last publication reader actually released them.
+priv fn release_counted(move reader: std.sync.Shared<Prepared>) -> u64 {
+    let count = std.cell.Cell.new(0u64)
+    reader.release_with({ move value =>
+        let Prepared { graph, world, panels, flow, comparison, visible, .. } = move value
+        visible.release()
+        graph.release_with({ move section => count.set(count.get()+retained_graph(section)) })
+        world.release_with({ move section => count.set(count.get()+retained_world(section)) })
+        panels.release_with({ move section => count.set(count.get()+retained_panels(section)) })
+        flow.release_with({ move section => count.set(count.get()+retained_flow(section)) })
+        comparison.release_with({ move section => count.set(count.get()+retained_comparison(section)) })
+    })
+    count.get()
+}
+
 // Linked only in the verification workspace. Drive the same private
 // request/response path as the desktop with one controlled query per line.
 priv fn probe_operation(tag: str) -> Operation fails { ClientError } {

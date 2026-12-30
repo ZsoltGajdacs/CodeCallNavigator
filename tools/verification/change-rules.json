@@ -140,6 +140,7 @@
         "tools/verification/desktop_compare_probe.blood",
         "tools/verification/desktop_snapshot_probe.blood",
         "tools/verification/desktop_pair_probe.blood",
+        "tools/verification/desktop_pan_probe.blood",
         "tools/verification/desktop_fuzzy_probe.blood",
         "tools/verification/desktop_projection_reference.rs",
         "tools/verification/desktop_projection_probe.blood",

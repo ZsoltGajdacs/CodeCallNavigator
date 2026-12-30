@@ -130,6 +130,7 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
     desk.preview = .None
     reset_scene(mut desk)
     desk.epoch += 1
+    desk.pointer = .None
     desk.flow = FlowState {}
     if desk.comparison.project != desk.project || desk.comparison.physical != desk.project {
         desk.comparison = ComparisonState {}
@@ -175,6 +176,7 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
                 .Err(reason) => reject_scene(mut desk, move reason),
                 _ => return false,
             }
+            desk.panel_revision += 1
             explorer_selection(mut desk)
         },
         .Preview(_) => {

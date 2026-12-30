@@ -20,6 +20,9 @@ pub struct Card {
     detail: str = ""
     description: str = ""
     member: Option<u32> = .None
+    // Sorted snapshot indices retained only for represented non-method groups.
+    // Filtering, paths and expansion can all remove otherwise matching members.
+    priv members: Vec<u32> = []
     group: Grouping = .Method
     methods: Vec<MethodRow> = []
     files: Vec<SourcePath> = []

@@ -1,0 +1,201 @@
+namespace ccn_desktop
+
+@derive(std.Json)
+priv struct PanCost { ns: u64, allocs: u64, heap_bytes: u64, buffer_copies: u64 }
+@derive(std.Json)
+priv struct PanFrame { pan: PanCost, hot: PanCost, cold: PanCost }
+@derive(std.Json)
+priv struct PanRun {
+    nodes: u64, edges: u64, zoom: f64, scale: f64
+    index_builds: u64 = 0, checks: u64 = 0, strokes: u64 = 0
+    frames: Vec<PanFrame> = []
+}
+
+priv fn pan_start() -> PanCost {
+    PanCost { ns:std.perf.now_ns(),allocs:std.perf.heap_allocs(),heap_bytes:std.perf.heap_bytes(),
+        buffer_copies:std.perf.buffer_copies() }
+}
+
+priv fn pan_cost(start: PanCost) -> PanCost {
+    PanCost { ns:std.perf.now_ns()-start.ns,allocs:std.perf.heap_allocs()-start.allocs,
+        heap_bytes:std.perf.heap_bytes()-start.heap_bytes,buffer_copies:std.perf.buffer_copies()-start.buffer_copies }
+}
+
+// Only layout is fixed for the benchmark. Resolve all 300 methods and 6000
+// connectors from the real render selection in src/canvas_fixture.rs order.
+priv fn pan_grid(mut desk: Desktop, move page: Projection) fails { ClientError } {
+    if page.nodes.len() != 300 || page.edges.len() != 6000 { fail protocol("Incomplete benchmark selection") }
+    let ids = Map.new<str,u64>()
+    let pairs = Map.new<str,u64>()
+    for i in 0..page.nodes.len() { ids.insert(page.nodes[i].key.clone(),i) }
+    for i in 0..page.edges.len() {
+        let edge = page.edges[i]
+        pairs.insert("${page.nodes[edge.source].key}/${page.nodes[edge.target].key}",i)
+    }
+    let world = WorldGeometry { size:LayoutSize { width:3200.0,height:1650.0 } }
+    let dense = Projection {}
+    for i in 0u64..300 {
+        let index = ids.lookup("canvas-benchmark-$i") ?? fail protocol("Missing benchmark card")
+        let card = std.mem.replace(mut page.nodes[index],Card { key:"" })
+        if card.label != "Method$i" { fail protocol("Unexpected benchmark label") }
+        card.width = 150.0
+        card.height = 90.0
+        card.parent = .None
+        dense.nodes.push(move card)
+        world.cards.push(Rect { x:(i%20).to_f64()*160.0, y:(i/20).to_f64()*110.0,width:150.0,height:90.0 })
+    }
+    for i in 0u64..6000 {
+        let source = i%300
+        let target = (source+1+(i/300)*13)%300
+        let index = pairs.lookup("canvas-benchmark-$source/canvas-benchmark-$target") ?? fail protocol("Missing route")
+        let edge = std.mem.replace(mut page.edges[index],Connector { source:0,target:0 })
+        if edge.count != 1 || (edge.resolution == .VirtualDispatch) != (i%4 == 0) { fail protocol("Wrong benchmark resolution") }
+        edge.source = source
+        edge.target = target
+        dense.edges.push(move edge)
+        let a = world.cards[source]
+        let b = world.cards[target]
+        let bend = if i%3 == 0 { 0.0 } else if i%3 == 1 { 1.0 } else { 180.0 }
+        world.routes.push([Point { x:a.x,y:a.y },
+            Point { x:a.x+(b.x-a.x)/3.0,y:a.y+(b.y-a.y)/3.0+bend },
+            Point { x:a.x+(b.x-a.x)*2.0/3.0,y:a.y+(b.y-a.y)*2.0/3.0+bend },Point { x:b.x,y:b.y }])
+    }
+    let scene = projected_scene(dense,move world,[],false)
+    desk.projection = .Some(move dense)
+    install_scene(mut desk,move scene)
+}
+
+priv fn pan_visible(a: VisibleScene, b: VisibleScene) -> bool {
+    if a.cards != b.cards || a.routes != b.routes || a.arrows.len() != b.arrows.len() ||
+        a.strokes.len() != b.strokes.len() { return false }
+    for i in 0..a.strokes.len() {
+        let p = a.strokes[i]
+        let q = b.strokes[i]
+        if p.edge != q.edge || p.start.x != q.start.x || p.start.y != q.start.y ||
+            p.end.x != q.end.x || p.end.y != q.end.y { return false }
+    }
+    for i in 0..a.arrows.len() {
+        let p = a.arrows[i]
+        let q = b.arrows[i]
+        if p.edge != q.edge || p.tip.x != q.tip.x || p.tip.y != q.tip.y { return false }
+    }
+    true
+}
+
+priv fn pan_match(hot: std.sync.Shared<Prepared>, cold: std.sync.Shared<Prepared>, expected: Camera,
+    nodes: u64, edges: u64, hit: u64) -> bool {
+    hot.with({ a => cold.with({ b =>
+        a.reused.graph && a.reused.world && !b.reused.graph && !b.reused.world &&
+        a.graph.strong_count() == 2 && a.world.strong_count() == 2 &&
+        a.revision == b.revision && a.camera.x == expected.x && a.camera.y == expected.y && a.camera.zoom == expected.zoom &&
+        a.camera.x == b.camera.x && a.camera.y == b.camera.y && a.camera.zoom == b.camera.zoom &&
+        a.hover == .Some(.Card(hit)) && b.hover == a.hover &&
+        a.visible.with({ x => b.visible.with({ y => x.cards.len() == nodes && x.routes.len() == edges && pan_visible(x,y) }) }) &&
+        (nodes != 300 || (a.reused.paint && a.visible.strong_count() == 2)) &&
+        a.world.with({ w => b.world.with({ z =>
+            w.labels == z.labels && w.keys == z.keys && w.labels.len() == nodes &&
+            w.geometry.routes.len() == edges && z.geometry.routes.len() == edges
+        }) }) &&
+        a.graph.with({ g => b.graph.with({ h =>
+            if g.projection is .Some(x) && h.projection is .Some(y) {
+                x.nodes.len() == nodes && y.nodes.len() == nodes && x.edges.len() == edges && y.edges.len() == edges &&
+                    x.nodes[hit].label == y.nodes[hit].label && !x.nodes[hit].label.is_empty()
+            } else { false }
+        }) })
+    }) })
+}
+
+// Timed sections exclude verification and owner release. Both publishers
+// see the exact same camera and visibility result from this frame's pan.
+priv fn pan_measure(mut desk: Desktop, scale: f64, zoom: f64, grid: bool) -> PanRun fails { ClientError } {
+    let frame = Frame { width:1900.0,height:1100.0,scale,now_ms:0 }
+    let metrics = TextMetrics { width:124.0,ascent:12.0,descent:3.0 }
+    if !dispatch(mut desk,.Canvas(.Viewport(Viewport { width:frame.width,height:frame.height,scale }))) {
+        fail protocol("Benchmark viewport rejected")
+    }
+    if grid && !manual_camera(mut desk,Camera { x:35.0,y:100.0,zoom }) { fail protocol("Invalid zoom") }
+    let start = desk.camera
+    let builds = desk.canvas.index_builds
+    let report = PanRun { scale,zoom:start.zoom,nodes:desk.canvas.shown.cards.len(),edges:desk.canvas.shown.routes.len() }
+    if report.nodes == 0 { fail protocol("No cards to pan") }
+    let origin = if grid { 24.0 } else { start.x-11.0 }
+    let anchor = publish(desk,frame,metrics)
+    for i in 0u64..72 {
+        frame.now_ms = (i+1)*1000/60
+        let x = origin+(i%12).to_f64()
+        let delta = x-desk.camera.x
+        let begin = pan_start()
+        let accepted = dispatch(mut desk,.Pan(delta,0.0))
+        let pan = pan_cost(begin)
+        let hit = i%report.nodes
+        let card = desk.canvas.shown.cards[hit]
+        let expected = Camera { x,y:start.y,zoom:start.zoom }
+        let point = screen_point(expected,Point { x:card.x+card.width/2.0,y:card.y+card.height/2.0 })
+        let correct = canvas_hit(desk,point) == .Some(.Card(hit))
+        let _ = dispatch(mut desk,.Hover(point))
+        let hot_start = pan_start()
+        let hot = republish(desk,frame,metrics,anchor)
+        let reused = pan_cost(hot_start)
+        let cold_start = pan_start()
+        let cold = publish(desk,frame,metrics)
+        let full = pan_cost(cold_start)
+        let matched = pan_match(hot,cold,expected,report.nodes,report.edges,hit)
+        release_view(move cold)
+        release_view(move hot)
+        if accepted && correct && matched { report.checks += 1 }
+        report.strokes = desk.canvas.visible.strokes.len()
+        if i >= 12 { report.frames.push(PanFrame { pan,hot:reused,cold:full }) }
+    }
+    let intact = anchor.with({ v => v.graph.strong_count() == 1 && v.world.strong_count() == 1 &&
+        v.camera.x == start.x && v.camera.y == start.y && v.camera.zoom == start.zoom })
+    release_view(move anchor)
+    if !intact { fail protocol("Retained frame changed") }
+    report.index_builds = desk.canvas.index_builds-builds
+    report
+}
+
+priv fn pan_case(workers: Workers, engine: str, project: str) -> str needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    probe_open(mut desk,workers,engine,project)?
+    let _ = dispatch(mut desk,.Canvas(.Reduced(true)))
+    // Drive the normal CLI/Graphviz worker on a path from the same project.
+    if !dispatch(mut desk,.Project(.GroupBy(.Method))) ||
+        !dispatch(mut desk,.Project(.Path(.Some("canvas-benchmark-1"),.Some("canvas-benchmark-2"),true))) {
+        fail protocol("Could not select saved path")
+    }
+    probe_project_page(mut desk,workers,engine)?
+    let runs = Vec.new<PanRun>()
+    runs.push(pan_measure(mut desk,1.0,1.0,false)?)
+    let descriptor = desk.saved.clone() ?? fail protocol("Missing project binding")
+    let client = QueryClient { descriptor,pipe:Transport { engine:engine.clone() } }
+    let request = ProjectionRequest { navigation:default_navigation(),grouping:.Method }
+    let result = try query_projection(mut client,request,{ => false })
+    disconnect(mut client.pipe)
+    if client.pipe.cleanup_failed { fail cleanup_error("Benchmark CLI cleanup failed") }
+    let page = match result { .Ok(value) => value, .Err(reason) => fail reason }
+    desk.navigation = default_navigation()
+    pan_grid(mut desk,move page)?
+    for scale in [1.0f64,2.0] {
+        for zoom in [0.16f64,0.20,0.24] { runs.push(pan_measure(mut desk,scale,zoom,true)?) }
+    }
+    std.json.encode(runs)
+}
+
+priv fn pan_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+    let engine = std.sys.Env.arg(1) ?? return 2
+    let project = std.sys.Env.arg(2) ?? return 2
+    with_workers({ workers =>
+        let outcome = try pan_case(workers,engine,project)
+        stop_workers(workers)
+        match outcome {
+            .Err(reason) => {
+                let _ = try std.sys.Stdio.write_out_no_sigpipe(probe_error(reason))
+                1
+            },
+            .Ok(output) => {
+                let _ = try std.sys.Stdio.write_out_no_sigpipe(output)
+                0
+            },
+        }
+    })
+}

@@ -33,6 +33,7 @@ priv struct BrowseState {
 }
 
 priv fn reset_browse(mut desk: Desktop) {
+    desk.panel_revision += 1
     desk.browse = BrowseState {}
     desk.lookup = LookupState {}
     close_preview(mut desk)
@@ -94,6 +95,7 @@ priv fn browse_query(mut client: QueryClient, work: BrowseWork, cancelled: () ->
 }
 
 priv fn finish_browse(mut desk: Desktop, work: BrowseWork, move output: Result<BrowseOutput,ClientError>) -> bool {
+    desk.panel_revision += 1
     desk.browse.id = 0
     desk.browse.active = .None
     if work is .Directory(req) {

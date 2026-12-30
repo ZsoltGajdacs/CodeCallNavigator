@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T09:51:03Z'
+updated_date: '2026-12-30T10:06:18Z'
 ---
 ## TASK-150 reference and restore
 
@@ -638,3 +638,11 @@ DesktopCompare, DesktopPair and DesktopSnapshots replay src/flow_comparison and 
 Compared one- and two-hop class geometry, class source and method diff marks, call following and back, manual, absent and unsupported targets, independent cameras and immutable sources after a later edit. Current page matches supply exact method diff marks. Other changed methods require loading their change page. Keep exact-target preparation, paired layout, binding guards and manual attribution until equivalent SDK operations pass these same fixtures.
 
 Blood 0.0.26 macOS arm64 focused final changes-bajcivff passed 19 stages with 158 desktop units and 40 integration tests. Setup 12.17 s, compilation 198.91 s, tests 135.50 s, cleanup 2.70 s, other 0.20 s. Native and cloud verification remain at the phase boundary.
+
+## TASK-214 · Prepared readers and pan cost
+
+Reference src/presentation_cache.rs, src/camera.rs, src/graph_layout.rs, src/graph_motion.rs and src/pan_profile.rs. View and incremental selection tests compare fresh publications, grouped membership and hit results across navigation, filtering, expansion, metric changes, hover, camera, scale, theme and generation replacement. A stale completion cannot displace the current page. Publish once, then republish against an earlier reader from the same owner. Apply paint_offset to strokes and arrow triangles. The full containment test reuses paint until clipping changes. Partial scenes query the spatial index and clip visible segments. Replace manual stamps and translation only when an SDK cache passes these equivalence and ownership checks.
+
+macOS ARM64, Blood 0.0.26, focused final changes-_0ms7o_g (selector setup checkpoint 39f1c92). 166 desktop units and 41 integration cases passed. Setup 11.61 s, compilation 173.39 s, tests 142.02 s, cleanup 2.74 s, other 0.19 s. DesktopPan loaded the saved CLI graph, exercised a Graphviz path (2 cards, 1 edge), then used the fixed src/canvas_fixture.rs grid (300 cards, 6000 edges, zoom 0.16/0.20/0.24 at 1× and 2×). All 504 frames matched, with 12 warm and 60 measured per setting. Zero index rebuilds or measured pan allocations. Dense publication medians 0.0226–0.0255 ms reused versus 0.2375–0.2539 ms cold. Mean heap traffic 23,071 versus 3,689,359–4,633,199 bytes per publication, three versus 12,015 buffer copies. Includes hover lookup, excludes rendering, comparison assertions and release. This is CPU preparation only.
+
+DesktopPair held two readers through three switches per CLI. The first release freed zero counted bytes and the last freed the full 7,971 logical bytes on the first Blood cycle (1,186 flow and 6,715 comparison). All cycles matched their measured totals. Logical bytes count selected UTF-8 and geometry, excluding allocator overhead, indexes and shared backing. First Blood cycle desktop RSS stayed at 8,480 KiB across release. Closing a comparison drops pair detail and history. Active history remains limited to 100 visits and the flow cache to 32 entries with idle expiry. Those limits bound counts, not bytes per arbitrary project.

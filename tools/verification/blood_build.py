@@ -222,7 +222,7 @@ def stage_desktop_probe(source: Path, workspace: Path):
     desktop = workspace / 'desktop'
     for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood', 'desktop_browse_probe.blood', 'desktop_fuzzy_probe.blood',
                   'desktop_lookup_probe.blood', 'desktop_flow_probe.blood', 'desktop_compare_probe.blood',
-                  'desktop_snapshot_probe.blood', 'desktop_pair_probe.blood', 'desktop_session_probe.blood',
+                  'desktop_snapshot_probe.blood', 'desktop_pair_probe.blood', 'desktop_pan_probe.blood', 'desktop_session_probe.blood',
                   'desktop_workflow_probe.blood', 'desktop_observe_probe.blood', 'desktop_projection_probe.blood'):
         shutil.copyfile(ROOT / 'tools/verification' / probe, desktop / probe)
     manifest = desktop / 'package.blood'
@@ -240,6 +240,7 @@ def stage_desktop_probe(source: Path, workspace: Path):
             .Some("compare") => compare_probe(),
             .Some("snapshots") => snapshot_probe(),
             .Some("pair") => pair_probe(),
+            .Some("pan") => pan_probe(),
             .Some("fuzzy") => fuzzy_probe(),
             .Some("jobs") => jobs_probe(),
             .Some("workspace") => workspace_probe(),

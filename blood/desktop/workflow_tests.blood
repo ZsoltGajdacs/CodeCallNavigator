@@ -37,7 +37,7 @@ test "rescan retains deselection by build kind and selects new root defaults onl
     assert !dispatch(mut desk, .EditRoot("/other"))
     let view = publish(desk, example_frame(), example_metrics())
     assert view.with({ v => v.builds.busy && !v.builds.can_analyze && v.builds.rows.len() == 4 })
-    view.release()
+    release_view(move view)
     assert dispatch(mut desk, .Build(.Cancel))
 }
 

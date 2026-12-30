@@ -97,7 +97,7 @@ priv fn lookup_file(mut desk: Desktop, path: str) -> bool {
     if path.is_empty() || path.contains("\0") { return false }
     if desk.loaded.is_none() {
         desk.lookup.search.message = "No analyzed classes for this file"
-        return false
+        return true
     }
     lookup_begin_reveal(mut desk,.File(std.path.normalize(path)))
 }

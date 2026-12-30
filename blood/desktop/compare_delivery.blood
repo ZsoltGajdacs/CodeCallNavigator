@@ -60,6 +60,7 @@ priv fn deliver_query(mut state: ComparisonState, query: CompareQuery, move valu
 
 priv fn deliver_compare(mut desk: Desktop, move result: Result<Output,ClientError>) -> bool {
     if desk.comparison.pending.is_none() || desk.comparison.project != comparison_project(desk) { return false }
+    desk.compare_revision += 1
     let output = match result {
         .Err(reason) => {
             compare_failure(mut desk.comparison,move reason)

@@ -10,6 +10,6 @@ pub fn main() -> u8 {
     let view = ccn_desktop.publish(desk, frame, metrics)
     let ready = view.with({ v => v.commands.cancel && v.progress.is_some() && v.heading.is_some() })
     let revision = view.with({ v => v.revision })
-    view.release()
+    ccn_desktop.release_view(move view)
     if ready && ccn_desktop.dispatch_at(mut desk, revision, .Cancel) { 0 } else { 3 }
 }

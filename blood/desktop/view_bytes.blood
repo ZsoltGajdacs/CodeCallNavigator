@@ -1,0 +1,74 @@
+namespace ccn_desktop
+
+// A conservative accounting of logical payload per independent section.
+// Count UTF-8 bytes and numeric fields at their wire-independent widths
+// (f64 point = 16 bytes, rect = 32). Omit padding, vector spare capacity,
+// handles, lookup tables and most metadata. This is not a process heap estimate:
+// UTF-8 strings may also share physical storage across sections.
+priv fn retained_projection(view: Projection) -> u64 {
+    let count = 0u64
+    for card in view.nodes {
+        count += card.key.len() + card.label.len() + card.detail.len() + 16
+        count += card.members.len()*4
+        for row in card.methods { count += row.id.len() + row.label.len() }
+    }
+    for edge in view.edges { count += edge.snapshot_edges.len()*4 + 24 }
+    count
+}
+
+priv fn retained_graph(view: GraphView) -> u64 {
+    let count = 0u64
+    if view.projection is .Some(graph) { count += retained_projection(graph) }
+    if view.connection is .Some(page) {
+        count += retained_projection(page.canvas.projection)
+        count += page.canvas.geometry.cards.len()*32
+        for points in page.canvas.geometry.links { count += points.len()*16 }
+        for row in page.rows { count += row.label.len() + row.detail.len() }
+    }
+    count
+}
+
+priv fn retained_geometry(world: WorldGeometry) -> u64 {
+    let count = 32u64*(world.cards.len()+world.areas.len())
+    for line in world.routes { count += line.len()*16 }
+    count
+}
+
+priv fn retained_world(view: WorldView) -> u64 {
+    let count = retained_geometry(view.geometry)
+    for key in view.keys { count += key.len() }
+    for label in view.labels { count += label.len() }
+    count += (view.animation.cards.len()+view.animation.routes.len())*8
+    for ghost in view.animation.ghosts { count += ghost.label.len() + 40 }
+    for route in view.animation.outgoing { count += route.points.len()*16 + 8 }
+    count
+}
+
+priv fn retained_panels(view: BrowseView) -> u64 {
+    let count = view.inspector.label.len()+view.inspector.signature.len()
+    if view.source.view is .Some(source) { count += source.content.len() }
+    for row in view.explorer.rows { count += row.path.len()+row.label.len() }
+    for row in view.search.rows { count += row.name.len()+row.detail.len() }
+    count
+}
+
+priv fn retained_flow(view: FlowView) -> u64 {
+    let count = view.symbol.len()
+    if view.source is .Some(source) { count += source.content.len() }
+    for node in view.scene.nodes { count += node.label.len() + 32 }
+    for link in view.scene.links { count += link.points.len()*16 + link.label.len() }
+    count
+}
+
+priv fn retained_comparison(view: ComparisonView) -> u64 {
+    let count = retained_flow(view.pair.before.flow) + retained_flow(view.pair.after.flow)
+    count += retained_geometry(view.pair.geometry)
+    if view.pair.diff is .Some(diff) {
+        count += diff.text.len()
+        for line in diff.lines { count += line.text.len() }
+    }
+    for item in view.catalog.records { count += item.symbol.len() }
+    for row in view.graph.changes { count += row.id.len()+row.name.len() }
+    for row in view.git.changes { count += row.id.len()+row.name.len() }
+    count
+}

@@ -41,7 +41,7 @@ priv fn manual_case(monitor: Monitor, workers: Workers, engine: str, folder: str
         text.push(",\"cache\":${std.json.encode(v.builds.message)},\"ready\":${std.json.encode(v.builds.can_analyze)}}")
         text
     })
-    view.release()
+    release_view(move view)
     report
 }
 

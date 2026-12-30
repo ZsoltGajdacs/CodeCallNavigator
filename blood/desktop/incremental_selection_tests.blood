@@ -1,0 +1,101 @@
+namespace ccn_desktop
+
+priv fn selection_example() -> Desktop fails { ClientError } {
+    let desk = desktop()
+    let context = job_context("/repo","members")?
+    let graph = grouped_fixture() ?? fail protocol("Invalid grouping fixture")
+    let job = schedule(mut desk,"cli",context,.Open)?
+    let loaded = Loaded { descriptor:context, inventory:navigation_inventory(graph), graph }
+    assert deliver(mut desk,Completion { job,result:.Ok(.Adopt(move loaded)) })
+    desk
+}
+
+priv fn selection_page(graph:ccn_core.GraphIndex, rows:RenderSelection, nav:SavedNavigation,
+    group:Grouping, layers:Map<str,str>) -> Projection fails { ClientError } {
+    let all = aggregate(graph,rows,nav,group,layers)?
+    project_page(move all,nav.direction,nav.depth,nav.page)
+}
+
+test "incremental inspect matches clean grouping across layers, expanded groups and filtered members" {
+    let desk = selection_example()?
+    let graph = grouped_fixture() ?? fail protocol("Missing graph")
+    let rows = grouped_selection(graph)
+    let layers = Map.new<str,str>()
+    layers.insert("/repo/jobs/Work.cs","Service")
+    for group in [Grouping.Layer,.Class,.Method,.Hierarchy,.Project,.Folder,.File,.Namespace] {
+        let nav = default_navigation()
+        if group == .Hierarchy { nav.expanded.push(r#"["project","/repo/demo.CSPROJ","demo"]"#) }
+        desk.grouping = group
+        desk.navigation = nav.clone()
+        desk.projection = .Some(selection_page(graph,rows,nav,group,layers)?)
+        desk.canvas.pending = false
+        let world = desk.canvas.geometry_revision
+        for id in ["a","m","z"] {
+            assert dispatch(mut desk,.Inspect(id.clone()))
+            nav.selection = .Some(id.clone())
+            let clean = selection_page(graph,rows,nav,group,layers)?
+            let .Some(current) = desk.projection else { fail protocol("Selection invalidated layout") }
+            assert current.nodes.len() == clean.nodes.len() && current.edges.len() == clean.edges.len()
+            for i in 0..clean.nodes.len() {
+                assert current.nodes[i].key == clean.nodes[i].key && current.nodes[i].selected == clean.nodes[i].selected
+            }
+            assert desk.canvas.geometry_revision == world && !desk.canvas.pending
+        }
+    }
+    // A hidden symbol shares the same project and class as a visible member.
+    // Key reconstruction from that symbol alone would select the wrong card.
+    rows.nodes = [0]
+    rows.roots = [0]
+    rows.edges = []
+    let nav = SavedNavigation { selection:.Some("z") }
+    desk.grouping = .Class
+    desk.projection = .Some(selection_page(graph,rows,nav,.Class,layers)?)
+    assert dispatch(mut desk,.Inspect("a"))
+    let .Some(filtered) = desk.projection else { fail protocol("Lost filtered card") }
+    assert filtered.nodes.len() == 1 && !filtered.nodes[0].selected
+}
+
+test "an inspection during layout retires the pending selection rather than relabeling its previous cards" {
+    let desk = selection_example()?
+    let context = desk.saved ?? fail protocol("Missing snapshot")
+    let late = schedule(mut desk,"cli",context,.Project(projection_request(desk)))?
+    assert dispatch(mut desk,.Inspect("z"))
+    assert desk.canvas.pending && desk.projection_id == 0
+    assert !deliver(mut desk,Completion {job:late,result:.Ok(.Projected(Projection {},Scene {}))})
+    assert !update_project_selection(mut desk)
+}
+
+test "scene and graph stamps survive camera changes but retire across reset and fresh installation" {
+    let desk = selection_example()?
+    assert canvas_action(mut desk,.Viewport(Viewport {width:900.0,height:500.0}))
+    assert canvas_action(mut desk,.Reduced(true))
+    install_scene(mut desk,owner_scene_fixture())
+    let geometry = desk.canvas.geometry_revision
+    let graph = desk.canvas.graph_revision
+    assert pan_canvas(mut desk,40.0,12.0)
+    assert canvas_action(mut desk,.Zoom(Point {x:40.0,y:50.0},1.2))
+    assert desk.canvas.geometry_revision == geometry && desk.canvas.graph_revision == graph
+    reset_scene(mut desk)
+    assert desk.canvas.geometry_revision > geometry && desk.canvas.graph_revision > graph
+    let reset = desk.canvas.geometry_revision
+    install_scene(mut desk,owner_scene_fixture())
+    assert desk.canvas.geometry_revision > reset
+}
+
+test "only changed call-map captions refresh the graph section" {
+    let desk = desktop()
+    desk.canvas.scene.compact = true
+    let page = ConnectionPage {}
+    page.canvas.geometry.routes.push(MapRoute { key:"link", source:0, target:1 })
+    desk.connection = .Some(move page)
+    desk.camera.zoom = 0.3
+    refresh_labels(mut desk)
+    let graph = desk.canvas.graph_revision
+    desk.camera.zoom = 1.0
+    refresh_labels(mut desk)
+    assert desk.canvas.graph_revision > graph
+    let visible = desk.canvas.graph_revision
+    desk.camera.zoom = 1.1
+    refresh_labels(mut desk)
+    assert desk.canvas.graph_revision == visible
+}

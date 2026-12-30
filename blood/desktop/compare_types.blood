@@ -113,7 +113,7 @@ priv fn comparison_view(desk: Desktop) -> ComparisonView {
         graph:pages.graph.clone(), text:pages.text.clone(), graph_error:pages.graph_error.clone(),
         git_error:pages.git_error.clone(), pair:c.pair.clone(), loading:c.pending.is_some(),
         progress:c.progress.clone(), problem:c.problem.clone(), stale:c.stale,
-        can_open:!c.writing && valid_compare_refs(c.draft) && !comparison_project(desk).is_empty(),
+        can_open:!c.writing && valid_compare_refs(c.draft) && !desk.closing && comparison_project(desk).starts_with("/"),
         can_retry:c.retry.is_some() && !c.writing, can_previous:!c.history.is_empty() && !c.writing,
         can_find_base:snapshot_enabled(desk,.Before,false), can_find_head:snapshot_enabled(desk,.After,false),
         can_prepare_base:snapshot_enabled(desk,.Before,true), can_prepare_head:snapshot_enabled(desk,.After,true),

@@ -1,0 +1,24 @@
+namespace ccn_desktop
+
+priv fn selection_contains(card: Card, id: u32) -> bool {
+    if card.group == .Method { return card.member == .Some(id) }
+    let position: Option<u64> = try std.slice.binary_search_by(card.members) { member => member.cmp(id) }
+    position.is_some()
+}
+
+// Inspect changes no focus, filter or expansion inputs. Consult only the
+// current page's membership. Never patch the previous page kept during layout.
+priv fn update_project_selection(mut desk: Desktop) -> bool {
+    if desk.here.mode != .Project || desk.connection.is_some() || desk.canvas.pending ||
+        desk.projection_id != 0 || desk.projection_error.is_some() { return false }
+    let .Some(snapshot) = desk.loaded else { return false }
+    let symbol = desk.selection ?? return false
+    let member = ccn_core.node_index(snapshot.graph, symbol) ?? return false
+    let page = desk.projection.take() ?? return false
+    for i in 0..page.nodes.len() {
+        let selected = selection_contains(page.nodes[i],member)
+        page.nodes[i].selected = selected
+    }
+    desk.projection = .Some(move page)
+    true
+}

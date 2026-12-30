@@ -1,5 +1,7 @@
 """Only real snapshots, both CLI sessions and dot can prove historic pane ownership and layout."""
 
+import json
+import select
 import subprocess
 import unittest
 
@@ -30,12 +32,46 @@ export function useTool(tool: Tool): number { return tool.evaluate(); }
         self.source.write_text(updated)
         generation = self.serve(self.base)[-1]['digest']
         self.source.write_text('// newer than both snapshots\n')
-        for engine in (self.reference, self.engine):
-            with self.subTest(engine=engine):
-                result = subprocess.run(
-                    [self.probe.with_name('desktop-probe'), 'pair', engine, self.project, baseline['snapshot']],
-                    env=self.env, cwd=self.root, capture_output=True, timeout=180)
-                self.assertEqual((result.returncode, result.stdout), (0, b'ok'),
-                                 (result.stdout, result.stderr))
+        for label, engine in [('rust', self.reference), ('blood', self.engine)]:
+            with self.subTest(engine=engine), subprocess.Popen(
+                [self.probe.with_name('desktop-probe'), 'pair', engine, self.project, baseline['snapshot']],
+                env=self.env, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stdin=subprocess.PIPE
+            ) as process:
+                # Sample the desktop itself, outside the publication timer.
+                # RSS includes caches and allocator reserve. Final destruction
+                # is proved by the per-section last-reader counts below.
+                try:
+                    reports = []
+                    for cycle in range(3):
+                        rss = {}
+                        for phase in ('held', 'released'):
+                            self.assertTrue(select.select([process.stdout], [], [], 180)[0])
+                            line = process.stdout.readline()
+                            self.assertTrue(line, 'Desktop exited before reader handoff')
+                            report = json.loads(line)
+                            self.assertEqual(report.get('phase'), phase, report)
+                            rss[phase] = int(subprocess.check_output(
+                                ['/bin/ps', '-o', 'rss=', '-p', str(process.pid)], timeout=5))
+                            process.stdin.write(b'x')
+                            process.stdin.flush()
+                        self.assertEqual(report['cycle'], cycle)
+                        self.assertEqual(report['readers'], 2)
+                        self.assertEqual(report['early_release'], 0)
+                        self.assertGreater(report['flow_bytes'], len(updated.encode()))
+                        self.assertGreater(report['comparison_bytes'], report['flow_bytes'])
+                        self.assertGreaterEqual(report['held_bytes'], report['flow_bytes'] + report['comparison_bytes'])
+                        self.assertEqual(report['released_bytes'], report['held_bytes'])
+                        self.assertEqual(report['changed_bytes'], report['retired_changed_bytes'])
+                        self.assertGreater(report['changed_bytes'], 0)
+                        reports.append(report | {'rss_kib': rss})
+                    out, err = process.communicate(timeout=30)
+                    self.assertEqual((process.returncode, out), (0, b'ok'), (out, err))
+                    print(f'Desktop pair retained logical payload and timings ({label}) '
+                          f'{json.dumps(reports, sort_keys=True)}', flush=True)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
                 self.assertEqual(self.query(executable=engine)['generation'], generation)
                 self.assertEqual(self.source.read_text(), '// newer than both snapshots\n')

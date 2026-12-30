@@ -13,8 +13,12 @@ priv struct CanvasState {
     shown: WorldGeometry = WorldGeometry {}
     index: SceneIndex = SceneIndex {}
     visible: VisibleScene = VisibleScene {}
+    paint_origin: Point = Point { x:0.0, y:0.0 }
+    complete: bool = false
     index_builds: u64 = 0
     revision: u64 = 0
+    geometry_revision: u64 = 0
+    graph_revision: u64 = 0
     pending: bool = false
     previous: Option<Projection> = .None
     previous_connection: Option<ConnectionPage> = .None
@@ -24,39 +28,40 @@ priv struct CanvasState {
     drag: Option<Camera> = .None
 }
 
-pub struct CanvasFrame {
-    viewport: Viewport
-    keys: Vec<str>
-    labels: Vec<str>
-    geometry: WorldGeometry
-    visible: VisibleScene
-    animation: MotionFrame
-    active: bool
-    pending: bool
-    revision: u64
-}
-
-priv fn canvas_frame(state: CanvasState) -> CanvasFrame {
-    CanvasFrame { viewport: state.view, keys: state.scene.keys.clone(), labels: state.scene.labels.clone(),
-        geometry: state.shown.clone(), visible: state.visible.clone(), animation: motion_frame(state.motion),
-        active: motion_active(state.motion), pending: state.pending, revision: state.revision }
-}
-
 priv fn reset_scene(mut desk: Desktop) {
     let view = desk.canvas.view
     let reduced = desk.canvas.reduced
     let now = desk.canvas.now
-    desk.canvas = CanvasState { view, reduced, now }
+    let geometry_revision = desk.canvas.geometry_revision + 1
+    let graph_revision = desk.canvas.graph_revision + 1
+    desk.canvas = CanvasState { view, reduced, now, geometry_revision, graph_revision }
     desk.layout = .None
     desk.projection = .None
     desk.connection = .None
 }
 
+priv fn contains_scene(index: SceneIndex, world: WorldGeometry, camera: Camera, view: Viewport) -> bool {
+    if !usable_scene(index,world,camera,view) || index.tree.is_empty() { return false }
+    let bounds = index.tree[index.tree.len()-1].bounds
+    let x = bounds.x+camera.x
+    let y = bounds.y+camera.y
+    x >= view.inset_x && y >= view.inset_y &&
+        x+bounds.width <= view.inset_x+view.width && y+bounds.height <= view.inset_y+view.height
+}
+
 priv fn update_visibility(mut state: CanvasState, camera: Camera, changed: bool) {
-    if changed || state.index.zoom != camera.zoom {
+    if changed { state.geometry_revision += 1 }
+    let rebuilt = changed || state.index.zoom != camera.zoom
+    if rebuilt {
         state.index = index_scene(state.shown, camera.zoom)
         state.index_builds += 1
     }
+    // A fully contained scene has no clipped segments. Its screen-space
+    // drawing can translate intact until the first item crosses a boundary.
+    let complete = contains_scene(state.index,state.shown,camera,state.view)
+    if !changed && complete && state.complete && !rebuilt { return }
+    state.complete = complete
+    state.paint_origin = Point { x:camera.x,y:camera.y }
     state.visible = visible_scene(state.index, state.scene, state.shown, camera, state.view)
     state.revision += 1
 }
@@ -86,13 +91,18 @@ priv fn reject_scene(mut desk: Desktop, move reason: ClientError) {
 priv fn refresh_labels(mut desk: Desktop) {
     if !desk.canvas.scene.compact { return }
     let page = desk.connection.take() ?? return
+    let changed = false
     for i in 0..page.canvas.geometry.routes.len() {
+        let visible = page.canvas.geometry.routes[i].visible
         map_label_visibility(mut page.canvas.geometry.routes[i], desk.camera.zoom, desk.canvas.shown.cards)
+        if visible != page.canvas.geometry.routes[i].visible { changed = true }
     }
+    if changed { desk.canvas.graph_revision += 1 }
     desk.connection = .Some(move page)
 }
 
 priv fn install_scene(mut desk: Desktop, move next: Scene) {
+    desk.canvas.graph_revision += 1
     let target = desk.camera
     if desk.auto_fit && desk.canvas.view.width > 0.0 {
         target = fit_target(desk.canvas.view, next, desk.navigation.focus_target is .Some(.FileClasses(_)))

@@ -95,7 +95,7 @@ priv fn probe_refresh(mut desk: Desktop, workers: Workers, projects: ProbeProjec
     let open = publish(desk, frame, metrics)
     let held = try probe_concurrent(mut desk, workers, projects, previous, path)
     let unchanged = open.with({ view => previous.generation == .Some(view.generation.clone()) && view.project == projects.first })
-    open.release()
+    release_view(move open)
     if held is .Err(e) { fail e.clone() }
     if !unchanged || desk.epoch != epoch + 1 || desk.camera.x != x || desk.camera.y != y ||
         desk.saved == .Some(previous.clone()) || desk.project != projects.first || desk.issue.is_some() {
