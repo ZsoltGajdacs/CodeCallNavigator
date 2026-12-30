@@ -96,3 +96,13 @@ RUN set -e; cd /tmp/reference; mkdir -p crates/codecallnavigator-core/src; touch
 COPY fixtures/mediatr-dispatch/ /tmp/mediatr-dispatch/
 RUN cd /tmp/mediatr-dispatch && dotnet restore MediatRDispatch.sln --locked-mode -p:NuGetAudit=false && \
     cd / && rm -rf /tmp/mediatr-dispatch
+
+# Match the desktop reference's pinned dot executable, including JSON output.
+COPY tools/release-sources.lock.json /tmp/release-sources.lock.json
+RUN apt-get update && apt-get install -y --no-install-recommends make gcc g++ xz-utils pkg-config bison flex && \
+    rm -rf /var/lib/apt/lists/* && cd /tmp && \
+    python -c 'import json,subprocess; pin=json.load(open("release-sources.lock.json"))["graphviz"]; subprocess.run(["curl","-fsSL",pin["url"],"-o","graphviz.tar.xz"],check=True); open("graphviz.sha256","w").write(pin["sha256"]+"  graphviz.tar.xz\n")' && \
+    sha256sum -c graphviz.sha256 && mkdir graphviz && tar -xf graphviz.tar.xz -C graphviz --strip-components=1 && \
+    cd graphviz && ./configure --disable-swig --without-x --without-gtk --without-gts --without-webp --without-pangocairo && \
+    make -j4 && make install && ldconfig && dot -c && dot -V && \
+    cd / && rm -rf /tmp/graphviz /tmp/graphviz.tar.xz /tmp/graphviz.sha256 /tmp/release-sources.lock.json

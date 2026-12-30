@@ -63,10 +63,10 @@ priv fn pump_projection(mut desk: Desktop, workers: Workers, engine: str) {
         .Ok(job) => {
             if !submit(workers.layout, move job) {
                 desk.projection_id = 0
-                desk.projection_error = .Some(transport_error("Projection worker stopped"))
+                reject_scene(mut desk, transport_error("Projection worker stopped"))
             }
         },
-        .Err(reason) => desk.projection_error = .Some(reason.clone()),
+        .Err(reason) => reject_scene(mut desk, reason.clone()),
     }
     desk.revision += 1
 }

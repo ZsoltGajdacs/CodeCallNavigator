@@ -3,85 +3,25 @@ namespace ccn_desktop
 @derive(Copy)
 pub struct LayoutSize { width: f64, height: f64 }
 
-// Use only numeric snapshot positions as DOT identifiers. Neither files nor
-// compiler-provided labels may contribute syntax to the Graphviz program.
-priv fn job_dot(graph: ccn_core.GraphIndex, cancelled: () -> bool) -> Vec<u8> fails { ClientError } {
-    let source = Vec.new<u8>()
-    source.push_str("digraph G { rankdir=LR; node [shape=box fixedsize=true width=3 height=1 label=\"\"];\n")
-    for id in 0..graph.data.nodes.len() {
-        if cancelled() { fail job_stopped() }
-        source.push_str("n$id;\n")
-    }
-    for edge in graph.data.edges {
-        if cancelled() { fail job_stopped() }
-        source.push_str("n${edge.source} -> n${edge.target};\n")
-    }
-    source.push_str("}\n")
-    source
-}
-
-priv fn plain_measure(field: str) -> f64 fails { ClientError } {
-    let value = std.num.parse_f64(field) ?? fail protocol("Invalid Graphviz number")
-    if !value.is_finite() || value < 0.0 { fail protocol("Invalid Graphviz geometry") }
-    value
-}
-
-priv fn plain_index(field: str, nodes: u64) -> u64 fails { ClientError } {
-    let digits = field.strip_prefix("n") ?? fail protocol("Invalid Graphviz node")
-    let id = std.num.parse_u64(digits) ?? fail protocol("Invalid Graphviz identifier")
-    if id >= nodes { fail protocol("Unknown Graphviz node") }
-    id
-}
-
-priv fn plain_layout(text: str, nodes: u64, edges: u64, cancelled: () -> bool) -> LayoutSize fails { ClientError } {
-    let seen = Set.new<u64>()
-    let links = 0u64
-    let size: Option<LayoutSize> = .None
-    let stopped = false
-    for line in std.text.lines(text) {
-        if cancelled() { fail job_stopped() }
-        if stopped || line.is_empty() { fail protocol("Unexpected Graphviz output") }
-        let fields = line.split(" ")
-        if size.is_none() {
-            if fields.len() != 4 || fields[0] != "graph" || plain_measure(fields[1])? != 1.0 {
-                fail protocol("Invalid Graphviz header")
-            }
-            // Plain coordinates are inches. Preserve the desktop's 16 pt margin.
-            let width = plain_measure(fields[2])? * 72.0 + 32.0
-            let height = plain_measure(fields[3])? * 72.0 + 32.0
-            if !width.is_finite() || !height.is_finite() || width <= 32.0 || height <= 32.0 {
-                fail protocol("Invalid Graphviz bounds")
-            }
-            size = .Some(LayoutSize { width, height })
-        } else if line == "stop" {
-            stopped = true
-        } else if fields[0] == "node" && fields.len() >= 11 {
-            let id = plain_index(fields[1], nodes)?
-            if !seen.insert(id) { fail protocol("Repeated Graphviz node") }
-            let _ = plain_measure(fields[2])?
-            let _ = plain_measure(fields[3])?
-            if plain_measure(fields[4])? == 0.0 || plain_measure(fields[5])? == 0.0 {
-                fail protocol("Empty Graphviz node")
-            }
-        } else if fields[0] == "edge" && fields.len() >= 6 {
-            let _ = plain_index(fields[1], nodes)?
-            let _ = plain_index(fields[2], nodes)?
-            links += 1
-        } else { fail protocol("Malformed Graphviz record") }
-    }
-    if !stopped || seen.len() != nodes || links != edges { fail protocol("Incomplete Graphviz layout") }
-    size ?? fail protocol("Missing Graphviz bounds")
-}
-
-priv fn layout_graph(graph: ccn_core.GraphIndex, cancelled: () -> bool)
-    -> LayoutSize needs { Processes } fails { ClientError } {
+priv fn layout_projection_deadline(view: Projection, horizontal: bool, overview: bool, areas: [Area],
+                                   deadline_ms: u64, cancelled: () -> bool)
+    -> WorldGeometry needs { Processes } fails { ClientError } {
     if cancelled() { fail job_stopped() }
-    if graph.data.nodes.is_empty() { return LayoutSize { width: 400.0, height: 300.0 } }
-    let input = job_dot(graph, cancelled)?
-    let child = Processes.spawn("dot\0-Tplain\0", [], 1, [])
+    if view.nodes.is_empty() {
+        if !areas.is_empty() || !view.edges.is_empty() { fail protocol("Layout refers to missing cards") }
+        return WorldGeometry {}
+    }
+    let input = dot_program(view, horizontal, overview, areas, cancelled)?
+    if cancelled() { fail job_stopped() }
+    let child = Processes.spawn("dot\0-Tjson\0", [], 1, [])
     if child <= 0 { fail transport_error("Cannot launch Graphviz dot ($child)") }
     let handle = child.to_u64()
-    let result = try run_transport(handle, "dot", move input, std.perf.now_ns(), 120000, cancelled)
+    let result = try run_transport(handle, "dot", move input, std.perf.now_ns(), deadline_ms, cancelled)
     let output = job_exit(handle, move result, cancelled)?
-    plain_layout(output, graph.data.nodes.len(), graph.data.edges.len(), cancelled)?
+    dot_decode(view, overview, areas, output, cancelled)?
+}
+
+priv fn layout_projection(view: Projection, horizontal: bool, overview: bool, areas: [Area], cancelled: () -> bool)
+    -> WorldGeometry needs { Processes } fails { ClientError } {
+    layout_projection_deadline(view, horizontal, overview, areas, 15000, cancelled)?
 }

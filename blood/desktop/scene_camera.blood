@@ -1,0 +1,44 @@
+namespace ccn_desktop
+
+// Camera translations already include the viewport origin. Geometry and input
+// both use logical coordinates, independent of the display's backing scale.
+pub fn screen_point(camera: Camera, world: Point) -> Point {
+    Point { x: world.x*camera.zoom+camera.x, y: world.y*camera.zoom+camera.y }
+}
+
+pub fn world_point(camera: Camera, screen: Point) -> Point {
+    Point { x: (screen.x-camera.x)/camera.zoom, y: (screen.y-camera.y)/camera.zoom }
+}
+
+priv fn camera_center(cam: Camera, view: Viewport, bounds: Rect) -> Camera {
+    Camera {
+        x: view.inset_x+view.width*0.5-(bounds.x+bounds.width*0.5)*cam.zoom
+        y: view.inset_y+view.height*0.5-(bounds.y+bounds.height*0.5)*cam.zoom
+        zoom: cam.zoom
+    }
+}
+
+priv fn fit_scene(view: Viewport, size: LayoutSize, overview: bool) -> Camera {
+    let horizontal = std.f64.max(1.0,view.width-48.0)/std.f64.max(1.0,size.width)
+    let vertical = std.f64.max(1.0,view.height-48.0)/std.f64.max(1.0,size.height)
+    let zoom = std.f64.min(1.2,std.f64.min(horizontal,vertical))
+    let cam = checked_camera(Camera { zoom }, overview)
+    camera_center(cam, view, Rect { x: 0.0, y: 0.0, width: size.width, height: size.height })
+}
+
+priv fn camera_zoom(cam: Camera, at: Point, factor: f64, overview: bool) -> Camera {
+    let anchor = world_point(cam, at)
+    let next = checked_camera(Camera { zoom: std.f64.min(3.0,cam.zoom*factor) }, overview)
+    next.x = at.x-anchor.x*next.zoom
+    next.y = at.y-anchor.y*next.zoom
+    next
+}
+
+priv fn camera_wheel(cam: Camera, at: Point, dy: f64, overview: bool) -> Camera {
+    camera_zoom(cam, at, std.f64.exp(dy/240.0), overview)
+}
+
+priv fn camera_drag(origin: Camera, delta: Point, cancelled: bool) -> Camera {
+    if cancelled { return origin }
+    Camera { x: origin.x+delta.x, y: origin.y+delta.y, zoom: origin.zoom }
+}

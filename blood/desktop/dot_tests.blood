@@ -1,0 +1,93 @@
+namespace ccn_desktop
+
+priv fn dot_fixture() -> Projection {
+    Projection { nodes: [Card { key: "a", label: "}; evil", rank: -1, entry_root: true },
+        Card { key: "b", rank: 2, parent: .Some(0) }], edges: [Connector { source: 0, target: 1 }] }
+}
+
+priv fn dot_example() -> str {
+    r#"{"bb":"0,0,600,300","objects":[{"name":"cluster_61","bb":"4,8,588,290"},{"name":"n1","_gvid":2,"pos":"476,42"},{"name":"n0","_gvid":1,"pos":"124,258"}],"edges":[{"style":"invis"},{"id":"e0","tail":1,"head":2,"_draw_":[{"op":"c"},{"op":"b","points":[[248,258],[320,258],[300,42],[342,42]]}]}]}"#
+}
+
+test "Graphviz uses numeric identifiers, hex clusters, parent ranks and overview constraints" {
+    let view = dot_fixture()
+    view.nodes.push(Card { key: "third", rank: 2 })
+    let source = dot_program(view, false, false, [], { => false })?
+    let text = std.bytes.to_str(source)?
+    assert !text.contains("evil") && text.contains("rankdir=TB")
+    assert text.contains("n0 -> n1 [style=invis,weight=100];")
+    assert text.contains("n1 -> n2 [style=invis,weight=1000];")
+    assert text.contains("n0 -> n1 [style=invis,weight=0];")
+    assert text.contains("n0 -> n1 [id=\"e0\",constraint=false];")
+    let area = Area { key: "a\"é", label: "evil", members: [0,1] }
+    let clustered = std.bytes.to_str(dot_program(view, true, true, [area.clone()], { => false })?)?
+    assert clustered.contains("rankdir=LR") && clustered.contains("subgraph cluster_6122c3a9")
+    assert !clustered.contains("evil") && clustered.contains("constraint=true")
+    let overview = std.bytes.to_str(dot_program(view, true, true, [], { => false })?)?
+    assert overview.contains("{rank=source; n0; }") && overview.contains("constraint=true")
+    area.members.push(0)
+    assert (try dot_program(view, true, true, [area], { => false })).is_err()
+    view.edges[0].target = 12
+    assert (try dot_program(view, true, false, [], { => false })).is_err()
+    assert (try dot_program(view, true, false, [], { => true })).is_err()
+}
+
+test "Graphviz maps point units to logical cards and cubic paths and distinguishes overview clusters" {
+    let view = dot_fixture()
+    let areas: Vec<Area> = [Area { key: "a", label: "test", members: [0,1] }]
+    let world = dot_decode(view, true, areas, dot_example(), { => false })?
+    assert world.size.width == 632.0 && world.size.height == 332.0
+    assert world.cards[0].x == 16.0 && world.cards[0].y == 16.0
+    assert world.cards[1].x == 368.0 && world.cards[1].y == 232.0
+    assert world.routes[0].len() == 4 && world.routes[0][0].x == 264.0 && world.routes[0][0].y == 58.0
+    assert world.areas[0].x == 20.0 && world.areas[0].y == 26.0 && world.areas[0].width == 584.0
+    let detail = dot_decode(view, false, areas, dot_example(), { => false })?
+    assert detail.areas[0].x == 0.0 && detail.areas[0].y == -24.0 && detail.areas[0].height == 356.0
+}
+
+test "Graphviz rejects partial, nonfinite, duplicated, misrouted and cancelled results" {
+    let view = dot_fixture()
+    let raw = dot_example()
+    let areas: Vec<Area> = [Area { key: "a", label: "test", members: [0,1] }]
+    for bad in [raw.replace("n1","n0"), raw.replace("n1","n2"), raw.replace("n1","x"), raw.replace("e0","e4"),
+        raw.replace("cluster_61","cluster_62"), raw.replace("600,300","nan,300"), raw.replace("124,258","-1,258"),
+        raw.replace("124,258","124"), raw.replace("476,42","476,inf"), raw.replace(",[342,42]",""),
+        raw.replace("\"head\":2","\"head\":1"), raw.replace("\"op\":\"b\"","\"op\":\"c\"")] {
+        assert (try dot_decode(view, true, areas, bad, { => false })).is_err()
+    }
+    assert (try dot_decode(view, false, areas, raw, { => true })).is_err()
+    view.edges.push(Connector { source: 1, target: 0 })
+    assert (try dot_decode(view, false, areas, raw, { => false })).is_err()
+}
+
+test "Graphviz preserves self-loops and parallel relationships in connector order" {
+    let view = dot_fixture()
+    view.edges.push(Connector { source: 0, target: 0 })
+    view.edges.push(Connector { source: 0, target: 1 })
+    let extra = r#"{"id":"e2","head":2,"tail":1,"_draw_":[{"op":"B","points":[[12,34],[13,40],[70,48],[24,96]]}]},{"id":"e1","head":1,"tail":1,"_draw_":[{"op":"b","points":[[100,200],[90,150],[75,125],[72,200]]}]},"#
+    let raw = dot_example().replace(r#"{"style":"invis"},"#, extra)
+    let world = dot_decode(view, false, [], raw, { => false })?
+    assert world.routes.len() == 3 && world.routes[1][0].x == 116.0 && world.routes[2][0].x == 28.0
+    let repeated = raw.replace("e2", "e0")
+    assert (try dot_decode(view, false, [], repeated, { => false })).is_err()
+    assert response_fits("dot", 33554431, 1) && !response_fits("dot", 33554431, 2)
+}
+
+test "scaled label measurements expand logical card bounds and reject ambiguous keys" {
+    let view = dot_fixture()
+    let metric = LabelMetrics { key: "b", text: TextMetrics { width: 600.0, ascent: 110.0, descent: 30.0 } }
+    let input = LayoutMetrics { labels: [metric], scale: 2.0 }
+    measure_projection(mut view, input)?
+    assert view.nodes[0].width == 248.0 && view.nodes[1].width == 324.0 && view.nodes[1].height == 94.0
+    let data = std.bytes.to_str(dot_program(view, true, false, [], { => false })?)?
+    assert data.contains("n1 [width=4.5,")
+    input.scale = 0.0
+    assert (try measure_projection(mut view, input)).is_err()
+    input.scale = 1.0
+    input.labels[0].key = "old"
+    assert (try measure_projection(mut view, input)).is_err()
+    input.labels[0].key = "a"
+    let duplicate = input.labels[0].clone()
+    input.labels.push(move duplicate)
+    assert (try measure_projection(mut view, input)).is_err()
+}

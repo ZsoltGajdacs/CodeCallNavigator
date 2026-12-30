@@ -133,10 +133,11 @@ priv fn projection_action(mut desk: Desktop, action: ProjectionAction) -> bool {
 }
 
 priv fn invalidate_projection(mut desk: Desktop) {
-    desk.connection = .None
-    desk.projection = .None
+    if desk.connection.is_some() { desk.canvas.previous_connection = desk.connection.take() }
+    if desk.projection.is_some() { desk.canvas.previous = desk.projection.take() }
+    if desk.layout.is_some() { update_visibility(mut desk.canvas, desk.camera, false) }
     desk.projection_id = 0
     desk.projection_error = .None
-    desk.layout_id = 0
-    desk.layout = .None
+    desk.canvas.metrics = LayoutMetrics { scale: desk.canvas.view.scale }
+    desk.canvas.pending = true
 }

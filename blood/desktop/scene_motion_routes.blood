@@ -1,0 +1,129 @@
+namespace ccn_desktop
+
+priv struct PortAnchor {
+    key: str
+    bounds: Rect
+    current: Option<u64> = .None
+}
+
+priv struct DepartingRoute {
+    key: str
+    dashed: bool
+    source: PortAnchor
+    target: PortAnchor
+    points: Vec<Point>
+    opacity: motion.Value
+}
+
+// Preserve the port's relative position on its owner as that card resizes.
+priv fn motion_delta(origin: Rect, now: Rect, port: Point) -> Point {
+    Point {
+        x: now.x-origin.x+(port.x-origin.x)/std.f64.max(1.0,origin.width)*(now.width-origin.width)
+        y: now.y-origin.y+(port.y-origin.y)/std.f64.max(1.0,origin.height)*(now.height-origin.height)
+    }
+}
+
+priv fn motion_curve(points: [Point], a: Rect, b: Rect, from: Rect, to: Rect) -> Vec<Point> {
+    if points.is_empty() { return [] }
+    let start = motion_delta(a, from, points[0])
+    let end = motion_delta(b, to, points[points.len()-1])
+    let count = std.num.max(1u64,points.len()-1).to_f64()
+    let route = Vec.with_capacity<Point>(points.len())
+    for i in 0..points.len() {
+        let t = i.to_f64()/count
+        route.push(Point { x: points[i].x+(1.0-t)*start.x+t*end.x, y: points[i].y+(1.0-t)*start.y+t*end.y })
+    }
+    route
+}
+
+priv fn motion_adjusted(scene: Scene, cards: [Rect]) -> Vec<Vec<Point>> {
+    let routes = Vec.with_capacity<Vec<Point>>(scene.edges.len())
+    for i in 0..scene.edges.len() {
+        let a = scene.edges[i].source
+        let b = scene.edges[i].target
+        routes.push(motion_curve(scene.world.routes[i], scene.world.cards[a], scene.world.cards[b], cards[a], cards[b]))
+    }
+    routes
+}
+
+priv fn motion_anchor(anchor: PortAnchor, cards: [CardTrack]) -> Rect {
+    let i = anchor.current ?? return anchor.bounds
+    motion_bounds(cards[i])
+}
+
+priv fn motion_outgoing(route: DepartingRoute, cards: [CardTrack]) -> GhostRoute {
+    let from = motion_anchor(route.source, cards)
+    let to = motion_anchor(route.target, cards)
+    let points = motion_curve(route.points, route.source.bounds, route.target.bounds, from, to)
+    GhostRoute { key: route.key.clone(), dashed: route.dashed, points, opacity: motion_alpha(route.opacity) }
+}
+
+priv fn motion_equal(a: [Point], b: [Point]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].x != b[i].x || a[i].y != b[i].y { return false }
+    }
+    true
+}
+
+priv fn motion_departures(mut state: SceneMotion, before: Scene, next: Scene) -> Map<str,motion.Value> {
+    let indices = Map.new<str,u64>()
+    for i in 0..next.edges.len() { indices.insert(next.edges[i].key.clone(),i) }
+    let old = Map.new<str,motion.Value>()
+    for i in 0..before.edges.len() {
+        let edge = before.edges[i]
+        let opacity = if i < state.routes.len() { state.routes[i] } else { motion.rest(1.0) }
+        old.insert(edge.key.clone(),opacity)
+        let a = edge.source
+        let b = edge.target
+        let from = before.world.cards[a]
+        let to = before.world.cards[b]
+        let points = if state.cards.is_empty() {
+            if indices.lookup(edge.key) is .Some(j) && motion_equal(before.world.routes[i], next.world.routes[j]) { continue }
+            before.world.routes[i].clone()
+        } else {
+            let shown = motion_curve(before.world.routes[i], from, to, motion_bounds(state.cards[a]), motion_bounds(state.cards[b]))
+            if indices.lookup(edge.key) is .Some(j) && motion_equal(shown, next.world.routes[j]) { continue }
+            shown
+        }
+        motion.retarget(mut opacity, 0.0)
+        state.outgoing.push(DepartingRoute {
+            key: edge.key.clone(), dashed: edge.dashed, points, opacity
+            source: PortAnchor {
+                key: before.keys[a].clone()
+                bounds: if state.cards.is_empty() { from } else { motion_bounds(state.cards[a]) }
+            }
+            target: PortAnchor {
+                key: before.keys[b].clone()
+                bounds: if state.cards.is_empty() { to } else { motion_bounds(state.cards[b]) }
+            }
+        })
+    }
+    old
+}
+
+priv fn motion_routes(mut state: SceneMotion, before: Scene, next: Scene, ids: Map<str,u64>) {
+    state.outgoing.retain { row => row.opacity.x > 0.001 }
+    let previous = motion_departures(mut state, before, next)
+    let fading = Set.new<str>()
+    for i in 0..state.outgoing.len() {
+        let _ = fading.insert(state.outgoing[i].key.clone())
+        let source = ids.lookup(state.outgoing[i].source.key)
+        let target = ids.lookup(state.outgoing[i].target.key)
+        state.outgoing[i].source.current = source
+        state.outgoing[i].target.current = target
+    }
+    // A changed spline with the same semantic identity still crossfades.
+    state.routes = []
+    for edge in next.edges {
+        if !fading.contains(edge.key) && previous.lookup(edge.key) is .Some(opacity) {
+            state.routes.push(opacity)
+        } else {
+            state.routes.push(motion_track(0.0,1.0))
+        }
+    }
+    if state.outgoing.len() > 6000 {
+        state.outgoing.sort_by { a,b => map_cmp(b.opacity.x.to_f64(),a.opacity.x.to_f64()) }
+        state.outgoing.truncate(6000)
+    }
+}

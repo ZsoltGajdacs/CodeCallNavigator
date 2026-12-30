@@ -12,7 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
-    Connection(ConnectionAction), Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
+    Canvas(CanvasAction), Connection(ConnectionAction), Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
     Open(str), Retry, Cancel, Restore, ImportCopy(str), Save, Retain, EditRoot(str),
     Pan(f64, f64), Navigate(Mode), Inspect(str), Focus(str), Back, Forward,
     ShowSource(str, Origin), ShowFlow(str), Compare(str, str), Graph,
@@ -41,7 +41,7 @@ pub struct Desktop {
     priv projection: Option<Projection> = .None
     priv projection_id: u64 = 0
     priv projection_error: Option<ClientError> = .None
-    priv layout_id: u64 = 0
+    priv canvas: CanvasState = CanvasState {}
     priv preview: Option<SourceText> = .None
     priv layout: Option<LayoutSize> = .None
     priv saved: Option<Descriptor> = .None
@@ -135,16 +135,13 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
         desk.progress = .None
         return true
     }
+    if action is .Canvas(command) { return canvas_action(mut desk, command) }
     if desk.generation.is_empty() { return false }
     match action {
         .Connection(command) => return connection_action(mut desk, command),
         .Project(command) => return desk.here.mode == .Project && projection_action(mut desk, command),
         .Pan(x, y) => {
-            if !x.is_finite() || !y.is_finite() { return false }
-            desk.camera.x += x
-            desk.camera.y += y
-            desk.auto_fit = false
-            desk.layout_id = 0
+            return pan_canvas(mut desk, x, y)
         },
         .Navigate(mode) => change_mode(mut desk, mode),
         .Inspect(id) => {

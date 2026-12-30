@@ -1,0 +1,161 @@
+namespace ccn_desktop
+
+@derive(Copy)
+pub struct SceneStroke { edge: u64, start: Point, end: Point }
+@derive(Copy)
+pub struct SceneArrow { edge: u64, tip: Point, left: Point, right: Point }
+
+/// Indices preserve paint order. Clipped strokes and arrow triangles already
+/// include camera pan and are in logical screen coordinates.
+pub struct VisibleScene {
+    cards: Vec<u64> = []
+    routes: Vec<u64> = []
+    areas: Vec<u64> = []
+    strokes: Vec<SceneStroke> = []
+    arrows: Vec<SceneArrow> = []
+}
+
+priv struct SceneRoute {
+    points: Vec<Point> = []
+    distances: Vec<f64> = []
+    tangent: Option<Point> = .None
+}
+
+priv fn scene_distance_squared(p: Point, a: Point, b: Point) -> f64 {
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    let x = p.x-a.x
+    let y = p.y-a.y
+    let length = dx*dx+dy*dy
+    let t = if length > 0.0 { std.f64.clamp((x*dx+y*dy)/length,0.0,1.0) } else { 0.0 }
+    (x-t*dx)*(x-t*dx)+(y-t*dy)*(y-t*dy)
+}
+
+priv fn scene_blend(a: Point, b: Point, t: f64) -> Point {
+    Point { x: a.x*(1.0-t)+b.x*t, y: a.y*(1.0-t)+b.y*t }
+}
+
+// Subdivide in zoomed logical space. Half a unit is the maximum chord
+// error unless the depth limit bounds a pathological cubic first.
+priv fn scene_cubic(mut out: Vec<Point>, a: Point, b: Point, c: Point, d: Point, depth: u64) {
+    if depth == 12 || (scene_distance_squared(b,a,d) <= 0.25 && scene_distance_squared(c,a,d) <= 0.25) {
+        out.push(d)
+        return
+    }
+    let ab = scene_blend(a,b,0.5)
+    let bc = scene_blend(b,c,0.5)
+    let cd = scene_blend(c,d,0.5)
+    let left = scene_blend(ab,bc,0.5)
+    let right = scene_blend(bc,cd,0.5)
+    let middle = scene_blend(left,right,0.5)
+    scene_cubic(mut out,a,ab,left,middle,depth+1)
+    scene_cubic(mut out,middle,right,cd,d,depth+1)
+}
+
+priv fn scene_route(controls: [Point], zoom: f64) -> SceneRoute {
+    let result = SceneRoute {}
+    let n = controls.len()
+    if n < 2 { return result }
+    let scale = Camera { x: 0.0, y: 0.0, zoom }
+    for p in controls {
+        if !(p.x*zoom).is_finite() || !(p.y*zoom).is_finite() { return result }
+    }
+    let tip = controls[n-1]
+    let previous = n-1
+    while previous > 0 {
+        previous -= 1
+        let dx = tip.x-controls[previous].x
+        let dy = tip.y-controls[previous].y
+        let length = std.f64.hypot(dx,dy)
+        if length > 0.0 {
+            result.tangent = .Some(Point { x: dx/length, y: dy/length })
+            break
+        }
+    }
+    if result.tangent.is_none() { return result }
+    let start = screen_point(scale,controls[0])
+    result.points.push(start)
+    if (n-1)%3 == 0 {
+        let i = 0u64
+        while i < n-1 {
+            scene_cubic(mut result.points,screen_point(scale,controls[i]),screen_point(scale,controls[i+1]),
+                screen_point(scale,controls[i+2]),screen_point(scale,controls[i+3]),0)
+            i += 3
+        }
+    } else {
+        for i in 1..n { result.points.push(screen_point(scale,controls[i])) }
+    }
+    result.distances.push(0.0)
+    let distance = 0.0f64
+    for i in 1..result.points.len() {
+        let a = result.points[i-1]
+        let b = result.points[i]
+        distance += std.f64.hypot(a.x-b.x,a.y-b.y)
+        if !distance.is_finite() { return SceneRoute {} }
+        result.distances.push(distance)
+    }
+    result
+}
+
+@derive(Copy)
+priv struct SceneInterval { first: f64 = 0.0, last: f64 = 1.0 }
+
+priv fn scene_clip(mut span: SceneInterval, origin: f64, delta: f64, low: f64, high: f64) -> bool {
+    if delta == 0.0 { return origin >= low && origin <= high }
+    let a = (low-origin)/delta
+    let b = (high-origin)/delta
+    span.first = std.f64.max(span.first,std.f64.min(a,b))
+    span.last = std.f64.min(span.last,std.f64.max(a,b))
+    span.first < span.last
+}
+
+priv fn scene_pan(p: Point, camera: Camera) -> Point { Point { x: p.x+camera.x, y: p.y+camera.y } }
+
+priv fn scene_line(mut visible: VisibleScene, edge: u64, a: Point, b: Point, first: f64, last: f64) {
+    visible.strokes.push(SceneStroke { edge, start: scene_blend(a,b,first), end: scene_blend(a,b,last) })
+}
+
+// Advance only through the visible interval, preserving phase from the
+// uncut route. Panning across a long diagonal never walks offscreen dashes.
+priv fn scene_dashes(mut visible: VisibleScene, edge: u64, a: Point, b: Point,
+    span: SceneInterval, offset: f64, length: f64) {
+    let start = span.first*length
+    let extent = (span.last-span.first)*length
+    let phase = std.f64.rem_euclid(offset+start,11.0)
+    let distance = 0.0f64
+    while distance < extent {
+        let drawing = phase < 7.0
+        let step = if drawing { 7.0-phase } else { 11.0-phase }
+        let next = std.f64.min(distance+step,extent)
+        if next <= distance { break }
+        if drawing { scene_line(mut visible,edge,a,b,(start+distance)/length,(start+next)/length) }
+        distance = next
+        phase = if drawing { 7.0 } else { 0.0 }
+    }
+}
+
+priv fn scene_paint(mut visible: VisibleScene, edge: u64, route: SceneRoute, camera: Camera, clip: Rect,
+    dashed: bool, detail: f64) {
+    let before = visible.strokes.len()
+    for i in 1..route.points.len() {
+        let a = scene_pan(route.points[i-1],camera)
+        let b = scene_pan(route.points[i],camera)
+        let span = SceneInterval {}
+        let offset = route.distances[i-1]
+        let length = route.distances[i]-offset
+        if length <= 0.0 || !scene_clip(mut span,a.x,b.x-a.x,clip.x,clip.x+clip.width) ||
+            !scene_clip(mut span,a.y,b.y-a.y,clip.y,clip.y+clip.height) { continue }
+        if dashed { scene_dashes(mut visible,edge,a,b,span,offset,length) }
+        else { scene_line(mut visible,edge,a,b,span.first,span.last) }
+    }
+    let tip = scene_pan(route.points[route.points.len()-1],camera)
+    let arrow = scene_inside(clip,tip)
+    if visible.strokes.len() != before || arrow { visible.routes.push(edge) }
+    if arrow && route.tangent is .Some(unit) {
+        let x = tip.x-7.0*detail*unit.x
+        let y = tip.y-7.0*detail*unit.y
+        visible.arrows.push(SceneArrow { edge, tip,
+            left: Point { x: x+3.0*detail*unit.y, y: y-3.0*detail*unit.x },
+            right: Point { x: x-3.0*detail*unit.y, y: y+3.0*detail*unit.x } })
+    }
+}

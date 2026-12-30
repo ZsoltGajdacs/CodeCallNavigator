@@ -1,0 +1,139 @@
+namespace ccn_desktop
+
+// -Tjson already uses PostScript points. Only input dimensions are inches.
+// Mirror Graphviz's bottom-left origin, then apply the 16 pt canvas inset.
+priv fn dot_coordinates(text: str, expected: u64) -> Vec<f64> fails { ClientError } {
+    let parts = text.split(",")
+    if parts.len() != expected { fail protocol("Malformed Graphviz coordinates") }
+    let numbers = Vec.new<f64>()
+    for part in parts {
+        let n = std.num.parse_f64(part) ?? fail protocol("Malformed Graphviz coordinate")
+        if !n.to_f32().is_finite() { fail protocol("Nonfinite Graphviz coordinate") }
+        numbers.push(n)
+    }
+    numbers
+}
+
+priv fn dot_index(name: str, prefix: str, limit: u64) -> u64 fails { ClientError } {
+    let digits = name.strip_prefix(prefix) ?? fail protocol("Malformed Graphviz identity")
+    let i = std.num.parse_u64(digits) ?? fail protocol("Malformed Graphviz index")
+    if i >= limit || name != "$prefix$i" { fail protocol("Unknown Graphviz identity") }
+    i
+}
+
+priv fn dot_group_bounds(group: Area, cards: [Rect]) -> Rect fails { ClientError } {
+    let left = std.f64.INFINITY
+    let top = std.f64.INFINITY
+    let right = -std.f64.INFINITY
+    let bottom = -std.f64.INFINITY
+    if group.members.is_empty() { fail protocol("Empty Graphviz boundary") }
+    for i in group.members {
+        if i >= cards.len() { fail protocol("Invalid Graphviz boundary member") }
+        let card = cards[i]
+        left = std.f64.min(left, card.x)
+        top = std.f64.min(top, card.y)
+        right = std.f64.max(right, card.x + card.width)
+        bottom = std.f64.max(bottom, card.y + card.height)
+    }
+    Rect { x: left-16.0, y: top-40.0, width: right-left+32.0, height: bottom-top+56.0 }
+}
+
+priv fn dot_objects(mut world: WorldGeometry, objects: std.json.DocNode, view: Projection,
+                    overview: bool, areas: [Area], cancelled: () -> bool) -> Map<u64,u64> fails { ClientError } {
+    let width = world.size.width-32.0
+    let height = world.size.height-32.0
+    let ids = Map.new<u64,u64>()
+    let seen = Set.new<u64>()
+    let boxes = Map.new<str,Rect>()
+    let rows = objects.elems()
+    while rows.next(objects) is .Some(row) {
+        if cancelled() { fail job_stopped() }
+        let name = string_value(row, "name")?
+        if name.starts_with("cluster_") && overview {
+            let b = dot_coordinates(string_value(row, "bb")?, 4)?
+            if b[2] <= b[0] || b[3] <= b[1] || boxes.lookup(name).is_some() { fail protocol("Invalid Graphviz cluster bounds") }
+            boxes.insert(name.clone(), Rect { x: b[0]+16.0, y: height-b[3]+16.0, width: b[2]-b[0], height: b[3]-b[1] })
+        }
+        // Anonymous rank subgraphs are listed alongside real nodes.
+        if !name.starts_with("n") { continue }
+        let i = dot_index(name, "n", view.nodes.len())?
+        let gid = number_value(row, "_gvid")?
+        if !seen.insert(i) || ids.lookup(gid).is_some() { fail protocol("Repeated Graphviz node") }
+        ids.insert(gid, i)
+        let p = dot_coordinates(string_value(row, "pos")?, 2)?
+        if p[0] < 0.0 || p[1] < 0.0 || p[0] > width || p[1] > height { fail protocol("Invalid Graphviz node position") }
+        let w = std.f64.max(view.nodes[i].width, 248.0)
+        let h = std.f64.max(view.nodes[i].height, 84.0)
+        world.cards[i] = Rect { x: p[0]-w/2.0+16.0, y: height-p[1]-h/2.0+16.0, width: w, height: h }
+    }
+    if seen.len() != view.nodes.len() { fail protocol("Missing Graphviz nodes") }
+    for group in areas {
+        if overview {
+            let rect = boxes.lookup(dot_cluster(group.key)) ?? fail protocol("Missing Graphviz boundary")
+            world.areas.push(rect)
+        } else { world.areas.push(dot_group_bounds(group, world.cards)?) }
+    }
+    ids
+}
+
+priv fn dot_spline(row: std.json.DocNode, height: f64, cancelled: () -> bool) -> Vec<Point> fails { ClientError } {
+    let points = Vec.new<Point>()
+    let ops = nav_list(row, "_draw_")?
+    let it = ops.elems()
+    while it.next(ops) is .Some(op) {
+        let tag = string_value(op, "op")?
+        if tag != "b" && tag != "B" { continue }
+        let path = nav_list(op, "points")?
+        if path.len() < 4 || path.len()%3 != 1 { fail protocol("Invalid Graphviz cubic count") }
+        let next = path.elems()
+        let first = true
+        while next.next(path) is .Some(raw) {
+            if cancelled() { fail job_stopped() }
+            let p = saved_point(.Some(raw)) ?? fail protocol("Malformed Graphviz point")
+            let transformed = Point { x: p.x+16.0, y: height-p.y+16.0 }
+            if first && !points.is_empty() {
+                let last = points[points.len()-1]
+                if transformed.x != last.x || transformed.y != last.y { fail protocol("Disjoint Graphviz cubics") }
+            } else { points.push(transformed) }
+            first = false
+        }
+    }
+    if points.is_empty() { fail protocol("Graphviz omitted cubic geometry") }
+    points
+}
+
+priv fn dot_routes(mut world: WorldGeometry, data: std.json.DocNode, edges: [Connector],
+                   ids: Map<u64,u64>, cancelled: () -> bool) fails { ClientError } {
+    if edges.is_empty() && data.get("edges").is_none() { return }
+    for i in 0..edges.len() { world.routes.push([]) }
+    let list = nav_list(data, "edges")?
+    let it = list.elems()
+    let count = 0u64
+    while it.next(list) is .Some(row) {
+        if cancelled() { fail job_stopped() }
+        if row.get("style") is .Some(style) && style.as_str() == .Some("invis") && row.get("id").is_none() { continue }
+        let i = dot_index(string_value(row, "id")?, "e", edges.len())?
+        if !world.routes[i].is_empty() || ids.lookup(number_value(row, "tail")?) != .Some(edges[i].source) ||
+            ids.lookup(number_value(row, "head")?) != .Some(edges[i].target) {
+            fail protocol("Mismatched Graphviz relationship")
+        }
+        world.routes[i] = dot_spline(row, world.size.height-32.0, cancelled)?
+        count += 1
+    }
+    if count != edges.len() { fail protocol("Missing Graphviz routes") }
+}
+
+priv fn dot_decode(view: Projection, overview: bool, areas: [Area], text: str, cancelled: () -> bool)
+    -> WorldGeometry fails { ClientError } {
+    if cancelled() { fail job_stopped() }
+    let doc = std.json.Doc.parse(text) ?? fail protocol("Invalid Graphviz JSON")
+    let data = doc.root()
+    let bounds = dot_coordinates(string_value(data, "bb")?, 4)?
+    if bounds[0] != 0.0 || bounds[1] != 0.0 || bounds[2] <= 0.0 || bounds[3] <= 0.0 { fail protocol("Invalid Graphviz bounds") }
+    let size = LayoutSize { width: bounds[2]+32.0, height: bounds[3]+32.0 }
+    let empty = Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    let world = WorldGeometry { size, cards: Vec.filled<Rect>(view.nodes.len(), empty) }
+    let ids = dot_objects(mut world, nav_list(data, "objects")?, view, overview, areas, cancelled)?
+    dot_routes(mut world, data, view.edges, ids, cancelled)?
+    world
+}

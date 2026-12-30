@@ -25236,6 +25236,28 @@
       "purpose": "Verify real multi-page CLI catalog progress, viewport-only previews, gateway pinning and neighborhood clamping."
     },
     {
+      "id": "tests/test_blood_desktop_projection.py::DesktopProjection.test_graphviz_geometry_and_timeout",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_projection.py",
+      "test_name": "test_blood_desktop_projection.DesktopProjection.test_graphviz_geometry_and_timeout",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "graphviz",
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Compare projected self-loop, parallel and disconnected dot geometry with the real Rust desktop and prove process timeout and recovery."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

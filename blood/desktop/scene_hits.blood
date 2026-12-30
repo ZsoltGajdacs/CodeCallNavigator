@@ -1,0 +1,189 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum SceneHit { Card(u64), Edge(u64), Area(u64) }
+
+@derive(Copy)
+priv struct SceneBox { bounds: Rect, id: u64 }
+
+@derive(Copy)
+priv struct SceneBranch { bounds: Rect, start: u64, end: u64, leaf: bool }
+
+/// Packed in pan-independent screen space. Leaves use the actual paint order
+/// (area, stroke, card) as their stable IDs, including hidden route slots.
+priv struct SceneIndex {
+    zoom: f64 = 0.0
+    routes: Vec<SceneRoute> = []
+    items: Vec<SceneBox> = []
+    tree: Vec<SceneBranch> = []
+}
+
+priv fn scene_inside(r: Rect, p: Point) -> bool {
+    p.x >= r.x && p.x <= r.x+r.width && p.y >= r.y && p.y <= r.y+r.height
+}
+
+priv fn scene_intersects(a: Rect, b: Rect) -> bool {
+    a.x <= b.x+b.width && b.x <= a.x+a.width && a.y <= b.y+b.height && b.y <= a.y+a.height
+}
+
+priv fn scene_union(a: Rect, b: Rect) -> Rect {
+    let x = std.f64.min(a.x,b.x)
+    let y = std.f64.min(a.y,b.y)
+    Rect { x,y, width: std.f64.max(a.x+a.width,b.x+b.width)-x,
+        height: std.f64.max(a.y+a.height,b.y+b.height)-y }
+}
+
+priv fn scene_box(mut items: Vec<SceneBox>, id: u64, r: Rect, zoom: f64) {
+    if r.width <= 0.0 || r.height <= 0.0 || !(r.x*zoom).is_finite() || !(r.y*zoom).is_finite() ||
+        !((r.x+r.width)*zoom).is_finite() || !((r.y+r.height)*zoom).is_finite() { return }
+    items.push(SceneBox { id, bounds: Rect { x: r.x*zoom, y: r.y*zoom, width: r.width*zoom, height: r.height*zoom } })
+}
+
+priv fn scene_pack(items: [SceneBox]) -> Vec<SceneBranch> {
+    let tree = Vec.new<SceneBranch>()
+    let start = 0u64
+    while start < items.len() {
+        let bounds = items[start].bounds
+        let end = start+1
+        while end < items.len() && end-start < 16 {
+            bounds = scene_union(bounds,items[end].bounds)
+            end += 1
+        }
+        tree.push(SceneBranch { bounds,start,end,leaf: true })
+        start = end
+    }
+    start = 0
+    while tree.len()-start > 1 {
+        let limit = tree.len()
+        while start < limit {
+            let bounds = tree[start].bounds
+            let end = start+1
+            while end < limit && end-start < 16 {
+                bounds = scene_union(bounds,tree[end].bounds)
+                end += 1
+            }
+            tree.push(SceneBranch { bounds,start,end,leaf: false })
+            start = end
+        }
+    }
+    tree
+}
+
+priv fn index_scene(world: WorldGeometry, zoom: f64) -> SceneIndex {
+    let index = SceneIndex { zoom }
+    if !zoom.is_finite() || zoom <= 0.0 { return index }
+    let edges = world.areas.len()
+    let cards = edges+world.routes.len()
+    for i in 0..edges { scene_box(mut index.items,i,world.areas[i],zoom) }
+    for i in 0..world.cards.len() { scene_box(mut index.items,cards+i,world.cards[i],zoom) }
+    for i in 0..world.routes.len() {
+        let route = scene_route(world.routes[i],zoom)
+        if !route.points.is_empty() {
+            let low = route.points[0]
+            let high = low
+            for point in route.points {
+                low.x = std.f64.min(low.x,point.x)
+                low.y = std.f64.min(low.y,point.y)
+                high.x = std.f64.max(high.x,point.x)
+                high.y = std.f64.max(high.y,point.y)
+            }
+            let bounds = Rect { x: low.x, y: low.y, width: high.x-low.x, height: high.y-low.y }
+            index.items.push(SceneBox { id: edges+i, bounds })
+        }
+        index.routes.push(move route)
+    }
+    index.items.sort_by { a,b =>
+        map_cmp(map_cx(a.bounds),map_cx(b.bounds)).then(map_cmp(map_cy(a.bounds),map_cy(b.bounds))).then(a.id.cmp(b.id))
+    }
+    index.tree = scene_pack(index.items)
+    index
+}
+
+priv fn scene_search(index: SceneIndex, branch: SceneBranch, window: Rect, mut ids: Vec<u64>) {
+    if !scene_intersects(branch.bounds,window) { return }
+    if branch.leaf {
+        for i in branch.start..branch.end {
+            let item = index.items[i]
+            if scene_intersects(item.bounds,window) { ids.push(item.id) }
+        }
+    } else {
+        for i in branch.start..branch.end { scene_search(index,index.tree[i],window,mut ids) }
+    }
+}
+
+priv fn scene_candidates(index: SceneIndex, window: Rect) -> Vec<u64> {
+    let result = Vec.new<u64>()
+    if !index.tree.is_empty() {
+        scene_search(index,index.tree[index.tree.len()-1],window,mut result)
+        result.sort()
+    }
+    result
+}
+
+priv fn scene_window(view: Viewport, pad: f64) -> Rect {
+    Rect { x: view.inset_x-pad, y: view.inset_y-pad, width: view.width+2.0*pad, height: view.height+2.0*pad }
+}
+
+priv fn usable_scene(index: SceneIndex, world: WorldGeometry, camera: Camera, view: Viewport) -> bool {
+    index.zoom == camera.zoom && index.routes.len() == world.routes.len() &&
+        camera.x.is_finite() && camera.y.is_finite() && camera.zoom > 0.0 && camera.zoom.is_finite() &&
+        view.width > 0.0 && view.height > 0.0 && view.scale > 0.0 && view.scale.is_finite() &&
+        (view.inset_x+view.width).is_finite() && (view.inset_y+view.height).is_finite()
+}
+
+priv fn visible_scene(index: SceneIndex, scene: Scene, world: WorldGeometry, camera: Camera, view: Viewport) -> VisibleScene {
+    let visible = VisibleScene {}
+    if !usable_scene(index,world,camera,view) { return visible }
+    // Keep a small margin for line caps, antialiasing and arrowheads.
+    let clip = scene_window(view,10.0)
+    let query = Rect { x: clip.x-camera.x, y: clip.y-camera.y, width: clip.width, height: clip.height }
+    let origin = world_point(camera,Point { x: view.inset_x, y: view.inset_y })
+    let window = Rect { x: origin.x, y: origin.y, width: view.width/camera.zoom, height: view.height/camera.zoom }
+    let detail = if scene.compact { std.f64.clamp(camera.zoom/0.5,0.3,1.0) }
+        else if scene.overview { std.f64.clamp(camera.zoom/0.5,0.2,1.0) } else { 1.0 }
+    let edges = world.areas.len()
+    let cards = edges+world.routes.len()
+    for id in scene_candidates(index,query) {
+        if id < edges {
+            if map_overlap(window,world.areas[id]) { visible.areas.push(id) }
+        } else if id >= cards {
+            let i = id-cards
+            if map_overlap(window,world.cards[i]) { visible.cards.push(i) }
+        } else {
+            let edge = id-edges
+            let dashed = edge < scene.edges.len() && scene.edges[edge].dashed
+            scene_paint(mut visible,edge,index.routes[edge],camera,clip,dashed,detail)
+        }
+    }
+    visible
+}
+
+priv fn scene_hit(index: SceneIndex, world: WorldGeometry, camera: Camera, view: Viewport, point: Point) -> Option<SceneHit> {
+    if !usable_scene(index,world,camera,view) || !scene_inside(scene_window(view,0.0),point) { return .None }
+    let local = world_point(camera,point)
+    let p = Point { x: point.x-camera.x, y: point.y-camera.y }
+    let query = Rect { x: p.x-6.0, y: p.y-6.0, width: 12.0, height: 12.0 }
+    let hit: Option<SceneHit> = .None
+    let best = 36.0f64
+    let edges = world.areas.len()
+    let cards = edges+world.routes.len()
+    for id in scene_candidates(index,query) {
+        if id < edges {
+            if scene_inside(world.areas[id],local) { hit = .Some(.Area(id)) }
+        } else if id >= cards {
+            if scene_inside(world.cards[id-cards],local) { hit = .Some(.Card(id-cards)) }
+        } else {
+            let edge = id-edges
+            let points = index.routes[edge].points
+            for i in 1..points.len() {
+                let distance = scene_distance_squared(p,points[i-1],points[i])
+                // A tie picks the stroke painted last.
+                if distance <= best {
+                    best = distance
+                    hit = .Some(.Edge(edge))
+                }
+            }
+        }
+    }
+    hit
+}

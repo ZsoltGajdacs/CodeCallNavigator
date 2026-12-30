@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T08:43:25Z'
+updated_date: '2026-12-30T09:00:27Z'
 ---
 ## TASK-150 reference and restore
 
@@ -608,3 +608,11 @@ The saved DesktopConnections fixtures compare src/projection/connection_overview
 Blood 0.0.26 macOS arm64 focused final changes-aokfwl6j passed 18 stages with 94 desktop units and 32 integration cases. Setup 11.16 s, compilation 159.77 s, tests 104.69 s, cleanup 2.57 s, other 0.16 s. Phase-wide native checks remain at the end.
 
 TASK-146 design approval remains open. Standalone presence selects the compact candidate and absent standalone preserves the legacy adaptive template. Expanded templates have structural and overlap tests. They currently use one adaptive placement trial and simpler leads without iterative contact refinement. Dense expanded layouts may differ visually. TASK-190 owns Graphviz geometry for ordinary views and details. Retain the custom area planner until a replacement preserves the tested ownership, orientation, evidence, labels, inspector and obstacle cases. Compare dense expanded maps again before UI sign-off.
+
+## TASK-190 shared geometry, motion and hit testing
+
+The Rust projection example uses src/projection/geometry.rs and geometry_dot.rs. DesktopProjection compares a real five-card Graphviz 16.1.2 layout with parallel edges, a loop and disconnected components over both CLI generations, forces immediate child timeout and checks the next layout. The initial comparison caught a 0.95 pt control-point difference. Matching the reference f32 conversion of points to inches brought all positions, sizes and controls within 0.01 pt. DOT requests use numeric identifiers and hex cluster names, a 15 second process deadline, 32 MiB output and 64 KiB diagnostics. JSON validation replaces the previous plain-size decoder and tests. The desktop currently resolves dot from PATH. Packaged discovery still belongs to distribution work.
+
+Blood now uses the 0.0.26 SDK motion.sample spring with Rune's independent settling thresholds and explicit frame time. Tests cover interrupted transitions, port anchoring, ghosts, reduced motion, file bounds, cursor zoom, measured label changes, preserved geometry after timeout and stale worker rejection. SceneIndex tests cover zoom limits, 300 cards and 6,000 edges, overlapping targets, padded clipping, dash phase, arrow tangents, and pan without rebuilding the index. Replace custom route/index code only with matching cubic, clipping and hit results. Frame publication still copies scene values pending TASK-214.
+
+Blood 0.0.26 macOS arm64 focused final changes-nlzp496t passed 19 stages with 112 desktop units and 33 integration cases. Setup 11.23 s, compilation 160.42 s, tests 104.28 s, cleanup 2.58 s, other 0.24 s. The Linux image now provisions Graphviz from the existing checked release source. Full native and cloud verification remain at the phase boundary.

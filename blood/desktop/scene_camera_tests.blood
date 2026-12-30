@@ -1,0 +1,29 @@
+namespace ccn_desktop
+
+test "scene fitting respects the usable logical rectangle and overview zoom floor" {
+    let v = Viewport { width: 548.0, height: 448.0, inset_x: 10.0, inset_y: 35.0, scale: 2.0 }
+    let c = fit_scene(v, LayoutSize { width: 1000.0, height: 500.0 }, false)
+    assert c.zoom == 0.5 && c.x == 34.0 && c.y == 134.0
+    let tiny = LayoutSize { width: 1.0, height: 1.0 }
+    assert fit_scene(v, tiny, false).zoom == 1.2
+    let large = LayoutSize { width: 50000.0, height: 1.0 }
+    assert fit_scene(v, large, false).zoom == 0.08 && fit_scene(v, large, true).zoom == 0.01
+    let focused = camera_center(c, v, Rect { x: 25.0, y: 40.0, width: 100.0, height: 60.0 })
+    assert focused.zoom == c.zoom && focused.x == 246.5 && focused.y == 224.0
+}
+
+test "cursor zoom preserves world coordinates and cumulative drag restores the initial camera" {
+    let c = Camera { x: 15.0, y: -7.0, zoom: 0.5 }
+    let p = Point { x: 128.0, y: 200.0 }
+    let w = world_point(c, p)
+    let zoomed = camera_zoom(c, p, 10.0, false)
+    let shown = screen_point(zoomed, w)
+    assert zoomed.zoom == 3.0 && shown.x == p.x && shown.y == p.y
+    assert camera_zoom(c, p, 0.0, true).zoom == 0.00000001
+    let wheel = camera_wheel(c, p, 240.0, false)
+    assert wheel.zoom > 1.359 && wheel.zoom < 1.360
+    let drag = camera_drag(c, p, false)
+    assert drag.x == 143.0 && drag.y == 193.0 && drag.zoom == c.zoom
+    let cancelled = camera_drag(c, p, true)
+    assert cancelled.x == c.x && cancelled.y == c.y
+}

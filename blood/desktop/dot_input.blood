@@ -1,0 +1,125 @@
+namespace ccn_desktop
+
+// UI text extents arrive in physical pixels. Grow the 60 pt header inside
+// its 12 pt insets without consuming any space reserved for methods.
+priv fn measure_projection(mut view: Projection, metrics: LayoutMetrics) fails { ClientError } {
+    if !metrics.scale.is_finite() || metrics.scale <= 0.0 { fail protocol("Invalid text scale") }
+    let pending = Map.new<str,TextMetrics>()
+    for label in metrics.labels {
+        let t = label.text
+        if pending.lookup(label.key).is_some() || !t.width.is_finite() || !t.ascent.is_finite() ||
+            !t.descent.is_finite() || t.width < 0.0 || t.ascent < 0.0 || t.descent < 0.0 {
+            fail protocol("Invalid measured label")
+        }
+        pending.insert(label.key.clone(), t)
+    }
+    for i in 0..view.nodes.len() {
+        let width = view.nodes[i].width
+        let height = view.nodes[i].height
+        if pending.lookup(view.nodes[i].key) is .Some(t) {
+            let _ = pending.remove(view.nodes[i].key)
+            width = std.f64.max(width, 24.0 + t.width/metrics.scale)
+            height += std.f64.max(0.0, (t.ascent + t.descent)/metrics.scale - 60.0)
+        }
+        dot_dimensions(width, height)?
+        view.nodes[i].width = width
+        view.nodes[i].height = height
+    }
+    if pending.len() != 0 { fail protocol("Unknown measured card") }
+}
+
+priv fn dot_dimensions(width: f64, height: f64) fails { ClientError } {
+    if !width.to_f32().is_finite() || !height.to_f32().is_finite() || width <= 0.0 || height <= 0.0 ||
+        width > 2147483647.0 || height > 2147483647.0 { fail protocol("Invalid card geometry") }
+}
+
+// No project text in the Graphviz grammar. The only nonnumeric identifiers
+// are cluster keys encoded as hex UTF-8 bytes exactly as in the Rust client.
+priv fn dot_cluster(key: str) -> str {
+    let name = "cluster_"
+    let hex = "0123456789abcdef"
+    for i in 0..key.len() {
+        let byte = key.byte(i).to_u64()
+        std.text.push_char(mut name, std.text.Char(hex.byte(byte / 16).to_u32()))
+        std.text.push_char(mut name, std.text.Char(hex.byte(byte % 16).to_u32()))
+    }
+    name
+}
+
+priv fn dot_groups(mut source: Vec<u8>, areas: [Area], count: u64) fails { ClientError } {
+    let keys = Set.new<str>()
+    let owners = Set.new<u64>()
+    for area in areas {
+        if area.members.is_empty() || !keys.insert(area.key.clone()) { fail protocol("Invalid Graphviz cluster") }
+        let name = dot_cluster(area.key)
+        source.push_str("subgraph $name { margin=20; labelloc=t; label=\" \";\n")
+        for id in area.members {
+            if id >= count || !owners.insert(id) { fail protocol("Invalid Graphviz cluster member") }
+            source.push_str("n$id;\n")
+        }
+        source.push_str("}\n")
+    }
+}
+
+priv fn dot_ranks(mut source: Vec<u8>, nodes: [Card]) fails { ClientError } {
+    let ranks = Map.new<i64,Vec<u64>>()
+    for i in 0..nodes.len() {
+        source.push_str("n$i;\n")
+        ranks.push_entry(nodes[i].rank, i)
+        if nodes[i].parent is .Some(parent) {
+            if parent >= nodes.len() || parent == i { fail protocol("Invalid traversal parent") }
+            let above = nodes[parent].rank < nodes[i].rank
+            let a = if above { parent } else { i }
+            let b = if above { i } else { parent }
+            source.push_str("n$a -> n$b [style=invis,weight=100];\n")
+        }
+    }
+    let order = ranks.keys()
+    order.sort()
+    let first = Vec.new<u64>()
+    for rank in order {
+        let members = ranks.take_or(rank, [])
+        first.push(members[0])
+        source.push_str("{rank=same; ")
+        for id in members { source.push_str("n$id; ") }
+        for i in 1..members.len() {
+            source.push_str("n${members[i-1]} -> n${members[i]} [style=invis,weight=1000]; ")
+        }
+        source.push_str("}\n")
+    }
+    for i in 1..first.len() {
+        source.push_str("n${first[i-1]} -> n${first[i]} [style=invis,weight=0];\n")
+    }
+}
+
+priv fn dot_program(view: Projection, horizontal: bool, overview: bool, areas: [Area], cancelled: () -> bool)
+    -> Vec<u8> fails { ClientError } {
+    let source = Vec.new<u8>()
+    let direction = if horizontal { "LR" } else { "TB" }
+    source.push_str("digraph G { graph [rankdir=$direction,nodesep=0.35,ranksep=0.8]; node [label=\"\",shape=box,fixedsize=true,width=3.3,height=0.85];\n")
+    for i in 0..view.nodes.len() {
+        if cancelled() { fail job_stopped() }
+        let node = view.nodes[i]
+        dot_dimensions(node.width, node.height)?
+        // Match Rust's f32 conversion. A different decimal representation
+        // changes Graphviz clipping where a port lands on a point boundary.
+        let w = std.f64.max(node.width, 248.0).to_f32() / 72.0f32
+        let h = std.f64.max(node.height, 84.0).to_f32() / 72.0f32
+        source.push_str("n$i [width=${std.json.encode(w)},height=${std.json.encode(h)}];\n")
+    }
+    if !areas.is_empty() { dot_groups(mut source, areas, view.nodes.len())? }
+    else if overview {
+        source.push_str("{rank=source; ")
+        for i in 0..view.nodes.len() { if view.nodes[i].entry_root { source.push_str("n$i; ") } }
+        source.push_str("}\n")
+    } else { dot_ranks(mut source, view.nodes)? }
+    for i in 0..view.edges.len() {
+        if cancelled() { fail job_stopped() }
+        let edge = view.edges[i]
+        if edge.source >= view.nodes.len() || edge.target >= view.nodes.len() { fail protocol("Unknown layout endpoint") }
+        let constrain = !areas.is_empty() || (overview && !view.nodes[edge.target].entry_root)
+        source.push_str("n${edge.source} -> n${edge.target} [id=\"e$i\",constraint=$constrain];\n")
+    }
+    source.push_str("}")
+    source
+}

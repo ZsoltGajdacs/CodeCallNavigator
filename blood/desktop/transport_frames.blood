@@ -3,7 +3,7 @@ namespace ccn_desktop
 priv fn request_fits(size: u64) -> bool { size <= 4194304 }
 
 priv fn response_fits(command: str, used: u64, count: u64) -> bool {
-    let limit = if command == "capabilities" { 1048576u64 } else { 536870912u64 }
+    let limit = if command == "capabilities" { 1048576u64 } else if command == "dot" { 33554432u64 } else { 536870912u64 }
     used <= limit && count <= limit - used
 }
 
@@ -27,6 +27,7 @@ priv fn transport_input(command: str, data: str) -> Vec<u8> fails { ClientError 
 priv fn receive_bytes(mut output: std.bytes.Bytes, command: str, bytes: [u8]) -> bool fails { ClientError } {
     if !response_fits(command, output.len(), bytes.len()) {
         let message = if command == "capabilities" { "CLI capability response exceeds 1 MiB" }
+            else if command == "dot" { "Graphviz response exceeds 32 MiB" }
             else { "CLI query response exceeds 512 MiB" }
         fail ClientError { kind: .Limit, message }
     }

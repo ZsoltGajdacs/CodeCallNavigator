@@ -48,7 +48,7 @@ test "stale connection work cannot overwrite more recent listing or search" {
     let old = schedule(mut desk, "cli", context, .Connections(req))?
     assert dispatch(mut desk, .Connection(.Listing(true)))
     assert dispatch(mut desk, .Connection(.Visible(8, 6, Point { x: 0.0, y: 120.0 })))
-    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Connected(ConnectionPage {})) })
+    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Connected(ConnectionPage {}, Scene {})) })
     assert desk.connection.is_none() && connection_request(desk).first == 8
     assert !dispatch(mut desk, .Connection(.Visible(0, 0, Point { x: 0.0, y: 0.0 })))
 }

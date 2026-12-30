@@ -62,7 +62,7 @@ priv fn map_summary(name: str, boundary: bool) -> Rect {
     map_rect(std.f64.max(110.0, count.to_f64()*9.0+24.0), 32.0)
 }
 
-priv fn map_owners(canvas: ConnectionCanvas, mut g: ConnectionGeometry) -> Vec<u64> fails { ClientError } {
+priv fn map_owners(canvas: ConnectionCanvas, mut g: ConnectionGeometry, metrics: LayoutMetrics) -> Vec<u64> fails { ClientError } {
     let n = canvas.projection.nodes.len()
     let owner = Vec.filled<u64>(n, std.u64.MAX)
     for i in 0..canvas.areas.len() {
@@ -82,6 +82,17 @@ priv fn map_owners(canvas: ConnectionCanvas, mut g: ConnectionGeometry) -> Vec<u
         if owner[i] == std.u64.MAX {
             let bounds = if canvas.template == .CallMap { map_summary(node.label,false) } else { size }
             g.endpoints.push(MapEndpoint { card: .Some(i), key: node.key.clone(), name: node.label.clone(), bounds })
+        }
+    }
+    if canvas.template == .CallMap && !metrics.labels.is_empty() {
+        let measured = Projection {}
+        for item in g.endpoints {
+            measured.nodes.push(Card { key: item.key.clone(), width: item.bounds.width, height: item.bounds.height })
+        }
+        measure_projection(mut measured, metrics)?
+        for i in 0..g.endpoints.len() {
+            g.endpoints[i].bounds.width = measured.nodes[i].width
+            g.endpoints[i].bounds.height = measured.nodes[i].height
         }
     }
     g.endpoints.sort_by { a,b => a.key.cmp(b.key) }
@@ -207,9 +218,15 @@ priv fn map_inspect(canvas: ConnectionCanvas, mut g: ConnectionGeometry, selecte
 }
 
 priv fn arrange_connection(mut canvas: ConnectionCanvas, selected: Option<str>, depth: u64, zoom: f64) fails { ClientError } {
+    arrange_measured(mut canvas, selected, depth, zoom, LayoutMetrics {})?
+}
+
+priv fn arrange_measured(mut canvas: ConnectionCanvas, selected: Option<str>, depth: u64, zoom: f64,
+    metrics: LayoutMetrics) fails { ClientError } {
+    if canvas.template != .CallMap { measure_projection(mut canvas.projection, metrics)? }
     if !zoom.is_finite() || zoom <= 0.0 { fail protocol("Invalid connection scale") }
     let g = ConnectionGeometry {}
-    let owners = map_owners(canvas, mut g)?
+    let owners = map_owners(canvas, mut g, metrics)?
     map_crossings(canvas.projection.edges, owners, mut g)?
     g.highlighted_edges = Vec.filled<bool>(canvas.projection.edges.len(),false)
     g.highlighted_cards = Vec.filled<bool>(g.cards.len(),false)

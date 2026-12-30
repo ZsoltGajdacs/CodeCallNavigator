@@ -1,0 +1,81 @@
+namespace ccn_desktop
+
+priv fn scene_fixture() -> Scene {
+    Scene { world: WorldGeometry {
+        cards: [Rect { x: 8.0, y: 8.0, width: 12.0, height: 12.0 },
+            Rect { x: 10.0, y: 10.0, width: 10.0, height: 10.0 }]
+        areas: [Rect { x: 0.0, y: 0.0, width: 40.0, height: 40.0 }]
+        routes: [[map_p(-66.0,15.0),map_p(-66.0,15.0),map_p(66.0,15.0),map_p(66.0,15.0)],
+            [map_p(30.0,0.0),map_p(30.0,0.0),map_p(30.0,50.0),map_p(30.0,50.0)]]
+    }, edges: [SceneEdge { key: "a", source: 0, target: 1, dashed: true },
+        SceneEdge { key: "b", source: 1, target: 0 }] }
+}
+
+test "screen clipping keeps dash phase across camera pan and padded viewport" {
+    let scene = scene_fixture()
+    let index = index_scene(scene.world,1.0)
+    let view = Viewport { width: 50.0, height: 20.0 }
+    let camera = Camera { x: 0.0, y: 0.0 }
+    let first = visible_scene(index,scene,scene.world,camera,view)
+    assert first.cards == [0,1] && first.areas == [0] && first.routes == [0,1]
+    assert std.f64.abs(first.strokes[0].start.x+10.0) < 0.00001
+    assert std.f64.abs(first.strokes[0].end.x+4.0) < 0.00001
+    assert std.f64.abs(first.strokes[1].start.x) < 0.00001 && first.arrows.is_empty()
+    camera.x = -7.0
+    let moved = visible_scene(index,scene,scene.world,camera,view)
+    assert std.f64.abs(moved.strokes[0].start.x+7.0) < 0.00001
+    assert moved.arrows.len() == 1 && moved.arrows[0].tip.x == 59.0
+    assert moved.arrows[0].left.x == 52.0 && moved.arrows[0].left.y == 12.0
+}
+
+test "self loop flattening preserves tangent and tolerates repeated or hidden controls" {
+    let world = WorldGeometry { routes: [
+        [map_p(0.0,0.0),map_p(100.0,100.0),map_p(-100.0,100.0),map_p(0.0,0.0)],
+        [map_p(1.0,1.0),map_p(1.0,1.0),map_p(1.0,1.0),map_p(1.0,1.0)],[]] }
+    let scene = Scene { edges: [SceneEdge { key: "loop", source: 0, target: 0 },
+        SceneEdge { key: "point", source: 0, target: 0 },SceneEdge { key: "empty", source: 0, target: 0 }] }
+    let view = Viewport { width: 500.0, height: 500.0 }
+    for zoom in [0.00000001f64,0.08,1.0,3.0] {
+        let index = index_scene(world,zoom)
+        let camera = Camera { x: 220.0, y: 30.0, zoom }
+        let visible = visible_scene(index,scene,world,camera,view)
+        assert visible.arrows.len() == 1
+        let arrow = visible.arrows[0]
+        assert arrow.tip.x == 220.0 && arrow.tip.y == 30.0
+        assert arrow.left.x < arrow.tip.x && arrow.right.y > arrow.tip.y
+        if zoom >= 0.08 {
+            assert visible.strokes.len() >= 4
+            assert scene_hit(index,world,camera,view,map_p(220.0,30.0+75.0*zoom)) == .Some(.Edge(0))
+        }
+    }
+}
+
+test "overview details shrink independently from scaled logical viewport" {
+    let scene = scene_fixture()
+    scene.compact = true
+    let index = index_scene(scene.world,0.1)
+    let view = Viewport { width: 20.0, height: 20.0, inset_x: 100.0, inset_y: 100.0, scale: 2.0 }
+    let camera = Camera { x: 100.0, y: 100.0, zoom: 0.1 }
+    let visible = visible_scene(index,scene,scene.world,camera,view)
+    let arrow = visible.arrows[0]
+    assert std.f64.abs(arrow.tip.x-arrow.left.x-2.1) < 0.00001
+    assert scene_hit(index,scene.world,camera,view,map_p(101.5,101.5)) == .Some(.Card(1))
+    assert scene_hit(index,scene.world,camera,view,map_p(99.0,101.5)).is_none()
+}
+
+test "ten thousand hidden units preserve the Rust dash prefix and bounded emission" {
+    let scene = Scene {
+        world: WorldGeometry { routes: [[map_p(-10000.0,50.0),map_p(10000.0,50.0)]] },
+        edges: [SceneEdge { key: "long", source: 0, target: 1, dashed: true }]
+    }
+    let index = index_scene(scene.world,1.0)
+    let viewport = Viewport { width: 100.0, height: 100.0 }
+    let camera = Camera { x: 0.0, y: 0.0 }
+    let visible = visible_scene(index,scene,scene.world,camera,viewport)
+    assert visible.strokes.len() < 20 && visible.arrows.is_empty()
+    let matched = false
+    for stroke in visible.strokes {
+        if std.f64.abs(stroke.start.x+1.0) < 0.001 && std.f64.abs(stroke.end.x-6.0) < 0.001 { matched = true }
+    }
+    assert matched
+}

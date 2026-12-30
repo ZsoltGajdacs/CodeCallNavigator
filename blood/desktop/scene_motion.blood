@@ -1,0 +1,229 @@
+namespace ccn_desktop
+
+/// Opacities are in target scene order. Empty vectors mean a settled scene
+/// with full opacity. Departing geometry is paint-only and never hit tested.
+pub struct MotionFrame {
+    cards: Vec<f64> = []
+    routes: Vec<f64> = []
+    ghosts: Vec<GhostCard> = []
+    outgoing: Vec<GhostRoute> = []
+}
+
+pub struct GhostCard { key: str, label: str, bounds: Rect, opacity: f64 }
+pub struct GhostRoute { key: str, dashed: bool, points: Vec<Point>, opacity: f64 }
+
+@derive(Copy)
+priv struct CardTrack {
+    x: motion.Value
+    y: motion.Value
+    width: motion.Value
+    height: motion.Value
+    opacity: motion.Value
+}
+
+priv struct DepartingCard { key: str, label: str, bounds: Rect, opacity: motion.Value }
+
+@derive(Copy)
+priv struct CameraTrack {
+    x: motion.Value
+    y: motion.Value
+    zoom: motion.Value
+    shown: Camera
+    target: Camera
+}
+
+priv struct SceneMotion {
+    cards: Vec<CardTrack> = []
+    ghosts: Vec<DepartingCard> = []
+    routes: Vec<motion.Value> = []
+    outgoing: Vec<DepartingRoute> = []
+    camera: Option<CameraTrack> = .None
+    last: Option<u64> = .None
+}
+
+priv fn motion_active(state: SceneMotion) -> bool { !state.cards.is_empty() }
+
+priv fn interrupt_camera(mut state: SceneMotion) { state.camera = .None }
+
+priv fn motion_track(x: f64, target: f64) -> motion.Value {
+    motion.Value { x: x.to_f32(), v: 0.0, to: target.to_f32() }
+}
+
+// Rune's position and velocity tolerances are different. Use the SDK's
+// closed form and apply both thresholds before settling a channel.
+priv fn motion_step(mut value: motion.Value, dt: f32, mut active: bool) {
+    if !motion.moving(value) { return }
+    let pose = motion.sample(motion.Spring { duration: 0.30, bounce: 0.0 }, value.x, value.v, value.to, dt)
+    if !pose.x.is_finite() || !pose.v.is_finite() ||
+        (std.f32.abs(pose.x-value.to) < 0.01 && std.f32.abs(pose.v) < 0.02) {
+        value = motion.rest(value.to)
+        return
+    }
+    value.x = pose.x
+    value.v = pose.v
+    active = true
+}
+
+priv fn motion_camera(previous: Option<CameraTrack>, from: Camera, to: Camera) -> CameraTrack {
+    let tracks = CameraTrack {
+        x: motion_track(from.x, to.x), y: motion_track(from.y, to.y), zoom: motion_track(from.zoom, to.zoom)
+        shown: from, target: to
+    }
+    if previous is .Some(old) {
+        tracks.x.v = old.x.v
+        tracks.y.v = old.y.v
+        tracks.zoom.v = old.zoom.v
+    }
+    tracks
+}
+
+priv fn motion_camera_step(mut state: SceneMotion, mut cam: Camera, dt: f32, mut active: bool) {
+    let t = state.camera ?? return
+    // Navigation restore and manual framing transfer ownership immediately.
+    if cam.x != t.shown.x || cam.y != t.shown.y || cam.zoom != t.shown.zoom {
+        interrupt_camera(mut state)
+        return
+    }
+    motion_step(mut t.x, dt, mut active)
+    motion_step(mut t.y, dt, mut active)
+    motion_step(mut t.zoom, dt, mut active)
+    cam = Camera {
+        x: t.x.x.to_f64(), y: t.y.x.to_f64()
+        zoom: std.f64.clamp(t.zoom.x.to_f64(), 0.00000001, 3.0)
+    }
+    t.shown = cam
+    state.camera = .Some(t)
+}
+
+priv fn motion_bounds(t: CardTrack) -> Rect {
+    Rect { x: t.x.x.to_f64(), y: t.y.x.to_f64(), width: t.width.x.to_f64(), height: t.height.x.to_f64() }
+}
+
+priv fn motion_rects(cards: [CardTrack]) -> Vec<Rect> {
+    let bounds = Vec.with_capacity<Rect>(cards.len())
+    for card in cards { bounds.push(motion_bounds(card)) }
+    bounds
+}
+
+priv fn motion_card(origin: Rect, target: Rect, opacity: motion.Value) -> CardTrack {
+    CardTrack {
+        x: motion_track(origin.x, target.x), y: motion_track(origin.y, target.y)
+        width: motion_track(origin.width, target.width), height: motion_track(origin.height, target.height)
+        opacity
+    }
+}
+
+priv fn motion_retarget(old: CardTrack, target: Rect) -> CardTrack {
+    let t = old
+    motion.retarget(mut t.x, target.x.to_f32())
+    motion.retarget(mut t.y, target.y.to_f32())
+    motion.retarget(mut t.width, target.width.to_f32())
+    motion.retarget(mut t.height, target.height.to_f32())
+    motion.retarget(mut t.opacity, 1.0)
+    t
+}
+
+priv fn motion_ids(keys: [str]) -> Map<str,u64> {
+    let ids = Map.new<str,u64>()
+    for i in 0..keys.len() { ids.insert(keys[i].clone(), i) }
+    ids
+}
+
+priv fn motion_cards(mut state: SceneMotion, before: Scene, next: Scene, ids: Map<str,u64>) {
+    let old = motion_ids(before.keys)
+    let ghosts = Map.new<str,u64>()
+    for i in 0..state.ghosts.len() { ghosts.insert(state.ghosts[i].key.clone(), i) }
+    let nodes = Vec.with_capacity<CardTrack>(next.keys.len())
+    for i in 0..next.keys.len() {
+        let target = next.world.cards[i]
+        if old.lookup(next.keys[i]) is .Some(j) {
+            if j < state.cards.len() {
+                nodes.push(motion_retarget(state.cards[j], target))
+            } else {
+                nodes.push(motion_card(before.world.cards[j], target, motion.rest(1.0)))
+            }
+        } else if ghosts.lookup(next.keys[i]) is .Some(g) {
+            let opacity = state.ghosts[g].opacity
+            motion.retarget(mut opacity, 1.0)
+            nodes.push(motion_card(state.ghosts[g].bounds, target, opacity))
+        } else {
+            nodes.push(motion_card(target, target, motion_track(0.0, 1.0)))
+        }
+    }
+    let fading = Vec.new<DepartingCard>()
+    for i in 0..before.keys.len() {
+        if fading.len() >= 1500 { break }
+        if ids.contains(before.keys[i]) { continue }
+        let bounds = if i < state.cards.len() { motion_bounds(state.cards[i]) } else { before.world.cards[i] }
+        let opacity = if i < state.cards.len() { state.cards[i].opacity } else { motion.rest(1.0) }
+        motion.retarget(mut opacity, 0.0)
+        let label = if i < before.labels.len() { before.labels[i].clone() } else { "" }
+        fading.push(DepartingCard { key: before.keys[i].clone(), label, bounds, opacity })
+    }
+    for ghost in state.ghosts {
+        if fading.len() >= 1500 { break }
+        if !ids.contains(ghost.key) { fading.push(ghost.clone()) }
+    }
+    state.ghosts = move fading
+    state.cards = move nodes
+}
+
+// Both scenes hold layout targets. On interruption the existing tracks own
+// the displayed values and velocities, including positions of route ports.
+priv fn transition(mut state: SceneMotion, previous: Scene, next: Scene, from: Camera, to: Camera, reduced: bool) {
+    if reduced || previous.keys.is_empty() || next.keys.is_empty() {
+        state = SceneMotion {}
+        return
+    }
+    let ids = motion_ids(next.keys)
+    motion_routes(mut state, previous, next, ids)
+    motion_cards(mut state, previous, next, ids)
+    state.camera = .Some(motion_camera(state.camera, from, to))
+}
+
+priv fn motion_card_step(mut t: CardTrack, dt: f32, mut active: bool) {
+    motion_step(mut t.x, dt, mut active)
+    motion_step(mut t.y, dt, mut active)
+    motion_step(mut t.width, dt, mut active)
+    motion_step(mut t.height, dt, mut active)
+    motion_step(mut t.opacity, dt, mut active)
+}
+
+priv fn motion_elapsed(last: Option<u64>, now: u64) -> f32 {
+    let time = last ?? return 1.0/60.0
+    if now <= time { return 0.0 }
+    std.num.min(now-time, 100u64).to_f32()/1000.0
+}
+
+priv fn tick_scene(mut state: SceneMotion, target: Scene, mut camera: Camera, now_ms: u64) -> WorldGeometry {
+    if !motion_active(state) { return target.world.clone() }
+    let dt = motion_elapsed(state.last, now_ms)
+    state.last = .Some(now_ms)
+    let active = false
+    motion_camera_step(mut state, mut camera, dt, mut active)
+    for i in 0..state.cards.len() { motion_card_step(mut state.cards[i], dt, mut active) }
+    for i in 0..state.ghosts.len() { motion_step(mut state.ghosts[i].opacity, dt, mut active) }
+    for i in 0..state.routes.len() { motion_step(mut state.routes[i], dt, mut active) }
+    for i in 0..state.outgoing.len() { motion_step(mut state.outgoing[i].opacity, dt, mut active) }
+    if !active {
+        if state.camera is .Some(t) { camera = t.target }
+        state = SceneMotion {}
+        return target.world.clone()
+    }
+    let cards = motion_rects(state.cards)
+    let routes = motion_adjusted(target, cards)
+    WorldGeometry { size: target.world.size, cards, routes, areas: target.world.areas.clone() }
+}
+
+priv fn motion_alpha(value: motion.Value) -> f64 { std.f64.clamp(value.x.to_f64(), 0.0, 1.0) }
+
+priv fn motion_frame(state: SceneMotion) -> MotionFrame {
+    let frame = MotionFrame {}
+    for card in state.cards { frame.cards.push(motion_alpha(card.opacity)) }
+    for route in state.routes { frame.routes.push(motion_alpha(route)) }
+    for g in state.ghosts {
+        frame.ghosts.push(GhostCard { key: g.key.clone(), label: g.label.clone(), bounds: g.bounds, opacity: motion_alpha(g.opacity) })
+    }
+    for route in state.outgoing { frame.outgoing.push(motion_outgoing(route, state.cards)) }
+    frame
+}

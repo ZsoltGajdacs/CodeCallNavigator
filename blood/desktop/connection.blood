@@ -43,6 +43,7 @@ pub struct ConnectionPage {
     architecture: Option<ArchitectureReport> = .None
 }
 priv struct ConnectionRequest {
+    metrics: LayoutMetrics = LayoutMetrics {}
     navigation: SavedNavigation
     search: Option<str> = .None
     offset: u64 = 0
@@ -114,7 +115,9 @@ priv fn query_connections(mut client: QueryClient, request: ConnectionRequest, c
                 if area.key == key { depth = nav.boundaries.depth ?? page.canvas.projection.nodes.len() }
             }
         }
-        arrange_connection(mut page.canvas, request.selected, depth, nav.camera.zoom)?
+        if !entry && page.canvas.overview {
+            arrange_measured(mut page.canvas, request.selected, depth, nav.camera.zoom, request.metrics)?
+        }
     }
     for i in 0..page.rows.len() {
         if cancelled() { fail job_stopped() }

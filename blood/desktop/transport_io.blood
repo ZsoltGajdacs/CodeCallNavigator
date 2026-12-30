@@ -28,6 +28,7 @@ priv fn run_transport(handle: u64, command: str, move input: Vec<u8>, start: u64
     let sent = 0u64
     let scratch = Vec.filled<u8>(65536, 0)
     let output = std.bytes.Bytes.new()
+    let error_bytes = 0u64
     let diagnostic = std.bytes.Bytes.new()
     loop {
         transport_active(start, timeout_ms, cancelled)?
@@ -36,6 +37,10 @@ priv fn run_transport(handle: u64, command: str, move input: Vec<u8>, start: u64
         if session && status >= 0 { fail transport_error("CLI query session exited ($status)") }
         let err = Processes.io(handle, 2, mut scratch)
         if err < -1 { fail transport_error("Cannot read CLI diagnostic") }
+        if command == "dot" && err > 0 {
+            error_bytes += err.to_u64()
+            if error_bytes > 65536 { fail ClientError { kind: .Limit, message: "Graphviz diagnostics exceed 64 KiB" } }
+        }
         if err > 0 && diagnostic.len() < 4096 {
             let count = std.num.min(err.to_u64(), 4096 - diagnostic.len())
             diagnostic.push_bytes(scratch[..count])

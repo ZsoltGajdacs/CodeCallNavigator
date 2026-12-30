@@ -27,13 +27,13 @@ test "open, reload and analysis share the same epoch barrier even after A B A" {
     let a = job_context("/a", "initial")?
     let b = job_context("/b", "next")?
     install_example(mut desk, a)?
-    let late = schedule(mut desk, "cli", a, .Layout)?
+    let late = schedule(mut desk, "cli", a, .Project(projection_request(desk)))?
     let old = schedule(mut desk, "cli", a, .Preview("/a/main.ts"))?
     let superseded = schedule(mut desk, "cli", a, .Analyze([]))?
     install_example(mut desk, b)?
     install_example(mut desk, a)?
     let revision = desk.revision
-    assert !deliver(mut desk, Completion { job: late, result: .Ok(.Layout(LayoutSize { width: 40.0, height: 50.0 })) })
+    assert !deliver(mut desk, Completion { job: late, result: .Ok(.Projected(Projection {}, Scene {})) })
     assert !deliver(mut desk, Completion { job: old, result: .Err(protocol("old preview")) })
     assert !deliver(mut desk, Completion { job: superseded, result: .Ok(.Adopt(loaded_example(b)?)) })
     assert desk.revision == revision && desk.layout.is_none() && desk.saved == .Some(a.clone())
@@ -76,10 +76,10 @@ test "obsolete preview and layout cannot change a newer selection or camera" {
     let first = schedule(mut desk, "cli", a, .Preview("/a/first"))?
     let newer = schedule(mut desk, "cli", a, .Preview("/a/new"))?
     assert !deliver(mut desk, Completion { job: first, result: .Err(protocol("cancelled")) })
-    let layout = schedule(mut desk, "cli", a, .Layout)?
+    let layout = schedule(mut desk, "cli", a, .Project(projection_request(desk)))?
     assert dispatch(mut desk, .Pan(9.0, 0.0))
-    assert !deliver(mut desk, Completion { job: layout, result: .Ok(.Layout(LayoutSize { width: 15.0, height: 12.0 })) })
     assert dispatch(mut desk, .Inspect("z"))
+    assert !deliver(mut desk, Completion { job: layout, result: .Ok(.Projected(Projection {}, Scene {})) })
     assert !deliver(mut desk, Completion { job: newer, result: .Err(protocol("cancelled")) })
     assert desk.camera.x == 33.0 && desk.layout.is_none()
 }
@@ -98,7 +98,7 @@ test "cancel, failure and shutdown preserve the last accepted graph and save add
     let final_job = schedule(mut desk, "cli", other, .Open)?
     shutdown(mut desk)
     assert !deliver(mut desk, Completion { job: final_job, result: .Ok(.Adopt(loaded_example(other)?)) })
-    assert (try schedule(mut desk, "cli", prior, .Layout)).is_err()
+    assert (try schedule(mut desk, "cli", prior, .Project(projection_request(desk)))).is_err()
     assert !dispatch(mut desk, .Open("/c")) && desk.saved == .Some(prior.clone())
 }
 

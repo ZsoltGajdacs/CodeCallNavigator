@@ -94,6 +94,37 @@ class DesktopProjection(SavedQuery, unittest.TestCase):
                         self.assertIn(key, (self.group(member, 'project'), self.group(member, 'class')))
             self.assertEqual(represented, total)
 
+    def test_graphviz_geometry_and_timeout(self):
+        import math
+        nodes = [node(i, f'C{i}') for i in range(5)]
+        self.load(nodes, [link(0, 0), link(0, 1), link(0, 1, 'possible'), link(1, 2), link(2, 0)])
+        expanded = [self.group('m0000', 'project')] + [self.group(n['id'], 'class') for n in nodes]
+        nav = dict(expanded=expanded, filter=dict(version=2, include_tests=True,
+                   relationship_kinds=['call'], target_resolutions=['direct', 'possible']))
+        rust = self.probe.parents[1] / 'release/examples/desktop_projection_reference'
+        expected, = self.reports([rust], [self.snapshot, dict(nav, geometry=True)])
+        self.assertEqual(len(expected[1]), 5)
+        self.assertEqual(len(expected[2]), 5)
+
+        def compare(a, b):
+            if isinstance(a, list):
+                self.assertEqual(len(a), len(b), (a, b))
+                for x, y in zip(a, b, strict=True):
+                    compare(x, y)
+            else:
+                self.assertTrue(math.isclose(a, b, abs_tol=0.01), (a, b))
+
+        for engine in (self.reference, self.engine):
+            command = [self.probe.with_name('desktop-probe'), 'projection', engine,
+                       self.project, self.generation]
+            request = dict(navigation=nav, grouping='hierarchy', deadline=15000)
+            normal, failed, recovered = self.reports(command, [request, dict(request, deadline=0), request])
+            self.assertIsInstance(normal, list, normal)
+            with self.subTest(engine=engine, geometry=(normal, expected)):
+                compare(normal, expected)
+            self.assertEqual(failed['error']['code'], 'timeout')
+            self.assertEqual(normal, recovered)
+
     def test_directed_focus_paths_and_group_expansion(self):
         # 1 is equidistant on both sides of 0. 2 is nearer on the outgoing
         # side. 5 is only reachable by reversing direction halfway through.

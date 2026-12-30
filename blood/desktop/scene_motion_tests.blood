@@ -1,0 +1,64 @@
+namespace ccn_desktop
+
+priv fn motion_example(key: str, shift: f64, width: f64) -> Scene {
+    Scene {
+        keys: ["left", key.clone()], labels: ["Left", "Right"]
+        edges: [SceneEdge { key: key.clone(), source: 0, target: 1, dashed: true }]
+        world: WorldGeometry {
+            cards: [
+                Rect { x: shift, y: 0.0, width, height: 50.0 },
+                Rect { x: 400.0, y: 0.0, width: 100.0, height: 50.0 }
+            ],
+            routes: [[Point { x: shift+width, y: 25.0 }, Point { x: 300.0, y: 25.0 },
+                Point { x: 320.0, y: 25.0 }, Point { x: 400.0, y: 25.0 }]]
+        }
+    }
+}
+
+test "springs preserve relative ports, fade departing routes and resume the same cards on interruption" {
+    let a = motion_example("old", 0.0, 100.0)
+    let b = motion_example("new", 100.0, 150.0)
+    let state = SceneMotion {}
+    let c = Camera {}
+    transition(mut state, a, b, c, Camera { x: 124.0 }, false)
+    let shown = tick_scene(mut state, b, mut c, 100)
+    let f = motion_frame(state)
+    let x = shown.cards[0].x
+    assert x > 4.0 && x < 6.0 && c.x > 28.0 && c.x < 30.0
+    assert f.ghosts.len() == 1 && f.ghosts[0].key == "old" && f.ghosts[0].label == "Right"
+    assert f.cards[0] == 1.0 && f.cards[1] > 0.0 && f.cards[1] < 1.0
+    assert f.routes[0] == f.cards[1] && f.outgoing[0].opacity == f.ghosts[0].opacity
+    assert f.outgoing[0].dashed && f.outgoing[0].opacity > 0.9
+    let port = x+shown.cards[0].width
+    assert std.f64.abs(shown.routes[0][0].x-port) < 0.0001
+    assert std.f64.abs(f.outgoing[0].points[0].x-port) < 0.0001
+    transition(mut state, b, a, c, c, false)
+    let again = tick_scene(mut state, a, mut c, 100)
+    assert again.cards[0].x == x
+    assert motion_frame(state).cards[1] == f.ghosts[0].opacity
+    interrupt_camera(mut state)
+    c.x = 700.0
+    let returning = tick_scene(mut state, a, mut c, 116)
+    assert returning.cards[0].x > x && c.x == 700.0
+    for i in 0..30 { let _ = tick_scene(mut state, a, mut c, 200+i*100) }
+    assert !motion_active(state) && motion_frame(state).outgoing.is_empty() && c.x == 700.0
+}
+
+test "manual framing takes over while rerouted edges crossfade with bounded time steps" {
+    let a = motion_example("same", 0.0, 100.0)
+    let b = motion_example("same", 100.0, 100.0)
+    let state = SceneMotion {}
+    let c = Camera {}
+    transition(mut state, a, b, c, Camera { zoom: 2.0 }, false)
+    let _ = tick_scene(mut state, b, mut c, 1)
+    c.zoom = 0.7
+    let shown = tick_scene(mut state, b, mut c, 10000)
+    assert c.zoom == 0.7 && motion_active(state)
+    assert shown.cards[0].x > 60.0 && shown.cards[0].x < 80.0
+    let f = motion_frame(state)
+    assert f.cards[1] == 1.0 && f.outgoing.len() == 1 && f.routes[0] < 1.0
+    transition(mut state, b, a, c, c, true)
+    assert !motion_active(state) && motion_frame(state).ghosts.is_empty()
+    transition(mut state, Scene {}, b, c, c, false)
+    assert !motion_active(state)
+}

@@ -1,0 +1,118 @@
+namespace ccn_desktop
+
+pub struct LabelMetrics { key: str, text: TextMetrics }
+pub struct LayoutMetrics {
+    labels: Vec<LabelMetrics> = []
+    scale: f64 = 1.0
+}
+pub struct WorldGeometry {
+    size: LayoutSize = LayoutSize { width: 400.0, height: 300.0 }
+    cards: Vec<Rect> = []
+    routes: Vec<Vec<Point>> = []
+    areas: Vec<Rect> = []
+}
+pub struct Scene {
+    focus: Option<Rect> = .None
+    labels: Vec<str> = []
+    overview: bool = false
+    compact: bool = false
+    world: WorldGeometry = WorldGeometry {}
+    keys: Vec<str> = []
+    edges: Vec<SceneEdge> = []
+    areas: Vec<str> = []
+}
+pub struct SceneEdge {
+    key: str
+    source: u64
+    target: u64
+    dashed: bool = false
+}
+@derive(Copy)
+pub struct Viewport {
+    width: f64
+    height: f64
+    scale: f64 = 1.0
+    inset_x: f64 = 0.0
+    inset_y: f64 = 0.0
+}
+
+priv fn projected_scene(view: Projection, move world: WorldGeometry, areas: [Area], overview: bool) -> Scene {
+    let scene = Scene { world: move world, overview }
+    for card in view.nodes {
+        scene.keys.push(card.key.clone())
+        scene.labels.push(card.label.clone())
+    }
+    let focused = Set.new<str>()
+    for key in view.focus_keys { focused.insert(key.clone()) }
+    for i in 0..scene.keys.len() {
+        if focused.contains(scene.keys[i]) {
+            let r = scene.world.cards[i]
+            scene.focus = if scene.focus is .Some(bounds) { .Some(scene_union(bounds, r)) } else { .Some(r) }
+        }
+    }
+    for area in areas { scene.areas.push(area.key.clone()) }
+    let counts = Map.new<str,u64>()
+    for edge in view.edges {
+        let pair = saved_group_key([scene.keys[edge.source].clone(), scene.keys[edge.target].clone(),
+            saved_relationship(edge.kind), saved_resolution(edge.resolution)])
+        let ordinal = counts.lookup(pair) ?? 0
+        counts.insert(pair.clone(), ordinal+1)
+        scene.edges.push(SceneEdge { key: "$pair/$ordinal", source: edge.source, target: edge.target,
+            dashed: edge.resolution != .Direct })
+    }
+    scene
+}
+
+priv fn boundary_scene(canvas: ConnectionCanvas) -> Scene fails { ClientError } {
+    let geom = canvas.geometry
+    let world = WorldGeometry { size: LayoutSize { width: geom.width, height: geom.height } }
+    if canvas.template == .CallMap {
+        let scene = Scene { overview: true, compact: true }
+        for item in geom.endpoints {
+            world.cards.push(item.bounds)
+            scene.keys.push(item.key.clone())
+            scene.labels.push(item.name.clone())
+        }
+        for route in geom.routes {
+            let key = saved_group_key([scene.keys[route.source].clone(), scene.keys[route.target].clone()])
+            scene.edges.push(SceneEdge { key, source: route.source, target: route.target, dashed: !route.direct })
+            world.routes.push(route.points.clone())
+        }
+        scene.world = move world
+        return scene
+    }
+    world.cards = geom.cards.clone()
+    world.routes = geom.links.clone()
+    world.areas = Vec.filled<Rect>(canvas.areas.len(), map_rect(0.0,0.0))
+    for item in geom.endpoints {
+        if item.area is .Some(i) {
+            if i >= world.areas.len() { fail protocol("Unknown boundary geometry") }
+            world.areas[i] = item.bounds
+        }
+    }
+    projected_scene(canvas.projection, move world, canvas.areas, true)
+}
+
+priv fn prepare_connections(mut client: QueryClient, request: ConnectionRequest,
+    cancelled: () -> bool) -> Output needs { Processes } fails { ClientError } {
+    let page = query_connections(mut client, request, cancelled)?
+    let canvas = std.mem.replace(mut page.canvas, ConnectionCanvas {})
+    let scene = if !canvas.entry && canvas.overview {
+        boundary_scene(canvas)?
+    } else {
+        measure_projection(mut canvas.projection, request.metrics)?
+        let world = layout_projection(canvas.projection, true, canvas.overview, canvas.areas, cancelled)?
+        projected_scene(canvas.projection, move world, canvas.areas, canvas.overview)
+    }
+    page.canvas = move canvas
+    .Connected(move page, move scene)
+}
+
+priv fn prepare_project(mut client: QueryClient, request: ProjectionRequest, metrics: LayoutMetrics,
+    cancelled: () -> bool) -> Output needs { Processes } fails { ClientError } {
+    let view = query_projection(mut client, request, cancelled)?
+    measure_projection(mut view, metrics)?
+    let world = layout_projection(view, false, false, [], cancelled)?
+    let scene = projected_scene(view, move world, [], false)
+    .Projected(move view, move scene)
+}

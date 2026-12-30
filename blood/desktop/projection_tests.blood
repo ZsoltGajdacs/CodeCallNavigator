@@ -14,7 +14,7 @@ test "selection cancels stale projection and refresh preserves grouping history"
     assert dispatch(mut desk, .Forward) && desk.grouping == .Method
     let old = schedule(mut desk, "cli", a, .Project(projection_request(desk)))?
     assert dispatch(mut desk, .Inspect("a"))
-    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Projected(Projection {})) })
+    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Projected(Projection {}, Scene {})) })
 }
 
 test "drill down restores camera filter selection endpoints and expansion even across refresh" {
@@ -51,7 +51,7 @@ test "paging restores the prior page and stale results cannot displace a later p
     desk.projection = .Some(Projection { pages: 4 })
     assert !dispatch(mut desk, .Project(.Page(4)))
     assert dispatch(mut desk, .Project(.Page(3)))
-    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Projected(Projection {})) })
+    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Projected(Projection {}, Scene {})) })
     assert desk.navigation.page == 3 && desk.projection.is_none()
     assert dispatch(mut desk, .Back) && desk.navigation.page == 0
     assert dispatch(mut desk, .Forward) && desk.navigation.page == 3

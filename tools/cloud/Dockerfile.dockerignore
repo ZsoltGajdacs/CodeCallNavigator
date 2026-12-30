@@ -3,6 +3,7 @@
 !tools/cloud/
 !tools/cloud/Dockerfile
 !tools/setup-blood-environment.sh
+!tools/release-sources.lock.json
 !requirements-verification.txt
 !Cargo.lock
 !crates/

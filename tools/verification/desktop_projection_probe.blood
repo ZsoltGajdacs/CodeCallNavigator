@@ -48,7 +48,23 @@ priv fn probe_projection(mut client: QueryClient, text: str) -> str needs { Proc
     }
     let request = ProjectionRequest { navigation: nav, grouping }
     let page = query_projection(mut client, request, { => false })?
+    if saved_value<u64>(doc.root(), "deadline") is .Some(limit) {
+        let geometry = layout_projection_deadline(page, false, false, [], limit, { => false })?
+        return probe_geometry(geometry)
+    }
     projection_facts(page)
+}
+
+priv fn probe_geometry(geometry: WorldGeometry) -> str {
+    let cards = Vec.new<str>()
+    let routes = Vec.new<str>()
+    for r in geometry.cards { cards.push("[${r.x},${r.y},${r.width},${r.height}]") }
+    for route in geometry.routes {
+        let points = Vec.new<str>()
+        for p in route { points.push("[${p.x},${p.y}]") }
+        routes.push("[${std.text.join(points, ",")}]")
+    }
+    "[[${geometry.size.width},${geometry.size.height}],[${std.text.join(cards, ",")}],[${std.text.join(routes, ",")}]]"
 }
 
 priv fn probe_connections(mut client: QueryClient, row: std.json.DocNode, nav: SavedNavigation)

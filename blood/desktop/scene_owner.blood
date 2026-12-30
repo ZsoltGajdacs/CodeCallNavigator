@@ -1,0 +1,228 @@
+namespace ccn_desktop
+
+pub enum CanvasAction {
+    Viewport(Viewport), Measure(LayoutMetrics), Retry, Fit, Center(u64),
+    Zoom(Point, f64), Wheel(Point, f64), BeginDrag, Drag(Point), EndDrag(bool),
+    Reduced(bool), Tick(u64),
+}
+
+priv struct CanvasState {
+    view: Viewport = Viewport { width: 0.0, height: 0.0 }
+    metrics: LayoutMetrics = LayoutMetrics {}
+    scene: Scene = Scene {}
+    shown: WorldGeometry = WorldGeometry {}
+    index: SceneIndex = SceneIndex {}
+    visible: VisibleScene = VisibleScene {}
+    index_builds: u64 = 0
+    revision: u64 = 0
+    pending: bool = false
+    previous: Option<Projection> = .None
+    previous_connection: Option<ConnectionPage> = .None
+    motion: SceneMotion = SceneMotion {}
+    now: u64 = 0
+    reduced: bool = false
+    drag: Option<Camera> = .None
+}
+
+pub struct CanvasFrame {
+    viewport: Viewport
+    keys: Vec<str>
+    labels: Vec<str>
+    geometry: WorldGeometry
+    visible: VisibleScene
+    animation: MotionFrame
+    active: bool
+    pending: bool
+    revision: u64
+}
+
+priv fn canvas_frame(state: CanvasState) -> CanvasFrame {
+    CanvasFrame { viewport: state.view, keys: state.scene.keys.clone(), labels: state.scene.labels.clone(),
+        geometry: state.shown.clone(), visible: state.visible.clone(), animation: motion_frame(state.motion),
+        active: motion_active(state.motion), pending: state.pending, revision: state.revision }
+}
+
+priv fn reset_scene(mut desk: Desktop) {
+    let view = desk.canvas.view
+    let reduced = desk.canvas.reduced
+    let now = desk.canvas.now
+    desk.canvas = CanvasState { view, reduced, now }
+    desk.layout = .None
+    desk.projection = .None
+    desk.connection = .None
+}
+
+priv fn update_visibility(mut state: CanvasState, camera: Camera, changed: bool) {
+    if changed || state.index.zoom != camera.zoom {
+        state.index = index_scene(state.shown, camera.zoom)
+        state.index_builds += 1
+    }
+    state.visible = visible_scene(state.index, state.scene, state.shown, camera, state.view)
+    state.revision += 1
+}
+
+pub fn canvas_hit(desk: Desktop, point: Point) -> Option<SceneHit> {
+    if desk.canvas.pending || desk.projection_error.is_some() || desk.pane != .Graph { return .None }
+    scene_hit(desk.canvas.index, desk.canvas.shown, desk.camera, desk.canvas.view, point)
+}
+
+priv fn advance_canvas(mut state: CanvasState, mut camera: Camera) {
+    state.shown = tick_scene(mut state.motion, state.scene, mut camera, state.now)
+    update_visibility(mut state, camera, true)
+}
+
+priv fn fit_target(view: Viewport, scene: Scene, file: bool) -> Camera {
+    let fit = fit_scene(view, scene.world.size, scene.overview)
+    let .Some(bounds) = scene.focus else { return fit }
+    if file { fit = fit_scene(view, LayoutSize { width: bounds.width, height: bounds.height }, false) }
+    camera_center(fit, view, bounds)
+}
+
+priv fn reject_scene(mut desk: Desktop, move reason: ClientError) {
+    desk.projection_error = .Some(move reason)
+    desk.canvas.pending = false
+}
+
+priv fn refresh_labels(mut desk: Desktop) {
+    if !desk.canvas.scene.compact { return }
+    let page = desk.connection.take() ?? return
+    for i in 0..page.canvas.geometry.routes.len() {
+        map_label_visibility(mut page.canvas.geometry.routes[i], desk.camera.zoom, desk.canvas.shown.cards)
+    }
+    desk.connection = .Some(move page)
+}
+
+priv fn install_scene(mut desk: Desktop, move next: Scene) {
+    let target = desk.camera
+    if desk.auto_fit && desk.canvas.view.width > 0.0 {
+        target = fit_target(desk.canvas.view, next, desk.navigation.focus_target is .Some(.FileClasses(_)))
+    }
+    let snap = desk.canvas.reduced || desk.canvas.scene.overview || next.overview || !desk.canvas.scene.areas.is_empty() || !next.areas.is_empty()
+    transition(mut desk.canvas.motion, desk.canvas.scene, next, desk.camera, target, snap)
+    desk.layout = .Some(next.world.size)
+    desk.canvas.previous = .None
+    desk.canvas.previous_connection = .None
+    desk.canvas.scene = move next
+    desk.canvas.pending = false
+    if motion_active(desk.canvas.motion) {
+        advance_canvas(mut desk.canvas, mut desk.camera)
+    } else {
+        desk.camera = target
+        desk.canvas.shown = desk.canvas.scene.world.clone()
+        update_visibility(mut desk.canvas, desk.camera, true)
+        refresh_labels(mut desk)
+    }
+}
+
+priv fn same_metrics(a: LayoutMetrics, b: LayoutMetrics) -> bool {
+    if a.scale != b.scale || a.labels.len() != b.labels.len() { return false }
+    for i in 0..a.labels.len() {
+        let x = a.labels[i]
+        let y = b.labels[i]
+        if x.key != y.key || x.text.width != y.text.width || x.text.ascent != y.text.ascent ||
+            x.text.descent != y.text.descent { return false }
+    }
+    true
+}
+
+priv fn manual_camera(mut desk: Desktop, next: Camera) -> bool {
+    if !next.x.is_finite() || !next.y.is_finite() || !next.zoom.is_finite() || next.zoom <= 0.0 { return false }
+    interrupt_camera(mut desk.canvas.motion)
+    desk.auto_fit = false
+    desk.camera = next
+    if next.zoom != desk.canvas.index.zoom { refresh_labels(mut desk) }
+    update_visibility(mut desk.canvas, next, false)
+    true
+}
+
+priv fn pan_canvas(mut desk: Desktop, x: f64, y: f64) -> bool {
+    let camera = camera_drag(desk.camera, Point { x, y }, false)
+    manual_camera(mut desk, camera)
+}
+
+priv fn valid_viewport(view: Viewport) -> bool {
+    view.width > 0.0 && view.height > 0.0 && view.scale > 0.0 &&
+        ((view.inset_x+view.width)*view.scale).is_finite() && ((view.inset_y+view.height)*view.scale).is_finite()
+}
+
+priv fn canvas_action(mut desk: Desktop, action: CanvasAction) -> bool {
+    let view = desk.canvas.view
+    let overview = desk.canvas.scene.overview
+    let camera = desk.camera
+    match action {
+        .Viewport(next) => {
+            if !valid_viewport(next) { return false }
+            desk.canvas.view = next
+            if next.scale != view.scale && !desk.canvas.metrics.labels.is_empty() {
+                desk.canvas.metrics = LayoutMetrics { scale: next.scale }
+                invalidate_projection(mut desk)
+            }
+            if desk.auto_fit && desk.layout.is_some() {
+                interrupt_camera(mut desk.canvas.motion)
+                desk.camera = fit_target(next, desk.canvas.scene, desk.navigation.focus_target is .Some(.FileClasses(_)))
+            }
+            if desk.camera.zoom != desk.canvas.index.zoom { refresh_labels(mut desk) }
+            update_visibility(mut desk.canvas, desk.camera, false)
+        },
+        .Measure(metrics) => {
+            if !metrics.scale.is_finite() || metrics.scale <= 0.0 || same_metrics(desk.canvas.metrics, metrics) { return false }
+            invalidate_projection(mut desk)
+            desk.canvas.metrics = metrics.clone()
+        },
+        .Retry => {
+            if desk.projection_error.is_none() { return false }
+            desk.projection_error = .None
+            desk.canvas.pending = true
+        },
+        .Reduced(reduced) => {
+            desk.canvas.reduced = reduced
+            if reduced && motion_active(desk.canvas.motion) {
+                if desk.canvas.motion.camera is .Some(track) { desk.camera = track.target }
+                desk.canvas.motion = SceneMotion {}
+                desk.canvas.shown = desk.canvas.scene.world.clone()
+                update_visibility(mut desk.canvas, desk.camera, true)
+            }
+        },
+        .Tick(now) => {
+            if now < desk.canvas.now || !motion_active(desk.canvas.motion) { return false }
+            desk.canvas.now = now
+            advance_canvas(mut desk.canvas, mut desk.camera)
+        },
+        .Fit => {
+            let .Some(size) = desk.layout else { return false }
+            if !valid_viewport(view) { return false }
+            desk.auto_fit = true
+            interrupt_camera(mut desk.canvas.motion)
+            desk.camera = fit_scene(view, size, overview)
+            if desk.camera.zoom != desk.canvas.index.zoom { refresh_labels(mut desk) }
+            update_visibility(mut desk.canvas, desk.camera, false)
+        },
+        .Center(i) => {
+            if !valid_viewport(view) || i >= desk.canvas.shown.cards.len() { return false }
+            let target = camera_center(camera, view, desk.canvas.shown.cards[i])
+            return manual_camera(mut desk, target)
+        },
+        .Zoom(at, factor) => {
+            if !factor.is_finite() || factor <= 0.0 { return false }
+            return manual_camera(mut desk, camera_zoom(camera, at, factor, overview))
+        },
+        .Wheel(at, delta) => {
+            if !delta.is_finite() { return false }
+            return manual_camera(mut desk, camera_wheel(camera, at, delta, overview))
+        },
+        .BeginDrag => {
+            if desk.canvas.drag.is_some() { return false }
+            interrupt_camera(mut desk.canvas.motion)
+            desk.canvas.drag = .Some(camera)
+        },
+        .Drag(delta) => {
+            let .Some(origin) = desk.canvas.drag else { return false }
+            return manual_camera(mut desk, camera_drag(origin, delta, false))
+        },
+        .EndDrag(cancelled) => {
+            let origin = desk.canvas.drag.take() ?? return false
+            if cancelled { return manual_camera(mut desk, origin) }
+        },
+    }
+    true
+}

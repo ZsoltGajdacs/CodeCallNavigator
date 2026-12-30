@@ -23,7 +23,7 @@ priv fn connection_request(desk: Desktop) -> ConnectionRequest {
     let point = projection_request(desk)
     let state = point.connections
     let entries = desk.here.mode == .EntryPoints
-    ConnectionRequest { navigation: move point.navigation, selected: state.selected.clone(),
+    ConnectionRequest { metrics: desk.canvas.metrics.clone(), navigation: move point.navigation, selected: state.selected.clone(),
         search: state.search.clone(), offset: state.offset, count: state.count,
         first: if entries { state.entry_first } else { state.boundary_first } }
 }
@@ -37,6 +37,13 @@ priv fn save_overview(mut nav: SavedNavigation) {
 priv fn overview_camera(nav: SavedNavigation) -> Camera {
     if nav.location.mode == .EntryPoints { return nav.entries.camera ?? Camera {} }
     nav.boundaries.camera ?? Camera {}
+}
+
+priv fn needs_overview_fit(nav: SavedNavigation) -> bool {
+    if connection_detail(nav) || connection_listing(nav) { return false }
+    match nav.location.mode {
+        .Project => false, .EntryPoints => nav.entries.camera.is_none(), .Boundaries => nav.boundaries.camera.is_none(),
+    }
 }
 
 priv fn change_mode(mut desk: Desktop, mode: Mode) {
@@ -69,6 +76,7 @@ priv fn change_mode(mut desk: Desktop, mode: Mode) {
         else if connection_detail(nav) { Camera {} } else { overview_camera(nav) }
     remember_location(mut desk)
     restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping, connections: move next.connections })
+    desk.auto_fit = needs_overview_fit(desk.navigation)
 }
 
 priv fn clear_connection_detail(mut nav: SavedNavigation) {
@@ -198,7 +206,7 @@ priv fn connection_action(mut desk: Desktop, action: ConnectionAction) -> bool {
     }
     if remember { remember_location(mut desk) }
     restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping, connections: move state })
-    if action is .Depth(_) || action is .Style(_) || action is .Open(_) { desk.auto_fit = true }
+    if action is .Depth(_) || action is .Style(_) || action is .Open(_) || needs_overview_fit(desk.navigation) { desk.auto_fit = true }
     true
 }
 

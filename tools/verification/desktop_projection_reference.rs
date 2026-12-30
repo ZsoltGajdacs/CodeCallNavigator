@@ -188,11 +188,23 @@ fn main() -> Result<()> {
             println!("{}", connection_facts(&graph, &row)?);
             continue;
         }
+        let geometry = row.get("geometry").is_some();
         let navigation: Navigation = serde_json::from_value(row)?;
         let request = navigation.request(&graph)?;
         let selection = projection::fixture_selection(&graph, &request);
         let view = projection::project_prepared(&graph, &request, selection);
-        println!("{}", facts(view));
+        if geometry {
+            let layout = projection::layout(view, std::path::Path::new("dot"))?;
+            let cards: Vec<_> = layout
+                .nodes
+                .iter()
+                .map(|n| [n.position[0], n.position[1], n.size[0], n.size[1]])
+                .collect();
+            let routes: Vec<_> = layout.edges.iter().map(|e| &e.points).collect();
+            println!("{}", json!([layout.size, cards, routes]));
+        } else {
+            println!("{}", facts(view));
+        }
     }
     Ok(())
 }

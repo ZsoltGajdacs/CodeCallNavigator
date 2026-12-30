@@ -106,14 +106,15 @@ priv fn probe_refresh(mut desk: Desktop, workers: Workers, projects: ProbeProjec
 priv fn probe_concurrent(mut desk: Desktop, workers: Workers, projects: ProbeProjects, previous: Descriptor, path: str)
     needs { Processes } fails { ClientError } {
     probe_submit(workers.preview, schedule(mut desk, projects.engine, previous, .Preview(path.clone()))?)?
-    probe_submit(workers.layout, schedule(mut desk, projects.engine, previous, .Layout)?)?
+    probe_submit(workers.layout, schedule(mut desk, projects.engine, previous, .Project(projection_request(desk)))?)?
     probe_analysis(mut desk, workers, projects, previous)?
     let preview = probe_success(workers.preview)?
     let layout = probe_success(workers.layout)?
     let refresh = probe_success(workers.foreground)?
     let .Ok(.Preview(text)) = preview.result else { fail protocol("Missing live preview") }
     if text.file != path || !text.content.contains("function leaf") { fail protocol("Wrong preview source") }
-    let .Ok(.Layout(size)) = layout.result else { fail protocol("Missing graph layout") }
+    let .Ok(.Projected(_, scene)) = layout.result else { fail protocol("Missing graph layout") }
+    let size = scene.world.size
     if size.width <= 0.0 || size.height <= 0.0 { fail protocol("Empty graph layout") }
     if !receive_job(mut desk, workers, move refresh) { fail protocol("Analysis result rejected") }
     let revision = desk.revision

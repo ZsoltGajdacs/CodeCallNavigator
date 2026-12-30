@@ -1,0 +1,53 @@
+namespace ccn_desktop
+
+test "hits use interpolated bounds with topmost card and nearest painted route" {
+    let scene = scene_fixture()
+    let camera = Camera { x: 0.0, y: 0.0 }
+    let view = Viewport { width: 70.0, height: 50.0 }
+    let world = scene.world.clone()
+    world.cards[0].x = 50.0
+    let index = index_scene(world,1.0)
+    assert scene_hit(index,world,camera,view,map_p(9.0,9.0)) == .Some(.Edge(0))
+    assert scene_hit(index,world,camera,view,map_p(15.0,15.0)) == .Some(.Card(1))
+    assert scene_hit(index,world,camera,view,map_p(30.0,15.0)) == .Some(.Edge(1))
+    assert scene_hit(index,world,camera,view,map_p(32.0,16.0)) == .Some(.Edge(0))
+    assert scene_hit(index,world,camera,view,map_p(20.0,22.0)) == .Some(.Area(0))
+    assert scene_hit(index,world,camera,view,map_p(55.0,15.0)) == .Some(.Card(0))
+    assert scene_hit(index,world,camera,view,map_p(55.0,22.0)).is_none()
+    assert scene_hit(index,world,camera,view,map_p(std.f64.NAN,15.0)).is_none()
+    let resized = Viewport { width: 8.0, height: 8.0 }
+    let visible = visible_scene(index,scene,world,camera,resized)
+    assert visible.cards.is_empty() && visible.areas == [0]
+}
+
+test "dense 300 card 6000 connector index preserves crossing paint order and disconnected cards" {
+    let scene = Scene {}
+    for i in 0u64..300 {
+        let x = i.to_f64()*100.0
+        scene.world.cards.push(Rect { x, y: 0.0, width: 50.0, height: 20.0 })
+        scene.keys.push("card-$i")
+    }
+    for i in 0u64..6000 {
+        let source = i%298
+        let x = source.to_f64()*100.0
+        let a = map_p(x+50.0,10.0)
+        let b = map_p(x+100.0,10.0)
+        scene.world.routes.push([a,a,b,b])
+        scene.edges.push(SceneEdge { key: "edge-$i", source, target: source+1 })
+    }
+    let index = index_scene(scene.world,1.0)
+    let view = Viewport { width: 92.0, height: 40.0 }
+    let camera = Camera { x: 0.0, y: 0.0 }
+    let visible = visible_scene(index,scene,scene.world,camera,view)
+    assert visible.cards == [0] && visible.routes.len() == 21
+    assert visible.strokes.len() == 21 && visible.arrows.len() == 21
+    assert scene_hit(index,scene.world,camera,view,map_p(75.0,10.0)) == .Some(.Edge(5960))
+    camera.x = -29900.0
+    let isolated = visible_scene(index,scene,scene.world,camera,view)
+    assert isolated.routes.is_empty() && isolated.cards == [299]
+    assert scene_hit(index,scene.world,camera,view,map_p(20.0,10.0)) == .Some(.Card(299))
+    let whole = Viewport { width: 30000.0, height: 20.0 }
+    camera.x = 0.0
+    let all = visible_scene(index,scene,scene.world,camera,whole)
+    assert all.cards.len() == 300 && all.routes.len() == 6000
+}
