@@ -2,7 +2,7 @@ namespace ccn_desktop
 
 pub enum BuildAction {
     Scan(str), Choose(BuildChoice, bool), Cargo(CargoSettings), Roots(Vec<RootPath>),
-    Analyze, Confirm, Cancel, ClearCache,
+    Analyze, Review, EditCargo(CargoDraft), Confirm, Cancel, ClearCache,
 }
 pub struct BuildRow { choice: BuildChoice, label: str, language: str, selected: bool }
 pub struct StageCount { name: str, calls: u64, milliseconds: f64 }
@@ -14,13 +14,30 @@ pub struct AnalysisReport {
     elapsed_ms: f64 = 0.0
     retention: str = ""
 }
+@derive(Copy, Eq)
+pub enum BuildStage { Idle, Discover, Analyze, Load, Clear }
+
+priv fn work_stage(work:Work) -> BuildStage {
+    match work {
+        .Discover(_) => .Discover
+        .Analyze(_) => .Analyze
+        .ClearCache => .Clear
+        _ => .Load
+    }
+}
+
 pub struct BuildView {
+    stage:BuildStage = .Idle
     project: str
     rows: Vec<BuildRow>
     busy: bool
     confirming: bool
     can_scan: bool
     can_analyze: bool
+    can_review: bool
+    can_confirm: bool = false
+    cargo: Option<CargoDraft> = .None
+    cargo_error: Option<str> = .None
     can_clear: bool
     can_edit: bool
     can_cancel: bool
@@ -36,7 +53,9 @@ priv struct Picker {
     selected: Set<ccn_core.BuildIdentity> = Set.new()
     pending: Option<Work> = .None
     running: u64 = 0
+    stage:BuildStage = .Idle
     confirming: bool = false
+    draft: BuildDraft = BuildDraft {}
     cancelling: bool = false
     report: AnalysisReport = AnalysisReport {}
     message: str = ""
@@ -122,21 +141,32 @@ priv fn workflow_busy(desk: Desktop) -> bool {
 
 priv fn build_commands(desk: Desktop) -> BuildView {
     let busy = workflow_busy(desk)
-    let idle = !busy && !desk.closing && !desk.refresh.cleanup_failed && !desk.picker.confirming &&
+    let available = !busy && !desk.closing && !desk.refresh.cleanup_failed &&
         desk.store.read.is_none() && !(desk.store.active is .Some(stamp) && stamp.reading)
-    let ready = idle && !desk.picker.project.is_empty() && desk.picker.folder == desk.settings.root
+    let idle = available && !desk.picker.confirming
+    let current = available && !desk.picker.project.is_empty() && desk.picker.folder == desk.settings.root
+    let ready = current && !desk.picker.confirming
     let cancel = desk.picker.pending.is_some() || desk.picker.running != 0 || desk.picker.confirming
-    BuildView { project: desk.picker.project.clone(), rows: [], confirming: desk.picker.confirming,
+    let view = BuildView { project: desk.picker.project.clone(), rows: [], confirming: desk.picker.confirming,
+        can_review: ready && !desk.picker.targets.is_empty(),
         busy, can_scan: idle, can_edit: ready, can_clear: ready, can_analyze: ready && !desk.picker.selected.is_empty(),
         can_cancel: cancel && !desk.picker.cancelling, report: AnalysisReport {}, message: "", failure: .None }
+    if view.confirming { draft_commands(mut view,desk.picker,current) }
+    view
 }
 
 priv fn build_view(desk: Desktop) -> BuildView {
     let view = build_commands(desk)
-    for target in desk.picker.targets {
+    for i in 0..desk.picker.targets.len() {
+        let index = if view.confirming { desk.picker.draft.order[i] } else { i }
+        let target = desk.picker.targets[index]
+        let id = ccn_core.build_identity(target)
+        let selected = if view.confirming { desk.picker.draft.selected.contains(id) } else { desk.picker.selected.contains(id) }
         view.rows.push(BuildRow { choice: choice_of(target), label: target.label.clone(),
-            language: target.language.clone(), selected: desk.picker.selected.contains(ccn_core.build_identity(target)) })
+            language: target.language.clone(), selected })
     }
+    if desk.picker.pending is .Some(work) { view.stage = work_stage(work) }
+    else if desk.picker.running != 0 { view.stage = desk.picker.stage }
     view.report = desk.picker.report.clone()
     view.message = desk.picker.message.clone()
     view.problem = desk.picker.problem.clone()

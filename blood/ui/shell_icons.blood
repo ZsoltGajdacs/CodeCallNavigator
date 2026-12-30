@@ -2,6 +2,7 @@ namespace ccn_ui
 
 @derive(Copy)
 priv struct ShellIcons {
+    close:ui.ImageId = ui.ImageId.none()
     files:ui.ImageId = ui.ImageId.none()
     inspector:ui.ImageId = ui.ImageId.none()
     back:ui.ImageId = ui.ImageId.none()
@@ -17,7 +18,7 @@ priv struct ShellIcons {
 }
 
 priv fn shell_images(i:ShellIcons) -> Vec<ui.ImageId> {
-    [i.files,i.inspector,i.back,i.forward,i.refresh,i.filters,i.code,i.file_code,i.fit,i.plus,i.minus,i.activity]
+    [i.close,i.files,i.inspector,i.back,i.forward,i.refresh,i.filters,i.code,i.file_code,i.fit,i.plus,i.minus,i.activity]
 }
 
 priv fn free_icons(mut sh:ui.Window,i:ShellIcons) needs { ui.WindowHost } {
@@ -29,6 +30,7 @@ priv fn free_icons(mut sh:ui.Window,i:ShellIcons) needs { ui.WindowHost } {
 priv fn load_icons(mut sh:ui.Window, mut s:Shell, scale:u64) -> bool needs { ui.WindowHost } {
     let p = palette(s.dark)
     let i = ShellIcons {
+        close:upload_icon(mut sh,.Close,16*scale,p.text_base)
         files:upload_icon(mut sh,.LayoutLeft,18*scale,if s.files>0.0 { p.text_base } else { p.text_muted })
         inspector:upload_icon(mut sh,.LayoutRight,18*scale,if s.inspector>0.0 { p.text_base } else { p.text_muted })
         back:upload_icon(mut sh,.ArrowLeft,18*scale,p.text_muted)

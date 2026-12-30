@@ -44,4 +44,9 @@ if __name__ == '__main__':
         if status != DesktopStatus.READY:
             print(DEFERRED_DESKTOP_EXITS[status])
             raise SystemExit(status)
-        subprocess.run([PROBE, mode, ROOT / 'vendor/rune/crates/rune/assets'], timeout=timeout, check=True)
+        with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+            folder = Path(temp) / '例'
+            folder.mkdir()
+            env = dict(os.environ, CCN_PICKER_FIXTURE=str(folder.resolve()))
+            subprocess.run([PROBE, mode, ROOT / 'vendor/rune/crates/rune/assets'],
+                           timeout=timeout, check=True, env=env)

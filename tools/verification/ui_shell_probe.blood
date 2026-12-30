@@ -108,16 +108,20 @@ priv fn probe_shell(path:str,fonts:str,width:u64,height:u64,dark:bool,scale:u64)
     let kind = scene.step_host_with(state,mut sh,draw_shell)
     let _ = sh.present_offscreen(mut scene,kind,false)
     let saved = sh.screenshot(path)
-    free_icons(mut sh,state.icons)
+    defer free_icons(mut sh,state.icons)
     if !saved { return 12 }
     let report = ShellReport {}
     let code = shell_probe_bounds(scene,mut report)
     if code != 0 { return code }
+    if scale == 1 && (width == 1050 || width == 1420) {
+        let workflow = workflow_frames(path,mut state,mut scene,mut sh,mut report)
+        if workflow != 0 { return workflow }
+    }
     std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n") ?? return 3
     0
 }
 
-priv fn verify_window(fonts:str) -> u8 needs { ui.WindowHost,Appearance,Probe } {
+priv fn verify_window(fonts:str) -> u8 needs { ui.WindowHost,Appearance,Probe,ui.desktop.Host } {
     let sh = open_shell(true,false)
     if !sh.is_open() { return 50 }
     defer sh.close()
@@ -168,8 +172,11 @@ priv fn verify_window(fonts:str) -> u8 needs { ui.WindowHost,Appearance,Probe } 
             break
         }
     }
+    // Modal loops can drain a queued resize. Finish measuring the
+    // corresponding published frame before entering either dialog.
+    let dialogs = verify_dialogs(mut sh,mut scene,mut s)
     free_icons(mut sh,s.icons)
-    0
+    dialogs
 }
 
 // Deliver to the window inbox rather than posting global keyboard events.
@@ -195,6 +202,100 @@ priv fn verify_shell_keys(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Sh
             } else if s.popup == .None && scene.focused() == trigger { break }
             if (std.perf.now_ns()-start)/1000000 > 2000 { return 75 }
         }
+    }
+    0
+}
+
+// Presentation inputs only. CLI and persistence are exercised separately
+// through the desktop workflow probe on real project directories.
+priv fn workflow_frames(path:str,mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut sh:ui.Window,mut report:ShellReport) -> u8 needs { ui.WindowHost } {
+    let panel = ui.key("root").child("overlay").child("placement").child("panel")
+    for name in ["picker","no-builds","running","details","cancelled","failure","completion"] {
+        s.popup = .None
+        if name == "picker" { s.popup = .Project }
+        if name == "no-builds" { s.popup = .Builds }
+        if name == "running" {
+            s.phase = "Analyzing project"
+            s.activity.title = "Updating graph"
+            s.activity.detail = s.phase.clone()
+            s.picker.can_cancel = true
+        }
+        if name == "details" { s.popup = .Activity }
+        if name == "cancelled" {
+            s.phase = ""
+            s.picker.can_cancel = false
+            s.activity = Activity { detail:"Cancelled" }
+        }
+        if name == "failure" { s.activity = Activity { title:"Graph needs attention",detail:"Analysis failed",warning:true } }
+        if name == "completion" { s.activity = Activity { detail:"Discovery complete" } }
+        place_popup(mut s,mut scene)
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,draw_shell)
+        let _ = sh.present_offscreen(mut scene,kind,false)
+        if !sh.screenshot("$path-$name.png") { return 81 }
+        if s.popup != .None {
+            let r = scene.rect_of(panel) ?? return 82
+            if r.x < 0.0 || r.y < 0.0 || r.x+r.w > scene.vp().w || r.y+r.h > scene.vp().h { return 83 }
+            report.bounds.insert(name.clone(),[r.x.to_f64(),r.y.to_f64(),r.w.to_f64(),r.h.to_f64()])
+        }
+        if name == "picker" {
+            for label in ["root-path","clear-cache","analyze","choose-folder","find-builds"] {
+                let r = scene.rect_of(panel.child("project-picker").child(label)) ?? return 84
+                report.bounds.insert(label.clone(),[r.x.to_f64(),r.y.to_f64(),r.w.to_f64(),r.h.to_f64()])
+            }
+        }
+    }
+    0
+}
+
+// A real modal file panel and AppKit sheet exercise delivery and return to
+// the parent event loop. No destructive action is dispatched by this probe.
+priv fn verify_dialogs(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell) -> u8 needs { ui.WindowHost,Probe,ui.desktop.Host } {
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    for step in 0u64..4u64 {
+        let start = std.perf.now_ns()
+        let sent = false
+        if step == 0 {
+            if !sh.post_event(ui.engine.EV_KEY,1,111,0) { return 85 }
+        } else if step == 1 {
+            scene.input_with(mut s,.Activate { id:popup_trigger(.Project) },draw_shell,on_shell)
+            place_popup(mut s,mut scene)
+            let kind = scene.step_host_with(s,mut sh,draw_shell)
+            let _ = sh.present(mut scene,kind,false)
+            let panel = ui.key("root").child("overlay").child("placement").child("panel")
+            let button = panel.child("project-picker").child("choose-folder")
+            if scene.rect_of(button).is_none() { return 94 }
+            scene.input_with(mut s,.Activate { id:button },draw_shell,on_shell)
+        } else {
+            s.picker.can_clear = true
+            let _ = on_shell(mut s,.Picker(.ClearCache),ui.Cmds.new<ShellMsg>())
+            shell_dialogs(mut s,sh)
+            if s.alert.is_none() { return 86 }
+        }
+        loop {
+            if (std.perf.now_ns()-start)/1000000 > 12000 { return 90+step.to_u8() }
+            let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+            for i in 0u64..128u64 { ev[i].kind = 0 }
+            if !sh.poll_inputs_with(16,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell) { return 87 }
+            let kind = scene.step_host_with(s,mut sh,draw_shell)
+            let _ = sh.present(mut scene,kind,false)
+            if step < 2 {
+                if !s.choose_folder { continue }
+                if Probe.dialog(step) == 0 { return 88 }
+                shell_dialogs(mut s,sh)
+                if !s.dialog_error.is_empty() || scene.focused() != popup_trigger(.Project) { return 89 }
+                if !s.actions.is_empty() { return 96 }
+                break
+            }
+            if !sent { sent = Probe.dialog(step) != 0 }
+            for event in ev { if event.kind == ui.EV_ALERT { cache_response(mut s,event.a,event.b) } }
+            if s.alert.is_none() {
+                if !sent || (step == 3 && !(s.actions.len() == 1 && s.actions[0] is .Build(.ClearCache))) { return 95 }
+                break
+            }
+        }
+        if (step == 0 || step == 2) && !s.actions.is_empty() { return 96 }
+        s.actions.clear()
     }
     0
 }

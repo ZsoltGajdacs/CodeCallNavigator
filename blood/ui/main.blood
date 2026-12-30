@@ -2,7 +2,7 @@ namespace ccn_ui
 
 pub fn main() -> u8 needs { ccn_desktop.LaunchHost } {
     let launch = ccn_desktop.launch() ?? return 2
-    provide { ccn_desktop.DesktopHost,ui.WindowHost,Appearance } {
+    provide { ccn_desktop.DesktopHost,ui.WindowHost,Appearance,ui.desktop.DesktopSys,ui.desktop.Host.Live } {
         ccn_desktop.with_desktop(launch.engine,launch.workspace,{ pump => run_shell(launch.fonts,pump) })
     }
 }

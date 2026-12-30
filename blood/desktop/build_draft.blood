@@ -1,0 +1,114 @@
+namespace ccn_desktop
+
+@derive(Eq)
+pub struct CargoDraft {
+    features: str = ""
+    target: str = ""
+    no_default_features: bool = false
+}
+
+priv struct BuildDraft {
+    selected: Set<ccn_core.BuildIdentity> = Set.new()
+    order: Vec<u64> = []
+    cargo: CargoDraft = CargoDraft {}
+}
+
+priv fn cargo_settings(draft: CargoDraft) -> Option<CargoSettings> fails { ccn_core.InputError } {
+    let options = ccn_core.CargoOptions { no_default_features: draft.no_default_features }
+    let triple = draft.target.trim()
+    if !triple.is_empty() { options.target_triple = .Some(triple.clone()) }
+    let name = ""
+    for ch in draft.features.chars() {
+        if ch == 44 || std.text.is_whitespace(ch) {
+            if !name.is_empty() { options.features.push(std.mem.replace(mut name,"")) }
+        } else { std.text.push_char(mut name,ch) }
+    }
+    if !name.is_empty() { options.features.push(move name) }
+    ccn_core.normalize_cargo(mut options)?
+    if options == (ccn_core.CargoOptions {}) { return .None }
+    .Some(CargoSettings { features: move options.features, no_default_features: options.no_default_features,
+        target_triple: move options.target_triple })
+}
+
+priv struct BuildSortKey { depth: u64, label: str, path: str }
+
+priv fn review_depth(project: str, target: ccn_core.BuildTarget) -> u64 {
+    let directory = if target.kind == "gradle" || target.kind == "maven" { target.path.clone() }
+        else { std.path.parent(target.path) ?? "" }
+    if directory == project { return 0 }
+    let prefix = if project == "/" { "/" } else { "${project}/" }
+    if !directory.starts_with(prefix) { return std.u64.MAX }
+    let depth: u64 = 1
+    for i in prefix.len()..directory.len() {
+        if directory.byte(i) == '/' { depth += 1 }
+    }
+    depth
+}
+
+// Cache the permutation on opening. Jobs and persisted choices retain
+// discovery order, and rows toggle by identity even for colocated builds.
+priv fn review_order(project: str, targets: [ccn_core.BuildTarget]) -> Vec<u64> {
+    let order = Vec.new<u64>()
+    let keys = Vec.new<BuildSortKey>()
+    for target in targets {
+        order.push(keys.len())
+        // NUL sorts before any filename byte, matching component-wise path order.
+        keys.push(BuildSortKey { depth: review_depth(project,target), label: ccn_core.search_lower(target.label),
+            path: target.path.replace("/","\0") })
+    }
+    order.sort_by { a,b =>
+        keys[a].depth.cmp(keys[b].depth).then(keys[a].label.cmp(keys[b].label))
+            .then(keys[a].path.cmp(keys[b].path)).then(targets[a].kind.cmp(targets[b].kind))
+    }
+    order
+}
+
+priv fn begin_review(mut desk: Desktop) {
+    let draft = BuildDraft { selected: desk.picker.selected.clone(),
+        order: review_order(desk.picker.project,desk.picker.targets) }
+    if desk.settings.cargo_options is .Some(settings) {
+        draft.cargo = CargoDraft { features: std.text.join(settings.features,", "),
+            target: settings.target_triple.clone() ?? "", no_default_features: settings.no_default_features }
+    }
+    desk.picker.draft = move draft
+    desk.picker.confirming = true
+}
+
+priv fn end_review(mut picker: Picker) {
+    picker.draft = BuildDraft {}
+    picker.confirming = false
+}
+
+priv fn draft_commands(mut view: BuildView, picker: Picker, ready: bool) {
+    let selected = false
+    for target in picker.targets {
+        if !picker.draft.selected.contains(ccn_core.build_identity(target)) { continue }
+        selected = true
+        if !ccn_core.is_cargo(target) { continue }
+        view.cargo = .Some(picker.draft.cargo.clone())
+        if (try cargo_settings(picker.draft.cargo)) is .Err(reason) {
+            view.cargo_error = .Some(reason.message.clone())
+        }
+        break
+    }
+    view.can_confirm = ready && selected && view.cargo_error.is_none()
+}
+
+priv fn confirm_review(mut desk: Desktop, view: BuildView) -> bool {
+    if !view.can_confirm { return false }
+    let changed = desk.picker.selected != desk.picker.draft.selected
+    if view.cargo is .Some(draft) {
+        let options = cargo_settings(draft) ?? return false
+        changed = changed || desk.settings.cargo_options != options
+        desk.settings.cargo_options = move options
+    }
+    desk.picker.selected = std.mem.replace(mut desk.picker.draft.selected,Set.new<ccn_core.BuildIdentity>())
+    end_review(mut desk.picker)
+    if changed {
+        save_choices(mut desk)
+        mark_refresh_selection(mut desk)
+    }
+    let targets = selected_targets(desk)
+    desk.picker.pending = .Some(.Analyze(move targets))
+    true
+}

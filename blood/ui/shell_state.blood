@@ -1,10 +1,10 @@
 namespace ccn_ui
 
 @derive(Copy, Eq)
-priv enum Popup { None, Project, Search, Filters, Mode, Depth, Activity }
+priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity }
 
 priv enum ShellMsg {
-    Toggle(bool), Drag(bool,ui.DragEvent), Reset(bool), RefreshFiles,
+    Retry, CopyDiagnostics, Picker(PickerMsg), Toggle(bool), Drag(bool,ui.DragEvent), Reset(bool), RefreshFiles,
     Project, Back, Forward, Overview, Compare, Collapse, Search, Filters,
     Activity, Fit, Zoom(bool), Depth, Mode, Direction(bool), Dismiss,
     Analysis, FocusSelected, Restore, Edit(ui.FieldChange), PickMode(ccn_desktop.Mode), PickDepth(u64)
@@ -14,6 +14,14 @@ priv enum ShellMsg {
 priv struct SplitDrag { files:bool, initial:f32, moved:bool = false }
 
 priv struct Shell {
+    activity:Activity = Activity {}
+    copy:bool = false
+    picker:ProjectPicker = ProjectPicker {}
+    choose_folder:bool = false
+    clear_cache:bool = false
+    alert:Option<CacheAlert> = .None
+    epoch:u64 = 0
+    dialog_error:str = ""
     dark:bool = false
     reduced:bool = false
     inset:f32 = 0.0
@@ -58,6 +66,9 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.graph = v.commands.graph
     s.restoring = v.shell.restoring
     s.failed = v.storage_error.is_some()
+    s.epoch = v.epoch
+    sync_picker(mut s,v)
+    s.activity = activity_summary(v)
     s.mode = v.location.mode
     s.selected = v.selection.clone()
     s.callers = v.navigation.direction == .Callers
@@ -76,10 +87,11 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
 priv fn apply_shell(mut s:Shell,mut desk:ccn_desktop.Desktop) {
     if s.restoring || desk.version() != s.revision { s.actions.clear(); return }
     for action in s.actions {
-        if s.failed && !(action is .Restore) { continue }
+        if s.failed && !(action is .RetryStorage) { continue }
         let rev = desk.version()
-        if ccn_desktop.dispatch_at(mut desk,rev,action) && action is .Shell(_) {
-            let _ = ccn_desktop.dispatch(mut desk,.Save)
+        if ccn_desktop.dispatch_at(mut desk,rev,action) {
+            if action is .Shell(_) { let _ = ccn_desktop.dispatch(mut desk,.Save) }
+            if action is .SelectFolder(_) || action is .Build(_) || action is .RetryAnalysis { s.dialog_error = "" }
         }
     }
     s.actions.clear()
@@ -130,7 +142,7 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
         .Edit(edit) => {
             if s.filter.apply_change(edit) == .Changed { s.actions.push(.Explorer(.Filter(s.filter.value.clone()))) }
         }
-        .Restore => { s.actions.push(.Restore); s.popup = .None }
+        .Restore => { s.actions.push(.RetryStorage); s.popup = .None }
         .Analysis => s.analysis = !s.analysis
         .FocusSelected => { if s.selected is .Some(id) { s.actions.push(.Focus(id.clone())) } }
         .RefreshFiles => s.actions.push(.Explorer(.Refresh))
@@ -145,6 +157,9 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
             focus_segment(mut cmds,shell_scope_id(canvas_id()).child("direction"),if callers { 0 } else { 1 })
             s.actions.push(.Project(.Direction(if callers { .Callers } else { .Callees })))
         }
+        .Retry => { s.actions.push(.RetryAnalysis); s.popup = .None; cmds.focus(s.return_focus) }
+        .CopyDiagnostics => s.copy = true
+        .Picker(event) => on_picker(mut s,event.clone(),mut cmds)
         .Project => s.popup = .Project
         .Filters => s.popup = .Filters
         .Activity => s.popup = .Activity
@@ -154,7 +169,9 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
         .PickMode(mode) => { s.actions.push(.Navigate(mode)); s.popup = .None; cmds.focus(s.return_focus) }
         .PickDepth(depth) => { s.actions.push(.Project(.Depth(depth))); s.popup = .None; cmds.focus(s.return_focus) }
         .Dismiss => {
-            if s.popup != .None { s.popup = .None; cmds.focus(s.return_focus) }
+            s.dialog_error = ""
+            if s.popup == .Project || s.popup == .Builds { on_picker(mut s,.Dismiss,mut cmds) }
+            else if s.popup != .None { s.popup = .None; cmds.focus(s.return_focus) }
             else { s.actions.push(.Project(.Overview)) }
         }
     }

@@ -35,13 +35,19 @@ priv fn open_workspace(target: StoreTarget, copy: Option<str>, stopped: () -> bo
     let snapshot = match try workspace_snapshot(target, address, stopped) {
         .Ok(value) => value,
         .Err(reason) => {
-            if reason.kind == .Engine && reason.code == "graph_missing" {
+            let missing = reason.kind == .Engine && reason.code == "graph_missing"
+            // A valid session remains usable when its previous project
+            // was moved or its graph is unavailable. Imports stay strict.
+            if missing || (copy.is_none() && reason.kind == .Engine && reason.code != "worker_cleanup_failed") {
                 session.marker = .None
                 let defaults = default_navigation()
                 defaults.filter = session.navigation.filter.clone()
                 defaults.location.mode = session.navigation.location.mode
                 session.navigation = move defaults
-                return Restored { session, loaded: .None }
+                let warning:Option<OpenFailure> = if missing { .None } else {
+                    .Some(OpenFailure { project:previous.project.clone(),message:reason.message.clone() })
+                }
+                return Restored { session, loaded: .None, warning }
             }
             fail reason
         },

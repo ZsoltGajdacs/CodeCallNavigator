@@ -33,7 +33,7 @@ priv fn shell_preferences(mut sh:ui.Window,mut s:Shell,mut scene:ui.Scene<ShellM
 
 // Keep the published reader for reuse, including while idle. The UI never
 // traverses the graph to decide whether to prepare another frame.
-priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { ui.WindowHost,Appearance } {
+priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { ui.WindowHost,Appearance,ui.desktop.Host } {
     let s = Shell { dark:system_dark() }
     let sh = open_shell(true,s.dark)
     if !sh.is_open() { return 3 }
@@ -56,9 +56,19 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
         if shown {
             let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
             let wait = if scene.wants_frame_now() { 0u64 } else if view.with({ v => v.saving || v.pending || v.active || v.progress.is_some() }) { 12 } else { 60 }
+            if s.alert.is_some() { for i in 0u64..128u64 { ev[i].kind = 0 } }
             let running = sh.poll_inputs_with(wait,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell)
+            if !running { apply_shell(mut s,mut desk); break }
+            if s.alert.is_some() { for event in ev { if event.kind == ui.EV_ALERT { cache_response(mut s,event.a,event.b) } } }
+            if s.choose_folder || s.clear_cache { shell_dialogs(mut s,sh); scene.invalidate() }
+            if s.copy {
+                s.copy = false
+                if s.activity.failure is .Some(f) && f.compiler {
+                    let body = std.text.join(f.details,"\n")
+                    if !sh.clipboard_write("${f.summary}\n$body") { s.dialog_error = "Could not copy diagnostic locations." }
+                }
+            }
             apply_shell(mut s,mut desk)
-            if !running { break }
         }
         let dark = s.dark
         let files = s.files > 0.0
@@ -77,6 +87,10 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
             ccn_desktop.release_view(move view)
             view = move next
             view.with({ v => sync_shell(mut s,v) })
+            if was_restoring && !s.restoring && !s.failed {
+                let folder = view.with({ v => v.settings.active_folder.clone() })
+                if folder is .Some(path) { let _ = ccn_desktop.dispatch(mut desk,.SelectFolder(path.clone())) }
+            }
             if resized && !was_restoring && !s.restoring && !s.failed &&
                 (old_files != s.files || old_inspector != s.inspector) {
                 let _ = ccn_desktop.dispatch(mut desk,.Save)

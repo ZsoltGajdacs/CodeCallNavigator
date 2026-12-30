@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 
 // Test-only. Change this process's effective appearance without changing
 // system preferences or sending events to another process.
@@ -142,4 +143,69 @@ uint64_t ccn_probe_shell(uint64_t step, uint64_t width, uint64_t height) {
         next++;
         return 0;
     }
+}
+
+static NSButton *clearButton(NSView *view) {
+    if ([view isKindOfClass:NSButton.class] && [((NSButton *)view).title isEqualToString:@"Clear cache"]) {
+        return (NSButton *)view;
+    }
+    for (NSView *child in view.subviews) {
+        NSButton *button = clearButton(child);
+        if (button) return button;
+    }
+    return nil;
+}
+
+// Exercise only the modal UI belonging to this probe. Never post
+// keyboard events to the session or drive a panel in another app.
+uint64_t ccn_probe_dialog(uint64_t step) {
+    if (![NSThread isMainThread]) return 0;
+    if (step < 2) {
+        NSString *path = [NSProcessInfo.processInfo.environment objectForKey:@"CCN_PICKER_FIXTURE"];
+        if (!path || ![path hasSuffix:@"例"]) return 0;
+        NSURL *folder = [NSURL fileURLWithPath:path isDirectory:YES];
+        // A system-hosted open panel need not appear in NSApp.windows.
+        // Observe the next real panel in this disposable process only.
+        // Restore the factory before returning the original AppKit instance.
+        Method factory = class_getClassMethod(NSOpenPanel.class, @selector(openPanel));
+        if (!factory) return 0;
+        IMP original = method_getImplementation(factory);
+        IMP observe = imp_implementationWithBlock(^NSOpenPanel *(Class receiver) {
+            method_setImplementation(factory, original);
+            NSOpenPanel *panel = ((NSOpenPanel *(*)(Class, SEL))original)(receiver, @selector(openPanel));
+            panel.directoryURL = folder;
+            // Do not synthesize user consent in a system-hosted picker.
+            // Verify the panel settings and Unicode path, then cancel.
+            NSTimer *driver = [NSTimer timerWithTimeInterval:0.8 repeats:NO block:^(NSTimer *timer) {
+                BOOL valid = panel.canChooseDirectories && !panel.canChooseFiles && !panel.allowsMultipleSelection
+                    && [panel.directoryURL.URLByResolvingSymlinksInPath.path isEqual:folder.URLByResolvingSymlinksInPath.path];
+                [panel cancel:nil];
+                if (!valid) exit(97);
+            }];
+            [NSRunLoop.mainRunLoop addTimer:driver forMode:NSModalPanelRunLoopMode];
+            [NSRunLoop.mainRunLoop addTimer:driver forMode:NSRunLoopCommonModes];
+            return panel;
+        });
+        method_setImplementation(factory, observe);
+        return 1;
+    }
+    for (NSWindow *parent in NSApp.windows) {
+        if (![parent.title isEqualToString:@"CodeCallNavigator"]) continue;
+        NSWindow *sheet = parent.attachedSheet;
+        if (!sheet || !sheet.visible || !sheet.keyWindow) continue;
+        NSButton *confirm = clearButton(sheet.contentView);
+        if (!confirm || !confirm.enabled) continue;
+        // A destructive button need not be the default Return action.
+        // Confirm with Space on the focused button, cancel with Escape.
+        if (step == 3 && ![sheet makeFirstResponder:confirm]) continue;
+        NSString *key = step == 2 ? @"\x1b" : @" ";
+        for (NSUInteger i = 0; i < 2; i++) {
+            NSEvent *event = [NSEvent keyEventWithType:i ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint
+                modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:sheet.windowNumber
+                context:nil characters:key charactersIgnoringModifiers:key isARepeat:NO keyCode:step == 2 ? 53 : 49];
+            [sheet sendEvent:event];
+        }
+        return 1;
+    }
+    return 0;
 }

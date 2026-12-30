@@ -5,7 +5,7 @@ namespace ccn_ui
 // Keep the original SVG bodies and view boxes together.
 @derive(Copy, Eq)
 priv enum Glyph {
-    ArrowLeft, ArrowRight, Minus, Plus, LayoutRight, LayoutLeft,
+    Close, ArrowLeft, ArrowRight, Minus, Plus, LayoutRight, LayoutLeft,
     Refresh, Sliders, Expand, CodeSlash, ChevronRight, FileCode,
 }
 
@@ -13,6 +13,8 @@ priv struct IconAsset { side: u64, body: str }
 
 priv fn icon_asset(glyph: Glyph) -> IconAsset {
     match glyph {
+        // Rune Kit tokens/glyphs.rs
+        .Close => IconAsset { side:16, body:r#"<path d="M4.25 11.75L11.75 4.25" stroke="currentColor"/><path d="M11.75 11.75L4.25 4.25" stroke="currentColor"/>"# },
         .ArrowLeft => IconAsset { side: 16, body: r#"<path d="M2.44442 7.99999H13.5555M6.22221 4.22222L2.44442 7.99999L6.22221 11.7778" stroke="currentColor"/>"# },
         .ArrowRight => IconAsset { side: 16, body: r#"<path d="M13.5555 7.99999H2.4444M9.77773 11.7778L13.5555 7.99999L9.77773 4.22222" stroke="currentColor"/>"# },
         .Minus => IconAsset { side: 16, body: r#"<path d="M2.88867 8H13.1109" stroke="currentColor" stroke-linejoin="round"/>"# },

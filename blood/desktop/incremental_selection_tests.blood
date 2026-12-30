@@ -57,7 +57,7 @@ test "incremental inspect matches clean grouping across layers, expanded groups 
 
 test "an inspection during layout retires the pending selection rather than relabeling its previous cards" {
     let desk = selection_example()?
-    let context = desk.saved ?? fail protocol("Missing snapshot")
+    let context = desk.saved.clone() ?? fail protocol("Missing snapshot")
     let late = schedule(mut desk,"cli",context,.Project(projection_request(desk)))?
     assert dispatch(mut desk,.Inspect("z"))
     assert desk.canvas.pending && desk.projection_id == 0

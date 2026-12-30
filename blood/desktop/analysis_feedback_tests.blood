@@ -1,0 +1,91 @@
+namespace ccn_desktop
+
+priv fn feedback_desk() -> Desktop {
+    let desk = desktop()
+    let ts = ccn_core.BuildTarget { language:"typescript",kind:"typescript",path:"/app/tsconfig.json" }
+    install_builds(mut desk,"/app","/app",[ts,picker_target("/app","gradle")])
+    desk
+}
+
+priv fn feedback_error() -> ClientError {
+    let raw = r#"{"event":"failed","code":"failed","message":"Compiler failed","target":{"target":{"kind":"typescript","path":"/app/tsconfig.json"},"phase":"extraction","logs":"/app/log"},"details":{"origin":"project_typescript","typescript":{"compiler_version":"5.6","counts":{"project":2,"dependency":1,"unlocated":1},"examples":[{"group":"unlocated","code":10,"message":"Other"},{"group":"dependency","path":"/application/lib.d.ts","code":22,"message":"Library"},{"group":"project","path":"/app/src/a.ts","line":2,"column":3,"code":41,"message":"Type mismatch"}]}}}"#
+    ClientError { kind:.Engine, code:"failed", message:"Compiler failed", failure:.Some(raw) }
+}
+
+test "compiler diagnostics group relative locations and retry queues only the remaining Java build" {
+    let desk = feedback_desk()
+    let selected = selected_targets(desk)
+    record_failure(mut desk,feedback_error(),selected)
+    let view = analysis_feedback(desk) ?? fail protocol("Expected feedback")
+    assert view.summary == "Project TypeScript check failed for tsconfig.json. No graph was created."
+    assert view.details == ["TypeScript 5.6 · 2 project · 1 dependency · 1 without a file",
+        "src/a.ts:2:3 · TS41 · Type mismatch","/application/lib.d.ts · TS22 · Library","TS10 · Other"]
+    assert view.logs == .Some("/app/log") && view.retry == .Some("Analyze Java only")
+    assert retry_analysis(mut desk)
+    assert desk.picker.pending is .Some(.Analyze(remaining)) && remaining.len() == 1 && remaining[0].kind == "gradle"
+    assert desk.settings.selected_targets is .Some(saved) && saved.len() == 1 && saved[0].kind == "gradle"
+    assert desk.refresh.changed && analysis_feedback(desk).is_none() && !retry_analysis(mut desk)
+}
+
+test "analysis retry rechecks the full selection including cargo and requires an idle desktop" {
+    let desk = feedback_desk()
+    let cargo = picker_target("/app/Cargo.toml","cargo")
+    desk.picker.targets.push(cargo.clone())
+    desk.picker.selected.insert(ccn_core.build_identity(cargo))
+    let selected = selected_targets(desk)
+    record_failure(mut desk,feedback_error(),selected)
+    let view = analysis_feedback(desk) ?? fail protocol("Expected feedback")
+    assert view.retry == .Some("Retry without this build")
+    desk.picker.running = 7
+    assert !retry_analysis(mut desk)
+    desk.picker.running = 0
+    desk.settings.cargo_options = .Some(CargoSettings { features:["foo"] })
+    assert analysis_feedback(desk).is_none() && !retry_analysis(mut desk)
+    assert desk.picker.selected.len() == 3
+}
+
+test "nonoperational failures never authorize dropping a build and cancellation is quiet" {
+    let desk = feedback_desk()
+    let selected = selected_targets(desk)
+    for code in ["generation_changed","busy","inputs_changed"] {
+        let error = feedback_error()
+        error.code = code.clone()
+        record_failure(mut desk,error,selected)
+        let view = analysis_feedback(desk) ?? fail protocol("Expected failure")
+        assert view.logs.is_none() && view.retry.is_none() && view.details == ["Compiler failed"]
+        assert !retry_analysis(mut desk)
+    }
+    record_failure(mut desk,job_stopped(),selected)
+    assert analysis_feedback(desk).is_none()
+}
+
+test "automatic failure can drop a target only from the matching selected session" {
+    let desk = feedback_desk()
+    let target = r#"{"phase":"compilation","target":{"path":"/app","kind":"gradle"}}"#
+    desk.refresh.activity = RefreshActivity { phase:.Failed, target:.Some(target), code:"failed", message:"Build failed" }
+    assert analysis_feedback(desk).is_none()
+    desk.refresh.authorized = .Some("/app")
+    let info = analysis_feedback(desk) ?? fail protocol("Expected automatic feedback")
+    assert info.summary == "Compilation failed for /app. No graph was created."
+    assert info.retry.is_none() && !retry_analysis(mut desk)
+    let selected = selected_targets(desk)
+    desk.refresh.selected = move selected
+    assert retry_analysis(mut desk)
+    assert desk.refresh.authorized.is_none()
+    assert desk.picker.pending is .Some(.Analyze(remaining)) && remaining.len() == 1 && remaining[0].kind == "typescript"
+}
+
+test "one failed build preserves the last graph and cannot be removed by retry" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/app","before")?)?
+    let ts = ccn_core.BuildTarget { language:"typescript",kind:"typescript",path:"/app/tsconfig.json" }
+    install_builds(mut desk,"/app","/app",[ts])
+    let selected = selected_targets(desk)
+    record_failure(mut desk,feedback_error(),selected)
+    let view = analysis_feedback(desk) ?? fail protocol("Expected feedback")
+    assert view.summary == "Project TypeScript check failed for tsconfig.json. Showing the last successful graph."
+    assert view.retry.is_none() && !retry_analysis(mut desk)
+    assert desk.loaded.is_some() && desk.picker.selected.len() == 1
+    assert diagnostic_limit("语言检查",2) == "语言…"
+    assert diagnostic_excerpt("  \n first line  \n next line") == "first line"
+}

@@ -50,6 +50,7 @@ pub struct Prepared {
     hover: Option<SceneHit>
     projection_error: Option<ClientError>
     grouping: Grouping
+    feedback: Option<AnalysisFeedback>
     builds: BuildView
     refresh: RefreshView
     settings: ProjectSettings
@@ -134,7 +135,7 @@ priv fn assemble_view(desk: Desktop, frame: Frame, metrics: TextMetrics, reused:
         viewport:desk.canvas.view, visible, paint_offset:Point { x:desk.camera.x-desk.canvas.paint_origin.x, y:desk.camera.y-desk.canvas.paint_origin.y }, active:motion_active(desk.canvas.motion),
         pending:desk.canvas.pending, theme:desk.theme, shell:shell_view(desk), hover:current_hover(desk),
         projection_error: desk.projection_error.clone(), grouping: desk.grouping,
-        builds: build_view(desk), refresh: refresh_view(desk), settings: desk.settings.clone(), navigation: nav,
+        feedback: analysis_feedback(desk), builds: build_view(desk), refresh: refresh_view(desk), settings: desk.settings.clone(), navigation: nav,
         saving: storage_busy(desk.store), retained: desk.store.marker.is_some(), storage_error: desk.store.error.clone(),
         preview_file, layout: desk.layout, epoch: desk.epoch, camera: desk.camera, revision: desk.revision, project: desk.project.clone(),
         generation: desk.generation.clone(), progress: desk.progress.clone(), issue: desk.issue.clone(),

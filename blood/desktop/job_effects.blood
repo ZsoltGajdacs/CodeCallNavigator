@@ -90,7 +90,14 @@ priv fn analysis_report(success: AnalysisSuccess) -> AnalysisReport fails { Clie
     }
     if success.retention is .Some(text) {
         let retention = client_document(text)?
-        report.retention = string_value(retention.root(), "status")?
+        let value = retention.root()
+        if string_value(value, "status")? == "verified" {
+            let hash = string_value(value, "commit")?
+            report.retention = "Saved a verified snapshot for $hash."
+        } else {
+            let reason = string_value(value, "reason")?
+            report.retention = "Saved working graph only. $reason"
+        }
     }
     report
 }

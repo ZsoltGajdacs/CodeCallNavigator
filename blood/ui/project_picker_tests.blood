@@ -1,0 +1,137 @@
+namespace ccn_ui
+
+test "project picker routes committed paths, recent identities and chooser requests only while idle" {
+    let s = Shell { popup:.Project,return_focus:popup_trigger(.Project) }
+    let cmds = ui.Cmds.new<ShellMsg>()
+    s.picker.recents = ["/code/first","/code/second"]
+    on_picker(mut s,.ChooseFolder,mut cmds)
+    on_picker(mut s,.Recent("/code/first"),mut cmds)
+    assert !s.choose_folder && s.actions.is_empty()
+    s.picker.can_scan = true
+    on_picker(mut s,.Recent("/stale"),mut cmds)
+    assert s.actions.is_empty() && s.popup == .Project
+    let change = ui.FieldChange { operation:.Commit,text:"/code/東京",selection:s.picker.root.selection }
+    on_picker(mut s,.Root(move change),mut cmds)
+    assert s.actions.len() == 1 && s.actions[0] is .EditRoot(path) && path == "/code/東京"
+    on_picker(mut s,.Open,mut cmds)
+    assert s.actions[1] is .SelectFolder(path) && path == "/code/東京" && s.popup == .None
+    s.popup = .Project
+    on_picker(mut s,.Recent("/code/second"),mut cmds)
+    assert s.actions[2] is .SelectFolder(path) && path == "/code/second" && s.popup == .None
+    s.popup = .Project
+    on_picker(mut s,.ChooseFolder,mut cmds)
+    assert s.choose_folder && s.popup == .None && s.actions.len() == 3
+    assert !cmds.is_empty()
+}
+
+test "build settings rescan, review, close and confirmation use different desktop actions" {
+    let s = Shell { popup:.Project }
+    let cmds = ui.Cmds.new<ShellMsg>()
+    s.picker.can_scan = true
+    s.picker.root.set("/code/demo")
+    on_picker(mut s,.Builds,mut cmds)
+    assert s.popup == .Builds && s.actions[0] is .SelectFolder(path) && path == "/code/demo"
+    on_picker(mut s,.Dismiss,mut cmds)
+    assert s.popup == .None && s.actions.len() == 1
+    s.popup = .Project
+    s.picker.can_review = true
+    on_picker(mut s,.Review,mut cmds)
+    assert s.popup == .Builds && s.actions[1] is .Build(.Review)
+    s.picker.confirming = true
+    on_picker(mut s,.Confirm,mut cmds)
+    assert s.popup == .Builds && s.actions.len() == 2
+    on_picker(mut s,.Dismiss,mut cmds)
+    assert s.actions[2] is .Build(.Cancel) && s.popup == .None
+    s.popup = .Builds
+    s.picker.can_confirm = true
+    on_picker(mut s,.Confirm,mut cmds)
+    assert s.actions[3] is .Build(.Confirm) && s.popup == .None
+}
+
+test "Cargo controls edit one draft and do not echo preedit or stale field changes" {
+    let s = Shell { popup:.Builds }
+    s.picker.confirming = true
+    s.picker.has_cargo = true
+    let cmds = ui.Cmds.new<ShellMsg>()
+    s.picker.features.preedit("β",0,2)
+    let change = ui.FieldChange { operation:.Commit,text:"β",selection:s.picker.features.selection,
+        basis:.Some(s.picker.features.rev) }
+    on_picker(mut s,.Features(change.clone()),mut cmds)
+    on_picker(mut s,.Features(change.clone()),mut cmds)
+    assert s.actions.len() == 1
+    on_picker(mut s,.Defaults,mut cmds)
+    assert s.actions[1] is .Build(.EditCargo(cargo)) && cargo.features == "β" && cargo.no_default_features
+    s.picker.has_cargo = false
+    on_picker(mut s,.Defaults,mut cmds)
+    assert s.actions.len() == 2
+}
+
+test "project panel bounds recents and keeps build actions outside the scrolling rows" {
+    let s = Shell { popup:.Project }
+    let sh = ui.Window.headless(.Light)
+    let scene = ui.Scene.open<ShellMsg>(1024,1050.0,680.0)
+    s.picker.recents = ["/a","/b","/c","/d","/e","/f","/g","/h"]
+    s.picker.can_scan = true
+    assert picker_size(s,680.0).h <= 580.0
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let panel = ui.key("root").child("overlay").child("placement").child("panel")
+    let field = panel.child("project-picker").child("root-path")
+    assert scene.a11y.speak(field).contains("Project folder")
+    s.popup = .Builds
+    s.picker.confirming = true
+    for i in 0..40 {
+        s.picker.rows.push(ccn_desktop.BuildRow { choice:ccn_desktop.BuildChoice { path:"/app/$i",kind:"gradle" },
+            label:"Build $i",language:"java",selected:false })
+    }
+    scene.invalidate()
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let .Some(rows) = scene.rect_of(panel.child("builds-scroll")) else { assert false; return }
+    let .Some(confirm) = scene.rect_of(panel.child("confirmation-actions").child("confirm-analysis")) else { assert false; return }
+    assert confirm.y >= rows.y+rows.h && confirm.y+confirm.h <= 680.0
+}
+
+test "Cmd-O routes to the folder chooser and ignores a second command during discovery" {
+    let desk = ccn_desktop.desktop()
+    let s = Shell {}
+    let scene = ui.Scene.open<ShellMsg>(512,1050.0,680.0)
+    let sh = ui.Window.headless(.Light)
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    scene.input_with(mut s,.Key { key:.Char { ch:'o' },mods:ui.Mods { cmd:true } },draw_shell,on_shell)
+    assert s.choose_folder && s.popup == .None
+    s.choose_folder = false
+    s.actions.push(.SelectFolder("/例"))
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.activity.title == "Finding builds" && s.picker.can_cancel
+    scene.input_with(mut s,.Key { key:.Char { ch:'o' },mods:ui.Mods { cmd:true } },draw_shell,on_shell)
+    assert !s.choose_folder
+    let _ = on_shell(mut s,.Picker(.Cancel),ui.Cmds.new<ShellMsg>())
+    shell_step(mut s,mut scene,mut sh,mut desk)
+    assert s.activity.detail == "Cancelled" && !s.picker.busy
+}
+
+test "cache sheet matches project and response exactly once and accepts cancellation" {
+    let s = Shell { epoch:2 }
+    s.picker.can_clear = true
+    s.alert = .Some(CacheAlert { id:4,epoch:1 })
+    cache_response(mut s,4,ui.ALERT_CONFIRM)
+    assert s.alert.is_none() && s.actions.is_empty()
+    s.alert = .Some(CacheAlert { id:5,epoch:2 })
+    cache_response(mut s,4,ui.ALERT_CONFIRM)
+    assert s.alert.is_some() && s.actions.is_empty()
+    cache_response(mut s,5,ui.ALERT_CANCEL)
+    assert s.alert.is_none() && s.actions.is_empty()
+    s.alert = .Some(CacheAlert { id:6,epoch:2 })
+    cache_response(mut s,6,ui.ALERT_CONFIRM)
+    cache_response(mut s,6,ui.ALERT_CONFIRM)
+    assert s.actions.len() == 1 && s.actions[0] is .Build(.ClearCache)
+}
+
+test "escape can abandon a review in the same native batch before the next publish" {
+    let s = Shell { popup:.Project }
+    s.picker.can_review = true
+    let cmds = ui.Cmds.new<ShellMsg>()
+    on_picker(mut s,.Review,mut cmds)
+    on_picker(mut s,.Dismiss,mut cmds)
+    assert s.actions.len() == 2 && s.actions[0] is .Build(.Review) && s.actions[1] is .Build(.Cancel)
+    assert s.popup == .None
+}

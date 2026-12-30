@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T20:12:13Z'
+updated_date: '2026-12-30T20:53:34Z'
 ---
 ## TASK-150 reference and restore
 
@@ -702,3 +702,9 @@ The dense-canvas and saved-canvas cases replay the settled Rust geometry and cam
 Blood consumers agreed on every submitted primitive count. Dense mean segments were 56,816 with Blood desktop precision and 56,768 with Rune. A separate diagnostic replay using Rune precision matched 56,768 on both scales. Preserve desktop precision. Frame 10 dense crop mean absolute RGB channel differences against Rune were 3.23 and 2.75 for Metal, including Rune controls. Crops are diagnostic, not pixel identity. Tests cover empty and replacement uploads, frame reuse, resize and font rebind. Each backing scale needs a separate SDK surface. TASK-215 owns substitution, independent geometry and memory evidence. TASK-200 owns production mounting. See doc-38 for the adapter contract.
 
 The full Mac run passed 73 stages and deferred four while locked. The unchanged build passed all four in desktop-only changes-dwk9jrrg, including full screen and return after one transient window size mismatch. Both Linux phases passed. See TASK-199 for run identifiers, revisions and timings.
+
+## TASK-197 · Project selection and analysis
+
+Reference project_picker.rs, build_picker.rs, activity.rs and analysis_failure.rs. The paired Open Canvas fixture covers startup, project and build popovers, running, cancellation, warning and failure feedback, discovery completion, details and no builds at 1050 × 680 and 1420 × 900 in light and dark. Initial captures exposed vertical offsets in the popup, empty builds and activity row. The corrected controls meet the half-physical-pixel bounds check. Judge text by the TASK-195 tolerances. Compare transient overlays after opening because Rune fades them in.
+
+Focused native run changes-dp816j9f passed 16 stages. Cmd-O and the project command each opened the real folder chooser at a Unicode folder. Cancellation restored focus. Automated approval timed out, so successful folder dispatch was tested separately with the actual Unicode directory and both engines. The real workflow covers linked roots, saved reopen, compiler cancellation, a broken nested TypeScript build and retry with one target. The last published graph survives failed work on the same project. TASK-198 covers validity and refresh. TASK-200 mounts graph presentation.

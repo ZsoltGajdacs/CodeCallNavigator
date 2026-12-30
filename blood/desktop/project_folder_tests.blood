@@ -1,0 +1,71 @@
+namespace ccn_desktop
+
+test "switching folders retires the old graph but rescanning the same folder preserves it" {
+    let desk = desktop()
+    let old = job_context("/app","before")?
+    install_example(mut desk,old)?
+    install_builds(mut desk,"/app","/app",[picker_target("/app", "gradle")])
+    let previous = desk.epoch
+    assert !dispatch(mut desk,.SelectFolder("relative"))
+    assert dispatch(mut desk,.SelectFolder("/app/"))
+    assert desk.loaded.is_some() && desk.epoch == previous
+    assert !dispatch(mut desk,.SelectFolder("/other"))
+    assert dispatch(mut desk,.Build(.Cancel))
+    assert dispatch(mut desk,.SelectFolder("/other"))
+    assert desk.loaded.is_none() && desk.saved.is_none() && desk.epoch > previous
+    assert desk.settings.active_folder == .Some("/other") && desk.settings.selected_targets.is_none()
+    assert desk.picker.targets.is_empty() && desk.store.save
+}
+
+test "opening a new folder tries its saved graph after discovery and accepts a missing cache" {
+    let desk = desktop()
+    assert dispatch(mut desk,.SelectFolder("/code/示例"))
+    let work = desk.picker.pending.take() ?? fail protocol("Expected scan")
+    let scan = workflow_request(mut desk,"cli",work)?
+    assert deliver(mut desk,Completion { job:scan,result:.Ok(.Discovered("/code/示例",[])) })
+    let open = desk.picker.pending.take() ?? fail protocol("Expected saved graph lookup")
+    let lookup = workflow_request(mut desk,"cli",open)?
+    let missing = ClientError { kind:.Engine,code:"graph_missing",message:"No graph" }
+    assert deliver(mut desk,Completion { job:lookup,result:.Err(missing) })
+    assert desk.loaded.is_none() && desk.progress.is_none() && desk.issue.is_none()
+    assert desk.picker.failure.is_none() && desk.settings.recent_projects == ["/code/示例"]
+}
+
+test "discovery failure does not hide a usable saved graph or lose the diagnosis" {
+    let desk = desktop()
+    assert dispatch(mut desk,.SelectFolder("/old"))
+    let discovery = desk.picker.pending.take() ?? fail protocol("Expected scan")
+    let scan = workflow_request(mut desk,"cli",discovery)?
+    assert deliver(mut desk,Completion { job:scan,result:.Err(protocol("Cannot scan")) })
+    let work = desk.picker.pending.take() ?? fail protocol("Expected saved graph lookup")
+    let open = workflow_request(mut desk,"cli",work)?
+    let loaded = loaded_example(job_context("/old","saved")?)?
+    assert deliver(mut desk,Completion { job:open,result:.Ok(.Adopt(move loaded)) })
+    assert desk.loaded.is_some() && desk.picker.failure == .Some("Cannot scan")
+}
+
+test "cancel cannot suppress a completed operation or a cleanup failure" {
+    let desk = desktop()
+    desk.picker.running = 7
+    desk.picker.cancelling = true
+    assert !consume_cancellation(mut desk,6,.Err(job_stopped()))
+    assert desk.picker.cancelling && desk.picker.running == 7
+    assert !consume_cancellation(mut desk,7,.Ok(.Cleared("3")))
+    assert !desk.picker.cancelling && desk.picker.running == 0
+    desk.picker.running = 8
+    desk.picker.cancelling = true
+    assert !consume_cancellation(mut desk,8,.Err(cleanup_error("Cannot confirm exit")))
+    desk.picker.running = 9
+    desk.picker.cancelling = true
+    assert consume_cancellation(mut desk,9,.Err(job_stopped()))
+    assert desk.picker.message == "Cancelled" && !desk.picker.cancelling
+}
+
+test "analysis reports expose readable snapshot retention and timing" {
+    let success = AnalysisSuccess { descriptor:job_context("/app","before")?,
+        metrics:r#"{"elapsed_milliseconds":42,"stages":{"parse":{"calls":2,"milliseconds":1.5}}}"#,
+        retention:.Some(r#"{"status":"working_only","reason":"Modified inputs."}"#) }
+    let report = analysis_report(success)?
+    assert report.retention == "Saved working graph only. Modified inputs."
+    assert report.stages.len() == 1 && report.stages[0].milliseconds == 1.5
+}

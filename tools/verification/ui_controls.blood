@@ -99,6 +99,7 @@ priv fn capture_sheet(path: str, fonts: str, scale: u64, dark: bool, mut report:
 }
 
 priv extern service Probe {
+    fn dialog(step:u64) -> u64 = "ccn_probe_dialog"
     fn shell(step:u64,width:u64,height:u64) -> u64 = "ccn_probe_shell"
     fn appearance(dark: u64) -> u64 = "ccn_probe_appearance"
     fn controls(dark: u64) -> u64 = "ccn_probe_controls"
@@ -140,7 +141,7 @@ pub fn main() -> u8 needs { std.sys.Stdio,std.sys.Env } {
     let path = std.sys.Env.arg(0) ?? return 2
     if path == "shell" {
         let assets = std.sys.Env.arg(1) ?? return 3
-        return provide { ui.WindowHost,Appearance,Probe } { verify_window(assets) }
+        return provide { ui.WindowHost,Appearance,Probe,ui.desktop.DesktopSys,ui.desktop.Host.Live } { verify_window(assets) }
     }
     if path == "access" {
         let assets = std.sys.Env.arg(1) ?? return 3

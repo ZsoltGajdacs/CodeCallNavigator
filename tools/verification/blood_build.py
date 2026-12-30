@@ -413,7 +413,7 @@ if __name__ == '__main__':
         shutil.copyfile(ROOT / 'tools/verification/ui_access.m', workspace / 'ui/ui_access.m')
         manifest = workspace / 'ui/package.blood'
         manifest.write_text(manifest.read_text().replace(
-            '"ccn_system_dark"', '"ccn_system_dark", "ccn_probe_appearance", "ccn_probe_controls", "ccn_probe_shell"'
+            '"ccn_system_dark"', '"ccn_system_dark", "ccn_probe_appearance", "ccn_probe_controls", "ccn_probe_shell", "ccn_probe_dialog"'
         ).replace('"appearance.m"', '"appearance.m", "ui_access.m"'))
         from blood_controls_desktop_acceptance import retain
         probe = Path(os.environ['CARGO_TARGET_DIR']) / 'ui-controls'

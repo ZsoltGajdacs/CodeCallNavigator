@@ -11,23 +11,99 @@ priv fn wait_manual(mut desk: Desktop, monitor: Monitor, workers: Workers, engin
     if desk.picker.failure is .Some(reason) { fail protocol(reason) }
 }
 
-priv fn manual_case(monitor: Monitor, workers: Workers, engine: str, folder: str, linked: str)
+priv fn review_choice(mut desk: Desktop, choice: BuildChoice) fails { ClientError } {
+    if dispatch(mut desk, .Build(.Analyze)) || !dispatch(mut desk, .Build(.Review)) ||
+        dispatch(mut desk, .Build(.Confirm)) { fail protocol("Review accepted an empty selection") }
+    if !dispatch(mut desk, .Build(.Choose(choice.clone(), true))) || !build_view(desk).can_confirm ||
+        !dispatch(mut desk, .Build(.Cancel)) || !selected_targets(desk).is_empty() {
+        fail protocol("Cancelled draft changed the selection")
+    }
+    if !dispatch(mut desk, .Build(.Choose(choice.clone(), true))) || !dispatch(mut desk, .Build(.Analyze)) ||
+        !dispatch(mut desk, .Build(.Cancel)) || !dispatch(mut desk, .Build(.Review)) ||
+        !dispatch(mut desk, .Build(.Choose(choice.clone(), false))) || dispatch(mut desk, .Build(.Confirm)) ||
+        !dispatch(mut desk, .Build(.Choose(choice.clone(), true))) || !dispatch(mut desk, .Build(.Confirm)) ||
+        dispatch(mut desk, .Build(.ClearCache)) { fail protocol("Bad confirmation or conflicting command") }
+}
+
+// Wait for progress delivered by serve-once, not the initial scheduling label.
+// The foreground channel coalesces notes, so accept either preparation or
+// extraction and cancel in the same pump turn while this job is still running.
+priv fn cancel_running_analysis(mut desk: Desktop, monitor: Monitor, workers: Workers, engine: str)
+    -> str needs { Processes } fails { ClientError } {
+    if !dispatch(mut desk, .Build(.Review)) || !dispatch(mut desk, .Build(.Confirm)) {
+        fail protocol("Could not start analysis for cancellation")
+    }
+    let start = std.perf.now_ns()
+    while workflow_busy(desk) {
+        pump_workflow(mut desk, monitor, workers, engine)
+        if desk.progress is .Some(note) &&
+            (note.message.starts_with("Preparing ") || note.message.starts_with("Extracting ")) {
+            let progress = note.message.clone()
+            let id = desk.picker.running
+            if id == 0 || lane_running(workers.foreground) != id || !dispatch(mut desk, .Build(.Cancel)) ||
+                !desk.picker.cancelling { fail protocol("Cancellation did not target a running job") }
+            pump_workflow(mut desk, monitor, workers, engine)
+            wait_manual(mut desk, monitor, workers, engine)?
+            if desk.picker.message != "Cancelled" || desk.picker.cancelling || desk.issue.is_some() ||
+                analysis_feedback(desk).is_some() { fail protocol("Cancellation reported a failure") }
+            return progress
+        }
+        if std.perf.now_ns() - start > 120000000000 { fail protocol("No live analysis progress") }
+        Processes.pause()
+    }
+    fail protocol("Analysis ended before a cancellable progress event")
+}
+
+priv fn retry_nested_build(mut desk: Desktop, monitor: Monitor, workers: Workers, engine: str)
+    -> AnalysisFeedback needs { Processes } fails { ClientError } {
+    let saved = desk.saved.clone() ?? fail protocol("No previous graph before failing analysis")
+    if !dispatch(mut desk, .Build(.Review)) { fail protocol("Cannot review failed target fixture") }
+    let rows = build_view(desk).rows
+    if rows.len() != 2 || !rows[0].selected || rows[1].selected ||
+        !rows[1].choice.path.ends_with("/broken/tsconfig.json") ||
+        !dispatch(mut desk, .Build(.Choose(rows[1].choice.clone(), true))) ||
+        !dispatch(mut desk, .Build(.Confirm)) { fail protocol("Nested target not selectable") }
+    if (try wait_manual(mut desk, monitor, workers, engine)).is_ok() || desk.picker.failure.is_none() ||
+        desk.loaded.is_none() || desk.saved != .Some(saved.clone()) || desk.generation != (saved.generation.clone() ?? "") {
+        fail protocol("Failed analysis did not preserve the previous graph")
+    }
+    let feedback = analysis_feedback(desk) ?? fail protocol("Missing compiler feedback")
+    if !feedback.compiler || feedback.failed_build != .Some(rows[1].choice.clone()) ||
+        feedback.retry != .Some("Retry without this build") || !dispatch(mut desk, .RetryAnalysis) {
+        fail protocol("Could not retry without failed target: ${feedback.summary}")
+    }
+    let remaining = selected_targets(desk)
+    if remaining.len() != 1 || choice_of(remaining[0]) != rows[0].choice ||
+        desk.saved != .Some(saved.clone()) || desk.loaded.is_none() {
+        fail protocol("Retry lost the previous graph or removed the wrong build")
+    }
+    wait_manual(mut desk, monitor, workers, engine)?
+    if desk.picker.message != "Analysis complete" || desk.picker.report.nodes != 3 ||
+        desk.picker.report.edges != 1 || desk.issue.is_some() || analysis_feedback(desk).is_some() ||
+        desk.loaded.is_none() || desk.roots != saved.roots || dispatch(mut desk, .RetryAnalysis) {
+        fail protocol("Retry did not publish the remaining build")
+    }
+    feedback
+}
+
+priv fn manual_case(lane: StoreLane, monitor: Monitor, workers: Workers, engine: str, folder: str, linked: str, empty: str)
     -> str needs { Processes } fails { ClientError } {
     let desk = desktop()
-    if !dispatch(mut desk, .Build(.Scan(folder.clone()))) { fail protocol("Scan rejected") }
+    if !dispatch(mut desk, .SelectFolder(folder.clone())) { fail protocol("Folder selection rejected") }
     wait_manual(mut desk, monitor, workers, engine)?
+    settle_workspace(mut desk, lane)?
     if selected_targets(desk).len() != 1 || desk.loaded.is_some() { fail protocol("Unexpected discovery selection") }
     let choice = choice_of(selected_targets(desk)[0])
     if !dispatch(mut desk, .Build(.Choose(choice.clone(), false))) ||
         !dispatch(mut desk, .Build(.Scan(folder.clone()))) { fail protocol("Rescan rejected") }
     wait_manual(mut desk, monitor, workers, engine)?
-    if dispatch(mut desk, .Build(.Analyze)) || !dispatch(mut desk, .Build(.Choose(choice.clone(), true))) {
-        fail protocol("Rescan lost user selection")
+    if !selected_targets(desk).is_empty() { fail protocol("Rescan lost user selection") }
+    if !dispatch(mut desk, .Build(.Roots([RootPath { name: "shared", path: linked.clone() }]))) {
+        fail protocol("Cannot set linked roots")
     }
-    if !dispatch(mut desk, .Build(.Roots([RootPath { name: "shared", path: linked.clone() }]))) ||
-        !dispatch(mut desk, .Build(.Analyze)) || !dispatch(mut desk, .Build(.Confirm)) ||
-        dispatch(mut desk, .Build(.ClearCache)) { fail protocol("Bad confirmation or conflicting command") }
+    review_choice(mut desk, choice)?
     wait_manual(mut desk, monitor, workers, engine)?
+    settle_workspace(mut desk, lane)?
     if desk.roots.is_empty() || desk.roots[0].path != linked || desk.generation.is_empty() ||
         desk.picker.report.stages.is_empty() || desk.picker.report.messages.is_empty() { fail protocol("Incomplete analysis") }
     if !dispatch(mut desk, .Build(.ClearCache)) { fail protocol("Cache clearing disabled") }
@@ -38,26 +114,54 @@ priv fn manual_case(monitor: Monitor, workers: Workers, engine: str, folder: str
         let summary = v.builds.report
         let text = "{\"generation\":\"${v.generation}\",\"nodes\":${summary.nodes},\"edges\":${summary.edges}"
         text.push(",\"log\":${std.json.encode(summary.messages)},\"ms\":${std.json.encode(summary.elapsed_ms)}")
-        text.push(",\"cache\":${std.json.encode(v.builds.message)},\"ready\":${std.json.encode(v.builds.can_analyze)}}")
+        text.push(",\"cache\":${std.json.encode(v.builds.message)},\"ready\":${std.json.encode(v.builds.can_analyze)}")
         text
     })
     release_view(move view)
+    let saved = desk.saved.clone() ?? fail protocol("Missing analyzed descriptor")
+    if !dispatch(mut desk, .SelectFolder(empty.clone())) { fail protocol("Cannot switch folders") }
+    wait_manual(mut desk, monitor, workers, engine)?
+    settle_workspace(mut desk, lane)?
+    let builds = build_view(desk)
+    if desk.loaded.is_some() || !desk.generation.is_empty() || !builds.rows.is_empty() ||
+        builds.message != "No builds found" || builds.can_analyze || dispatch(mut desk, .Build(.Review)) {
+        fail protocol("Empty folder retained old analysis or choices")
+    }
+    if !dispatch(mut desk, .SelectFolder(folder.clone())) { fail protocol("Cannot return to project") }
+    wait_manual(mut desk, monitor, workers, engine)?
+    settle_workspace(mut desk, lane)?
+    if desk.loaded.is_none() || desk.saved != .Some(saved.clone()) || desk.roots != saved.roots ||
+        !desk.picker.report.stages.is_empty() || selected_targets(desk).len() != 1 {
+        fail protocol("Saved graph was not reopened after discovery")
+    }
+    let progress = cancel_running_analysis(mut desk, monitor, workers, engine)?
+    if desk.loaded.is_none() || desk.saved != .Some(saved.clone()) || !desk.picker.report.stages.is_empty() {
+        fail protocol("Cancellation replaced the saved graph")
+    }
+    let failure = retry_nested_build(mut desk, monitor, workers, engine)?
+    settle_workspace(mut desk, lane)?
+    report.push(",\"cancelled_at\":${std.json.encode(progress)},\"failure\":${std.json.encode(failure.summary)}")
+    report.push(",\"details\":${std.json.encode(failure.details)},\"retried\":${std.json.encode(desk.generation)}}")
     report
 }
 
-priv fn workflow_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {
+priv fn workflow_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, SessionDb, std.tasks.Tasks } {
     let engine = std.sys.Env.arg(1) ?? return 2
     let folder = std.sys.Env.arg(2) ?? return 2
     let linked = std.sys.Env.arg(3) ?? return 2
+    let empty = std.sys.Env.arg(4) ?? return 2
+    let path = std.sys.Env.arg(5) ?? return 2
     with_monitor({ monitor =>
         with_workers({ workers =>
-            let result = try manual_case(monitor, workers, engine, folder, linked)
-            let status: u8 = if result.is_err() { 1 } else { 0 }
-            let text = match result { .Ok(report) => report, .Err(reason) => probe_error(reason) }
-            match try std.sys.Stdio.write_out_no_sigpipe("$text\n") {
-                .Ok(_) => status,
-                .Err(_) => 3,
-            }
+            with_storage(StoreTarget { engine: engine.clone(), path: path.clone() }, { lane =>
+                let result = try manual_case(lane, monitor, workers, engine, folder, linked, empty)
+                let status: u8 = if result.is_err() { 1 } else { 0 }
+                let text = match result { .Ok(report) => report, .Err(reason) => probe_error(reason) }
+                match try std.sys.Stdio.write_out_no_sigpipe("$text\n") {
+                    .Ok(_) => status,
+                    .Err(_) => 3,
+                }
+            })
         })
     })
 }

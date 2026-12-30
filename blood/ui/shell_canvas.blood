@@ -22,7 +22,7 @@ priv fn shell_canvas(s: Shell, mut v: ui.View<ShellMsg>) {
     let canvas = v.style(ui.Style { bg:.Some(ink(p.canvas)),clip_children:true })
     v.stack("canvas-workspace",ui.Box { style:canvas,h:.Fill }) { mut v =>
         v.stack("graph-canvas",ui.Box.fill()) { mut v =>
-            if !s.graph { shell_empty_canvas(p,mut v) }
+            if !s.graph { shell_empty_canvas(s,p,mut v) }
         }
         v.col("insets",ui.Box { h:.Fill,pad:ui.Insets.all(SPACE),justify:.End }) { mut v =>
             // Rune centers the camera tools in the entire canvas. Only a
@@ -40,14 +40,24 @@ priv fn shell_canvas(s: Shell, mut v: ui.View<ShellMsg>) {
     }
 }
 
-priv fn shell_empty_canvas(p: Palette, mut v: ui.View<ShellMsg>) {
+priv fn shell_empty_canvas(s:Shell,p: Palette, mut v: ui.View<ShellMsg>) {
     v.col("empty-canvas",ui.Box { h:.Fill,align:.Center,justify:.Center,gap:12.0,pad:ui.Insets.all(24.0) }) { mut v =>
         let title = v.style(ui.Style {
             font:ui.Font { size_pt:20.0,..font(.Heading) },color:.Some(ink(p.text_base))
         })
         let detail = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
-        v.text("title","See how your application connects",title)
-        v.text("description","Choose a folder, select its builds, then generate a call graph.",detail)
+        if s.activity.failure is .Some(f) {
+            v.text("title","Analysis failed",title)
+            let warning = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.warning_fg)) })
+            v.col("failure",ui.Box { max_w:580.0,gap:12.0,align:.Center }) { mut v =>
+                v.text_box("description",f.summary,.Fill,.Hug,detail)
+                v.text_box("analysis-failure-excerpt",f.excerpt,.Fill,.Hug,warning)
+                recovery_actions(f,p,true,mut v)
+            }
+        } else {
+            v.text("title","See how your application connects",title)
+            v.text("description","Choose a folder, select its builds, then generate a call graph.",detail)
+        }
     }
 }
 
@@ -116,7 +126,7 @@ priv fn shell_camera(s: Shell, p: Palette, mut v: ui.View<ShellMsg>) {
 
 priv fn shell_status(s: Shell, p: Palette, mut v: ui.View<ShellMsg>) {
     let panel = v.style(floating_surface(p,s.dark))
-    v.row("status-bar",ui.Box { max_w:360.0,h:.Fixed { pt:61.0 },pad:ui.Insets.all(10.0),style:panel }) { mut v =>
+    v.row("status-bar",ui.Box { max_w:360.0,gap:10.0,align:.Center,h:.Fixed { pt:61.0 },pad:ui.Insets.all(10.0),style:panel }) { mut v =>
         v.row("activity-popover-trigger",ui.Box { h:.Fill }) { mut v =>
             let focus = v.style(ui.Style { focus_for:v.scope_id().child("activity-details") })
             v.row("activity-details",ui.Box { h:.Fill,style:focus,gap:10.0,align:.Center }) { mut v =>
@@ -132,20 +142,17 @@ priv fn shell_status(s: Shell, p: Palette, mut v: ui.View<ShellMsg>) {
                 let clip = v.style(ui.Style { clip_children:true })
                 v.col("summary",ui.Box { gap:1.0,style:clip }) { mut v =>
                     let heading = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
-                    let detail = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
-                    if !s.phase.is_empty() {
-                        v.text("activity-title",if s.failed { "Workspace unavailable" } else { "Updating graph" },heading)
-                        v.text_box("status-message",if s.failed { "Settings could not be restored or saved" } else { s.phase.clone() },.Fill,.Fixed { pt:20.0 },detail)
-                    } else {
-                        v.text("activity-title",if s.graph { "Graph ready" } else { "Ready to explore" },heading)
-                        if s.project.is_empty() {
-                            v.text("status-message","Choose a project folder to begin",detail)
-                        } else {
-                            v.text_box("status-message",s.project,.Fill,.Fixed { pt:20.0 },detail)
-                        }
-                    }
+                    let warning = s.activity.warning || !s.dialog_error.is_empty()
+                    let detail = v.style(ui.Style { font:font(.Body),color:.Some(ink(if warning { p.warning_fg } else { p.text_muted })) })
+                    v.text("activity-title",if s.dialog_error.is_empty() { s.activity.title.clone() } else { "Graph needs attention" },heading)
+                    v.text_box("status-message",if s.dialog_error.is_empty() { s.activity.detail.clone() } else { s.dialog_error.clone() },.Fill,.Fixed { pt:20.0 },detail)
                 }
             }
+        }
+        if s.picker.can_cancel && !s.picker.confirming {
+            let rule = v.style(ui.Style { bg:.Some(ink(p.border_base)) })
+            v.rect("divider",ui.Box { style:rule,w:.Fixed { pt:1.0 },h:.Fixed { pt:30.0 } })
+            action(mut v,p,"activity-cancel","Cancel",ActionSpec { kind:.Outline },.Picker(.Cancel))
         }
     }
 }

@@ -3,7 +3,7 @@ namespace ccn_desktop
 @derive(Copy)
 pub struct Camera { x: f64 = 24.0, y: f64 = 24.0, zoom: f64 = 1.0 }
 priv struct Loaded { descriptor: Descriptor, inventory: NavigationInventory, graph: ccn_core.GraphIndex, report: Option<AnalysisReport> = .None }
-priv enum Work { Comparison(CompareRequest,str), Flow(FlowRequest), Browse(BrowseWork), Connections(ConnectionRequest), Project(ProjectionRequest), Discover(str), ClearCache, Open, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str) }
+priv enum Work { Comparison(CompareRequest,str), Flow(FlowRequest), Browse(BrowseWork), Connections(ConnectionRequest), Project(ProjectionRequest), Discover(str), ClearCache, Open, OpenSaved, Reload, Analyze(Vec<ccn_core.BuildTarget>), Preview(str) }
 priv struct Job {
     id: u64
     epoch: u64
@@ -43,6 +43,7 @@ priv fn schedule(mut desk: Desktop, engine: str, descriptor: Descriptor, work: W
             if !dispatch(mut desk, .Open(descriptor.project.clone())) { fail protocol("Cannot start open") }
             let token = desk.ticket
             desk.submitted_ticket = token
+            if work is .Analyze(_) { desk.manual_failure = .None }
             let label = match work {
                 .Analyze(_) => "Analyzing project", .Discover(_) => "Discovering builds",
                 .ClearCache => "Clearing cache", _ => "Opening project",
@@ -130,6 +131,7 @@ priv fn adopt(mut desk: Desktop, ticket: u64, move loaded: Loaded) -> bool {
     desk.generation = digest.clone()
     desk.roots = loaded.descriptor.roots.clone()
     desk.saved = .Some(loaded.descriptor.clone())
+    desk.manual_failure = .None
     desk.loaded = .Some(move loaded)
     desk.progress = .None
     desk.issue = .None
@@ -201,6 +203,19 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
             if job.ticket != desk.ticket || desk.progress.is_none() { return false }
             match result {
                 .Err(e) => {
+                    if job.work is .OpenSaved && e.kind == .Engine && e.code == "graph_missing" {
+                        desk.progress = .None
+                        desk.revision += 1
+                        return true
+                    }
+                    if job.work is .Analyze(targets) { record_failure(mut desk,e,targets) }
+                    if job.work is .Discover(folder) && desk.folder_session && desk.loaded.is_none() &&
+                        e.code != "worker_cleanup_failed" {
+                        // Discovery and cached loading have independent outcomes.
+                        desk.picker.folder = folder.clone()
+                        desk.picker.project = job.descriptor.project.clone()
+                        desk.picker.pending = .Some(.OpenSaved)
+                    }
                     desk.picker.problem = .Some(e.clone())
                     desk.picker.failure = .Some(e.message.clone())
                     return fail_open(mut desk, job.ticket, e.message)
@@ -208,7 +223,8 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
                 .Ok(.Discovered(project, targets)) => {
                     let .Discover(folder) = job.work else { return false }
                     install_builds(mut desk, folder, project, move targets)
-                    desk.picker.message = "Discovery complete"
+                    desk.picker.message = if desk.picker.targets.is_empty() { "No builds found" } else { "Discovery complete" }
+                    folder_discovered(mut desk)
                     desk.progress = .None
                 },
                 .Ok(.Cleared(count)) => {
@@ -227,7 +243,9 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
                     }
                     if !(job.work is .Analyze(_)) && job.descriptor.generation.is_some() &&
                         loaded.descriptor.generation != job.descriptor.generation { return false }
-                    return adopt(mut desk, job.ticket, move loaded)
+                    let accepted = adopt(mut desk, job.ticket, move loaded)
+                    if accepted && desk.folder_session { let _ = queue_storage(mut desk,.Save) }
+                    return accepted
                 },
                 _ => return false,
             }

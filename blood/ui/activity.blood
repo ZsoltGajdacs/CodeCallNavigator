@@ -1,0 +1,148 @@
+namespace ccn_ui
+
+priv struct Activity {
+    title:str = "Ready to explore"
+    detail:str = "Choose a project folder to begin"
+    warning:bool = false
+    symbols:str = "0 shown · 0 omitted · 0 filtered"
+    links:str = "0 shown · 0 inside groups · 0 omitted · 0 filtered"
+    listing:Option<u64> = .None
+    report:ccn_desktop.AnalysisReport = ccn_desktop.AnalysisReport {}
+    failure:Option<ccn_desktop.AnalysisFeedback> = .None
+}
+
+priv fn activity_summary(v:ccn_desktop.Prepared) -> Activity {
+    let a = Activity { report:v.builds.report.clone(),failure:v.feedback.clone() }
+    v.graph.with({ g =>
+        if g.projection is .Some(view) {
+            a.symbols = "${view.nodes.len()} shown · ${view.omitted_nodes} omitted · ${view.hidden_nodes} filtered"
+            a.links = "${view.edges.len()} shown · ${view.collapsed_edges} inside groups · ${view.omitted_edges} omitted · ${view.hidden_edges} filtered"
+        }
+        if g.connection is .Some(page) { a.listing = .Some(page.rows.len()) }
+    })
+    if v.storage_error is .Some(error) {
+        a.title = "Workspace unavailable"
+        a.detail = error.message.clone()
+        a.warning = true
+    } else if v.progress.is_some() || v.builds.busy {
+        a.detail = if v.progress is .Some(progress) { progress.message.clone() } else { v.builds.message.clone() }
+        a.title = match v.builds.stage {
+            .Discover => "Finding builds"
+            .Load => "Loading saved graph"
+            _ => "Updating graph"
+        }
+    } else if v.feedback.is_some() || v.builds.failure.is_some() || v.issue.is_some() {
+        a.title = "Graph needs attention"
+        a.warning = true
+        a.detail = if v.feedback is .Some(f) { f.summary.clone() }
+            else if v.builds.failure is .Some(message) { message.clone() }
+            else if v.issue is .Some(problem) { problem.message.clone() } else { "" }
+    } else {
+        if v.commands.graph { a.title = "Graph ready" }
+        if !v.builds.message.is_empty() { a.detail = v.builds.message.clone() }
+        else if v.settings.active_folder is .Some(path) { a.detail = path.clone() }
+    }
+    a
+}
+
+priv fn recovery_actions(f:ccn_desktop.AnalysisFeedback,p:Palette,canvas:bool,mut v:ui.View<ShellMsg>) {
+    v.col("recovery",ui.Box { w:.Hug,gap:6.0 }) { mut v =>
+        if f.retry is .Some(label) { action(mut v,p,"retry-remaining-builds",label,ActionSpec {},.Retry) }
+        v.row("buttons",ui.Box { w:.Hug,gap:8.0 }) { mut v =>
+            action(mut v,p,"edit-builds-after-failure","Edit builds",ActionSpec { kind:.Outline },.Picker(.Builds))
+            if canvas { action(mut v,p,"failed-analysis-details","Analysis details",ActionSpec { kind:.Ghost },.Activity) }
+        }
+    }
+}
+
+priv fn relationship_legend(p:Palette,mut v:ui.View<ShellMsg>) {
+    let labels = ["Directly resolved calls","Other relationships","Function references","Cycle"]
+    let text = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_base)) })
+    v.col("relationship-legend",ui.Box { gap:8.0 }) { mut v =>
+        for i in 0u64..4u64 {
+            v.row_ix(i,ui.Box { gap:12.0,align:.Center }) { mut v =>
+                let color = ink(if i == 0 { p.text_muted } else if i == 2 { p.callback } else { p.uncertain })
+                v.row("sample",ui.Box { w:.Fixed { pt:44.0 },h:.Fixed { pt:16.0 },gap:4.0,align:.Center }) { mut v =>
+                    let line = v.style(ui.Style { bg:.Some(color),radius:1.0 })
+                    if i == 3 {
+                        let outline = v.style(ui.Style { border:.Some(color),border_w:1.5,radius:4.0 })
+                        v.rect("cycle",ui.Box { w:.Fixed { pt:40.0 },h:.Fixed { pt:12.0 },style:outline })
+                    } else if i == 0 {
+                        v.rect("solid",ui.Box { w:.Fixed { pt:40.0 },h:.Fixed { pt:2.0 },style:line })
+                    } else {
+                        for j in 0u64..4u64 {
+                            v.row_ix(j,ui.Box { w:.Fixed { pt:7.0 },h:.Fixed { pt:2.0 },style:line }) { mut v => v.decorative() }
+                        }
+                    }
+                }
+                v.text("label",labels[i],text)
+            }
+        }
+    }
+}
+
+priv fn activity_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let heading = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+    let text = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_base)) })
+    let section = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_muted)) })
+    let divider = v.style(ui.Style { bg:.Some(ink(p.border_muted)) })
+    v.row("header",ui.Box { gap:8.0,align:.Center }) { mut v =>
+        v.text_box("title","Analysis details",.Fill,.Hug,heading)
+        icon_action(mut v,p,"close","Close",s.icons.close,ActionSpec { kind:.Ghost },.Dismiss)
+    }
+    v.scroll("details",ui.Box.fill()) { mut v =>
+        v.col("content",ui.Box { gap:12.0 }) { mut v =>
+            v.text("current","Current activity",section)
+            v.text_box("active-analysis",if !s.dialog_error.is_empty() { s.dialog_error.clone() } else { s.activity.detail.clone() },.Fill,.Hug,text)
+            if s.failed { action(mut v,p,"restore","Retry workspace restore",ActionSpec {},.Restore) }
+            v.rect("line",ui.Box { style:divider,h:.Fixed { pt:1.0 } })
+            v.col("activity-graph-summary",ui.Box { gap:6.0 }) { mut v =>
+                v.text("title","Graph summary",section)
+                if s.activity.listing is .Some(count) {
+                    v.text("count",if s.mode == .EntryPoints { "Entry points    $count" } else { "Boundaries    $count" },text)
+                } else {
+                    for i in 0u64..2u64 {
+                        v.row_ix(i,ui.Box { gap:12.0 }) { mut v =>
+                            v.text_box("label",if i == 0 { "Symbols" } else { "Links" },.Fixed { pt:64.0 },.Hug,heading)
+                            v.text_box("counts",if i == 0 { s.activity.symbols.clone() } else { s.activity.links.clone() },.Fill,.Hug,text)
+                        }
+                    }
+                }
+                if !s.activity.report.retention.is_empty() { v.text_box("retention",s.activity.report.retention,.Fill,.Hug,text) }
+            }
+            v.rect("separator",ui.Box { style:divider,h:.Fixed { pt:1.0 } })
+            v.text("legend","Relationship legend",section)
+            relationship_legend(p,mut v)
+            if s.activity.failure is .Some(f) {
+                v.text("failure","Analysis failure",heading)
+                v.text_box("analysis-failure-summary",f.summary,.Fill,.Hug,text)
+                for i in 0..f.details.len() {
+                    v.row_ix(i,ui.Box {}) { mut v => v.text_box("diagnostic",f.details[i],.Fill,.Hug,text) }
+                }
+                if f.compiler { action(mut v,p,"compiler-diagnostic-copy","Copy diagnostic locations",ActionSpec {},.CopyDiagnostics) }
+                if f.logs is .Some(path) { v.text_box("analysis-failure-logs","Logs · $path",.Fill,.Hug,text) }
+                recovery_actions(f,p,false,mut v)
+            }
+            stage_metrics(s.activity.report,p,mut v)
+        }
+    }
+}
+
+priv fn stage_metrics(report:ccn_desktop.AnalysisReport,p:Palette,mut v:ui.View<ShellMsg>) {
+    let text = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_base)) })
+    if report.stages.is_empty() && report.messages.is_empty() { return }
+    if !report.stages.is_empty() { v.text("timings","Analysis stages · ${report.elapsed_ms.to_u64()} ms",text) }
+    v.col("stages",ui.Box { gap:6.0 }) { mut v =>
+        for i in 0..report.stages.len() {
+            let item = report.stages[i]
+            v.row_ix(i,ui.Box {}) { mut v =>
+                v.text_box("stage","${item.name} · ${item.calls} × · ${item.milliseconds.to_u64()} ms",.Fill,.Hug,text)
+            }
+        }
+    }
+    v.col("messages",ui.Box { gap:6.0 }) { mut v =>
+        for i in 0..report.messages.len() {
+            v.row_ix(i,ui.Box {}) { mut v => v.text_box("message",report.messages[i],.Fill,.Hug,text) }
+        }
+    }
+}

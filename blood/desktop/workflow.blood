@@ -9,17 +9,28 @@ priv fn build_action(mut desk: Desktop, command: BuildAction) -> bool {
         },
         .Analyze => {
             if !allowed.can_analyze { return false }
-            desk.picker.confirming = true
+            begin_review(mut desk)
+            return true
+        },
+        .Review => {
+            if !allowed.can_review { return false }
+            begin_review(mut desk)
+            return true
+        },
+        .EditCargo(draft) => {
+            if allowed.cargo.is_none() || allowed.busy || desk.picker.draft.cargo == draft { return false }
+            desk.picker.draft.cargo = draft.clone()
+            return true
         },
         .Confirm => {
-            if !allowed.confirming || allowed.busy || desk.picker.selected.is_empty() { return false }
-            let targets = selected_targets(desk)
-            desk.picker.pending = .Some(.Analyze(move targets))
-            desk.picker.confirming = false
+            if !confirm_review(mut desk,allowed) { return false }
         },
         .Cancel => {
             if !allowed.can_cancel { return false }
-            desk.picker.confirming = false
+            if allowed.confirming {
+                end_review(mut desk.picker)
+                return true
+            }
             desk.picker.pending = .None
             desk.picker.cancelling = desk.picker.running != 0
             desk.picker.message = if desk.picker.cancelling { "Cancelling" } else { "Cancelled" }
@@ -29,14 +40,20 @@ priv fn build_action(mut desk: Desktop, command: BuildAction) -> bool {
             desk.picker.pending = .Some(.ClearCache)
         },
         .Choose(choice, selected) => {
-            if !allowed.can_edit { return false }
+            if !allowed.can_edit && !(allowed.confirming && !allowed.busy) { return false }
             let key = choice_key(choice)
             let known = false
             for target in desk.picker.targets {
                 if ccn_core.build_identity(target) == key { known = true
                     break }
             }
-            if !known || desk.picker.selected.contains(key) == selected { return false }
+            if !known { return false }
+            if allowed.confirming {
+                if desk.picker.draft.selected.contains(key) == selected { return false }
+                if selected { desk.picker.draft.selected.insert(move key) } else { desk.picker.draft.selected.remove(key) }
+                return true
+            }
+            if desk.picker.selected.contains(key) == selected { return false }
             if selected { desk.picker.selected.insert(move key) } else { desk.picker.selected.remove(key) }
             save_choices(mut desk)
             mark_refresh_selection(mut desk)
@@ -71,7 +88,7 @@ priv fn build_action(mut desk: Desktop, command: BuildAction) -> bool {
 
 priv fn workflow_request(mut desk: Desktop, engine: str, work: Work) -> Job fails { ClientError } {
     let project = if work is .Discover(folder) { folder.clone() } else { desk.picker.project.clone() }
-    let roots = project_roots(desk.settings, desk.picker.folder)
+    let roots = project_roots(desk.settings, if work is .Discover(folder) { folder.clone() } else { desk.picker.folder.clone() })
     let pin: Option<Descriptor> = if project == desk.project && roots == desk.roots { desk.saved.clone() } else { .None }
     let context = pin ?? descriptor_for(project, roots, .None)?
     schedule(mut desk, engine, context, work)?
@@ -84,17 +101,7 @@ priv fn pump_workflow(mut desk: Desktop, monitor: Monitor, workers: Workers, eng
         let _ = report_open(mut desk, note.ticket, note.message)
     }
     if poll(workers.foreground) is .Some(done) {
-        let current = desk.picker.running == done.job.id
-        if current {
-            desk.picker.running = 0
-            if desk.picker.cancelling {
-                desk.picker.cancelling = false
-                desk.picker.message = "Cancelled"
-                desk.progress = .None
-                desk.revision += 1
-                return
-            }
-        }
+        if consume_cancellation(mut desk,done.job.id,done.result) { return }
         let _ = receive_job(mut desk, workers, move done)
     }
     if desk.refresh.cleanup_failed && desk.picker.pending.is_some() {
@@ -107,6 +114,7 @@ priv fn pump_workflow(mut desk: Desktop, monitor: Monitor, workers: Workers, eng
     let work = desk.picker.pending.take() ?? return
     match try workflow_request(mut desk, engine, work) {
         .Ok(job) => {
+            desk.picker.stage = work_stage(job.work)
             let id = job.id
             if submit(workers.foreground, move job) { desk.picker.running = id }
             else {
@@ -117,4 +125,19 @@ priv fn pump_workflow(mut desk: Desktop, monitor: Monitor, workers: Workers, eng
         .Err(reason) => desk.picker.failure = .Some(reason.message.clone()),
     }
     desk.revision += 1
+}
+
+// Publication can win the race with a click. Adopt committed results,
+// and never conceal a failed worker cleanup.
+priv fn consume_cancellation(mut desk:Desktop,id:u64,result:Result<Output,ClientError>) -> bool {
+    if desk.picker.running != id { return false }
+    desk.picker.running = 0
+    if !desk.picker.cancelling { return false }
+    desk.picker.cancelling = false
+    let .Err(reason) = result else { return false }
+    if reason.code == "worker_cleanup_failed" { return false }
+    desk.picker.message = "Cancelled"
+    desk.progress = .None
+    desk.revision += 1
+    true
 }

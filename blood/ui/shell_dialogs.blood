@@ -1,0 +1,42 @@
+namespace ccn_ui
+
+priv struct CacheAlert { id:i32, epoch:u64 }
+
+priv fn cache_response(mut s:Shell,id:i32,response:i32) {
+    let .Some(alert) = s.alert else { return }
+    if alert.id != id { return }
+    s.alert = .None
+    if response == ui.ALERT_CONFIRM && alert.epoch == s.epoch && s.picker.can_clear {
+        s.actions.push(.Build(.ClearCache))
+    }
+}
+
+// File panels run a nested event loop. Open only after the SDK input
+// callback has returned, before the next worker delivery.
+priv fn shell_dialogs(mut s:Shell,sh:ui.Window) needs { ui.WindowHost,ui.desktop.Host } {
+    s.dialog_error = ""
+    if s.choose_folder {
+        s.choose_folder = false
+        let result = try ui.desktop.open_files(ui.desktop.OpenFileOptions {
+            title:.Some("Choose project folder"),prompt:.Some("Open"),
+            can_choose_files:false,can_choose_directories:true
+        })
+        match result {
+            .Ok(.Some(paths)) => {
+                if paths.len() == 1 && picker_path(paths[0]) { s.actions.push(.SelectFolder(paths[0].clone())) }
+                else { s.dialog_error = "Choose one project folder." }
+            }
+            .Ok(.None) => {}
+            .Err(_) => s.dialog_error = "Could not open the folder chooser. Enter the project path instead."
+        }
+    }
+    if s.clear_cache {
+        s.clear_cache = false
+        let id = sh.show_alert(ui.Alert {
+            title:"Clear analysis cache?",message:"Remove cached analysis data for this project.",
+            confirm:"Clear cache",cancel:.Some("Cancel"),action:.Destructive
+        })
+        if id is .Some(token) { s.alert = .Some(CacheAlert { id:token.raw(),epoch:s.epoch }) }
+        else { s.dialog_error = "Could not confirm cache clearing." }
+    }
+}

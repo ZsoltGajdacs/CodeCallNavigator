@@ -12,7 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
-    Shell(ShellAction),
+    Shell(ShellAction), SelectFolder(str), RetryAnalysis, RetryStorage,
     Theme(Theme), Hover(Point), LeaveCanvas,
     Comparison(ComparisonAction), Flow(FlowAction), Explorer(ExplorerAction), Lookup(LookupAction), Source(SourceAction),
     Canvas(CanvasAction), Connection(ConnectionAction), Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
@@ -41,6 +41,8 @@ pub struct Desktop {
     priv browse: BrowseState = BrowseState {}
     priv source: SourcePreview = SourcePreview {}
     priv hover: HoverState = HoverState {}
+    priv manual_failure: Option<ManualFailure> = .None
+    priv folder_session: bool = false
     priv picker: Picker = Picker {}
     priv refresh: RefreshState = RefreshState {}
     priv settings: ProjectSettings
@@ -147,7 +149,20 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
     if action is .Explorer(command) { return explorer_action(mut desk,command) }
     if action is .Lookup(command) { return lookup_action(mut desk,command) }
     if action is .Source(command) { return preview_action(mut desk,command) }
-    if action is .Build(command) { return build_action(mut desk, command) }
+    if action is .RetryStorage {
+        if desk.store.error.is_none() { return false }
+        return queue_storage(mut desk,if desk.store.failed_read { .Read(.None) } else { .Save })
+    }
+    if action is .RetryAnalysis { return retry_analysis(mut desk) }
+    if action is .SelectFolder(path) { return select_folder(mut desk,path) }
+    if action is .Build(command) {
+        if !build_action(mut desk,command) { return false }
+        if desk.folder_session && !desk.picker.confirming &&
+            (command is .Confirm || command is .Roots(_) || command is .Cargo(_) || command is .Choose(_,_)) {
+            let _ = queue_storage(mut desk,.Save)
+        }
+        return true
+    }
     if action is .Refresh(command) { return refresh_action(mut desk, command) }
     if action is .Cancel && build_commands(desk).can_cancel { return build_action(mut desk, .Cancel) }
     if (desk.picker.confirming || desk.picker.running != 0 || desk.picker.pending.is_some()) &&

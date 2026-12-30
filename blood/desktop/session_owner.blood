@@ -3,7 +3,7 @@ namespace ccn_desktop
 priv enum StorageIntent { Read(Option<str>), Save, Retain }
 priv enum StoreRequest { Read(Option<str>), Write(WorkspaceSession), Retain(Descriptor, Option<CacheMarker>) }
 priv struct StoreJob { id: u64, request: StoreRequest }
-priv struct Restored { session: WorkspaceSession, loaded: Option<Loaded> }
+priv struct Restored { session: WorkspaceSession, loaded: Option<Loaded>, warning: Option<OpenFailure> = .None }
 priv enum Stored { Opened(Restored), Written, Retained(CacheMarker) }
 priv struct StoreReply { id: u64, result: Result<Stored, ClientError> }
 priv struct StorageStamp { id: u64, epoch: u64, reading: bool }
@@ -12,6 +12,7 @@ priv struct StorageState {
     unavailable: Option<Descriptor> = .None
     read_revision: u64 = 0
     read: Option<StorageIntent> = .None
+    failed_read: bool = false
     draining: bool = false
     save: bool = false
     retain: bool = false
@@ -92,7 +93,7 @@ priv fn take_storage(mut desk: Desktop) -> Option<StoreJob> {
 }
 
 priv fn restore_session(mut desk: Desktop, move restored: Restored) -> bool {
-    let Restored { session, loaded } = move restored
+    let Restored { session, loaded, warning } = move restored
     if loaded is .Some(graph) {
         if !begin_open(mut desk, graph.descriptor.project) { return false }
         let ticket = desk.ticket
@@ -103,6 +104,9 @@ priv fn restore_session(mut desk: Desktop, move restored: Restored) -> bool {
     }
     revoke_refresh(mut desk)
     desk.picker = Picker {}
+    desk.folder_session = false
+    desk.manual_failure = .None
+    desk.issue = warning
     desk.settings = session.settings
     constrain_panes(mut desk)
     desk.navigation = session.navigation
@@ -128,7 +132,7 @@ priv fn accept_storage(mut desk: Desktop, move reply: StoreReply) -> bool {
     desk.revision += 1
     if stale { return false }
     match reply.result {
-        .Err(reason) => desk.store.error = .Some(reason.clone()),
+        .Err(reason) => { desk.store.failed_read = active.reading; desk.store.error = .Some(reason.clone()) },
         .Ok(.Written) => {},
         .Ok(.Opened(restored)) => {
             if !restore_session(mut desk, move restored) { return false }

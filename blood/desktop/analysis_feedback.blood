@@ -1,0 +1,214 @@
+namespace ccn_desktop
+
+pub struct AnalysisFeedback {
+    summary: str
+    excerpt: str
+    details: Vec<str>
+    compiler: bool = false
+    logs: Option<str> = .None
+    retry: Option<str> = .None
+    priv failed_build: Option<BuildChoice> = .None
+}
+
+@derive(Eq)
+priv struct FailureChoice { key: ccn_core.BuildIdentity, cargo: Option<ccn_core.CargoOptions> }
+priv struct ManualFailure {
+    project: str
+    selection: Vec<FailureChoice>
+    report: AnalysisFeedback
+}
+
+// Discovery can reorder rows or change a label without changing the selection.
+priv fn failure_choices(targets: [ccn_core.BuildTarget]) -> Vec<FailureChoice> {
+    let choices = Vec.new<FailureChoice>()
+    for target in targets {
+        choices.push(FailureChoice { key:ccn_core.build_identity(target),cargo:target.cargo.clone() })
+    }
+    choices.sort_by { a,b => a.key.path.cmp(b.key.path).then(a.key.kind.cmp(b.key.kind)) }
+    choices
+}
+
+@derive(std.Json)
+priv struct FailureTarget { target: ccn_core.BuildIdentity, phase: str, logs: Option<str> = .None }
+@derive(std.Json)
+priv struct DiagnosticCounts { project:u64, dependency:u64, unlocated:u64 }
+@derive(std.Json)
+priv struct DiagnosticSample {
+    group:str, code:u32, message:str
+    path:Option<str> = .None, line:Option<u32> = .None, column:Option<u32> = .None
+}
+@derive(std.Json)
+priv struct CompilerReport { compiler_version:str, counts:DiagnosticCounts, examples:Vec<DiagnosticSample> }
+@derive(std.Json)
+priv struct FailureDetails { origin:str, typescript:Option<CompilerReport> = .None }
+
+priv fn diagnostic_path(project:str,path:str) -> str {
+    let root = project_identity(project)
+    if root.is_empty() { return path.clone() }
+    let prefix = if root == "/" { "/" } else { "$root/" }
+    if path.starts_with(prefix) && path.len() > prefix.len() { return path[prefix.len()..].clone() }
+    path.clone()
+}
+
+priv fn diagnostic_limit(text:str,limit:u64) -> str {
+    let count = 0u64
+    for i in 0..text.len() {
+        if !std.text.is_char_boundary(text,i) { continue }
+        if count == limit { return "${text[..i]}…" }
+        count += 1
+    }
+    text.clone()
+}
+
+priv fn diagnostic_excerpt(message:str) -> str {
+    for line in message.split("\n") {
+        if !line.trim().is_empty() { return diagnostic_limit(line.trim(),240) }
+    }
+    ""
+}
+
+priv fn diagnostic_example(project:str,item:DiagnosticSample) -> str {
+    let text = "TS${item.code} · ${item.message}"
+    let .Some(path) = item.path else { return text }
+    let location = diagnostic_path(project,path)
+    if item.line is .Some(line) && item.column is .Some(column) { location.push(":$line:$column") }
+    "$location · $text"
+}
+
+priv fn compiler_feedback(mut report:AnalysisFeedback,project:str,compiler:CompilerReport) {
+    let counts = compiler.counts
+    report.compiler = true
+    report.excerpt = "TypeScript ${compiler.compiler_version} · ${counts.project} project · ${counts.dependency} dependency · ${counts.unlocated} without a file"
+    report.details = [report.excerpt.clone()]
+    for group in ["project","dependency","unlocated"] {
+        for item in compiler.examples {
+            if item.group == group { report.details.push(diagnostic_example(project,item)) }
+        }
+    }
+}
+
+priv fn diagnostic_heading(kind:FailureKind) -> str {
+    match kind {
+        .Transport | .Timeout | .Protocol | .Capability => "Engine connection failed",
+        .Limit => "Desktop client failed",
+        _ => "Analysis did not complete",
+    }
+}
+
+priv fn target_heading(target:FailureTarget) -> Option<str> {
+    match target.phase {
+        "preparation" => .Some("Preparation failed"),
+        "compilation" => .Some("Compilation failed"),
+        "extraction" => .Some(if target.target.kind == "typescript" { "TypeScript analysis failed" } else { "Analysis failed" }),
+        "validation" => .Some("Validation failed"),
+        _ => .None,
+    }
+}
+
+// Only operational failures may attribute a build. A malformed diagnostic
+// remains readable as plain text and cannot authorize removing a build.
+priv fn failure_report(project:str,error:ClientError,target:Option<str>,details:Option<str>) -> AnalysisFeedback {
+    let report = AnalysisFeedback { summary:diagnostic_heading(error.kind),
+        excerpt:diagnostic_excerpt(error.message),details:[diagnostic_limit(error.message,4096)] }
+    if error.kind != .Engine || error.code != "failed" { return report }
+    let suffix = ""
+    if target is .Some(raw) {
+        let item = std.json.decode<FailureTarget>(raw) ?? return report
+        report.summary = target_heading(item) ?? return report
+        suffix = " for ${diagnostic_path(project,item.target.path)}"
+        report.failed_build = .Some(BuildChoice { path:item.target.path.clone(),kind:item.target.kind.clone() })
+        report.logs = item.logs.clone()
+    }
+    if details is .Some(raw) && raw != "null" {
+        let info = (try std.json.decode<FailureDetails>(raw)).ok()
+        if info is .Some(origin) && origin.origin == "analysis_engine" {
+            report.summary = "Analysis engine failed"
+        } else if info is .Some(data) &&
+                data.origin == "project_typescript" && data.typescript is .Some(compiler) {
+            report.summary = "Project TypeScript check failed"
+            compiler_feedback(mut report,project,compiler)
+        } else { report.failed_build = .None }
+    }
+    report.summary.push(suffix)
+    report
+}
+
+priv fn manual_report(project:str,e:ClientError) -> AnalysisFeedback {
+    let target:Option<str> = .None
+    let details:Option<str> = .None
+    if e.failure is .Some(raw) && (try client_document(raw)) is .Ok(doc) {
+        let row = doc.root()
+        if row.get("target") is .Some(item) && !item.is_null() { target = .Some(item.encode()) }
+        if row.get("details") is .Some(item) && !item.is_null() { details = .Some(item.encode()) }
+    }
+    failure_report(project,e,target,details)
+}
+
+priv fn record_failure(mut desk:Desktop,e:ClientError,targets:[ccn_core.BuildTarget]) {
+    if e.kind == .Cancelled {
+        desk.manual_failure = .None
+        return
+    }
+    desk.manual_failure = .Some(ManualFailure { project:desk.picker.project.clone(),
+        selection:failure_choices(targets),report:manual_report(desk.picker.folder,e) })
+}
+
+priv fn retry_label(desk:Desktop,choice:BuildChoice,targets:[ccn_core.BuildTarget]) -> Option<str> {
+    if !build_commands(desk).can_analyze || targets.len() < 2 { return .None }
+    let state = desk.refresh
+    let phase = state.activity.phase
+    if state.cancelling || (state.authorized.is_some() &&
+        (phase == .Running || phase == .Busy || phase == .Debouncing)) { return .None }
+    let found = false
+    let java = false
+    for target in targets {
+        if choice_of(target) == choice {
+            if found { return .None }
+            found = true
+        } else { java = target.language == "java" }
+    }
+    if !found { return .None }
+    .Some(if targets.len() == 2 && java { "Analyze Java only" } else { "Retry without this build" })
+}
+
+priv fn analysis_feedback(desk:Desktop) -> Option<AnalysisFeedback> {
+    let state = desk.refresh
+    if desk.manual_failure.is_none() && (state.authorized.is_none() ||
+        (state.failure.is_none() && state.activity.phase != .Failed)) { return .None }
+    let targets = selected_targets(desk)
+    let bound = false
+    let report = if desk.manual_failure is .Some(manual) && manual.project == desk.picker.project &&
+            desk.settings.root == desk.picker.folder && manual.selection == failure_choices(targets) {
+        bound = true
+        manual.report.clone()
+    } else {
+        let .Some(project) = state.authorized else { return .None }
+        if project != refresh_project(desk) || state.retiring { return .None }
+        if state.failure is .Some(problem) && problem.kind != .Engine && problem.kind != .Cancelled {
+            failure_report(project,problem,.None,.None)
+        } else {
+            let activity = state.activity
+            if activity.phase != .Failed || activity.code == "cancelled" { return .None }
+            bound = project == desk.picker.project && !state.selected.is_empty() &&
+                failure_choices(state.selected) == failure_choices(targets)
+            let error = ClientError { kind:.Engine,code:activity.code.clone(),message:activity.message.clone() }
+            failure_report(desk.picker.folder,error,activity.target,activity.details)
+        }
+    }
+    report.summary.push(if desk.loaded.is_some() { ". Showing the last successful graph." } else { ". No graph was created." })
+    if bound && report.failed_build is .Some(choice) { report.retry = retry_label(desk,choice,targets) }
+    .Some(move report)
+}
+
+priv fn retry_analysis(mut desk:Desktop) -> bool {
+    let report = analysis_feedback(desk) ?? return false
+    if report.retry.is_none() { return false }
+    let choice = report.failed_build ?? return false
+    if !build_action(mut desk,.Choose(choice,false)) { return false }
+    desk.manual_failure = .None
+    desk.issue = .None
+    let targets = selected_targets(desk)
+    desk.picker.pending = .Some(.Analyze(move targets))
+    let _ = queue_storage(mut desk,.Save)
+    true
+}

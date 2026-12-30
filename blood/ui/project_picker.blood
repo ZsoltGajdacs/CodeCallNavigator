@@ -1,0 +1,306 @@
+namespace ccn_ui
+
+priv struct ProjectPicker {
+    root:ui.TextField = ui.TextField {}
+    recents:Vec<str> = []
+    rows:Vec<ccn_desktop.BuildRow> = []
+    busy:bool = false
+    confirming:bool = false
+    can_scan:bool = false
+    can_clear:bool = false
+    can_review:bool = false
+    can_confirm:bool = false
+    can_edit:bool = false
+    can_cancel:bool = false
+    selected:bool = false
+    failure:str = ""
+    has_cargo:bool = false
+    features:ui.TextField = ui.TextField {}
+    target:ui.TextField = ui.TextField {}
+    no_defaults:bool = false
+    cargo_error:str = ""
+}
+
+priv enum PickerMsg {
+    ChooseFolder, Recent(str), Open, Root(ui.FieldChange), Dismiss, Review, Builds, ClearCache,
+    Choose(ccn_desktop.BuildChoice,bool), Features(ui.FieldChange), Target(ui.FieldChange), Defaults,
+    Confirm, Cancel
+}
+
+// Keep SDK selections, marked text and undo intact across unrelated worker
+// deliveries. A new review must not inherit edits from a cancelled draft.
+priv fn sync_picker(mut s:Shell,v:ccn_desktop.Prepared) {
+    if s.picker.root.value != v.settings.root { s.picker.root.set(v.settings.root) }
+    s.picker.recents = v.settings.recent_projects.clone()
+    s.picker.rows = v.builds.rows.clone()
+    s.picker.busy = v.builds.busy
+    s.picker.can_scan = v.builds.can_scan && !s.restoring && !s.failed
+    s.picker.can_clear = v.builds.can_clear && !s.failed
+    s.picker.can_review = v.builds.can_review && !s.failed
+    s.picker.can_confirm = v.builds.can_confirm && !s.failed
+    s.picker.can_edit = v.builds.can_edit && !s.failed
+    s.picker.can_cancel = v.builds.can_cancel
+    let closed = s.picker.confirming && !v.builds.confirming
+    s.picker.confirming = v.builds.confirming
+    // A final text edit in this batch may have invalidated Confirm.
+    if s.picker.confirming { s.popup = .Builds }
+    s.picker.failure = v.builds.failure.clone() ?? ""
+    s.picker.selected = false
+    for row in v.builds.rows { if row.selected { s.picker.selected = true; break } }
+    s.picker.has_cargo = v.builds.cargo.is_some()
+    s.picker.cargo_error = v.builds.cargo_error.clone() ?? ""
+    if v.builds.cargo is .Some(draft) {
+        if s.picker.features.value != draft.features { s.picker.features.set(draft.features) }
+        if s.picker.target.value != draft.target { s.picker.target.set(draft.target) }
+        s.picker.no_defaults = draft.no_default_features
+    } else if closed {
+        s.picker.features.set("")
+        s.picker.target.set("")
+    }
+}
+
+priv fn finish_picker(mut s:Shell,mut cmds:ui.Cmds<ShellMsg>) {
+    s.picker.root.blur()
+    s.picker.features.blur()
+    s.picker.target.blur()
+    s.popup = .None
+    cmds.focus(s.return_focus)
+}
+
+priv fn picker_path(path:str) -> bool { path.trim().starts_with("/") && !path.contains("\0") }
+
+priv fn on_picker(mut s:Shell,move msg:PickerMsg,mut cmds:ui.Cmds<ShellMsg>) {
+    if msg is .Dismiss {
+        if s.popup == .Builds {
+            let queued = false
+            for action in s.actions { if action is .Build(.Review) { queued = true } }
+            if queued || s.picker.confirming { s.actions.push(.Build(.Cancel)) }
+        }
+        finish_picker(mut s,mut cmds)
+        return
+    }
+    if msg is .Review {
+        if s.picker.can_review {
+            s.actions.push(.Build(.Review))
+            s.popup = .Builds
+        }
+        return
+    }
+    if msg is .ClearCache {
+        if s.picker.can_clear { s.clear_cache = true; finish_picker(mut s,mut cmds) }
+        return
+    }
+    if msg is .Cancel {
+        if s.picker.can_cancel { s.actions.push(.Build(.Cancel)); finish_picker(mut s,mut cmds) }
+        return
+    }
+    if msg is .ChooseFolder && s.popup == .None && s.picker.can_scan {
+        s.return_focus = popup_trigger(.Project)
+        s.choose_folder = true
+        finish_picker(mut s,mut cmds)
+        return
+    }
+    if (s.popup == .Project || msg is .Builds) && s.picker.can_scan {
+        match msg {
+            .Root(edit) => {
+                if s.picker.root.apply_change(edit) == .Changed { s.actions.push(.EditRoot(s.picker.root.value.clone())) }
+                return
+            }
+            .ChooseFolder => s.choose_folder = true
+            .Recent(path) => {
+                if !s.picker.recents.contains(path) || !picker_path(path) { return }
+                s.actions.push(.SelectFolder(path.clone()))
+            }
+            .Open | .Builds => {
+                if !picker_path(s.picker.root.value) { return }
+                s.actions.push(.SelectFolder(s.picker.root.value.trim().clone()))
+                if msg is .Builds { s.popup = .Builds; return }
+            }
+            _ => return
+        }
+        finish_picker(mut s,mut cmds)
+        return
+    }
+    if s.popup != .Builds || s.picker.busy { return }
+    if msg is .Choose(choice,selected) {
+        if s.picker.confirming || s.picker.can_edit { s.actions.push(.Build(.Choose(choice.clone(),selected))) }
+        return
+    }
+    if !s.picker.confirming { return }
+    if msg is .Confirm {
+        if s.picker.can_confirm { s.actions.push(.Build(.Confirm)); finish_picker(mut s,mut cmds) }
+        return
+    }
+    if !s.picker.has_cargo { return }
+    match msg {
+        .Features(edit) => { if s.picker.features.apply_change(edit) != .Changed { return } }
+        .Target(edit) => { if s.picker.target.apply_change(edit) != .Changed { return } }
+        .Defaults => s.picker.no_defaults = !s.picker.no_defaults
+        _ => return
+    }
+    s.actions.push(.Build(.EditCargo(ccn_desktop.CargoDraft { features:s.picker.features.value.clone(),
+        target:s.picker.target.value.clone(),no_default_features:s.picker.no_defaults })))
+}
+
+priv fn picker_size(s:Shell,vh:f32) -> ui.Size {
+    if s.popup == .Project {
+        let desired = 368.0f32 + s.picker.recents.len().to_f32()*68.0
+        return ui.Size.new(400.0,std.f32.min(desired,std.f32.max(1.0,vh-100.0)))
+    }
+    let footer:f32 = if s.picker.confirming { 36.0 } else { 0.0 }
+    let cargo:f32 = if s.picker.has_cargo { 206.0 } else { 0.0 }
+    let rows = std.f32.max(19.5,36.0*s.picker.rows.len().to_f32()-12.0)
+    ui.Size.new(420.0,std.f32.min(60.0+footer+rows+cargo,std.f32.min(480.0,std.f32.max(1.0,vh-24.0))))
+}
+
+priv fn picker_help(s:Shell) -> str {
+    if s.restoring { return "Opening the saved workspace…" }
+    if s.picker.busy && !s.phase.is_empty() { return s.phase.clone() }
+    if !s.picker.selected { return "Select one or more builds, then generate or refresh the graph." }
+    "Analysis runs locally and may restore dependencies or compile project code."
+}
+
+priv fn picker_action(mut v:ui.View<ShellMsg>,p:Palette,key:str,label:str,enabled:bool,move msg:PickerMsg) {
+    let spec = ActionSpec { kind:if msg is .Cancel { .Warning } else { .Outline },disabled:!enabled }
+    let st = action_style(p,spec,v.scope_id().child(key),false)
+    let style = v.style(st)
+    if enabled { v.button_box(key,label,.Fill,.Fixed { pt:36.0 },style,.Picker(move msg)) }
+    else {
+        v.row(key,ui.Box { style,h:.Fixed { pt:36.0 },align:.Center,justify:.Center }) { mut v =>
+            v.describe(ui.DISABLED,"")
+            v.describe_label(label)
+            let text = v.style(ui.Style { font:st.font,color:st.color })
+            v.text("label",label,text)
+            v.decorative()
+        }
+    }
+}
+
+priv fn recent_row(mut v:ui.View<ShellMsg>,p:Palette,i:u64,path:str,enabled:bool) {
+    let name = path.clone()
+    for part in path.split("/") { if !part.is_empty() { name = part.clone() } }
+    let st = action_style(p,ActionSpec { kind:.Ghost,disabled:!enabled },v.scope_id().index(i),false)
+    let style = v.style(ui.Style { clip_children:true,..st })
+    v.row_ix(i,ui.Box { style,h:.Fixed { pt:56.0 },align:.Center,gap:12.0 }) { mut v =>
+        v.system_symbol("icon","folder",20.0,16.0,ui.FACE_REGULAR,.Color { color:ink(p.text_base) })
+        v.decorative()
+        v.col("labels",ui.Box { gap:2.0 }) { mut v =>
+            let title = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+            let muted = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_base).with_alpha(0.7)) })
+            v.text_box("name",name,.Fill,.Fixed { pt:20.0 },title)
+            v.text_box("path",path,.Fill,.Fixed { pt:20.0 },muted)
+        }
+        v.decorative()
+    }
+    if enabled { v.on_click(.Picker(.Recent(path.clone()))) } else { v.describe(ui.DISABLED,"") }
+    v.describe_label(path)
+}
+
+priv fn project_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let heading = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_muted)) })
+    let note = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
+    let line = v.style(ui.Style { bg:.Some(ink(p.border_muted)) })
+    let enabled = s.picker.can_scan
+    v.scroll("project-picker",ui.Box { h:.Fill,pad:ui.Insets.all(4.0),gap:8.0 }) { mut v =>
+        v.col("recents",ui.Box { gap:12.0 }) { mut v =>
+            v.text("recent-projects","Recent projects",heading)
+            for i in 0..s.picker.recents.len() { recent_row(mut v,p,i,s.picker.recents[i],enabled) }
+        }
+        v.col("divider",ui.Box { h:.Fixed { pt:9.0 },justify:.Center }) { mut v =>
+            v.rect("recent-divider",ui.Box { style:line,h:.Fixed { pt:1.0 } })
+        }
+        v.text("folder","Project folder",heading)
+        input_field(mut v,p,"root-path","Project folder",s.picker.root,.Fill,FieldState { disabled:!enabled },
+            { move edit => ShellMsg.Picker(.Root(move edit)) })
+        if enabled { v.on_key(.Enter,ui.Mods {},.Picker(.Open)) }
+        v.text_box("analysis-help",picker_help(s),.Fill,.Hug,note)
+        v.rect("actions-divider",ui.Box { style:line,h:.Fixed { pt:1.0 } })
+        picker_action(mut v,p,"clear-cache","Clear cache",s.picker.can_clear,.ClearCache)
+        if s.picker.can_cancel && !s.picker.confirming {
+            picker_action(mut v,p,"cancel-analysis","Cancel analysis",true,.Cancel)
+        } else {
+            picker_action(mut v,p,"analyze",if s.graph { "Refresh" } else { "Generate graph" },s.picker.can_review,.Review)
+        }
+        picker_action(mut v,p,"choose-folder","Open folder…",enabled,.ChooseFolder)
+        picker_action(mut v,p,"find-builds","Analysis settings…",enabled && picker_path(s.picker.root.value),.Builds)
+    }
+}
+
+priv fn cargo_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let title = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+    let label = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    v.col("cargo-settings",ui.Box { gap:8.0 }) { mut v =>
+        v.text("heading","Cargo",title)
+        v.text("features","Cargo features",label)
+        input_field(mut v,p,"cargo-features","Cargo features",s.picker.features,.Fill,FieldState {},
+            { move edit => ShellMsg.Picker(.Features(move edit)) })
+        v.text("target","Cargo target triple",label)
+        input_field(mut v,p,"cargo-target","Cargo target triple",s.picker.target,.Fill,FieldState {},
+            { move edit => ShellMsg.Picker(.Target(move edit)) })
+        checkbox(mut v,p,"cargo-default-features","Use default Cargo features",!s.picker.no_defaults,
+            ChoiceState {},.Picker(.Defaults))
+        if !s.picker.cargo_error.is_empty() {
+            v.text_box("cargo-error",s.picker.cargo_error,.Fill,.Hug,label)
+            v.describe_live_polite()
+        }
+    }
+}
+
+priv fn build_row(mut v:ui.View<ShellMsg>,p:Palette,i:u64,row:ccn_desktop.BuildRow,enabled:bool) {
+    // Let long labels wrap while keeping a single accessible toggle for
+    // the whole row. Build identity is independent of confirmation order.
+    let id = v.scope_id().index(i)
+    let style = v.style(ui.Style { radius:4.0,opacity:if enabled { 1.0 } else { 0.5 },
+        focus_for:if enabled { id } else { ui.NO_KEY } })
+    v.row_ix(i,ui.Box { style,gap:12.0,align:.Center,min_h:24.0 }) { mut v =>
+        let border = if row.selected { p.std_border } else { p.border_weak }
+        let bg = if row.selected { ink(p.layer_01) } else { ui.Color.clear() }
+        let hovered = enabled && v.is_hovered(id)
+        let box = v.style(ui.Style { radius:4.0,border:.Some(ink(border)),border_w:1.0,
+            bg:.Some(if hovered { overlay(bg,ink(p.hover)) } else { bg }) })
+        v.row("box",ui.Box { style:box,w:.Fixed { pt:16.0 },h:.Fixed { pt:16.0 },align:.Center,justify:.Center }) { mut v =>
+            if row.selected { v.system_symbol("mark","checkmark",10.0,10.0,ui.FACE_MEDIUM,.Color { color:ink(p.text_muted) }) }
+        }
+        v.decorative()
+        let label = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_base)) })
+        v.text_box("label",row.label,.Fill,.Hug,label)
+        v.decorative()
+    }
+    if enabled { v.on_click(.Picker(.Choose(row.choice.clone(),!row.selected))) }
+    else { v.describe(ui.DISABLED,"") }
+    v.describe_switch(row.selected)
+    v.describe_label(row.label)
+}
+
+priv fn picker_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    if s.popup == .Project { project_body(s,p,mut v); return }
+    let confirming = s.picker.confirming
+    let title = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+    v.row("header",ui.Box { align:.Center }) { mut v =>
+        v.text("title",if confirming { "Build Targets" } else { "Builds" },title)
+        v.spacer("gap",.Fill,.Hug)
+        icon_action(mut v,p,"close-builds","Close builds",s.icons.close,ActionSpec { kind:.Ghost },.Picker(.Dismiss))
+    }
+    v.scroll("builds-scroll",ui.Box { h:.Fill,gap:12.0 }) { mut v =>
+        if s.picker.busy || (!confirming && !s.picker.failure.is_empty()) || s.picker.rows.is_empty() {
+            let message = if s.picker.busy { "Looking for build files…" }
+                else if !s.picker.failure.is_empty() { s.picker.failure.clone() }
+                else { "No builds found. Choose a folder with a supported build file." }
+            let note = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+            v.text_box("build-picker-message",message,.Fill,.Hug,note)
+        } else {
+            for i in 0..s.picker.rows.len() {
+                build_row(mut v,p,i,s.picker.rows[i],confirming || s.picker.can_edit)
+            }
+            if confirming && s.picker.has_cargo { cargo_body(s,p,mut v) }
+        }
+    }
+    if confirming {
+        v.row("confirmation-actions",ui.Box { gap:12.0,align:.Center }) { mut v =>
+            v.spacer("gap",.Fill,.Hug)
+            action(mut v,p,"cancel-analysis-confirmation","Cancel",ActionSpec { kind:.Outline },.Picker(.Dismiss))
+            action(mut v,p,"confirm-analysis","Start analysis",ActionSpec { kind:.Submit,disabled:!s.picker.can_confirm },
+                .Picker(.Confirm))
+        }
+    }
+}

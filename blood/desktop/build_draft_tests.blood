@@ -1,0 +1,82 @@
+namespace ccn_desktop
+
+test "build review orders by folder depth and identity without changing discovery or live selection" {
+    let desk = desktop()
+    assert !dispatch(mut desk,.Build(.Review))
+    let deep = picker_target("/app/a/b", "gradle")
+    deep.label = "First"
+    let nested = picker_target("/app/a/Cargo.toml","cargo")
+    nested.label = "Second"
+    let root = picker_target("/app/Cargo.toml","cargo")
+    root.label = "Zed"
+    let gradle = picker_target("/app","gradle")
+    gradle.label = "alpha"
+    let maven = picker_target("/app","maven")
+    maven.label = "Alpha"
+    install_builds(mut desk,"/alias","/app",[deep,nested,root,maven.clone(),gradle])
+    let previous = selected_targets(desk)
+    assert dispatch(mut desk,.Build(.Review))
+    let rows = build_view(desk).rows
+    assert rows[0].choice.kind == "gradle" && rows[1].choice.kind == "maven"
+    assert rows[2].label == "Zed" && rows[3].label == "Second" && rows[4].label == "First"
+    assert dispatch(mut desk,.Build(.Choose(choice_of(maven),true)))
+    assert build_view(desk).rows[1].selected
+    assert selected_targets(desk) == previous && !desk.refresh.changed
+    assert !dispatch(mut desk,.Build(.Choose(BuildChoice { path: "/other",kind: "gradle" },true)))
+    assert dispatch(mut desk,.Build(.Cancel))
+    assert !build_view(desk).confirming && !build_view(desk).rows[3].selected
+    assert build_view(desk).rows[0].label == "First" && desk.picker.pending.is_none()
+    assert selected_targets(desk) == previous && !desk.refresh.changed
+}
+
+test "empty selection permits review and invalid Cargo drafts never commit or start work" {
+    let desk = desktop()
+    let cargo = picker_target("/app/sub/Cargo.toml","cargo")
+    install_builds(mut desk,"/app","/app",[cargo.clone()])
+    assert build_view(desk).can_review && !build_view(desk).can_analyze
+    assert dispatch(mut desk,.Build(.Review))
+    assert !build_view(desk).can_confirm && !dispatch(mut desk,.Build(.Confirm))
+    assert dispatch(mut desk,.Build(.Choose(choice_of(cargo),true)))
+    assert build_view(desk).cargo.is_some()
+    for invalid in [CargoDraft { features: "foo --flag" }, CargoDraft { target: "foo.json" }] {
+        assert dispatch(mut desk,.Build(.EditCargo(invalid.clone())))
+        let view = build_view(desk)
+        assert !view.can_confirm && view.cargo_error.is_some()
+        assert !dispatch(mut desk,.Build(.Confirm))
+        assert desk.picker.pending.is_none() && desk.picker.selected.is_empty()
+        assert desk.settings.cargo_options.is_none() && !desk.refresh.changed
+    }
+    let valid = CargoDraft { features: "b,a,  b\tβ", target: "  aarch64-apple-darwin ", no_default_features: true }
+    assert dispatch(mut desk,.Build(.EditCargo(valid)))
+    assert build_view(desk).can_confirm && build_view(desk).cargo_error.is_none()
+    assert dispatch(mut desk,.Build(.Confirm))
+    assert desk.refresh.changed && !build_view(desk).confirming
+    assert desk.settings.selected_targets is .Some(saved) && saved == [choice_of(cargo)]
+    let selected = selected_targets(desk)
+    assert desk.picker.pending is .Some(.Analyze(queued)) && queued == selected
+    assert selected[0].cargo is .Some(opts) && opts.features == ["a","b","β"] &&
+        opts.no_default_features && opts.target_triple == .Some("aarch64-apple-darwin")
+    assert !dispatch(mut desk,.Build(.Confirm))
+}
+
+test "deselecting Cargo hides errors and preserves previous settings until explicitly cleared" {
+    let desk = desktop()
+    let cargo = picker_target("/app/Cargo.toml","cargo")
+    install_builds(mut desk,"/app","/app",[cargo.clone(),picker_target("/app","gradle")])
+    let saved = CargoSettings { features: ["a","b"] }
+    assert dispatch(mut desk,.Build(.Cargo(saved.clone())))
+    assert dispatch(mut desk,.Build(.Analyze))
+    assert build_view(desk).cargo is .Some(options) && options.features == "a, b"
+    assert dispatch(mut desk,.Build(.EditCargo(CargoDraft { target: "--bad" })))
+    assert dispatch(mut desk,.Build(.Choose(choice_of(cargo),false)))
+    let view = build_view(desk)
+    assert view.can_confirm && view.cargo.is_none() && view.cargo_error.is_none()
+    assert dispatch(mut desk,.Build(.Confirm))
+    assert desk.settings.cargo_options == .Some(saved.clone())
+    assert dispatch(mut desk,.Build(.Cancel))
+    assert dispatch(mut desk,.Build(.Review))
+    assert dispatch(mut desk,.Build(.Choose(choice_of(cargo),true)))
+    assert dispatch(mut desk,.Build(.EditCargo(CargoDraft {})))
+    assert dispatch(mut desk,.Build(.Confirm))
+    assert desk.settings.cargo_options.is_none()
+}

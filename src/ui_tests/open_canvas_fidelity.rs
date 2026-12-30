@@ -649,6 +649,9 @@ fn empty_workspace_bounds(
         }
         bounds.insert(key.to_owned(), serde_json::json!(frame));
     }
+    if scale == 1 && matches!(width, 1050 | 1420) {
+        workflow_frames(&mut runtime, size, &base, &mut bounds);
+    }
     let report = serde_json::json!({"dark":dark,"scale":scale,"bounds":bounds});
     fs::write(
         base.with_extension("json"),
@@ -656,6 +659,76 @@ fn empty_workspace_bounds(
     )
     .unwrap();
     report
+}
+
+fn workflow_frames(
+    runtime: &mut Runtime<State>,
+    size: (f32, f32),
+    base: &Path,
+    bounds: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    use crate::presentation::Overlay;
+    for name in [
+        "picker",
+        "no-builds",
+        "running",
+        "details",
+        "cancelled",
+        "failure",
+        "completion",
+    ] {
+        runtime.update(|state, _| {
+            state.ui.overlay = match name {
+                "picker" => Some(Overlay::Projects),
+                "no-builds" => Some(Overlay::Builds),
+                "details" => Some(Overlay::Activity),
+                _ => None,
+            };
+            state.analyzing = matches!(name, "running" | "details");
+            state.warning = if name == "failure" {
+                "Analysis failed".into()
+            } else {
+                String::new()
+            };
+            match name {
+                "running" => state.status = "Analyzing project".into(),
+                "cancelled" => state.status = "Cancelled".into(),
+                "completion" => state.status = "Discovery complete".into(),
+                _ => {}
+            }
+        });
+        for _ in 0..4 {
+            runtime.frame(1.0 / 60.0);
+            runtime.settle_all();
+        }
+        runtime.frame(0.0);
+        capture(
+            runtime,
+            size,
+            &base.with_extension(format!("png-{name}.png")),
+        );
+        if name == "picker" {
+            for key in [
+                "root-path",
+                "clear-cache",
+                "analyze",
+                "choose-folder",
+                "find-builds",
+            ] {
+                bounds.insert(key.to_owned(), serde_json::json!(rect(runtime, key)));
+            }
+        }
+        if let Some(key) = match name {
+            "picker" => Some("project-picker"),
+            "no-builds" => Some("build-picker"),
+            "details" => Some("activity-popover-content"),
+            _ => None,
+        } {
+            let panel = rect(runtime, key);
+            assert_inside(panel, [0.0, 0.0, size.0, size.1], key);
+            bounds.insert(name.to_owned(), serde_json::json!(panel));
+        }
+    }
 }
 
 fn empty_workspace_captures(output: &Path) {

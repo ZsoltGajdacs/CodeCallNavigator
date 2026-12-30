@@ -28,6 +28,7 @@ def manifest(member, dependency='', extra=''):
     }'''
         dep = f'Dep {{ name: "ccn_{dependency}", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }}'
         dep += ', Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }'
+        dep += ', Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }'
         dep += ', Dep { name: "svg", source: .Blood }'
     if member == 'mcp':
         native = '''ffi: Ffi {

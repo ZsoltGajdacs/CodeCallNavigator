@@ -8,7 +8,7 @@ priv fn band_id() -> ui.Id { application_id().child("workspace-action-band") }
 priv fn shell_keys(mut v:ui.View<ShellMsg>) {
     v.key(.Char { ch:'s' },ui.Mods { ctrl:true,cmd:true },.Toggle(true))
     v.key(.Char { ch:'b' },ui.Mods { shift:true,cmd:true },.Toggle(true))
-    v.key(.Char { ch:'o' },ui.Mods { cmd:true },.Project)
+    v.key(.Char { ch:'o' },ui.Mods { cmd:true },.Picker(.ChooseFolder))
     v.key(.Char { ch:'f' },ui.Mods { cmd:true },.Search)
     v.key(.Left,ui.Mods { opt:true },.Back)
     v.key(.Right,ui.Mods { opt:true },.Forward)
@@ -95,6 +95,7 @@ priv fn inspector_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
             v.button_box("analysis-section","Analysis details",.Fill,.Fixed { pt:30.0 },section,.Analysis)
             if s.analysis {
                 v.describe(ui.EXPANDED,"")
+                stage_metrics(s.activity.report,p,mut v)
                 action(mut v,p,"focus-selected","Focus this method",ActionSpec { kind:.Ghost },.FocusSelected)
             }
         }

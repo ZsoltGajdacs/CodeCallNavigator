@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-30T19:59:46Z'
+updated_date: '2026-12-30T20:53:36Z'
 ---
 ## TASK-151 workspace
 
@@ -132,3 +132,9 @@ Use graph_renderer.blood for presentation. Open a renderer once per window and d
 Keep graph ancestors transparent behind the SDK cards and controls. The native pass clips to the graph viewport and places round line segments and arrowheads behind the existing alpha using reverse paint order, then supplies the opaque canvas background. Apply the prepared paint offset once and keep the viewport origin distinct. Upload only on a changed scene or paint transform. The adapter owns GPU resources and drawing. The desktop retains scene, routes, navigation, labels and hit testing.
 
 Remove this path when a standard consumer passes TASK-215 for counts, ordering, caps, clip, text bounds, hit targets, resource lifetime and memory with both fixtures. Require matched visual quality and GPU-complete dense median and p95 within 16.67 ms at both 1× and 2×. Rerun the same release selector after an SDK upgrade. A successful build or an improved saved-scene average alone is insufficient.
+
+## TASK-197 · Native dialogs
+
+Blood 0.0.28 ui.desktop owns folder selection and the alert sheet for destructive cache removal. The alert is an additional confirmation step. Escape cancels and Space activates the focused confirmation button. Check both the current project request and alert identity before applying the result. Retain ordinary failure diagnostics inline for review and retry. Desktop owns project switching, build choices, progress and completed graph publication.
+
+The Mac acceptance helper observes creation of the real open panel and restores the original method before returning it. This hook is test-only. Replace it when the SDK offers direct panel automation. Recheck Unicode paths, approval, dismissal and focus return from both entry points. Keep the unautomated positive chooser handoff in TASK-208 visual review.

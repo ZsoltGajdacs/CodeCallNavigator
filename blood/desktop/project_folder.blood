@@ -1,0 +1,63 @@
+namespace ccn_desktop
+
+// A folder owns discovery, not necessarily a published graph. Switching
+// invalidates old reader tickets immediately. A rescan preserves the graph
+// and selection even when the new analysis fails.
+priv fn select_folder(mut desk:Desktop,path:str) -> bool {
+    if !build_commands(desk).can_scan || desk.store.error.is_some() { return false }
+    let folder = path.trim().clone()
+    if !folder.starts_with("/") || folder.contains("\0") { return false }
+    let active = desk.settings.active_folder.clone() ?? ""
+    let same = project_identity(active) == project_identity(folder)
+    if !same {
+        revoke_refresh(mut desk)
+        desk.epoch += 1
+        desk.store.unavailable = .None
+        desk.store.marker = .None
+        desk.store.retain = false
+        desk.saved = .None
+        desk.loaded = .None
+        desk.project = ""
+        desk.generation = ""
+        desk.roots.clear()
+        desk.settings.selected_builds.clear()
+        desk.settings.selected_targets = .None
+        desk.settings.cargo_options = .None
+        desk.manual_failure = .None
+        desk.picker = Picker {}
+        desk.navigation = default_navigation()
+        desk.here = Location {}
+        desk.past.clear()
+        desk.future.clear()
+        desk.pane = .Graph
+        desk.selection = .None
+        desk.pointer = .None
+        desk.camera = Camera {}
+        desk.auto_fit = true
+        desk.grouping = .Hierarchy
+        desk.projection_error = .None
+        desk.connections = ConnectionState {}
+        desk.flow = FlowState {}
+        desk.comparison = ComparisonState {}
+        desk.compare_revision += 1
+        desk.preview = .None
+        reset_scene(mut desk)
+        reset_browse(mut desk)
+    }
+    let root = if same { active.clone() } else { folder.clone() }
+    desk.settings.root = root.clone()
+    desk.settings.active_folder = .Some(root.clone())
+    desk.issue = .None
+    desk.folder_session = true
+    if !build_action(mut desk,.Scan(root.clone())) { return false }
+    desk.picker.message = "Discovering builds"
+    queue_storage(mut desk,.Save)
+}
+
+// The CLI foreground lane is serialized. Use discovery's canonical project
+// address and the chosen folder's linked roots when looking for a saved graph.
+priv fn folder_discovered(mut desk:Desktop) {
+    if !desk.folder_session { return }
+    if desk.loaded.is_none() { desk.picker.pending = .Some(.OpenSaved) }
+    let _ = queue_storage(mut desk,.Save)
+}
