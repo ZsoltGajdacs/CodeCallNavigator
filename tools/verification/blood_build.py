@@ -33,6 +33,8 @@ def compilation_steps(context, rows):
     modes = ['cold', 'warm']
     if 'core' in members:
         modes.insert(0, 'reference')
+    elif 'desktop' in members:
+        modes.insert(0, 'projection-reference')
     steps = [build_step(context, mode, members) for mode in modes]
     if 'engine' in members or 'mcp' in members:
         env = context.environment()
@@ -67,7 +69,20 @@ def packages(path):
     return {(r['name'], r['version'], r.get('source'), r.get('checksum')) for r in rows}
 
 
-def build_reference(engine_profile=None):
+def stage_projection_reference(crate):
+    # Compile the actual Rust desktop algorithms against the isolated core
+    # without resolving the native application's window/renderer dependencies.
+    examples = crate / 'examples'
+    shutil.copyfile(ROOT / 'tools/verification/desktop_projection_reference.rs',
+                    examples / 'desktop_projection_reference.rs')
+    source = examples / 'desktop'
+    source.mkdir()
+    for name in ('projection.rs', 'source_path.rs'):
+        shutil.copyfile(ROOT / 'src' / name, source / name)
+    shutil.copytree(ROOT / 'src/projection', source / 'projection')
+
+
+def build_reference(engine_profile=None, *, projection=False, incident=True):
     # Resolve the reference crate without fetching desktop-only path dependencies.
     # Cargo prunes the workspace lock. Reject any newly resolved package or checksum.
     with tempfile.TemporaryDirectory() as scratch:
@@ -75,6 +90,8 @@ def build_reference(engine_profile=None):
         crate = Path('crates/codecallnavigator-core')
         shutil.copytree(ROOT / crate, root / crate)
         shutil.copytree(ROOT / 'docs', root / 'docs')
+        if projection:
+            stage_projection_reference(root / crate)
         if engine_profile:
             crate = Path('crates/codecallnavigator-engine')
             shutil.copytree(ROOT / crate, root / crate)
@@ -85,7 +102,11 @@ def build_reference(engine_profile=None):
         subprocess.run(['cargo', 'tree', '--offline', '--depth', '0'], cwd=root / crate, check=True)
         if not packages(lock) <= packages(ROOT / 'Cargo.lock'):
             raise RuntimeError('Reference dependencies differ from the workspace lock')
-        args = ['--example', 'incident'] if not engine_profile else ['--bin', 'codecallnavigator-engine']
+        args = ['--bin', 'codecallnavigator-engine'] if engine_profile else []
+        if not engine_profile and incident:
+            args.extend(['--example', 'incident'])
+        if projection:
+            args.extend(['--example', 'desktop_projection_reference'])
         if engine_profile != 'debug':
             args.append('--release')
         subprocess.run(['cargo', 'build', '--frozen', *args], cwd=root / crate, check=True)
@@ -200,7 +221,7 @@ def stage_desktop_probe(source: Path, workspace: Path):
     stage_desktop_command(source, workspace)
     desktop = workspace / 'desktop'
     for probe in ('desktop_probe.blood', 'desktop_jobs_probe.blood', 'desktop_session_probe.blood',
-                  'desktop_workflow_probe.blood', 'desktop_observe_probe.blood'):
+                  'desktop_workflow_probe.blood', 'desktop_observe_probe.blood', 'desktop_projection_probe.blood'):
         shutil.copyfile(ROOT / 'tools/verification' / probe, desktop / probe)
     manifest = desktop / 'package.blood'
     manifest.write_text(manifest.read_text().replace('caps: [.Stdio, .Env, .Fs]', 'caps: [.Stdio, .Env, .Fs, .Scheduler]'))
@@ -211,6 +232,7 @@ def stage_desktop_probe(source: Path, workspace: Path):
             .Some("workspace") => workspace_probe(),
             .Some("workflow") => workflow_probe(),
             .Some("observe") => observe_probe(),
+            .Some("projection") => projection_probe(),
             _ => desktop_probe(),
         }
     }"""
@@ -309,6 +331,8 @@ if __name__ == '__main__':
     if sys.argv[1] == 'engine-reference':
         build_reference(sys.argv[2])
     elif sys.argv[1] == 'reference':
-        build_reference()
+        build_reference(projection='desktop' in sys.argv[2:])
+    elif sys.argv[1] == 'projection-reference':
+        build_reference(projection=True, incident=False)
     else:
         compile_blood(Path(os.environ['CARGO_TARGET_DIR']), sys.argv[1], sys.argv[2:])

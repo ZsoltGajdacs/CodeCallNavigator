@@ -1,0 +1,79 @@
+namespace ccn_desktop
+
+priv struct GroupingFocus {
+    level: Grouping
+    members: Vec<u32> = []
+    within: bool = false
+}
+
+priv fn grouping_level(key: str) -> Option<Grouping> {
+    let parts = std.json.decode<Vec<str>>(key) ?? return .None
+    if parts.is_empty() { return .None }
+    match parts[0] {
+        "project" => .Some(.Project), "class" => .Some(.Class),
+        "file" => .Some(.File), "folder" => .Some(.Folder),
+        "namespace" => .Some(.Namespace), "layer" => .Some(.Layer),
+        _ => .None,
+    }
+}
+
+priv fn grouping_children(level: Grouping) -> Grouping {
+    if level == .Class || level == .Method { .Method } else { .Class }
+}
+
+// Resolve in the CLI selection only. An existing but filtered address falls
+// back to overview, with its normal expansion state and component roots.
+priv fn grouping_focus(graph: ccn_core.GraphIndex, indices: [u32], nav: SavedNavigation,
+                       grouping: Grouping, layers: Map<str,str>) -> GroupingFocus {
+    if nav.show_path { return GroupingFocus { level: .Method } }
+    let fallback = GroupingFocus { level: grouping }
+    let target: SavedFocus = if nav.focus_target is .Some(explicit) { explicit.clone() }
+        else if nav.location.focus is .Some(identity) { .Method(identity.clone()) }
+        else { return fallback }
+    let focus = GroupingFocus { level: .Method }
+    match target {
+        .Method(identity) => {
+            for id in indices {
+                if graph.data.nodes[id.to_u64()].id == identity {
+                    focus.members.push(id)
+                    break
+                }
+            }
+        },
+        .FileClasses(path) => {
+            focus.level = .Class
+            for id in indices {
+                if std.path.normalize(graph.data.nodes[id.to_u64()].file) == path { focus.members.push(id) }
+            }
+        },
+        .Group(key) | .GroupChildren(key) | .ClassMethods(key) => {
+            let held = key.clone()
+            let level = grouping_level(held) ?? return fallback
+            focus.within = target is .ClassMethods(_)
+            focus.level = if focus.within { .Method }
+                else if target is .GroupChildren(_) { grouping_children(level) }
+                else { level }
+            for id in indices {
+                if grouping_key(graph.data.nodes[id.to_u64()], level, layers) == held { focus.members.push(id) }
+            }
+        },
+    }
+    if focus.members.is_empty() { fallback } else { focus }
+}
+
+priv struct Representative { level: Grouping, key: str }
+
+priv fn representative(node: ccn_core.Node, focus: GroupingFocus, expanded: Set<str>, layers: Map<str,str>)
+    -> Representative {
+    let level = if focus.level == .Hierarchy { Grouping.Project } else { focus.level }
+    let key = grouping_key(node, level, layers)
+    // All neighbors of a valid focus use a single level. Overview can mix
+    // collapsed projects, classes and methods on the same canvas.
+    if focus.members.is_empty() {
+        while level != .Method && expanded.contains(key) {
+            level = grouping_children(level)
+            key = grouping_key(node, level, layers)
+        }
+    }
+    Representative { level, key }
+}

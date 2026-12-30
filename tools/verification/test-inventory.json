@@ -25110,6 +25110,48 @@
       "purpose": "Exercise the CLI automatic refresh child, cancellation, failure, repair and authorization withdrawal on actual edits."
     },
     {
+      "id": "tests/test_blood_desktop_projection.py::DesktopProjection.test_directed_focus_paths_and_group_expansion",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_projection.py",
+      "test_name": "test_blood_desktop_projection.DesktopProjection.test_directed_focus_paths_and_group_expansion",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Compare real Rust desktop ordering, caller ties, groups, paths and within-class summaries over the same snapshots and both CLI render selections."
+    },
+    {
+      "id": "tests/test_blood_desktop_projection.py::DesktopProjection.test_complete_aggregation_before_node_and_edge_pages",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_projection.py",
+      "test_name": "test_blood_desktop_projection.DesktopProjection.test_complete_aggregation_before_node_and_edge_pages",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Only unbounded CLI selections and real Rust projection over the same large snapshot prove 1500/6000 paging, provenance and aggregation after filtering."
+    },
+    {
       "id": "tests/test_blood_build.py::BloodBuild.test_mcp",
       "runner": "python",
       "file": "tests/test_blood_build.py",

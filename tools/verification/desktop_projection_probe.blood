@@ -1,0 +1,51 @@
+namespace ccn_desktop
+
+priv fn projection_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, Processes } {
+    let pipe = Transport { engine: std.sys.Env.arg(1) ?? return 2 }
+    let project = std.sys.Env.arg(2) ?? return 2
+    let context = descriptor_for(project, [], std.sys.Env.arg(3)) ?? return 2
+    let client = QueryClient { descriptor: context, pipe }
+    let status = probe_lines(mut client, true)
+    disconnect(mut client.pipe)
+    if client.pipe.cleanup_failed { 8 } else { status }
+}
+
+priv fn projection_facts(view: Projection) -> str {
+    let nodes = Vec.new<str>()
+    let edges = Vec.new<str>()
+    let ordering = Vec.new<str>()
+    for card in view.nodes {
+        let methods = Vec.new<str>()
+        for method in card.methods { methods.push(method.id.clone()) }
+        let within = 0u64
+        for item in card.within { within += item.count }
+        let row = "[${std.json.encode(card.key)},${std.json.encode(card.label)},${card.count},${card.internal_edges}"
+        row.push(",${card.cyclic},${std.json.encode(card.member)},${std.json.encode(methods)},$within]")
+        nodes.push(move row)
+        ordering.push("[${card.rank},${std.json.encode(card.parent)}]")
+    }
+    for edge in view.edges {
+        let row = "[${edge.source},${edge.target},${edge.count},\"${saved_relationship(edge.kind)}\""
+        row.push(",\"${saved_resolution(edge.resolution)}\",${std.json.encode(edge.snapshot_edges)}]")
+        edges.push(move row)
+    }
+    let out = "{\"nodes\":[${std.text.join(nodes, ",")}],\"edges\":[${std.text.join(edges, ",")}]"
+    out.push(",\"ordering\":[${std.text.join(ordering, ",")}],\"pages\":${view.pages}")
+    out.push(",\"omitted_nodes\":${view.omitted_nodes},\"omitted_edges\":${view.omitted_edges}")
+    out.push(",\"hidden_nodes\":${view.hidden_nodes},\"hidden_edges\":${view.hidden_edges}")
+    out.push(",\"collapsed_edges\":${view.collapsed_edges},\"focus_keys\":${std.json.encode(view.focus_keys)}}")
+    out
+}
+
+priv fn probe_projection(mut client: QueryClient, text: str) -> str needs { Processes } fails { ClientError } {
+    let doc = client_document(text)?
+    let nav = restore_navigation(doc.root())
+    let grouping: Grouping = match string_value(doc.root(), "grouping")? {
+        "hierarchy" => .Hierarchy, "method" => .Method, "class" => .Class, "project" => .Project,
+        "namespace" => .Namespace, "file" => .File, "folder" => .Folder, "layer" => .Layer,
+        _ => fail protocol("Unknown grouping"),
+    }
+    let request = ProjectionRequest { navigation: nav, grouping }
+    let page = query_projection(mut client, request, { => false })?
+    projection_facts(page)
+}

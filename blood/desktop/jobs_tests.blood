@@ -6,7 +6,15 @@ priv fn job_context(path: str, seed: str) -> Descriptor fails { ClientError } {
 
 priv fn loaded_example(context: Descriptor) -> Loaded fails { ClientError } {
     let graph = navigation_graph() ?? fail protocol("Invalid fixture")
-    Loaded { descriptor: context.clone(), graph }
+    Loaded { descriptor: context.clone(), inventory: navigation_inventory(graph), graph }
+}
+
+priv fn loaded_before_removal(context: Descriptor) -> Loaded fails { ClientError } {
+    let base = navigation_graph() ?? fail protocol("Invalid fixture")
+    let data = move base.data
+    for id in ["method", "item", "removed"] { data.nodes.push(ccn_core.Node { id: id.clone() }) }
+    let graph = ccn_core.graph_index(move data) ?? fail protocol("Invalid extended fixture")
+    Loaded { descriptor: context.clone(), inventory: navigation_inventory(graph), graph }
 }
 
 priv fn install_example(mut desk: Desktop, context: Descriptor) fails { ClientError } {
@@ -37,7 +45,8 @@ test "open, reload and analysis share the same epoch barrier even after A B A" {
 test "compatible adoption reconciles symbol history and preserves the camera" {
     let desk = desktop()
     let a = job_context("/a", "original")?
-    install_example(mut desk, a)?
+    let first = schedule(mut desk, "cli", a, .Open)?
+    assert deliver(mut desk, Completion { job: first, result: .Ok(.Adopt(loaded_before_removal(a)?)) })
     assert dispatch(mut desk, .Focus("z"))
     assert dispatch(mut desk, .Focus("removed"))
     assert dispatch(mut desk, .Inspect("a"))
@@ -48,8 +57,11 @@ test "compatible adoption reconciles symbol history and preserves the camera" {
     let same = job_context("/a", "updated")?
     assert deliver(mut desk, Completion { job: refresh, result: .Ok(.Adopt(loaded_example(same)?)) })
     assert desk.here.focus.is_none() && desk.selection == .Some("a")
+    assert desk.camera.x == 59.0 && desk.camera.y == 12.0 && !desk.auto_fit
     assert dispatch(mut desk, .Back)
     assert desk.here.focus == .Some("z")
+    assert desk.camera.x == 24.0 && desk.camera.y == 24.0
+    assert dispatch(mut desk, .Pan(35.0, -12.0))
     install_example(mut desk, changed)?
     assert desk.camera.x == 59.0 && desk.camera.y == 12.0 && !desk.auto_fit
     assert desk.roots == changed.roots

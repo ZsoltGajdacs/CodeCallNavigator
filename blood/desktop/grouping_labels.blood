@@ -1,0 +1,90 @@
+namespace ccn_desktop
+
+priv struct GroupingLabel { text: str, description: str }
+
+priv fn grouping_label(name: str, full: str, visibility: Option<ccn_core.Visibility>) -> GroupingLabel {
+    let details = if full.is_empty() { name.clone() } else { full.clone() }
+    let .Some(access) = visibility else { return GroupingLabel { text: name.clone(), description: details } }
+    let mark = match access {
+        .Public => "+", .Private => "−", .Protected => "#", .Package | .Internal => "~",
+        .ProtectedInternal => "#~", .PrivateProtected => "−#",
+    }
+    let word = match access {
+        .Public => "public", .Private => "private", .Protected => "protected", .Package => "package-private",
+        .Internal => "internal", .ProtectedInternal => "protected internal", .PrivateProtected => "private protected",
+    }
+    GroupingLabel { text: "$mark $name", description: "$word · $details" }
+}
+
+priv fn grouping_class_label(node: ccn_core.Node) -> GroupingLabel {
+    let visibility: Option<ccn_core.Visibility> = if std.text.eq_ignore_ascii_case(node.language, "typescript") { .None }
+        else { node.container_visibility }
+    grouping_label(ccn_core.class_name(node), node.container, visibility)
+}
+
+priv fn grouping_relative_file(node: ccn_core.Node) -> str {
+    let ext = std.text.ascii_lower_str(std.path.extension(node.build) ?? "")
+    let file_target = ext == "sln" || ext == "slnx" || ext == "csproj" || ext == "json"
+    let root = if file_target && !std.text.eq_ignore_ascii_case(node.language, "java") {
+        std.path.parent(node.build) ?? node.build.clone()
+    } else { node.build.clone() }
+    if root.is_empty() { return node.file.clone() }
+    if node.file == root { return "" }
+    let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+    node.file.strip_prefix(prefix) ?? node.file.clone()
+}
+
+priv fn grouping_folder(file: str) -> str {
+    if file.is_empty() { return "" }
+    std.path.parent(std.path.normalize(file)) ?? ""
+}
+
+priv fn grouping_key(node: ccn_core.Node, grouping: Grouping, layers: Map<str,str>) -> str {
+    match grouping {
+        .Hierarchy | .Project => saved_group_key(["project", node.build.clone(), node.project.clone()]),
+        .Class => saved_group_key(["class", node.build.clone(), node.project.clone(), node.container.clone()]),
+        .Namespace => saved_group_key(["namespace", node.build.clone(), node.project.clone(), node.r#namespace.clone()]),
+        .File => saved_group_key(["file", node.build.clone(), node.project.clone(), std.path.normalize(node.file)]),
+        .Folder => saved_group_key(["folder", node.build.clone(), node.project.clone(), grouping_folder(node.file)]),
+        .Layer => match layers.lookup(node.file) {
+            .Some(name) => saved_group_key(["layer", name]),
+            .None => saved_group_key(["layer"]),
+        },
+        .Method => node.id.clone(),
+    }
+}
+
+priv fn grouping_display(node: ccn_core.Node, grouping: Grouping, layers: Map<str,str>) -> GroupingLabel {
+    let text = match grouping {
+        .Hierarchy | .Project => node.project.clone(),
+        .Class => return grouping_class_label(node),
+        .Method => return grouping_label(node.label, node.signature, node.visibility),
+        .Namespace => if node.r#namespace.is_empty() { "Global" } else { node.r#namespace.clone() },
+        .File => if node.file.is_empty() { "No source file" } else { grouping_relative_file(node) },
+        .Folder => {
+            let path = grouping_folder(grouping_relative_file(node))
+            if path.is_empty() { "." } else { path }
+        },
+        .Layer => layers.lookup(node.file) ?? "Unassigned",
+    }
+    GroupingLabel { text: text.clone(), description: text }
+}
+
+priv fn grouping_metadata(mut card: Card, node: ccn_core.Node, id: u32) {
+    if card.group != .Method && !node.file.is_empty() {
+        card.files.push(SourcePath { label: grouping_relative_file(node), path: node.file.clone(), language: node.language.clone() })
+    }
+    if card.group == .Class {
+        let line = grouping_label(node.label, node.signature, node.visibility)
+        card.methods.push(MethodRow { id: node.id.clone(), name: node.label.clone(), member: id,
+            label: line.text, description: line.description })
+    }
+}
+
+priv fn grouping_finish(mut card: Card) {
+    card.methods.sort_by { a, b => a.name.cmp(b.name).then(a.id.cmp(b.id)) }
+    card.files.sort_by { a, b => a.label.cmp(b.label).then(a.path.cmp(b.path)).then(a.language.cmp(b.language)) }
+    card.files.dedup_by { a, b => a.path == b.path }
+    // Keep every method row even though a card shows at most twelve at once.
+    if !card.methods.is_empty() { card.height += 8.0 + 24.0 * std.num.min(card.methods.len(), 12u64).to_f64() }
+}

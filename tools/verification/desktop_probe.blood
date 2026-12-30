@@ -88,12 +88,12 @@ priv fn probe_start() -> QueryClient needs { std.sys.Env } fails { ClientError }
 
 priv fn desktop_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, Processes } {
     let client = probe_start() ?? return 2
-    let status = probe_lines(mut client)
+    let status = probe_lines(mut client, false)
     disconnect(mut client.pipe)
     if client.pipe.cleanup_failed { 8 } else { status }
 }
 
-priv fn probe_lines(mut client: QueryClient) -> u8 needs { std.sys.Stdio, Processes } {
+priv fn probe_lines(mut client: QueryClient, project: bool) -> u8 needs { std.sys.Stdio, Processes } {
     let line = Vec.new<u8>()
     loop {
         let chunk = std.bytes.Bytes.new()
@@ -106,7 +106,8 @@ priv fn probe_lines(mut client: QueryClient) -> u8 needs { std.sys.Stdio, Proces
                 continue
             }
             let input = std.bytes.to_str(line) ?? return 6
-            let value = match try probe_query(mut client, input) {
+            let result = if project { try probe_projection(mut client, input) } else { try probe_query(mut client, input) }
+            let value = match result {
                 .Ok(answer) => answer,
                 .Err(e) => probe_error(e),
             }

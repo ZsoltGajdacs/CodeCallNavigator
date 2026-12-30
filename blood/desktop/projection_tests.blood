@@ -1,0 +1,64 @@
+namespace ccn_desktop
+
+test "selection cancels stale projection and refresh preserves grouping history" {
+    let desk = desktop()
+    let a = job_context("/a", "initial")?
+    install_example(mut desk, a)?
+    assert !dispatch(mut desk, .Inspect("unknown"))
+    assert !dispatch(mut desk, .Focus("unknown"))
+    assert !dispatch(mut desk, .Project(.Expand("unknown")))
+    assert !dispatch(mut desk, .Project(.Drill(.Group("unknown"))))
+    assert dispatch(mut desk, .Project(.GroupBy(.Method)))
+    install_example(mut desk, a)?
+    assert dispatch(mut desk, .Back) && desk.grouping == .Hierarchy
+    assert dispatch(mut desk, .Forward) && desk.grouping == .Method
+    let old = schedule(mut desk, "cli", a, .Project(projection_request(desk)))?
+    assert dispatch(mut desk, .Inspect("a"))
+    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Projected(Projection {})) })
+}
+
+test "drill down restores camera filter selection endpoints and expansion even across refresh" {
+    let desk = desktop()
+    let a = job_context("/a", "initial")?
+    install_example(mut desk, a)?
+    let key = saved_group_key(["project", "", ""])
+    assert dispatch(mut desk, .Project(.Expand(key.clone())))
+    assert dispatch(mut desk, .Project(.Filters(SavedFilter { include_tests: true })))
+    assert dispatch(mut desk, .Project(.Path(.Some("a"), .Some("z"), false)))
+    assert dispatch(mut desk, .Inspect("z"))
+    assert dispatch(mut desk, .Pan(12.0, 3.0))
+    assert dispatch(mut desk, .Project(.Drill(.GroupChildren(key.clone()))))
+    assert dispatch(mut desk, .Pan(-22.0, 4.0))
+    let changed = job_context("/a", "new")?
+    install_example(mut desk, changed)?
+    assert dispatch(mut desk, .Back)
+    let view = publish(desk, example_frame(), example_metrics())
+    assert view.with({ page => page.navigation.expanded == [key.clone()] &&
+        page.navigation.path_from == .Some("a") && page.navigation.path_to == .Some("z") &&
+        page.navigation.filter.include_tests && page.selection == .Some("z") &&
+        page.camera.x == 36.0 && page.camera.y == 27.0 && page.navigation.focus_target.is_none() })
+    view.release()
+    assert dispatch(mut desk, .Forward)
+    assert desk.camera.x == 14.0 && desk.navigation.focus_target == .Some(.GroupChildren(key.clone()))
+}
+
+test "paging restores the prior page and stale results cannot displace a later projection" {
+    let desk = desktop()
+    let a = job_context("/a", "initial")?
+    install_example(mut desk, a)?
+    let request = projection_request(desk)
+    let old = schedule(mut desk, "cli", a, .Project(request))?
+    desk.projection = .Some(Projection { pages: 4 })
+    assert !dispatch(mut desk, .Project(.Page(4)))
+    assert dispatch(mut desk, .Project(.Page(3)))
+    assert !deliver(mut desk, Completion { job: old, result: .Ok(.Projected(Projection {})) })
+    assert desk.navigation.page == 3 && desk.projection.is_none()
+    assert dispatch(mut desk, .Back) && desk.navigation.page == 0
+    assert dispatch(mut desk, .Forward) && desk.navigation.page == 3
+    assert !dispatch(mut desk, .Project(.Path(.Some("z"), .Some("invalid"), true)))
+    assert dispatch(mut desk, .Project(.Path(.Some("z"), .Some("a"), true)))
+    let fields = render_fields(desk.navigation)?
+    assert fields.contains("\"kind\":\"path\"") && fields.contains("\"to\":\"a\"")
+    assert dispatch(mut desk, .Project(.Drill(.Method("z"))))
+    assert render_fields(desk.navigation)?.contains("\"kind\":\"overview\"")
+}

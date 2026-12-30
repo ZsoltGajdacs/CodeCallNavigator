@@ -14,7 +14,7 @@ priv fn workspace_snapshot(target: StoreTarget, context: Descriptor, stopped: ()
     if client.pipe.cleanup_failed { fail cleanup_error("Workspace CLI did not exit") }
     let reply = match outcome { .Ok(value) => value, .Err(e) => fail e }
     let graph = client.graph.take() ?? fail protocol("Missing workspace index")
-    let loaded = Loaded { descriptor: client.descriptor, graph }
+    let loaded = Loaded { descriptor: client.descriptor, inventory: navigation_inventory(graph), graph }
     CapturedSnapshot { loaded, wire: move reply.wire }
 }
 
@@ -47,7 +47,7 @@ priv fn open_workspace(target: StoreTarget, copy: Option<str>, stopped: () -> bo
         },
     }
     let loaded = move snapshot.loaded
-    reconcile_navigation(mut session.navigation, loaded.graph)
+    reconcile_navigation(mut session.navigation, loaded.graph, loaded.inventory)
     if session.marker.is_some() && !cache_matches(loaded.descriptor, session.marker, active_snapshot(target.path)?) {
         session.marker = .None
     }

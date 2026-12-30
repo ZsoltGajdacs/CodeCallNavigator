@@ -1,0 +1,139 @@
+namespace ccn_desktop
+
+pub enum ProjectionAction {
+    GroupBy(Grouping), Expand(str), Drill(SavedFocus), Overview,
+    Depth(u64), Direction(FlowDirection), Filters(SavedFilter),
+    Path(Option<str>, Option<str>, bool), Page(u64),
+}
+
+priv struct ProjectionRequest { navigation: SavedNavigation, grouping: Grouping }
+
+priv fn projection_request(desk: Desktop) -> ProjectionRequest {
+    let navigation = desk.navigation.clone()
+    navigation.location = desk.here.clone()
+    navigation.selection = desk.selection.clone()
+    navigation.camera = desk.camera
+    ProjectionRequest { navigation, grouping: desk.grouping }
+}
+
+priv fn restore_location(mut desk: Desktop, move point: ProjectionRequest) {
+    desk.here = point.navigation.location.clone()
+    desk.selection = point.navigation.selection.clone()
+    desk.camera = point.navigation.camera
+    desk.grouping = point.grouping
+    desk.navigation = move point.navigation
+    desk.auto_fit = false
+    desk.pane = .Graph
+}
+
+priv fn remember_location(mut desk: Desktop) {
+    let current = projection_request(desk)
+    desk.past.push(move current)
+    desk.future.clear()
+}
+
+priv fn travel(mut desk: Desktop, forward: bool) -> bool {
+    let current = projection_request(desk)
+    let target = if forward {
+        let next = desk.future.pop() ?? return false
+        desk.past.push(move current)
+        next
+    } else {
+        let prior = desk.past.pop() ?? return false
+        desk.future.push(move current)
+        prior
+    }
+    restore_location(mut desk, move target)
+    true
+}
+
+priv fn retained_locations(graph: ccn_core.GraphIndex, inventory: NavigationInventory, history: [ProjectionRequest], current: ProjectionRequest)
+    -> Vec<ProjectionRequest> {
+    let kept = Vec.new<ProjectionRequest>()
+    for point in history {
+        if !survives(graph, point.navigation.location.focus) { continue }
+        let item = point.clone()
+        reconcile_navigation(mut item.navigation, graph, inventory)
+        if point.navigation.focus_target.is_some() && item.navigation.focus_target.is_none() { continue }
+        kept.push(move item)
+    }
+    // A vanished focus can collapse back onto the overview just visited.
+    if !kept.is_empty() {
+        let prior = kept[kept.len()-1]
+        if prior.grouping == current.grouping && navigation_json(prior.navigation) == navigation_json(current.navigation) {
+            let _ = try kept.pop()
+        }
+    }
+    kept
+}
+
+priv fn reset_focus(mut nav: SavedNavigation) {
+    nav.location.focus = .None
+    nav.focus_target = .None
+    nav.selection = .None
+    nav.show_path = false
+}
+
+priv fn projection_action(mut desk: Desktop, action: ProjectionAction) -> bool {
+    let .Some(loaded) = desk.loaded else { return false }
+    let next = projection_request(desk)
+    let nav = move next.navigation
+    if !(action is .Page(_)) { nav.page = 0 }
+    match action {
+        .GroupBy(grouping) => {
+            if grouping == desk.grouping { return false }
+            next.grouping = grouping
+            nav.expanded.clear()
+            reset_focus(mut nav)
+        },
+        .Overview => reset_focus(mut nav),
+        .Expand(key) => {
+            if !has_group(loaded.inventory, key) { return false }
+            if nav.expanded.contains(key) { nav.expanded.retain { item => item != key } }
+            else { nav.expanded.push(key.clone()) }
+            reset_focus(mut nav)
+        },
+        .Drill(target) => {
+            if !known_focus(loaded.graph, loaded.inventory, target) { return false }
+            reset_focus(mut nav)
+            if target is .Method(id) {
+                nav.location.focus = .Some(id.clone())
+                nav.selection = .Some(id.clone())
+            }
+            nav.focus_target = .Some(target.clone())
+        },
+        .Depth(value) => {
+            if value < 1 || value > 64 || value == nav.depth { return false }
+            nav.depth = value
+        },
+        .Direction(direction) => {
+            if direction == nav.direction { return false }
+            nav.direction = direction
+        },
+        .Filters(filter) => nav.filter = filter.clone(),
+        .Path(start, end, show) => {
+            if !survives(loaded.graph, start) || !survives(loaded.graph, end) ||
+                (show && (start.is_none() || end.is_none())) { return false }
+            nav.path_from = start.clone()
+            nav.path_to = end.clone()
+            nav.show_path = show
+        },
+        .Page(page) => {
+            let .Some(view) = desk.projection else { return false }
+            if page == nav.page || page >= view.pages { return false }
+            nav.page = page
+        },
+    }
+    remember_location(mut desk)
+    restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping })
+    desk.auto_fit = true
+    true
+}
+
+priv fn invalidate_projection(mut desk: Desktop) {
+    desk.projection = .None
+    desk.projection_id = 0
+    desk.projection_error = .None
+    desk.layout_id = 0
+    desk.layout = .None
+}

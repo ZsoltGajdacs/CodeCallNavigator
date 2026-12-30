@@ -12,7 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
-    Build(BuildAction), Refresh(RefreshAction),
+    Project(ProjectionAction), Build(BuildAction), Refresh(RefreshAction),
     Open(str), Retry, Cancel, Restore, ImportCopy(str), Save, Retain, EditRoot(str),
     Pan(f64, f64), Navigate(Mode), Inspect(str), Focus(str), Back, Forward,
     ShowSource(str, Origin), ShowFlow(str), Compare(str, str), Graph,
@@ -35,6 +35,10 @@ pub struct Desktop {
     priv epoch: u64 = 0
     priv sequence: u64 = 0
     priv preview_id: u64 = 0
+    priv grouping: Grouping = .Hierarchy
+    priv projection: Option<Projection> = .None
+    priv projection_id: u64 = 0
+    priv projection_error: Option<ClientError> = .None
     priv layout_id: u64 = 0
     priv preview: Option<SourceText> = .None
     priv layout: Option<LayoutSize> = .None
@@ -50,14 +54,14 @@ pub struct Desktop {
     priv progress: Option<Progress> = .None
     priv issue: Option<OpenFailure> = .None
     priv here: Location
-    priv past: Vec<Location>
-    priv future: Vec<Location>
+    priv past: Vec<ProjectionRequest>
+    priv future: Vec<ProjectionRequest>
     priv selection: Option<str> = .None
     priv pane: Pane = .Graph
 }
 
 pub fn desktop() -> Desktop {
-    Desktop { settings: default_settings(), navigation: default_navigation(), roots: Vec.new<RootPath>(), here: Location {}, past: Vec.new<Location>(), future: Vec.new<Location>() }
+    Desktop { settings: default_settings(), navigation: default_navigation(), roots: Vec.new<RootPath>(), here: Location {}, past: Vec.new<ProjectionRequest>(), future: Vec.new<ProjectionRequest>() }
 }
 
 priv fn begin_open(mut desk: Desktop, path: str) -> bool {
@@ -86,9 +90,11 @@ priv fn fail_open(mut desk: Desktop, ticket: u64, message: str) -> bool {
 }
 
 priv fn visit(mut desk: Desktop, move next: Location) {
-    if desk.here != next {
-        desk.past.push(desk.here.clone())
-        desk.future.clear()
+    if desk.here != next || desk.navigation.focus_target.is_some() || desk.navigation.show_path {
+        remember_location(mut desk)
+        desk.navigation.focus_target = .None
+        desk.navigation.show_path = false
+        desk.navigation.page = 0
         desk.here = move next
     }
     desk.selection = desk.here.focus.clone()
@@ -129,6 +135,7 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
     }
     if desk.generation.is_empty() { return false }
     match action {
+        .Project(command) => return projection_action(mut desk, command),
         .Pan(x, y) => {
             if !x.is_finite() || !y.is_finite() { return false }
             desk.camera.x += x
@@ -138,27 +145,17 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
         },
         .Navigate(mode) => visit(mut desk, Location { mode }),
         .Inspect(id) => {
-            if id.is_empty() { return false }
+            let .Some(snapshot) = desk.loaded else { return false }
+            if ccn_core.node_index(snapshot.graph, id).is_none() { return false }
             desk.selection = .Some(id.clone())
         },
         .Focus(id) => {
-            if id.is_empty() { return false }
+            let .Some(snapshot) = desk.loaded else { return false }
+            if ccn_core.node_index(snapshot.graph, id).is_none() { return false }
             let next = Location { mode: desk.here.mode, focus: .Some(id.clone()) }
             visit(mut desk, move next)
         },
-        .Back | .Forward => {
-            if action is .Back {
-                let prior = desk.past.pop() ?? return false
-                desk.future.push(desk.here.clone())
-                desk.here = move prior
-            } else {
-                let next = desk.future.pop() ?? return false
-                desk.past.push(desk.here.clone())
-                desk.here = move next
-            }
-            desk.selection = desk.here.focus.clone()
-            desk.pane = .Graph
-        },
+        .Back | .Forward => return travel(mut desk, action is .Forward),
         .ShowSource(id, origin) => {
             if id.is_empty() { return false }
             desk.pane = .Source(id.clone(), origin)
@@ -180,12 +177,12 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
 pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
     if desk.closing || !apply_action(mut desk, action) { return false }
     match action {
-        .Navigate(_) | .Focus(_) | .Back | .Forward => {
-            desk.layout_id = 0
+        .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {
+            invalidate_projection(mut desk)
             desk.preview_id = 0
             desk.preview = .None
         },
-        .Inspect(_) | .ShowSource(_, _) | .ShowFlow(_) | .Graph | .Compare(_, _) => {
+        .ShowSource(_, _) | .ShowFlow(_) | .Graph | .Compare(_, _) => {
             desk.preview_id = 0
             desk.preview = .None
         },

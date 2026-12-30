@@ -1,0 +1,71 @@
+namespace ccn_desktop
+
+priv fn render_fields(nav: SavedNavigation) -> str fails { ClientError } {
+    let selection = if nav.show_path {
+        let start = nav.path_from ?? fail protocol("Select the first method")
+        let end = nav.path_to ?? fail protocol("Select the last method")
+        "{\"kind\":\"path\",\"from\":${std.json.encode(start)},\"to\":${std.json.encode(end)}}"
+    } else { r#"{"kind":"overview"}"# }
+    "{\"selection\":$selection,\"filter\":${filter_json(nav.filter)}}"
+}
+
+priv fn layer_labels(mut client: QueryClient, cancelled: () -> bool)
+    -> Map<str,str> needs { Processes } fails { ClientError } {
+    let fields = "{\"configuration_root\":${std.json.encode(client.descriptor.project)},\"selection\":\"Repository\"}"
+    let result = query_cli(mut client, .Architecture, fields, cancelled)?
+    let .Boundary(.Layers(page)) = result.answer else { fail protocol("Expected layer facts") }
+    let labels = Map.new<str,str>()
+    if page.assignments is .Some(assignments) {
+        for file in assignments.files.keys() {
+            let item = assignments.files.lookup(file) ?? fail protocol("Missing file layer")
+            labels.insert(file.clone(), item.layer.clone())
+        }
+    }
+    labels
+}
+
+// Membership, path direction, visibility and relationship evidence are CLI
+// decisions. Apply display limits only after grouping and traversing.
+priv fn query_projection(mut client: QueryClient, request: ProjectionRequest, cancelled: () -> bool)
+    -> Projection needs { Processes } fails { ClientError } {
+    if client.graph.is_none() { let _ = query_cli(mut client, .Snapshot, "{}", cancelled)? }
+    let nav = request.navigation
+    let fields = render_fields(nav)?
+    let result = query_cli(mut client, .RenderSelection, fields, cancelled)?
+    let .Render(selection) = result.answer else { fail protocol("Missing render selection") }
+    let layers = if request.grouping == .Layer { layer_labels(mut client, cancelled)? } else { Map.new<str,str>() }
+    let .Some(graph) = client.graph else { fail protocol("Missing projection graph") }
+    let all = aggregate(graph, selection, nav, request.grouping, layers)?
+    if cancelled() { fail job_stopped() }
+    let direction: FlowDirection = if nav.show_path { .Callees } else { nav.direction }
+    let view = project_page(move all, direction, nav.depth, nav.page)
+    view.hidden_nodes = selection.summary.hidden_nodes
+    view.hidden_edges = selection.summary.hidden_edges
+    if !view.focus_valid {
+        view.omitted_nodes += selection.omitted_nodes
+        view.omitted_edges += selection.omitted_edges
+    }
+    view.message = if view.focus_valid { "Callers above · Callees below · depth ${nav.depth}" }
+        else if !nav.show_path { "Whole workspace · expand groups to explore methods" }
+        else if selection.nodes.is_empty() { "No directed path in the analyzed graph with these filters" }
+        else { "Shortest directed path · ${selection.nodes.len()-1} steps" }
+    view
+}
+
+priv fn pump_projection(mut desk: Desktop, workers: Workers, engine: str) {
+    if desk.closing || desk.here.mode != .Project || desk.pane != .Graph { return }
+    if poll(workers.layout) is .Some(reply) { let _ = receive_job(mut desk, workers, move reply) }
+    if desk.projection.is_some() || desk.projection_id != 0 || desk.projection_error.is_some() { return }
+    let context = desk.saved.clone() ?? return
+    let request = projection_request(desk)
+    match try schedule(mut desk, engine, context, .Project(move request)) {
+        .Ok(job) => {
+            if !submit(workers.layout, move job) {
+                desk.projection_id = 0
+                desk.projection_error = .Some(transport_error("Projection worker stopped"))
+            }
+        },
+        .Err(reason) => desk.projection_error = .Some(reason.clone()),
+    }
+    desk.revision += 1
+}

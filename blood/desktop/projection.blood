@@ -1,0 +1,61 @@
+namespace ccn_desktop
+
+@derive(Copy, Eq)
+pub enum Grouping { Hierarchy, Project, Class, Method, Namespace, Folder, File, Layer }
+
+pub struct MethodRow { name: str, description: str, member: u32, id: str, label: str }
+pub struct SourcePath { label: str, path: str, language: str }
+pub struct RelationCount { kind: SavedRelationship, resolution: SavedResolution, count: u64 }
+pub struct Card {
+    key: str
+    label: str = ""
+    detail: str = ""
+    description: str = ""
+    member: Option<u32> = .None
+    group: Grouping = .Method
+    methods: Vec<MethodRow> = []
+    files: Vec<SourcePath> = []
+    count: u64 = 0
+    internal_edges: u64 = 0
+    within: Vec<RelationCount> = []
+    snapshot_edges: Vec<u32> = []
+    cyclic: bool = false
+    application_start: bool = false
+    rank: i64 = 0
+    parent: Option<u64> = .None
+    width: f64 = 248.0
+    height: f64 = 84.0
+    selected: bool = false
+    focused: bool = false
+}
+pub struct Connector {
+    source: u64
+    target: u64
+    kind: SavedRelationship = .Call
+    resolution: SavedResolution = .Direct
+    count: u64 = 0
+    snapshot_edges: Vec<u32> = []
+}
+priv struct Aggregates {
+    nodes: Vec<Card>
+    edges: Vec<Connector>
+    roots: Vec<u64>
+    focused: bool
+    within: bool
+    collapsed: u64
+}
+
+pub struct Projection {
+    nodes: Vec<Card> = []
+    edges: Vec<Connector> = []
+    focus_keys: Vec<str> = []
+    focus_valid: bool = false
+    pages: u64 = 1
+    page: u64 = 0
+    omitted_nodes: u64 = 0
+    omitted_edges: u64 = 0
+    collapsed_edges: u64 = 0
+    hidden_nodes: u64 = 0
+    hidden_edges: u64 = 0
+    message: str = ""
+}

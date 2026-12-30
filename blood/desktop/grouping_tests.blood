@@ -1,0 +1,104 @@
+namespace ccn_desktop
+
+priv fn grouped_fixture() -> ccn_core.GraphIndex fails { ccn_core.InvalidGraph } {
+    let source = ccn_core.Node { id: "z", label: "run", signature: "run()", file: "/repo/api/Route.cs",
+        build: "/repo/demo.CSPROJ", project: "demo", language: "csharp", r#namespace: "billing",
+        container: "billing.Route", visibility: .Some(.PrivateProtected), container_visibility: .Some(.Public) }
+    let peer = source.clone()
+    peer.id = "a"
+    peer.label = "check"
+    peer.signature = "check()"
+    let sink = source.clone()
+    sink.id = "m"
+    sink.container = "billing.Work"
+    sink.file = "/repo/jobs/Work.cs"
+    let data = ccn_core.GraphData {
+        nodes: [source, peer, sink], entry_points: .Some(ccn_core.EntryPoints { application_starts: ["z"] }),
+        edges: [
+            ccn_core.Edge { source: 0, target: 1, count: 2, certainty: .Possible },
+            ccn_core.Edge { source: 1, target: 0, count: 5, certainty: .Direct },
+            ccn_core.Edge { source: 0, target: 2, count: 4, certainty: .Direct },
+            ccn_core.Edge { source: 1, target: 2, count: 3, certainty: .Direct },
+            ccn_core.Edge { source: 0, target: 2, count: 6, certainty: .ProvenDirect },
+            ccn_core.Edge { source: 0, target: 2, count: 8, certainty: .Direct, kind: "new" },
+            ccn_core.Edge { source: 1, target: 1, count: 1, certainty: .Possible }
+        ]
+    }
+    ccn_core.graph_index(move data)?
+}
+
+priv fn grouped_selection(graph: ccn_core.GraphIndex) -> RenderSelection {
+    let rows = RenderSelection { nodes: [2,0,1], edges: [], roots: [0,1], omitted_nodes: 0, omitted_edges: 0,
+        summary: RenderSummary { cyclic: Set.new(), hidden_nodes: 0, hidden_edges: 0 }, classifications: Map.new() }
+    rows.summary.cyclic.insert(0)
+    for i in 0..graph.data.edges.len() {
+        rows.edges.push(i.to_u32())
+        rows.classifications.insert(i.to_u32(), graph.classifications[i])
+    }
+    rows
+}
+
+test "hierarchy preserves rows, badges and within-class evidence separately from raw relation keys" {
+    let graph = grouped_fixture()?
+    let selection = grouped_selection(graph)
+    let nav = SavedNavigation { selection: .Some("a") }
+    let all = aggregate(graph, selection, nav, .Hierarchy, Map.new())?
+    assert all.nodes.len() == 1 && all.collapsed == 7 && all.nodes[0].within.is_empty()
+    assert all.nodes[0].key == r#"["project","/repo/demo.CSPROJ","demo"]"#
+    nav.expanded.push(all.nodes[0].key.clone())
+    let classes = aggregate(graph, selection, nav, .Hierarchy, Map.new())?
+    assert classes.nodes.len() == 2 && classes.collapsed == 3 && classes.roots == [0u64]
+    let card = classes.nodes[0]
+    assert card.group == .Class && card.count == 2 && card.label == "+ Route"
+    assert card.methods[0].id == "a" && card.methods[1].label == "−# run"
+    assert card.methods[1].description == "private protected · run()" && card.height == 174.0
+    assert card.selected && card.cyclic && !card.application_start
+    assert card.files.len() == 1 && card.files[0].label == "api/Route.cs"
+    assert card.internal_edges == 3 && card.snapshot_edges == [0u32,1u32,6u32]
+    assert card.within.len() == 2 && card.within[0].resolution == .Direct && card.within[0].count == 5
+    assert card.within[1].resolution == .Possible && card.within[1].count == 3
+    assert classes.edges.len() == 3 && classes.edges[0].count == 7
+    assert classes.edges[0].snapshot_edges == [2u32,3u32]
+    assert classes.edges[1].count == 6 && classes.edges[2].count == 8
+}
+
+test "group and method focus set a single presentation level and path overrides focus" {
+    let graph = grouped_fixture()?
+    let selection = grouped_selection(graph)
+    let project = r#"["project","/repo/demo.CSPROJ","demo"]"#
+    let nav = SavedNavigation { expanded: [project.clone()], focus_target: .Some(.Group(project.clone())) }
+    let root = aggregate(graph, selection, nav, .Hierarchy, Map.new())?
+    assert root.focused && root.nodes.len() == 1 && root.nodes[0].group == .Project
+    nav.focus_target = .Some(.GroupChildren(project))
+    let children = aggregate(graph, selection, nav, .Hierarchy, Map.new())?
+    assert children.focused && children.nodes.len() == 2 && children.roots == [0u64,1u64]
+    nav.focus_target = .Some(.ClassMethods(children.nodes[0].key.clone()))
+    let methods = aggregate(graph, selection, nav, .Hierarchy, Map.new())?
+    assert methods.focused && methods.within && methods.roots == [0u64,2u64]
+    assert methods.nodes[2].application_start && methods.collapsed == 0 && methods.edges.len() == 7
+    nav.focus_target = .Some(.FileClasses("/repo/api/Route.cs"))
+    let file = aggregate(graph, selection, nav, .Hierarchy, Map.new())?
+    assert file.focused && file.roots == [0u64] && file.nodes[0].group == .Class
+    nav.show_path = true
+    let path = aggregate(graph, selection, nav, .Hierarchy, Map.new())?
+    assert !path.focused && path.nodes.len() == 3 && path.nodes[0].group == .Method
+    nav.show_path = false
+    nav.focus_target = .Some(.Method("gone"))
+    let stale = aggregate(graph, selection, nav, .Hierarchy, Map.new())?
+    assert !stale.focused && stale.nodes.len() == 2
+}
+
+test "explicit partitions retain unassigned files and avoid conflating them with named layers" {
+    let graph = grouped_fixture()?
+    let selection = grouped_selection(graph)
+    let nav = default_navigation()
+    let layers = Map.new<str,str>()
+    layers.insert("/repo/jobs/Work.cs", "Unassigned")
+    assert aggregate(graph, selection, nav, .Namespace, layers)?.nodes.len() == 1
+    assert aggregate(graph, selection, nav, .File, layers)?.nodes.len() == 2
+    assert aggregate(graph, selection, nav, .Folder, layers)?.nodes.len() == 2
+    let grouped = aggregate(graph, selection, nav, .Layer, layers)?
+    assert grouped.nodes.len() == 2 && grouped.nodes[0].key != grouped.nodes[1].key
+    let node = ccn_core.Node { id: "f", language: "TypeScript", container: "src/hello.test.ts", container_visibility: .Some(.Public) }
+    assert grouping_class_label(node).text == "src/hello.test.ts"
+}

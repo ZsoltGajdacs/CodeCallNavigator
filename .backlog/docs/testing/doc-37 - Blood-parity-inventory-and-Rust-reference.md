@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T00:03:46Z'
+updated_date: '2026-12-30T08:06:07Z'
 ---
 ## TASK-150 reference and restore
 
@@ -592,3 +592,11 @@ Matches src/build_discovery.rs, src/analysis_feedback, src/automatic_refresh.rs,
 Blood 0.0.26 macOS arm64 focused final changes-nq5gj99l passed 18 stages including 65 desktop units and 26 integration cases. Setup 13.72 s, compilation 230.01 s, tests 105.39 s, cleanup 3.38 s, other 0.24 s. DesktopWorkflow verified alias discovery, rescan, linked roots, manual analysis and cache clearing against both CLIs. DesktopObserve killed and reconnected a passive monitor, reloaded a newer generation, exercised authorized refresh, cancellation, failure, repair and disable. DesktopHeadless checked real analyze, layer totals, session readback and successful and failed timing output including protected paths. Phase-wide tooling and native checks remain at the end.
 
 The desktop command uses CODECALLNAVIGATOR_ENGINE and a separate CodeCallNavigatorBlood data location or CODECALLNAVIGATOR_BLOOD_DATA_DIR. The executable replays successful messages on stderr at completion. Interactive workers publish progress during the run. Blood needs a separate root build for service-bearing main and matching dependency capability ceilings. UI direct filesystem, environment, process and stdio usage remains forbidden by the boundary checks. Remove staging when the same service entry builds as a dependency and the consumer and headless tests still pass. Keep the process adapter until standard streams preserve bounded cancellation, event ordering, process ownership and reaping.
+
+## TASK-188 desktop projection and group navigation
+
+Rust cases in src/projection.rs, groups, focus, aggregation and src/navigation.rs are covered by DesktopProjection, desktop traversal and grouping tests, and DesktopJobs. The isolated Rust projector and Blood consumed the same saved graph through both CLIs. Compared identities, labels, members, ordering, cycles, counts, classified links, omissions, paths, expansion and focus across the 1,500-node and 6,000-edge page boundaries. The selection change regression failed before the fix. Late worker results are rejected, and history preserves grouping, selection, filter, endpoints, expansion and cameras through refresh.
+
+Blood 0.0.26 macOS arm64 focused final changes-dqkatmp2 passed 18 stages including 77 desktop unit cases. Setup 11.44 s, compilation 218.37 s, tests 100.38 s, cleanup 2.66 s, other 0.18 s. Phase-wide selector tooling and native checks remain at the end.
+
+Rust defaults to the project, class and method hierarchy. Blood keeps that default and adds opt-in namespace/package, folder, file and layer partitions checked with synthetic identities. Those additional modes have no identical Rust menu command. Session import uses the reference hierarchy. Replace custom grouping and walking only when a library reproduces separate directed distances, ties, stable parent choice, edge identity, cycle flags, complete aggregation before paging and pinned focus on both saved fixtures.

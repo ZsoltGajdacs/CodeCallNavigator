@@ -39,6 +39,16 @@ priv fn probe_analysis(mut desk: Desktop, workers: Workers, projects: ProbeProje
     probe_submit(workers.foreground, schedule(mut desk, projects.engine, pinned, .Analyze([target]))?)?
 }
 
+priv fn probe_project_page(mut desk: Desktop, workers: Workers, engine: str) needs { Processes } fails { ClientError } {
+    let start = std.perf.now_ns()
+    while desk.projection.is_none() {
+        pump_projection(mut desk, workers, engine)
+        if desk.projection_error is .Some(reason) { fail reason.clone() }
+        if std.perf.now_ns() - start > 120000000000 { fail protocol("Projection timed out") }
+        Processes.pause()
+    }
+}
+
 priv fn probe_swaps(mut desk: Desktop, workers: Workers, projects: ProbeProjects)
     -> str needs { Processes } fails { ClientError } {
     let first = desk.generation.clone()
@@ -143,6 +153,13 @@ priv fn probe_jobs_case(workers: Workers, projects: ProbeProjects, scenario: str
     }
     if scenario != "swap" { fail protocol("Unknown job scenario") }
     let initial = desk.generation.clone()
+    if !dispatch(mut desk, .Project(.GroupBy(.Method))) { fail protocol("Grouping rejected") }
+    probe_project_page(mut desk, workers, projects.engine)?
+    let page = desk.projection.clone() ?? fail protocol("No method page")
+    if page.nodes.is_empty() || !dispatch(mut desk, .Inspect(page.nodes[0].key.clone())) { fail protocol("Missing method") }
+    probe_project_page(mut desk, workers, projects.engine)?
+    let .Some(updated) = desk.projection else { fail protocol("Missing updated page") }
+    if updated.nodes.is_empty() || !updated.nodes[0].selected { fail protocol("Stale selection") }
     let second = probe_swaps(mut desk, workers, projects)?
     probe_refresh(mut desk, workers, projects)?
     let generation = desk.generation.clone()

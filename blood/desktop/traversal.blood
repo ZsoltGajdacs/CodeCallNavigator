@@ -1,0 +1,112 @@
+namespace ccn_desktop
+
+// Generate a stable preorder over the parent forest before ordering by
+// signed level. This keeps siblings under the same branch on dense levels.
+priv fn traversal_sequence(order: [CardOrder]) -> Vec<u64> {
+    let children = traversal_rows(order.len())
+    let stack = Vec.new<u64>()
+    let next = order.len()
+    while next > 0 {
+        next -= 1
+        if !order[next].reached { continue }
+        if order[next].parent is .Some(parent) { children[parent].push(next) }
+        else { stack.push(next) }
+    }
+    let position = Vec.filled<u64>(order.len(), 0)
+    let result = Vec.new<u64>()
+    while !stack.is_empty() {
+        let id = stack.pop() ?? break
+        position[id] = result.len()
+        result.push(id)
+        for child in children[id] { stack.push(child) }
+    }
+    result.sort_by { a, b => order[a].rank.cmp(order[b].rank).then(position[a].cmp(position[b])) }
+    result
+}
+
+// Pin at most 1499 focused roots so every page can advance. Unpinned
+// roots precede external context for selection but retain traversal order.
+priv fn traversal_page(mut view: Projection, ordered: [u64], roots: [u64], members: [bool], page: u64) -> Vec<u64> {
+    let shown = Vec.filled<bool>(members.len(), false)
+    let pinned = 0u64
+    if view.focus_valid {
+        for root in roots {
+            if pinned == 1499 { break }
+            shown[root] = true
+            pinned += 1
+        }
+    }
+    let capacity = 1500u64-pinned
+    let pages = (ordered.len()-pinned+capacity-1)/capacity
+    view.pages = if pages == 0 { 1u64 } else { pages }
+    view.page = if page < view.pages { page } else { view.pages-1 }
+    let start = view.page*capacity
+    let index = 0u64
+    for prioritize in [true, false] {
+        for id in ordered {
+            if shown[id] || (view.focus_valid && members[id]) != prioritize { continue }
+            if index >= start && index < start+capacity { shown[id] = true }
+            index += 1
+        }
+    }
+    let selected = Vec.new<u64>()
+    for id in ordered { if shown[id] { selected.push(id) } }
+    view.omitted_nodes = ordered.len()-selected.len()
+    selected
+}
+
+priv fn traversal_cards(mut view: Projection, mut nodes: [Card], order: [CardOrder], selected: [u64],
+    members: [bool]) -> Vec<u64> {
+    let positions = Vec.filled<u64>(nodes.len(), nodes.len())
+    for i in 0..selected.len() { positions[selected[i]] = i }
+    for id in selected {
+        let card = std.mem.replace(mut nodes[id], Card { key: "" })
+        card.rank = order[id].rank
+        card.focused = view.focus_valid && members[id]
+        card.parent = .None
+        if order[id].parent is .Some(parent) && positions[parent] < nodes.len() {
+            card.parent = .Some(positions[parent])
+        }
+        view.nodes.push(move card)
+    }
+    positions
+}
+
+priv fn traversal_edges(mut view: Projection, mut edges: [Connector], order: [CardOrder], positions: [u64]) {
+    for i in 0..edges.len() {
+        let source = edges[i].source
+        let target = edges[i].target
+        if !order[source].reached || !order[target].reached { continue }
+        if positions[source] == order.len() || positions[target] == order.len() || view.edges.len() == 6000 {
+            view.omitted_edges += 1
+            continue
+        }
+        let edge = std.mem.replace(mut edges[i], Connector { source: 0, target: 0 })
+        edge.source = positions[source]
+        edge.target = positions[target]
+        view.edges.push(move edge)
+    }
+}
+
+// Input indices are stable identity order. The CLI has already selected
+// graph membership, filtered edges and classified the original offsets.
+priv fn project_page(move all: Aggregates, direction: FlowDirection, depth: u64, page: u64) -> Projection {
+    let view = Projection { focus_valid: all.focused }
+    let members = Vec.filled<bool>(all.nodes.len(), false)
+    for root in all.roots { members[root] = true }
+    let roots = Vec.new<u64>()
+    for id in 0..members.len() {
+        if !members[id] { continue }
+        roots.push(id)
+        if all.focused { view.focus_keys.push(all.nodes[id].key.clone()) }
+    }
+    let order = traversal_order(all, roots, members, direction, depth)
+    let ordered = traversal_sequence(order)
+    if all.focused {
+        for id in ordered { view.collapsed_edges += all.nodes[id].internal_edges }
+    } else { view.collapsed_edges = all.collapsed }
+    let selected = traversal_page(mut view, ordered, roots, members, page)
+    let positions = traversal_cards(mut view, mut all.nodes, order, selected, members)
+    traversal_edges(mut view, mut all.edges, order, positions)
+    view
+}

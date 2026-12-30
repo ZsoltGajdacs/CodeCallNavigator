@@ -1,0 +1,70 @@
+namespace ccn_desktop
+
+priv fn grouping_card(node: ccn_core.Node, id: u32, rep: Representative, starts: Set<str>, layers: Map<str,str>) -> Card {
+    let display = grouping_display(node, rep.level, layers)
+    let method = rep.level == .Method
+    Card { key: rep.key.clone(), group: rep.level, label: display.text, description: display.description,
+        detail: if method { node.container.clone() } else { node.project.clone() },
+        member: if method { .Some(id) } else { .None },
+        application_start: method && starts.contains(node.id) }
+}
+
+priv fn add_group_member(mut card: Card, node: ccn_core.Node, id: u32, selection: RenderSelection, nav: SavedNavigation) {
+    grouping_metadata(mut card, node, id)
+    card.count += 1
+    if selection.summary.cyclic.contains(id) { card.cyclic = true }
+    if nav.selection is .Some(symbol) && symbol == node.id { card.selected = true }
+}
+
+priv fn grouping_roots(roots: [u32], members: Map<u32,u64>) -> Vec<u64> {
+    let mapped = Vec.new<u64>()
+    for id in roots {
+        if members.lookup(id) is .Some(row) { mapped.push(row) }
+    }
+    mapped.sort()
+    mapped.dedup()
+    mapped
+}
+
+// Membership is complete before ordering and paging. The representative
+// indices are determined by stable keys, never by encounter or hash order.
+priv fn aggregate(graph: ccn_core.GraphIndex, selection: RenderSelection, nav: SavedNavigation,
+                  grouping: Grouping, layers: Map<str,str>) -> Aggregates fails { ClientError } {
+    for id in selection.nodes {
+        if id.to_u64() >= graph.data.nodes.len() { fail protocol("Invalid projection node") }
+    }
+    let focus = grouping_focus(graph, selection.nodes, nav, grouping, layers)
+    let starts = Set.new<str>()
+    if graph.data.entry_points is .Some(entries) {
+        for symbol in entries.application_starts { starts.insert(symbol.clone()) }
+    }
+    let expanded = Set.new<str>()
+    for key in nav.expanded { expanded.insert(key.clone()) }
+    let cards = Vec.new<Card>()
+    let indices = Map.new<str,u64>()
+    let assignments = Vec.with_capacity<u64>(selection.nodes.len())
+    for id in selection.nodes {
+        let rep = representative(graph.data.nodes[id.to_u64()], focus, expanded, layers)
+        let index = indices.lookup(rep.key) ?? cards.len()
+        if index == cards.len() {
+            indices.insert(rep.key.clone(), index)
+            cards.push(grouping_card(graph.data.nodes[id.to_u64()], id, rep, starts, layers))
+        }
+        assignments.push(index)
+        add_group_member(mut cards[index], graph.data.nodes[id.to_u64()], id, selection, nav)
+    }
+    cards.sort_by { a, b => a.key.cmp(b.key) }
+    let positions = Vec.filled<u64>(cards.len(), 0)
+    for i in 0..cards.len() {
+        let old = indices.lookup(cards[i].key) ?? fail protocol("Unknown projection group")
+        positions[old] = i
+        grouping_finish(mut cards[i])
+    }
+    let members = Map.new<u32,u64>()
+    for i in 0..selection.nodes.len() { members.insert(selection.nodes[i], positions[assignments[i]]) }
+    let focused = !focus.members.is_empty()
+    let roots = if focused { grouping_roots(focus.members, members) } else { grouping_roots(selection.roots, members) }
+    let result = Aggregates { nodes: move cards, edges: [], roots, focused, within: focus.within, collapsed: 0 }
+    grouping_edges(mut result, graph, selection, members)?
+    result
+}

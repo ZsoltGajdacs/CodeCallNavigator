@@ -1,0 +1,172 @@
+namespace ccn_desktop
+
+@derive(Copy)
+priv struct CardOrder { reached: bool = false, rank: i64 = 0, parent: Option<u64> = .None }
+
+priv fn traversal_rows(n: u64) -> Vec<Vec<u64>> {
+    let rows = Vec.with_capacity<Vec<u64>>(n)
+    for i in 0..n { rows.push([]) }
+    rows
+}
+
+// Card indices already follow stable keys. Transposing in index order
+// deduplicates parallel connections and fixes the BFS tie order in linear time.
+priv fn traversal_transpose(rows: [Vec<u64>]) -> Vec<Vec<u64>> {
+    let reverse = traversal_rows(rows.len())
+    for source in 0..rows.len() {
+        for target in rows[source] {
+            let count = reverse[target].len()
+            if count == 0 || reverse[target][count-1] != source { reverse[target].push(source) }
+        }
+    }
+    reverse
+}
+
+@derive(Copy)
+priv struct CardCursor { node: u64, cursor: u64 = 0 }
+
+priv fn traversal_postorder(rows: [Vec<u64>]) -> Vec<u64> {
+    let finished = Vec.with_capacity<u64>(rows.len())
+    let seen = Vec.filled<bool>(rows.len(), false)
+    let stack = Vec.new<CardCursor>()
+    for root in 0..rows.len() {
+        if seen[root] { continue }
+        seen[root] = true
+        stack.push(CardCursor { node: root })
+        while !stack.is_empty() {
+            let top = stack.len()-1
+            let current = stack[top]
+            if current.cursor == rows[current.node].len() {
+                finished.push(current.node)
+                stack.truncate(top)
+                continue
+            }
+            let child = rows[current.node][current.cursor]
+            stack[top].cursor += 1
+            if !seen[child] {
+                seen[child] = true
+                stack.push(CardCursor { node: child })
+            }
+        }
+    }
+    finished.reverse()
+    finished
+}
+
+// Reverse finish order visits source SCCs first. One minimum-key root per
+// source component preserves cyclic and disconnected islands in the overview.
+priv fn traversal_sources(rows: [Vec<u64>], reverse: [Vec<u64>]) -> Vec<u64> {
+    let n = rows.len()
+    let membership = Vec.filled<u64>(n, n)
+    let roots = Vec.new<u64>()
+    let members = Vec.new<u64>()
+    for start in traversal_postorder(rows) {
+        if membership[start] != n { continue }
+        members.clear()
+        members.push(start)
+        membership[start] = start
+        let first = start
+        let source = true
+        let head = 0u64
+        while head < members.len() {
+            for caller in reverse[members[head]] {
+                if membership[caller] == n {
+                    membership[caller] = start
+                    if caller < first { first = caller }
+                    members.push(caller)
+                } else if membership[caller] != start { source = false }
+            }
+            head += 1
+        }
+        if source { roots.push(first) }
+    }
+    roots.sort()
+    roots
+}
+
+priv fn traversal_visit(rows: [Vec<u64>], roots: [u64], depth: u64, mut order: [CardOrder]) {
+    let queue = Vec.new<u64>()
+    for root in roots {
+        if !order[root].reached {
+            order[root] = CardOrder { reached: true }
+            queue.push(root)
+        }
+    }
+    let head = 0u64
+    while head < queue.len() {
+        let parent = queue[head]
+        head += 1
+        let distance = order[parent].rank
+        if distance.to_u64() >= depth { continue }
+        for node in rows[parent] {
+            if order[node].reached { continue }
+            order[node] = CardOrder { reached: true, rank: distance+1, parent: .Some(parent) }
+            queue.push(node)
+        }
+    }
+}
+
+priv fn traversal_overview(rows: [Vec<u64>], reverse: [Vec<u64>], roots: [u64]) -> Vec<CardOrder> {
+    let sources = traversal_sources(rows, reverse)
+    let order = Vec.filled<CardOrder>(rows.len(), CardOrder {})
+    if roots.is_empty() {
+        traversal_visit(rows, sources, rows.len(), mut order)
+    } else {
+        traversal_visit(rows, roots, rows.len(), mut order)
+        for root in sources {
+            if !order[root].reached { traversal_visit(rows, [root], rows.len(), mut order) }
+        }
+    }
+    order
+}
+
+priv fn traversal_centered(outgoing: [Vec<u64>], incoming: [Vec<u64>], roots: [u64], depth: u64) -> Vec<CardOrder> {
+    let callers = Vec.filled<CardOrder>(incoming.len(), CardOrder {})
+    let order = Vec.filled<CardOrder>(outgoing.len(), CardOrder {})
+    traversal_visit(incoming, roots, depth, mut callers)
+    traversal_visit(outgoing, roots, depth, mut order)
+    for i in 0..order.len() {
+        let caller = callers[i]
+        if caller.reached && (!order[i].reached || caller.rank <= order[i].rank) {
+            order[i] = CardOrder { reached: true, rank: -caller.rank, parent: caller.parent }
+        }
+    }
+    order
+}
+
+// Class drill-down keeps the complete internal tree at its own depth.
+// The requested depth limits only the surrounding external context.
+priv fn traversal_within(outgoing: [Vec<u64>], members: [bool], mut order: [CardOrder]) {
+    let internal = traversal_rows(order.len())
+    for i in 0..members.len() {
+        if !members[i] { continue }
+        for target in outgoing[i] {
+            if members[target] { internal[i].push(target) }
+        }
+    }
+    let local = traversal_overview(internal, traversal_transpose(internal), [])
+    let shift = 0i64
+    for i in 0..members.len() {
+        if members[i] {
+            order[i] = local[i]
+            if order[i].rank > shift { shift = order[i].rank }
+        }
+    }
+    for i in 0..members.len() {
+        if !members[i] && order[i].rank > 0 { order[i].rank += shift }
+    }
+}
+
+priv fn traversal_order(all: Aggregates, roots: [u64], members: [bool], direction: FlowDirection, depth: u64) -> Vec<CardOrder> {
+    let raw = traversal_rows(all.nodes.len())
+    for edge in all.edges { raw[edge.source].push(edge.target) }
+    let incoming = traversal_transpose(raw)
+    let outgoing = traversal_transpose(incoming)
+    if !all.focused {
+        if direction == .Callers { return traversal_overview(incoming, outgoing, roots) }
+        return traversal_overview(outgoing, incoming, roots)
+    }
+    let order = traversal_centered(outgoing, incoming, roots, depth)
+    if all.within { traversal_within(outgoing, members, mut order) }
+    order
+}

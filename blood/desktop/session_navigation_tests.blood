@@ -41,7 +41,7 @@ test "reconciliation drops unresolved selection, witness, group and path while r
     let nav = read_navigation(r#"{"view":"EntryPoints","entry_point":"a","entry_witness":["a","gone"],"depth":0,"focus":"a","focus_target":{"Method":"gone"},"selected":"gone","show_path":true,"path_from":"z","path_to":"gone","page":5}"#)?
     let key = saved_group_key(["class", "", "", ""])
     nav.expanded = ["gone", key.clone()]
-    reconcile_navigation(mut nav, graph)
+    reconcile_navigation(mut nav, graph, navigation_inventory(graph))
     assert nav.entry_point == .Some("a") && nav.entry_witness.is_empty()
     assert nav.location.focus == .Some("a") && nav.focus_target.is_none() && nav.selection.is_none()
     assert !nav.show_path && nav.path_to.is_none() && nav.path_from == .Some("z")

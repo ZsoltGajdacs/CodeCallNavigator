@@ -1,0 +1,94 @@
+namespace ccn_desktop
+
+priv fn traversal_sample(n: u64, roots: [u64]) -> Aggregates {
+    let nodes = Vec.with_capacity<Card>(n)
+    for i in 0..n { nodes.push(Card { key: "${10000u64+i}" }) }
+    Aggregates { nodes, edges: [], roots: roots.to_vec(), focused: !roots.is_empty(), within: false, collapsed: 0 }
+}
+
+priv fn traversal_link(mut sample: Aggregates, source: u64, target: u64) {
+    sample.edges.push(Connector { source, target })
+}
+
+test "focus resolves the nearest side with caller ties and retains every cross-link" {
+    let all = traversal_sample(5, [2])
+    traversal_link(mut all, 0, 1)
+    traversal_link(mut all, 1, 2)
+    traversal_link(mut all, 2, 1)
+    traversal_link(mut all, 2, 0)
+    traversal_link(mut all, 3, 0)
+    traversal_link(mut all, 1, 1)
+    all.nodes[3].internal_edges = 6
+    all.nodes[1].internal_edges = 2
+    let page = project_page(move all, .Callers, 2, 0)
+    assert page.nodes.len() == 3 && page.edges.len() == 5 && page.omitted_edges == 0
+    assert page.collapsed_edges == 2 && page.focus_valid && page.focus_keys == ["10002"]
+    assert page.nodes[0].key == "10001" && page.nodes[0].rank == -1
+    assert page.nodes[1].key == "10002" && page.nodes[1].rank == 0
+    assert page.nodes[2].key == "10000" && page.nodes[2].rank == 1
+    assert page.nodes[0].parent == .Some(1) && page.nodes[2].parent == .Some(1)
+}
+
+test "overview uses minimum identity in each source cycle and keeps arrow direction" {
+    let all = traversal_sample(5, [])
+    traversal_link(mut all, 1, 0)
+    traversal_link(mut all, 0, 1)
+    traversal_link(mut all, 1, 2)
+    traversal_link(mut all, 3, 2)
+    let down = project_page(all.clone(), .Callees, 0, 0)
+    assert down.nodes[0].key == "10000" && down.nodes[1].key == "10003" && down.nodes[2].key == "10004"
+    assert down.nodes[3].parent == .Some(0) && down.nodes[4].parent == .Some(1)
+    let up = project_page(move all, .Callers, 0, 0)
+    assert up.nodes[0].key == "10002" && up.nodes[1].key == "10004"
+    assert up.nodes[4].rank == 2 && up.nodes[4].parent == .Some(2)
+    assert up.edges[2].source == 2 && up.edges[2].target == 0
+}
+
+test "within-class internal ranks shift downstream context past the last class method" {
+    let all = traversal_sample(6, [3, 2, 1, 1])
+    all.within = true
+    for i in 0..5 { traversal_link(mut all, i, i+1) }
+    let page = project_page(move all, .Callees, 1, 0)
+    assert page.focus_keys == ["10001", "10002", "10003"]
+    assert page.nodes.len() == 5 && page.edges.len() == 4
+    for i in 0..5 { assert page.nodes[i].rank == i.to_i64()-1 }
+    assert page.nodes[1].parent.is_none() && page.nodes[3].parent == .Some(2)
+}
+
+test "shared descendants follow first stable parent and branch before lexical order" {
+    let all = traversal_sample(6, [0])
+    traversal_link(mut all, 0, 2)
+    traversal_link(mut all, 0, 1)
+    traversal_link(mut all, 2, 4)
+    traversal_link(mut all, 2, 3)
+    traversal_link(mut all, 1, 5)
+    traversal_link(mut all, 1, 4)
+    let page = project_page(move all, .Callees, 2, 0)
+    assert page.nodes[3].key == "10004" && page.nodes[3].parent == .Some(1)
+    assert page.nodes[4].key == "10005" && page.nodes[5].key == "10003"
+    assert page.edges.len() == 6
+}
+
+test "focus pins 1499 methods then paginates remaining methods before callers" {
+    let all = traversal_sample(1501, [])
+    all.focused = true
+    for i in 1..1501 { all.roots.push(i) }
+    traversal_link(mut all, 0, 1)
+    let first = project_page(all.clone(), .Callees, 1, 0)
+    assert first.nodes.len() == 1500 && first.nodes[0].key == "10001" && first.nodes[1499].key == "11500"
+    assert first.pages == 2 && first.omitted_nodes == 1 && first.omitted_edges == 1
+    let last = project_page(move all, .Callees, 1, 9)
+    assert last.nodes[0].key == "10000" && last.nodes[0].parent == .Some(1)
+    assert last.edges.len() == 1 && last.omitted_edges == 0
+}
+
+test "edge limit follows page filtering and absent parents are detached" {
+    let all = traversal_sample(1501, [])
+    for i in 0..1500 { traversal_link(mut all, i, i+1) }
+    for i in 0..6001 { traversal_link(mut all, 1500, 1500) }
+    let page = project_page(move all, .Callees, 1, 1)
+    assert page.nodes.len() == 1 && page.nodes[0].rank == 1500 && page.nodes[0].parent.is_none()
+    assert page.pages == 2 && page.omitted_nodes == 1500
+    assert page.edges.len() == 6000 && page.omitted_edges == 1501
+    assert page.edges[5999].source == 0 && page.edges[5999].target == 0
+}

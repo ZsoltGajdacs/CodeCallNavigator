@@ -1,0 +1,83 @@
+namespace ccn_desktop
+
+priv fn relation_count(fact: ccn_core.RelationshipClassification, count: u64) -> RelationCount {
+    let kind: SavedRelationship = match fact.kind {
+        .Call => .Call, .FunctionReference => .FunctionReference, .FrameworkLifecycle => .FrameworkLifecycle,
+        .HttpNavigation => .HttpNavigation, .Other => .Other,
+    }
+    let resolution: SavedResolution = match fact.resolution {
+        .Direct => .Direct, .VirtualDispatch => .VirtualDispatch, .Possible => .Possible, .Other => .Other,
+    }
+    RelationCount { kind, resolution, count }
+}
+
+// Match Rust's derived ordering for RelationshipClassification, including
+// virtual dispatch before possible targets.
+priv fn relation_order(value: RelationCount) -> u32 {
+    let kind: u32 = match value.kind {
+        .Call => 0, .FunctionReference => 1, .FrameworkLifecycle => 2, .HttpNavigation => 3, .Other => 4,
+    }
+    let resolution: u32 = match value.resolution {
+        .Direct => 0, .VirtualDispatch => 1, .Possible => 2, .Other => 3,
+    }
+    kind * 4 + resolution
+}
+
+priv fn record_internal(mut card: Card, id: u32, move value: RelationCount) {
+    card.internal_edges += 1
+    if card.group != .Class || value.count == 0 { return }
+    if card.within.is_empty() { card.height += 34.0 }
+    card.snapshot_edges.push(id)
+    for i in 0..card.within.len() {
+        if card.within[i].kind == value.kind && card.within[i].resolution == value.resolution {
+            card.within[i].count += value.count
+            return
+        }
+    }
+    card.within.push(move value)
+}
+
+// Display classifications intentionally merge raw analyzer labels. Distinct
+// raw kinds and certainties still contribute separate canvas connections.
+@derive(Eq, Hash)
+priv struct RelationKey { source: u64, target: u64, kind: str, certainty: str, order: u32 }
+
+priv fn grouping_edges(mut result: Aggregates, graph: ccn_core.GraphIndex, selection: RenderSelection,
+                       members: Map<u32,u64>) fails { ClientError } {
+    let indices = Map.new<RelationKey,u64>()
+    let rows = Vec.new<Connector>()
+    for id in selection.edges {
+        let i = id.to_u64()
+        if i >= graph.data.edges.len() { fail protocol("Invalid projection edge") }
+        let source = members.lookup(graph.data.edges[i].source) ?? continue
+        let target = members.lookup(graph.data.edges[i].target) ?? continue
+        let fact = selection.classifications.lookup(id) ?? fail protocol("Missing projection classification")
+        let value = relation_count(fact, graph.data.edges[i].count.to_u64())
+        if source == target && result.nodes[source].member.is_none() {
+            result.collapsed += 1
+            record_internal(mut result.nodes[source], id, move value)
+            continue
+        }
+        let key = RelationKey { source, target, kind: graph.data.edges[i].kind.clone(),
+            certainty: ccn_core.certainty_tag(graph.data.edges[i].certainty), order: relation_order(value) }
+        let index = indices.lookup(key) ?? rows.len()
+        if index == rows.len() {
+            indices.insert(move key, index)
+            rows.push(Connector { source, target, kind: value.kind, resolution: value.resolution })
+        }
+        rows[index].count += value.count
+        rows[index].snapshot_edges.push(id)
+    }
+    let keys = indices.keys()
+    keys.sort_by { a, b =>
+        a.source.cmp(b.source).then(a.target.cmp(b.target)).then(a.kind.cmp(b.kind))
+            .then(a.certainty.cmp(b.certainty)).then(a.order.cmp(b.order))
+    }
+    for key in keys {
+        let i = indices.lookup(key) ?? fail protocol("Unknown projection connector")
+        result.edges.push(std.mem.replace(mut rows[i], Connector { source: 0, target: 0 }))
+    }
+    for i in 0..result.nodes.len() {
+        result.nodes[i].within.sort_by { a, b => relation_order(a).cmp(relation_order(b)) }
+    }
+}

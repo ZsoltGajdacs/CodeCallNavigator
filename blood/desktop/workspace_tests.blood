@@ -3,7 +3,8 @@ namespace ccn_desktop
 priv fn finish_open(mut desk: Desktop, ticket: u64, seed: str) -> bool {
     let .Some(task) = desk.progress else { return false }
     let context = job_context(task.project, seed) ?? return false
-    let loaded = loaded_example(context) ?? return false
+    let loaded = if seed == "first" { loaded_before_removal(context) ?? return false }
+        else { loaded_example(context) ?? return false }
     adopt(mut desk, ticket, move loaded)
 }
 
@@ -48,7 +49,7 @@ test "navigate, inspect and focus retain distinct history and drive typed panes"
     assert desk.selection == .Some("item") && desk.here.focus.is_none()
     assert dispatch(mut desk, .Focus("method"))
     assert dispatch(mut desk, .Back)
-    assert desk.here.mode == .EntryPoints && desk.selection.is_none()
+    assert desk.here.mode == .EntryPoints && desk.selection == .Some("item")
     assert dispatch(mut desk, .Forward)
     assert desk.selection == .Some("method")
     assert dispatch(mut desk, .ShowSource("method", .Analyzed))

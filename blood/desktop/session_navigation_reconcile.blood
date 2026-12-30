@@ -2,42 +2,39 @@ namespace ccn_desktop
 
 priv fn saved_group_key(parts: [str]) -> str { std.json.encode(parts.to_vec()) }
 
-// Rust persists project and class groups as compact JSON string arrays.
-// Resolve them once on adoption, only when there are saved group addresses.
-priv fn reconcile_groups(mut nav: SavedNavigation, graph: ccn_core.GraphIndex) {
-    let groups = Set.new<str>()
-    let group_focus = match nav.focus_target {
-        .Some(.Group(_)) | .Some(.GroupChildren(_)) | .Some(.ClassMethods(_)) => true,
-        _ => false,
+// Built once on the snapshot worker. Replaying a history entry needs
+// lookups only, independent of the number of methods in the graph.
+priv struct NavigationInventory { files: Set<str>, groups: Set<str> }
+
+priv fn navigation_inventory(graph: ccn_core.GraphIndex) -> NavigationInventory {
+    let inventory = NavigationInventory { files: Set.new(), groups: Set.new() }
+    let empty = Map.new<str,str>()
+    let levels: Vec<Grouping> = [.Project, .Class, .Namespace, .Folder, .File]
+    for node in graph.data.nodes {
+        inventory.files.insert(std.path.normalize(node.file))
+        for level in levels { inventory.groups.insert(grouping_key(node, level, empty)) }
     }
-    if group_focus || !nav.expanded.is_empty() {
-        for node in graph.data.nodes {
-            groups.insert(saved_group_key(["project", node.build.clone(), node.project.clone()]))
-            groups.insert(saved_group_key(["class", node.build.clone(), node.project.clone(), node.container.clone()]))
-        }
-        nav.expanded.retain { key => groups.contains(key) }
-    }
-    let .Some(target) = nav.focus_target else { return }
-    let known = match target {
-        .Method(id) => ccn_core.node_index(graph, id).is_some(),
-        .FileClasses(path) => {
-            // Snapshot paths are already absolute. Keep symlink aliases distinct.
-            let found = false
-            for node in graph.data.nodes {
-                if std.path.normalize(node.file) == path {
-                    found = true
-                    break
-                }
-            }
-            found
-        },
-        .Group(id) | .GroupChildren(id) | .ClassMethods(id) => groups.contains(id),
-    }
-    if !known { nav.focus_target = .None }
+    inventory
 }
 
-priv fn reconcile_navigation(mut nav: SavedNavigation, graph: ccn_core.GraphIndex) {
-    reconcile_groups(mut nav, graph)
+priv fn has_group(inventory: NavigationInventory, id: str) -> bool {
+    // Layer identity is checked against the separate architecture query.
+    inventory.groups.contains(id) || grouping_level(id) == .Some(.Layer)
+}
+
+priv fn known_focus(graph: ccn_core.GraphIndex, inventory: NavigationInventory, target: SavedFocus) -> bool {
+    match target {
+        .Method(id) => ccn_core.node_index(graph, id).is_some(),
+        .FileClasses(path) => inventory.files.contains(path),
+        .Group(id) | .GroupChildren(id) | .ClassMethods(id) => has_group(inventory, id),
+    }
+}
+
+priv fn reconcile_navigation(mut nav: SavedNavigation, graph: ccn_core.GraphIndex, inventory: NavigationInventory) {
+    nav.expanded.retain { key => has_group(inventory, key) }
+    if nav.focus_target is .Some(target) {
+        if !known_focus(graph, inventory, target) { nav.focus_target = .None }
+    }
     if !survives(graph, nav.location.focus) { nav.location.focus = .None }
     if !survives(graph, nav.entry_point) { nav.entry_point = .None }
     if !survives(graph, nav.selection) { nav.selection = .None }

@@ -30,7 +30,7 @@ priv fn headless_snapshot(mut client: QueryClient, options: HeadlessArguments)
     let reply = query_cli(mut client, .Snapshot, "{}", { => false })?
     headless_layers(mut client, options)?
     let graph = client.graph.take() ?? fail protocol("Missing desktop graph")
-    let loaded = Loaded { descriptor: client.descriptor.clone(), graph }
+    let loaded = Loaded { descriptor: client.descriptor.clone(), inventory: navigation_inventory(graph), graph }
     CapturedSnapshot { loaded, wire: move reply.wire }
 }
 
