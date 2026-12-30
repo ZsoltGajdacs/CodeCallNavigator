@@ -4,7 +4,7 @@ title: Qualify a replaceable native graph renderer
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:17Z'
-updated_date: '2026-12-29T10:03:52Z'
+updated_date: '2026-12-30T12:39:31Z'
 labels:
   - blood
   - 05-ui
@@ -45,4 +45,8 @@ Match current rendering quality first. Use the prior Metal prototype only to inf
 Blood 0.0.26 substitution review (TASK-221)
 
 Compare standard ui and gpu drawing against the existing Metal post-pass. Evaluate objc for remaining platform glue and shader tools for shader preparation. Keep the renderer replaceable and use identical prepared geometry for the 300-card, 6000-edge scene.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Compare standard UI, batched GPU drawing and the Metal post-pass on identical prepared scenes. Inspect glyph overflow and retry behavior, TextRun and IconRun point sizes, overlay order, clipping, resource release and 1x/2x output. The image slot increase to 1024 does not prove dense graph throughput.
 <!-- SECTION:NOTES:END -->

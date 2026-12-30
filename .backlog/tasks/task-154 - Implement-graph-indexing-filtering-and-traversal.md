@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:20Z'
-updated_date: '2026-12-29T10:03:50Z'
+updated_date: '2026-12-30T12:39:28Z'
 labels:
   - blood
   - 01-core
@@ -53,6 +53,10 @@ From 52d98f7 Mac headless passed 15/15. Setup 5.32s, compilation 18.25s, tests 4
 Blood 0.0.26 substitution review (TASK-221)
 
 Compare pkg/graph and pkg/bitmap against the existing core index on filtered neighborhoods, cycle handling, traversal order and large sparse and dense graphs. Keep identity, certainty and filtering in core. Require matching results and retained-memory measurements before changing representations.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+No new production graph traversal API in the tagged change qualifies for replacing core. Compare edge order, parallel edges, direction, distance and overflow on the incident and path fixtures before adopting pkg/graph.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

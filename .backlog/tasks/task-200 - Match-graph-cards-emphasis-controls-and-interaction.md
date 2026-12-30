@@ -4,7 +4,7 @@ title: Match graph cards, emphasis, controls and interaction
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:18Z'
-updated_date: '2026-12-29T10:03:52Z'
+updated_date: '2026-12-30T12:39:31Z'
 labels:
   - blood
   - 05-ui
@@ -46,4 +46,8 @@ The graph must look and respond like Rune at Fit, reading zoom and during moveme
 Blood 0.0.26 substitution review (TASK-221)
 
 Try View.on_right_click, View.on_input_masked and InputMask for canvas input. Verify overlapping controls, secondary clicks, trackpad zoom, wheel routing, pointer capture and cancelled drags without duplicating desktop hit-test decisions.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Map Wheel.notch and Wheel.page explicitly. Test precise trackpad deltas, momentum and discrete wheels separately. Keep camera zoom under the pointer and avoid applying scroll easing twice. Include reduced motion, interrupted zoom and partially clipped paint.
 <!-- SECTION:NOTES:END -->

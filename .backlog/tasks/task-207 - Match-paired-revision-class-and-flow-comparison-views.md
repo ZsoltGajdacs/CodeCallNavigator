@@ -4,7 +4,7 @@ title: Match paired revision, class and flow comparison views
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:31Z'
-updated_date: '2026-12-27T19:22:50Z'
+updated_date: '2026-12-30T12:39:32Z'
 labels:
   - blood
   - 05-ui
@@ -36,3 +36,11 @@ Preserve the existing review workflow across Git and available or missing saved 
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.28 substitution review (TASK-223)
+
+Check independent source scroll offsets and synchronized comparison cameras across precise and notched input. Verify CRLF annotations with the captured pair before adopting pkg/diff.
+<!-- SECTION:NOTES:END -->

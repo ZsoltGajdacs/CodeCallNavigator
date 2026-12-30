@@ -4,7 +4,7 @@ title: Match source preview, pinning and text interaction
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:24Z'
-updated_date: '2026-12-29T10:03:52Z'
+updated_date: '2026-12-30T12:39:31Z'
 labels:
   - blood
   - 05-ui
@@ -43,4 +43,8 @@ Preserve the distinct live preview experience and source fidelity.
 Blood 0.0.26 substitution review (TASK-221)
 
 Evaluate tree_sitter for incremental source highlighting only. Compare UTF-8 byte ranges, stale edits, grammar availability and licensing. Compiler-backed symbol and call evidence remain authoritative.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Test native two-axis scrolling, tabs, CRLF and grapheme selection against the source fixtures. Evaluate tree_sitter ABI 13 grammars with byte-accurate spans and licensing. Standard syntax still lacks dedicated Java and C# modes. Preserve TSX masking and compiler authority.
 <!-- SECTION:NOTES:END -->

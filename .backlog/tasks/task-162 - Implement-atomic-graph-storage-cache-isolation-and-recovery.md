@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:29Z'
-updated_date: '2026-12-29T10:03:50Z'
+updated_date: '2026-12-30T12:39:29Z'
 labels:
   - blood
   - 01-core
@@ -55,6 +55,10 @@ From 929a232. Development passed. Mac full headless setup 8.4s, compilation 559.
 Blood 0.0.26 substitution review (TASK-221)
 
 Evaluate the pinned first-party bsqlite and sql.sqlite against native SQLite using disposable copies. Verify schema compatibility, foreign keys, busy locks, concurrent WAL readers, crash recovery, interruption and disk usage. Retain the current adapter until StorageParity and Rust interoperability pass.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+bsqlite now offers OpenBytes, export_bytes and improved FTS5 token lookup. Its documented prefix= exclusion still conflicts with unicode61 prefix indexes 2, 3 and 4. Keep SQLite until the existing schema, locks, recovery and both readers pass unchanged.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

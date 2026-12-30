@@ -4,7 +4,7 @@ title: Review complete native visual and interaction parity
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:33Z'
-updated_date: '2026-12-27T19:23:28Z'
+updated_date: '2026-12-30T12:39:32Z'
 labels:
   - blood
   - 05-ui
@@ -39,3 +39,11 @@ A working feature is incomplete if its layout, feedback, discoverability or moti
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.28 substitution review (TASK-223)
+
+Include IME, Unicode punctuation, native sheet completion, scroll insets, discrete wheels, precision trackpads, accessibility, reduced motion and glyph overflow in paired captures.
+<!-- SECTION:NOTES:END -->

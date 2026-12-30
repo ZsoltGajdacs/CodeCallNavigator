@@ -122,13 +122,13 @@ class BloodBoundary(unittest.TestCase):
         check_source('desktop', 'namespace ccn_desktop\nfn run() { ccn_core.query() }')
 
     def test_workspace_rejects_extra_members_and_toolchain_drift(self):
-        workspace = 'Workspace { toolchain: "0.0.26" members: ["core", "engine", "mcp", "desktop", "ui"] }'
+        workspace = 'Workspace { toolchain: "0.0.28" members: ["core", "engine", "mcp", "desktop", "ui"] }'
         check_workspace_manifest(workspace)
         with self.assertRaises(ValueError):
             check_workspace_manifest(workspace.replace('"ui"', '"ui", "other"'))
-        for version in ('0.0.25', '0.0.27'):
+        for version in ('0.0.26', '0.0.27', '0.0.29'):
             with self.subTest(version=version), self.assertRaises(ValueError):
-                check_workspace_manifest(workspace.replace('0.0.26', version))
+                check_workspace_manifest(workspace.replace('0.0.28', version))
 
     def test_public_views_do_not_expose_core_types_or_handles(self):
         check_source('desktop', 'pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {}')

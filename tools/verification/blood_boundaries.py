@@ -4,7 +4,7 @@ import re
 
 from verification.blood_views import check_view_source, code_only
 
-BLOOD_VERSION = '0.0.26'
+BLOOD_VERSION = '0.0.28'
 DEPENDENCY = {'core': None, 'engine': 'core', 'mcp': None, 'desktop': 'core', 'ui': 'desktop'}
 
 

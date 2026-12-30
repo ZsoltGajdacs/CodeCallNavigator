@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:04:54Z'
-updated_date: '2026-12-29T20:15:27Z'
+updated_date: '2026-12-30T12:39:29Z'
 labels:
   - blood
   - 03-mcp
@@ -56,6 +56,10 @@ Implemented the independent wire layer and pinned first-party jsonrpc. All 32 na
 The executable adapter passed 14 Rust stdio client cases with the Rust CLI in TASK-181. Installed package checks continue in TASK-182.
 
 Final verification from 5fb1c8d passed all 92 stages on macOS ARM64, including native C# desktop, flow comparison and flow expansion acceptance, packaging, performance and cleanup. Linux ARM64 cloud verification passed all 16 stages. See doc-37 and TASK-183.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Try mcp.client and mcp.testing as independent conformance clients. Server Version still omits 2024-11-05 and 2025-03-26. Require all five handshakes, the 4 MiB request cap and 16 MiB transport boundary before changing the adapter.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

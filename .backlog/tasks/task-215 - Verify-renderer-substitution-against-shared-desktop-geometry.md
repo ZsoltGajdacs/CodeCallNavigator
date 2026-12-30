@@ -4,7 +4,7 @@ title: Verify renderer substitution against shared desktop geometry
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:22:55Z'
-updated_date: '2026-12-29T10:03:53Z'
+updated_date: '2026-12-30T12:39:32Z'
 labels:
   - blood
   - 05-ui
@@ -43,4 +43,8 @@ Exercise the same prepared scene through the selected renderer and an independen
 Blood 0.0.26 substitution review (TASK-221)
 
 Compare ui, gpu and the Metal bridge with shared geometry, identical 300-card and 6000-edge input, paired captures, frame-time distributions, memory and real projects. Retain Metal until the candidate meets visual, input and performance requirements.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Use the same prepared strokes, text and camera offset in both renderers. Exercise Metal glyph overflow and the new point-size and overlay fields. Require equivalent clipping, hit targets, latency and resource release before retiring the custom pass.
 <!-- SECTION:NOTES:END -->

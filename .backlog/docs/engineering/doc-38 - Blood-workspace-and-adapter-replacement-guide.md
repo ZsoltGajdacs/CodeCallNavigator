@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-30T10:19:35Z'
+updated_date: '2026-12-30T12:36:43Z'
 ---
 ## TASK-151 workspace
 
@@ -11,7 +11,7 @@ Use the Rust reference in doc-37 and the planning commit on develop. Keep the tw
 
 ### Apple Silicon build
 
-Use the official arm64 Blood 0.0.26 distribution with bundled standard store 33f2e756 and Clang 16 or newer. The reference compiler SHA-256 is 24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b and the bundled std-store/sysroot.k2 SHA-256 is c30f7b6f7afea9e9391b97c34fe57943b6229eb311d0a2fc84a59b415f92c873. The workspace pins the compiler. Core uses the first-party regex, yaml and xml packages from the v0.0.26 release with no capabilities or FFI. The lock pins the source commit and hashes. While online run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)` to populate and verify the external cache. Set BLOOD_PKG_CACHE before fetching if using a nondefault cache. The selector defaults to $HOME/.cache/blood/v1/pkgs and isolates compiler stores per run. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
+Use the official arm64 Blood 0.0.28 distribution with bundled standard store b6a0044a and Clang 16 or newer. The reference compiler SHA-256 is b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef and the bundled std-store/sysroot.k2 SHA-256 is 45f981a375f500ed45ed8af5016018772120a369737050a3680d7c094410c64c. The workspace pins the compiler. Core uses the first-party regex, yaml and xml packages from the v0.0.28 release with no capabilities or FFI. The lock pins the source commit and hashes. While online run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)` to populate and verify the external cache. Set BLOOD_PKG_CACHE before fetching if using a nondefault cache. The selector defaults to $HOME/.cache/blood/v1/pkgs and isolates compiler stores per run. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
 
 For a manual development build use a new directory per run. Substitute core, desktop or ui for the member. The selector performs independent frozen builds in owned category scratch directories.
 
@@ -38,6 +38,12 @@ Keep the compiler's capability set empty until an owning task needs a specific g
 2. Update the workspace pin, version assertions and policy examples together. Recreate package.lock using blood pkg lock, review the dependency graph and capabilities and check in any required upstream patches under patches/ per doc-32.
 3. Compare both revisions using identical doc-37 inputs, order, errors, lifecycle, time and memory measurements. Evaluate the following candidates at each phase exit. Remove the custom implementation when the replacement passes the same tests and approved budgets. Record the evidence and decision here.
 4. To roll back, create a detached worktree at the recorded previous revision and use its workspace pin, package.lock and matching installed SDK. Re-run the selector against isolated copies. Never downgrade a live store or replace the active Rust CLI as part of this procedure.
+
+### TASK-223 compiler transition
+
+The [0.0.28 release](https://github.com/anomalyco/blood/releases/tag/v0.0.28) pins first-party sources to c3b7430d145ebedb7248e0b92a86780d14c8c211. The official macOS arm64 archive SHA-256 is 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1. Start a fresh BLOOD_DB per workspace and SDK as the cache version moved from 43 to 47. For rollback use the 5a53714 workspace, locks, 0.0.26 compiler and matching store in a separate checkout.
+
+Keep the five package boundaries. Review standard operations against the owning task fixtures before removing an adapter. In particular check bsqlite support for FTS5 unicode61 prefix indexes 2, 3 and 4, exact Zstandard frame bytes and legacy MCP handshakes. For TASK-195 evaluate ui.kit and native text editing first. Verify alert completion through EV_ALERT before relying on show_alert. Keep the Metal post-pass until visual and interaction checks and the 300-card, 6,000-edge comparison support a switch. TASK-220 records build storage and timing separately from renderer performance.
 
 ### TASK-221 compiler transition
 
@@ -69,7 +75,7 @@ The engine collects absolute UTF-8 POSIX paths, file bytes and raw link targets.
 
 For engine and MCP builds, use the selector to stage native archives separately for each package. The simple manual build above applies to packages without native libraries. The verification builder copies the engine into a temporary workspace and compiles the encoder there. Populate the locked Cargo cache before going offline. The builder checks the zstd-sys 2.1.3+zstd.1.5.7 archive checksum against the pinned value and builds only compression and common sources. Zstandard is copyright Meta Platforms, Inc. and affiliates. Include the BSD terms from zstd/LICENSE inside that archive in any redistribution of the linked library.
 
-The engine exposes two Zstandard symbols. Core owns the canonical split, BLAKE3, manifest validation, standard Zstandard decompression and round-trip checks. Blood 0.0.26 does not expose the required compression level and streaming frame settings through the standard encoder. Remove the adapter, build step and manifest exceptions together when ArtifactParity reproduces Rust level 9 bytes, both readers agree on manifests and payloads, and corrupted inputs fail at the same boundaries.
+The engine exposes two Zstandard symbols. Core owns the canonical split, BLAKE3, manifest validation, standard Zstandard decompression and round-trip checks. Blood 0.0.28 does not expose the required compression level and streaming frame settings through the standard encoder. Remove the adapter, build step and manifest exceptions together when ArtifactParity reproduces Rust level 9 bytes, both readers agree on manifests and payloads, and corrupted inputs fail at the same boundaries.
 
 ### TASK-162 Persistent stores
 

@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:22Z'
-updated_date: '2026-12-28T10:55:57Z'
+updated_date: '2026-12-30T12:39:28Z'
 labels:
   - blood
   - 01-core
@@ -49,6 +49,10 @@ Use TASK-155 class identities, recognized entries and boundary inventory. Match 
 
 <!-- SECTION:NOTES:BEGIN -->
 From 8063515, headless Mac passed 120 unit and 299 integration tests. Setup 7.66s, compile 18.93s, test 232.28s, cleanup 1.29s, static 0.33s. Offline Linux snapshot passed 11/11 stages, setup 6.14s, compile 18.93s, test 36.43s and cleanup 0.31s. No native checks needed.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+YAML now rejects untagged integers as floats. Keep the explicit signed and unsigned checks in deployment_string. Verify numeric scalars, quoted numbers and malformed boundary definitions.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

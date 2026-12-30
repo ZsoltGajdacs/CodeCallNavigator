@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:28Z'
-updated_date: '2026-12-29T10:03:51Z'
+updated_date: '2026-12-30T12:39:29Z'
 labels:
   - blood
   - 02-engine
@@ -56,6 +56,10 @@ Final Apple Silicon verification from 5485bb4 passed 7/7 development stages and 
 Blood 0.0.26 substitution review (TASK-221)
 
 Keep process supervision until the standard process API can demonstrate cancellation, process-group cleanup, descendant tracking and bounded pipe drainage under the existing failure probes.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Recheck std.sys.spawn_io pipe changes against blocked writes, saturated stderr, cancellation and ownership of detached descendants. Keep group cleanup and identity tracking until the same failure probes pass.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

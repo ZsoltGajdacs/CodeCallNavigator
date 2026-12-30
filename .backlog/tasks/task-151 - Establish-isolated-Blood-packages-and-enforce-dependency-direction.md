@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:16Z'
-updated_date: '2026-12-28T15:14:04Z'
+updated_date: '2026-12-30T12:39:28Z'
 labels:
   - blood
   - 01-core
@@ -57,6 +57,10 @@ Full plan from 335988f with the TASK-216 resolver passed 65 of 68 stages. All fi
 Cloud implementation may proceed via TASK-217 and TASK-152. Outstanding acceptance remains mandatory before TASK-164.
 
 Full Mac selector from 335988f at 69f10d2 passed all 106 stages. All five frozen packages and the native C# desktop, saved comparison and flow expansion journeys passed. Both themes used 1050 × 680. See doc-37 for measurements.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Keep the five product imports unchanged. If adopting Ffi.archives, extend the exact manifest checker for pinned per-target hashes and reviewed exports. Prove a missing archive fails offline and an unapproved link remains rejected.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

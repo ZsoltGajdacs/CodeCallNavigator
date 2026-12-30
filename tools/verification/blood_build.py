@@ -208,7 +208,7 @@ def stage_desktop(workspace: Path, *, optimize=True):
 
 
 def stage_desktop_command(source: Path, workspace: Path):
-    # Blood 0.0.26 requires a main with services to be a root. As for the
+    # Blood 0.0.28 requires a main with services to be a root. As for the
     # engine command, reuse the exact library sources and native archives.
     shutil.copytree(source, workspace, ignore=shutil.ignore_patterns('ui'))
     (workspace / 'workspace.blood').write_text(
@@ -332,7 +332,7 @@ def compile_blood(build, mode, members):
     if mode == 'cold' and probe:
         probe_workspace(scratch)
         if 'engine' in members:
-            # Since 0.0.26 a main with services must be a root. The probe
+            # A main with services must be a root. The probe
             # imports the engine, so build its CLI from the same staged inputs
             # without the differential package. Reuse the native archives.
             shutil.copytree(workspace, engine, ignore=shutil.ignore_patterns('differential', 'codecallnavigator-rust-analyzer', 'rust_locked_probe.blood', 'java_build_probe.blood', 'ts_session_probe.blood'))

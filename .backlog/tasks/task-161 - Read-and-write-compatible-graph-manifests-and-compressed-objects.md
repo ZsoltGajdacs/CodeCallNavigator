@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:28Z'
-updated_date: '2026-12-29T10:03:50Z'
+updated_date: '2026-12-30T12:39:28Z'
 labels:
   - blood
   - 01-core
@@ -57,6 +57,10 @@ From 5b4fdab, development passed. Mac full headless setup 8.4s, compilation 547.
 Blood 0.0.26 substitution review (TASK-221)
 
 Keep the native encoder until the standard Zstandard encoder exposes the required compression level and streaming frame settings and reproduces canonical bytes, bounds and digests in both directions.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Evaluate std.compress.zstd.compress_options_with_scratch_into using content_size None and reusable scratch. EncodeOptions still lacks level selection. Require canonical level-9 bytes, digest parity and cross-reader tests before retiring the writer.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

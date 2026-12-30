@@ -4,7 +4,7 @@ title: Recreate project selection, build picker and analysis feedback
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:13Z'
-updated_date: '2026-12-29T10:03:52Z'
+updated_date: '2026-12-30T12:39:31Z'
 labels:
   - blood
   - 05-ui
@@ -43,4 +43,8 @@ Make first launch, rescan, analysis and failure recovery match the Rust workflow
 Blood 0.0.26 substitution review (TASK-221)
 
 Try ui.desktop file dialogs for project selection. Check cancellation, Unicode paths, focus restoration and error handling. Keep discovery and selection policy in desktop.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Evaluate native alert sheets for destructive cache confirmation and build failures. Bind the AlertId to the current project request, reject late results and test Escape and keyboard confirmation. Keep ordinary progress feedback in the window.
 <!-- SECTION:NOTES:END -->

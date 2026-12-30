@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:21Z'
-updated_date: '2026-12-28T10:46:58Z'
+updated_date: '2026-12-30T12:39:28Z'
 labels:
   - blood
   - 01-core
@@ -49,6 +49,10 @@ Build a full-generation name index preserving class triples and method aliases i
 
 <!-- SECTION:NOTES:BEGIN -->
 From 17dffb3 with TASK-219, 68 core tests passed. Mac 24/24 including setup 8.97s, compile 17.75s, tests 228.67s, cleanup 1.27s, static 0.58s. Offline Linux snapshot 11/11, setup 5.80s, compile 18.72s, tests 36.36s, cleanup 0.31s. Rare Unicode final sigma context remains approximate pending standard Unicode case properties. No window required.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Recheck fuzzy against core substring and exact-match semantics using case, Unicode punctuation, escaped spaces, tie order and paged results. Query parsing changes alone cannot justify a production dependency.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

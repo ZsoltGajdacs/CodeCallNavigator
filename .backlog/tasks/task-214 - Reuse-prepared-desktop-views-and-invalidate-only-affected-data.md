@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:22:54Z'
-updated_date: '2026-12-30T10:06:18Z'
+updated_date: '2026-12-30T12:39:32Z'
 labels:
   - blood
   - 04-desktop
@@ -53,6 +53,10 @@ Split per-frame camera and visibility from immutable graph, geometry and pane se
 
 <!-- SECTION:NOTES:BEGIN -->
 See doc-37 for the Rust case, test coverage, timing and replacement conditions. The phase-wide macOS run from f7a5ab7 will cover the deferred native gates.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Box.into_inner now supports linear payloads. Evaluate only where one owner transfers a value. Retain Shared sections until final-reader counts, stale-publication checks, translated paint and dense allocation measurements remain equivalent.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

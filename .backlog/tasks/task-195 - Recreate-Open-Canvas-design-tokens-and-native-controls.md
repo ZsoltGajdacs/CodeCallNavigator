@@ -4,13 +4,14 @@ title: Recreate Open Canvas design tokens and native controls
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:10Z'
-updated_date: '2026-12-29T10:03:52Z'
+updated_date: '2026-12-30T12:39:30Z'
 labels:
   - blood
   - 05-ui
 milestone: m-1
 dependencies:
   - TASK-194
+  - TASK-223
 references:
   - src/theme.rs
   - src/icons.rs
@@ -43,4 +44,8 @@ Use the actual Rune views as the design target. The Blood experiments used simpl
 Blood 0.0.26 substitution review (TASK-221)
 
 Evaluate standard UI fields, selection, describe_label, focus and secondary actions against the Rust controls in both themes. Check keyboard navigation, accessibility and IME behavior before adding platform glue.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Evaluate ui.kit before writing controls. Check ui.doc.LengthLimit grapheme and UTF-16 limits, native caret alignment, undo selection, IME, accessibility and field focus in both themes. Use public text and icon point sizes. text.font lacks shaping and rasterization, so compare metrics against the platform renderer.
 <!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:05:10Z'
-updated_date: '2026-12-30T08:43:25Z'
+updated_date: '2026-12-30T12:39:30Z'
 labels:
   - blood
   - 04-desktop
@@ -49,6 +49,10 @@ Reuse pinned CLI entry, invocation and architecture answers. Build separate over
 
 <!-- SECTION:NOTES:BEGIN -->
 See doc-37 for the Rust case, test coverage, timing and replacement conditions. The phase-wide macOS run from f7a5ab7 will cover the deferred native gates.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Try the updated Mermaid nested groups and cross-group directions on a small layout experiment. Require the existing Rust anchors, edge identity, expansion order, trace restoration and hit targets before replacing any routing.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

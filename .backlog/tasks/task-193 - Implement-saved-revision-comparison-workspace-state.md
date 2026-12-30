@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:05:18Z'
-updated_date: '2026-12-30T09:51:03Z'
+updated_date: '2026-12-30T12:39:30Z'
 labels:
   - blood
   - 04-desktop
@@ -48,6 +48,10 @@ Bind comparison work to project, generation, endpoint variants and independent G
 
 <!-- SECTION:NOTES:BEGIN -->
 See doc-37 for the Rust case, test coverage, timing and replacement conditions. The phase-wide macOS run from f7a5ab7 will cover the deferred native gates.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Compare pkg/diff CRLF handling and pkg/git worktree resolution against captured Git and analyzed sources. Preserve paired line annotations and missing-source behavior.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-28T15:29:12Z'
-updated_date: '2026-12-29T10:10:21Z'
+updated_date: '2026-12-30T12:40:28Z'
 labels:
   - blood
   - 02-engine
@@ -300,10 +300,46 @@ Blood clean time includes 13.380 s of preparation. Each tool reused its isolated
 | Peak sampled during build | 211.730 | 874.859 | | |
 
 Growth after warm-up was 80.301 MiB for Blood and 12.070 MiB for Rust, averaging 0.803 and 0.121 MiB per edit. Blood shrank after edit 75. Neither series establishes steady state. Blood retained 159.527 MiB excluding the 4.953 MiB binary, including 2.625 MiB native. Rust retained 821.477 MiB excluding the 38.773 MiB binary, including 15.762 MiB native. Shared inputs stayed unchanged. All 206 builds succeeded. After checking ownership and inactivity, cleanup removed 172,470,272 and 902,037,504 allocated bytes respectively. Raw JSONL and output stay under ignored target/verification/t221/.
+
+### TASK-223 repeat on Blood 0.0.28
+
+macOS 27.2.1 arm64, develop 5a53714 plus TASK-223 SDK changes. Blood 0.0.28 (#43475fb3, store b6a0044a, packages c3b7430d145e), rustc and Cargo 1.100.0, Apple Clang 21. Same paired frozen probe recipe, alternating order for edits, 80 local edits and 20 shared API renames. Use the current probe_workspace and blood_environment helpers. Use a fresh cache outside the checkout. All 206 builds passed. Source and native preparation changed since TASK-221, so this compares current workflows and cannot isolate compiler effects.
+
+| Wall seconds | Blood | Rust |
+|---|---:|---:|
+| Clean | 21.711 | 16.791 |
+| First unchanged | 0.382 | 0.057 |
+| Local median | 0.658 | 2.159 |
+| Shared API median | 1.644 | 2.340 |
+| All edits median | 0.665 | 2.175 |
+| All edits combined | 87.098 | 222.492 |
+| Final unchanged | 0.381 | 0.058 |
+
+Blood clean includes 15.370 s of native preparation. To collect peak resident memory, launch each build via Popen, reap with os.wait4(pid, 0), set returncode from the exit status and divide Darwin ru_maxrss by 1048576. Command high-water marks in MiB (Blood / Rust) were 991.328 / 1546.969 clean, 272.477 / 741.102 median edit and 857.047 / 773.750 maximum edit. These exclude separate Blood staging and do not measure simultaneous whole-tree RSS.
+
+Allocated MiB with the same hard-link attribution as above.
+
+| Checkpoint | Blood total | Rust total | Blood cache | Rust incremental |
+|---|---:|---:|---:|---:|
+| Clean | 97.508 | 850.160 | 89.617 | 207.305 |
+| First unchanged | 97.512 | 850.160 | 89.621 | 207.305 |
+| 10 | 102.422 | 841.320 | 94.531 | 194.062 |
+| 25 | 106.164 | 843.898 | 98.273 | 193.430 |
+| 50 | 113.773 | 849.312 | 105.883 | 193.492 |
+| 75 | 120.246 | 854.789 | 112.355 | 193.617 |
+| 100 and final unchanged | 136.469 | 861.227 | 128.578 | 193.410 |
+| Peak sampled | 138.004 | 890.098 | | |
+
+Total growth from warm through every fifth edit, each line scaled to its own range.
+
+- Blood ▁▂▂▂▂▃▃▃▄▄▄▄▄▄▅▅▆▇▇▇█ (+38.957 MiB, 0.390 per edit)
+- Rust ▅▁▂▂▂▃▃▃▄▄▄▅▅▅▆▆▆▇▇▇█ (+11.066 MiB, 0.111 per edit)
+
+Blood retained 131.203 MiB excluding the 5.266 MiB executable. This includes 2.625 native and 128.578 cache (95.398 compiler data, 27.098 objects, 6.082 standard archive). Rust retained 822.453 MiB excluding the 38.773 MiB executable, including 15.762 native, 193.410 incremental and 613.281 other outputs. Blood grew faster despite staying smaller. No steady state established. Shared Cargo inputs were unchanged. The shared Blood package directory grew by 8 KiB outside the totals. Ownership and inactivity checks passed before cleanup removed 143,097,856 and 903,061,504 allocated bytes respectively. Raw data stays under ignored target/verification/blood-review28/.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-All 206 paired probe builds succeeded. Blood retained 154.36 MiB versus 859.68 MiB for Rust after 100 edits and took 98.57 s versus 204.27 s across edited builds. Rust was faster for clean and unchanged builds. Blood added more space over the series despite its smaller footprint. See the task for scope, growth chart, accounting and reproduction. Test suites skipped by request.
+The original run and both SDK repeats are recorded here. On 0.0.28 all 206 builds passed. Blood retained 136.469 MiB versus 861.227 MiB for Rust, and took 87.098 s versus 222.492 s for the 100 edits. Rust won clean and unchanged builds and grew more slowly. See TASK-223 for the separate upgrade verification.
 <!-- SECTION:FINAL_SUMMARY:END -->

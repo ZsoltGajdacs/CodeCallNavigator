@@ -1,5 +1,5 @@
 Package {
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     name: "bloodcanvas"
     entry: "bloodcanvas.main"
     ffi: Ffi { symbols: ["canvas_*"], macos: Link { c_sources: ["canvas.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit","Metal"] } }

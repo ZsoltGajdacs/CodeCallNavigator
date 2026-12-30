@@ -4,7 +4,7 @@ title: Restore freshness, automatic refresh and recovery controls
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:15Z'
-updated_date: '2026-12-27T19:22:49Z'
+updated_date: '2026-12-30T12:39:31Z'
 labels:
   - blood
   - 05-ui
@@ -36,3 +36,11 @@ Keep the user in control of saved changes and analysis authorization.
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.28 substitution review (TASK-223)
+
+Use native confirmation only for explicit refresh decisions. A stale alert completion must never restart work on a different project. Check disabled automatic refresh and recovery after cancellation.
+<!-- SECTION:NOTES:END -->

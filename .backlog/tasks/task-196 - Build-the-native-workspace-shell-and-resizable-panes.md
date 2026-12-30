@@ -4,7 +4,7 @@ title: Build the native workspace shell and resizable panes
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:12Z'
-updated_date: '2026-12-29T10:03:52Z'
+updated_date: '2026-12-30T12:39:31Z'
 labels:
   - blood
   - 05-ui
@@ -44,4 +44,8 @@ Preserve the reference workspace footprint and muscle memory before filling each
 Blood 0.0.26 substitution review (TASK-221)
 
 Prefer ui.app and ui.desktop for native windows, menus and platform handoff. Verify window placement, resize, focus and keyboard routing on the target host before retaining custom bridges.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Test precise trackpad momentum and discrete wheel easing at both scales on scroll panes. Check List and Scroll border insets. Window.show_alert delivers raw EV_ALERT outside ui.app.Runner. Verify host delivery, cancel and window closure before using native sheets.
 <!-- SECTION:NOTES:END -->

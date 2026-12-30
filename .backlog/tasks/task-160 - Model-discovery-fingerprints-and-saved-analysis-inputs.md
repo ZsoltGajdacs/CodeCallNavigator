@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:27Z'
-updated_date: '2026-12-29T10:03:50Z'
+updated_date: '2026-12-30T12:39:28Z'
 labels:
   - blood
   - 01-core
@@ -54,6 +54,10 @@ From 697944d. Replaced an interrupted run after review found two missing fingerp
 Blood 0.0.26 substitution review (TASK-221)
 
 Compare pkg/walk with the discovery snapshot on nested ignores, explicit targets, symlinks, non-UTF-8 names and denied directories. Preserve lexical bindings and visible failures. Use the walker only at the engine filesystem boundary.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Review std.path.anchor_in only for same-drive lexical anchoring. Preserve symlink confinement, linked-root identity and invalid-path rejection. Test stricter XML parsing against build descriptors with a BOM or malformed declarations.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

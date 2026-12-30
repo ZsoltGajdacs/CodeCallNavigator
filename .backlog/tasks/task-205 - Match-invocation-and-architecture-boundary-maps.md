@@ -4,7 +4,7 @@ title: Match invocation and architecture boundary maps
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:27Z'
-updated_date: '2026-12-27T19:22:50Z'
+updated_date: '2026-12-30T12:39:31Z'
 labels:
   - blood
   - 05-ui
@@ -36,3 +36,11 @@ Preserve the design and interaction of every boundary template while tracking th
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.28 substitution review (TASK-223)
+
+Compare Mermaid subgraph directions only as an experiment. Require dense contact clearance, stable class anchors, bundle expansion, Escape restoration and TASK-146 design approval before changing the map planner.
+<!-- SECTION:NOTES:END -->

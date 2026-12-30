@@ -15,7 +15,7 @@ class BloodBuild(unittest.TestCase):
         self.assertTrue((WORKSPACE / "package.lock").is_file())
         version = subprocess.check_output(['blood', '--version'], cwd=WORKSPACE, env=pinned_environment(), text=True)
         self.assertRegex(version.strip(),
-                         r'^blood 0\.0\.26 \((?:#[0-9a-f]{8}, )?store vintage #33f2e756\)$')
+                         r'^blood 0\.0\.28 \((?:#[0-9a-f]{8}, )?store vintage #b6a0044a\)$')
         for mode in ('cold', 'warm'):
             binary = Path(os.environ['CARGO_TARGET_DIR']) / mode / member
             self.assertTrue(binary.is_file() and os.access(binary, os.X_OK), binary)

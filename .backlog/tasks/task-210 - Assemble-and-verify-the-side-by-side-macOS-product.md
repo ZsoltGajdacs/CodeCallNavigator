@@ -4,7 +4,7 @@ title: Assemble and verify the side-by-side macOS product
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:36Z'
-updated_date: '2026-12-27T19:23:28Z'
+updated_date: '2026-12-30T12:39:32Z'
 labels:
   - blood
   - 05-ui
@@ -38,3 +38,11 @@ The complete Blood distribution must coexist with Rust and support independent r
 <!-- DOD:BEGIN -->
 - [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Blood 0.0.28 substitution review (TASK-223)
+
+Consider Ffi.archives for redistributable native libraries only after validating per-target hashes, offline packaging, framework linkage, licenses and rollback on a clean host. Keep build-time downloads outside app startup.
+<!-- SECTION:NOTES:END -->

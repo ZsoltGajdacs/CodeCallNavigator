@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:05:20Z'
-updated_date: '2026-12-30T12:15:55Z'
+updated_date: '2026-12-30T12:39:30Z'
 labels:
   - blood
   - 04-desktop
@@ -52,6 +52,10 @@ macOS ARM64 focused final changes-lad4lrov passed all 17 stages with 170 desktop
 Linux ARM64 offline build from f7a5ab7 to verification snapshot 8081508e1adf1ca45a0a29d2149b570116563595dc963ff8077ff81056421b4c passed cloud-unit changes-9dc4m_rm and cloud changes-busm2o8b (16 stages, 170 desktop units, 185 integration cases). Linked libm for SQLite FTS5, checked /proc executable identity when Linux Node reports MainThread. Packaged engine external consumer passed with 31 sampled descendants reaped. macOS phase-wide verification and native acceptance pending.
 
 Final macOS ARM64 phase selector from f7a5ab7 passed 93/93 stages (changes-1discp7c), including all nine acceptance gates and performance and cleanup. The executable tree matches Linux snapshot 8081508e. No deferred checks remain for this phase. See doc-37 and doc-38 for timings, coverage, SDK replacement criteria and UI-specific work.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Keep the scoped DesktopHost composition root. Exercise worker services, staged external consumers and child shutdown on both platforms. Verify process identity through the executable when Linux Node reports MainThread.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

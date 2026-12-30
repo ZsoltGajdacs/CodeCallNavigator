@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:04:46Z'
-updated_date: '2026-12-29T17:38:43Z'
+updated_date: '2026-12-30T12:39:29Z'
 labels:
   - blood
   - 02-engine
@@ -54,6 +54,10 @@ Evaluate pkg/watch for native change notifications with FSEvents and inotify. Co
 Doc-37 records the Rust reference cases and replacement conditions. Blood 0.0.26 changes on 6937420 passed Mac development. Linux verification from 70f5275 included preceding changes. Setup 15.627 s, compilation 227.846 s, execution 733.82 s, cleanup 1.189 s. Linux ARM64 passed 14/14 stages including 126 integrations. Native verification remains open for the cumulative macOS selector from 643232f. Mac development setup 3.953 s, compilation 101.731 s, execution 38.017 s and cleanup 2.099 s.
 
 On macOS ARM64 at 1fb5534, the unlocked desktop retry passed C# navigation (23.505 s), saved flow comparison (150.442 s) and flow expansion (24.367 s). Setup took 2.499 s and cleanup took 1.453 s. The retry reused the packaged Rust app without compilation. Together with the 118 stages already passed from 643232f, this completes all 121 macOS stages. The separate 13 headless consumer cases exercised the isolated Blood CLI.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Compare pkg/watch against nested edits, renames, ignored paths, symlink boundaries and reconciliation after missed events. Observation must preserve the saved-generation checks and opt-in behavior.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

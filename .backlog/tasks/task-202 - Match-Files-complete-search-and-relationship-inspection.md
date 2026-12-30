@@ -4,7 +4,7 @@ title: Match Files, complete search and relationship inspection
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:22Z'
-updated_date: '2026-12-29T10:03:52Z'
+updated_date: '2026-12-30T12:39:31Z'
 labels:
   - blood
   - 05-ui
@@ -44,4 +44,8 @@ Replace prototype dialog and truncated inspection with the full graph and keyboa
 Blood 0.0.26 substitution review (TASK-221)
 
 Evaluate Scene.scroll_range_of and shift_list for long virtualized result lists. Check selection and viewport stability during filtering, keyboard movement, resizing and incremental refresh.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Compare ui.doc word boundaries, selection, grapheme limits and undo/redo with Rust search behavior. Verify Unicode punctuation, keyboard selection, Escape, IME and list scrolling. Recheck upstream fixes for field selection after the next stable release.
 <!-- SECTION:NOTES:END -->

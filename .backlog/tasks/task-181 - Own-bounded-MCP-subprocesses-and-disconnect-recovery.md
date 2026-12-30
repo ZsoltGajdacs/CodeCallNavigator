@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:04:56Z'
-updated_date: '2026-12-29T20:15:27Z'
+updated_date: '2026-12-30T12:39:29Z'
 labels:
   - blood
   - 03-mcp
@@ -53,6 +53,10 @@ Qualify mcp.stdio disconnect behavior and standard process facilities with block
 Doc-37 records the 16-stage macOS ARM64 adapter run including 14 Rust stdio clients, all eight fault cases and prior-generation preservation. Native child ownership is isolated in the neutral process bridge. Awaiting cumulative verification including the shared engine build from 5fb1c8d.
 
 Final verification from 5fb1c8d passed all 92 stages on macOS ARM64, including native C# desktop, flow comparison and flow expansion acceptance, packaging, performance and cleanup. Linux ARM64 cloud verification passed all 16 stages. See doc-37 and TASK-183.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Evaluate mcp.process as a test client. Require blocked-pipe cancellation, disconnect recovery, bounded output and proof of child shutdown before changing production stdio ownership.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

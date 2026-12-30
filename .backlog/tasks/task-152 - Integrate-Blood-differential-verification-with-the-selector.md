@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-27T19:02:18Z'
-updated_date: '2026-12-28T09:58:09Z'
+updated_date: '2026-12-30T12:39:28Z'
 labels:
   - blood
   - 01-core
@@ -57,6 +57,10 @@ Mutation checks rejected the initial status-only comparator in four output cases
 Windowed run reached stage 55 and timed out during resize. Temporary float rule removed. Per user instruction continue headlessly, never launch window stages, and report them as deferred. Preserve selector coverage and cleanup for all other stages.
 
 From 649bb7d the final ARM64 Linux offline run passed all 11 stages and the macOS --headless selector passed 75 of 78 with no failures. Incomplete exit 3 accurately preserves the three deferred window gates for C# desktop, saved flow comparison and expansion on TASK-151/216. Setup 14.668s, compilation 741.410s, tests 1354.519s, cleanup 52.818s, other 300.114s. Independent review, mutation checks, timeout reclamation, selector equivalence and CodeScene passed for supported sources. Blood unsupported. See doc-37 for the paired case and cold/warm measurements.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Give each selector workspace a new compiler store after cache format 43 to 47. Verify package receipts before offline builds. A read-only store alone permits archive downloads. Keep network isolation in Linux CI.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

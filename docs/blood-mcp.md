@@ -6,7 +6,7 @@ desktop, database or project dependencies. The release installer continues to us
 
 ## Build and install
 
-Use Blood 0.0.26, Python 3.13 and the system C toolchain. From a source checkout,
+Use Blood 0.0.28, Python 3.13 and the system C toolchain. From a source checkout,
 fetch the locked dependencies and build the standalone adapter into a new directory.
 
 ```sh

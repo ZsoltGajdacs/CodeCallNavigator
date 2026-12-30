@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:04:59Z'
-updated_date: '2026-12-29T20:15:28Z'
+updated_date: '2026-12-30T12:39:29Z'
 labels:
   - blood
   - 03-mcp
@@ -54,6 +54,10 @@ Recheck the native SQLite, Zstandard and process adapters against doc-38 with th
 Starting commit 5fb1c8d. Tested 6694cf4 plus the TASK-183 working changes on macOS ARM64 and in an offline Linux ARM64 container with Blood 0.0.26. Linux cloud-unit and all 16 cloud stages passed including 152 integration cases. Setup 11.75 s, compilation 197.16 s, execution 548.68 s and cleanup 0.89 s. The Rust reference now uses the same worker input as the Blood development build. See doc-37 for the migration and three paired macOS memory samples, doc-38 for retained bridges. Final native status pending.
 
 Final verification from 5fb1c8d passed all 92 stages on macOS ARM64, including native C# desktop, flow comparison and flow expansion acceptance, packaging, performance and cleanup. Linux ARM64 cloud verification passed all 16 stages. See doc-37 and TASK-183. Final macOS setup 14.77 s, compilation 657.42 s, tests 1972.55 s, cleanup 53.18 s and other stages 211.11 s. The successful run supersedes an earlier locked session and a preparation retry after relocating Linux reports outside the Mac reclamation scan.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Assess per-target Ffi.archives for pinned native libraries. Check offline population, target hash, architecture, relocation, notices and a missing-archive failure. Preserve deployment independence from the source checkout.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

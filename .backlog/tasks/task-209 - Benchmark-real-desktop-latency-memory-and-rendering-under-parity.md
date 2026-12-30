@@ -4,7 +4,7 @@ title: Benchmark real desktop latency, memory and rendering under parity
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:34Z'
-updated_date: '2026-12-29T10:03:53Z'
+updated_date: '2026-12-30T12:39:32Z'
 labels:
   - blood
   - 05-ui
@@ -44,4 +44,8 @@ TASK-147 through TASK-149 exposed differences in workload, process memory and ti
 Blood 0.0.26 substitution review (TASK-221)
 
 Measure Scene.set_frame_rate and current and peak display Hz on macOS during idle, hover, pan, zoom and layout animation. Compare delivered frame intervals, CPU, GPU and memory at both scales. Verify actual host behavior before adopting adaptive pacing.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Repeat 300/6000 and saved-graph runs with the same geometry, zoom, scales and input traces. Separate CPU publication, GPU wait and complete frame latency. Record glyph retries, memory and resource counts after replacement.
 <!-- SECTION:NOTES:END -->

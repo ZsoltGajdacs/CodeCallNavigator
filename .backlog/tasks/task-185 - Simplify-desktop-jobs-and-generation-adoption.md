@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:05:03Z'
-updated_date: '2026-12-29T21:44:51Z'
+updated_date: '2026-12-30T12:39:30Z'
 labels:
   - blood
   - 04-desktop
@@ -49,6 +49,10 @@ Build a pure owner for per-lane tickets and immutable project, root, generation 
 
 <!-- SECTION:NOTES:BEGIN -->
 See doc-37 for the Rust case, test coverage, timing and replacement conditions. The phase-wide macOS run from f7a5ab7 will cover the deferred native gates.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Check typed fork and stricter ownership against all worker lanes, including queued cancellation and replacement. Consider Box.into_inner only for single-owner transfers. Keep shared readers for concurrent views.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:05:12Z'
-updated_date: '2026-12-30T09:00:27Z'
+updated_date: '2026-12-30T12:39:30Z'
 labels:
   - blood
   - 04-desktop
@@ -54,6 +54,10 @@ Blood 0.0.26 substitution review (TASK-221)
 Evaluate pkg/motion for interpolation over prepared layout geometry. Preserve deterministic endpoints, reduced motion, route anchors and hit testing during cancellation and zoom. Keep headless desktop free of UI dependencies.
 
 See doc-37 for the Rust case, test coverage, timing and replacement conditions. The phase-wide macOS run from f7a5ab7 will cover the deferred native gates.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Check SDK spring changes at small time steps, retargeting and interruption. Route precise and notched input separately, preserving pointer-anchored zoom, reduced motion and world-coordinate hit testing.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

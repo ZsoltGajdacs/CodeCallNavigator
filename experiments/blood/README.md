@@ -3,7 +3,7 @@
 These are three standalone macOS prototypes from TASK-147 through TASK-149.
 The five-package implementation lives in [blood](../../blood/). Linux
 developers can inspect the code here. Native runs require Apple Silicon
-macOS, a logged-in desktop, Metal, Apple command line tools, Blood 0.0.26
+macOS, a logged-in desktop, Metal, Apple command line tools, Blood 0.0.28
 and Python 3. The desktop builds fetch the Blood UI packages in their lockfiles.
 
 From the repository root, run a scratch copy so executable files, screenshots

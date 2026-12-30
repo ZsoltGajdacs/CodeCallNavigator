@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:05:14Z'
-updated_date: '2026-12-30T09:19:11Z'
+updated_date: '2026-12-30T12:39:30Z'
 labels:
   - blood
   - 04-desktop
@@ -54,6 +54,10 @@ Blood 0.0.26 substitution review (TASK-221)
 Compare pkg/fuzzy against Rust symbol and project search using Unicode, ties, exact matches and large result sets. Require the same stable ranking and measure latency. Keep ranking decisions in desktop.
 
 See doc-37 for the Rust case, test coverage, timing and replacement conditions. The phase-wide macOS run from f7a5ab7 will cover the deferred native gates.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Keep fuzzy test-only until ranking parity includes escaped spaces, Unicode and repeated ties. Check tree_sitter ABI 13 support against available grammars, byte offsets and incremental edits before replacing Java, C# or TSX handling.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

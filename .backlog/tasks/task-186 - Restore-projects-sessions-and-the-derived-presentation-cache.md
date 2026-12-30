@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-12-27T19:05:05Z'
-updated_date: '2026-12-29T22:00:31Z'
+updated_date: '2026-12-30T12:39:30Z'
 labels:
   - blood
   - 04-desktop
@@ -54,6 +54,10 @@ Blood 0.0.26 substitution review (TASK-221)
 Compare pkg/cache with the existing generation-aware presentation cache for byte limits, eviction, stale-result rejection and project isolation. Keep all generation and invalidation policy in desktop.
 
 See doc-37 for the Rust case, test coverage, timing and replacement conditions. The phase-wide macOS run from f7a5ab7 will cover the deferred native gates.
+
+Blood 0.0.28 substitution review (TASK-223)
+
+Consider SQLite byte snapshots for disposable workspace copies. Require consistent WAL handling, interrupted restore, stale-read rejection and unchanged on-disk compatibility before switching.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
