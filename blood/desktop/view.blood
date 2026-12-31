@@ -4,6 +4,7 @@ namespace ccn_desktop
 pub enum Theme { System, Light, Dark }
 
 pub struct GraphView {
+    witness_labels: Vec<str> = []
     projection: Option<Projection>
     connection: Option<ConnectionPage>
     emphasis: GraphEmphasis = GraphEmphasis {}
@@ -105,7 +106,7 @@ priv fn graph_view(desk: Desktop) -> GraphView {
     let emphasis = if connection is .Some(page) { connection_emphasis(page.canvas,connector) }
         else if projection is .Some(view) { projection_emphasis(view,connector) }
         else { GraphEmphasis {} }
-    let graph = GraphView { projection, connection, emphasis }
+    let graph = GraphView { projection, connection, emphasis, witness_labels:entry_witness_labels(desk) }
     if desk.selection is .Some(symbol) && desk.loaded is .Some(snapshot) &&
         ccn_core.node_index(snapshot.graph,symbol) is .Some(index) {
         let node = snapshot.graph.data.nodes[index.to_u64()]

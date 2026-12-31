@@ -182,6 +182,13 @@ priv fn valid_viewport(view: Viewport) -> bool {
 }
 
 priv fn canvas_action(mut desk: Desktop, action: CanvasAction) -> bool {
+    if connection_listing(desk.navigation) {
+        if action is .Fit { return listing_zoom(mut desk.navigation,1.0) }
+        if action is .Zoom(_,factor) {
+            let zoom = if desk.here.mode == .EntryPoints { desk.navigation.entries.zoom } else { desk.navigation.boundaries.zoom }
+            return listing_zoom(mut desk.navigation,zoom*factor)
+        }
+    }
     let view = desk.canvas.view
     let overview = desk.canvas.scene.overview
     let camera = desk.camera

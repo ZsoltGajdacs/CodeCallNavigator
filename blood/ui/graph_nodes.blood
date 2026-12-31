@@ -69,6 +69,9 @@ priv fn graph_nodes(mut v:ui.View<ShellMsg>,p:Palette,f:ccn_desktop.Prepared,g:c
                 let _ = paint_graph_card(mut v,p,at,z,card.label,detail,
                     CardPaint { selected,cyclic:card.cyclic,entry,hover,opacity })
                 if g.connection.is_none() { graph_heading(mut v,i,card,at,z,detail) }
+                else if card.entry_root && f.location.mode == .EntryPoints && !f.pending && f.projection_error.is_none() {
+                    entry_header(mut v,i,f.epoch,card.key,card.label,at,z)
+                }
                 if g.connection.is_none() || z >= 0.35 {
                     if !f.pending && f.projection_error.is_none() {
                         within_trigger(mut v,p,i,card.label,card.within,at,z,opacity)

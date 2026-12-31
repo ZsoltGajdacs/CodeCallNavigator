@@ -115,6 +115,10 @@ priv fn lookup_navigate(mut desk: Desktop, mode: Mode, move action: Action, resu
     let changed = ready && dispatch(mut desk,action)
     if changed {
         desk.navigation.filter = move filter
+        if mode == .EntryPoints && desk.navigation.entries.listing {
+            desk.navigation.entries.anchor = desk.navigation.entry_point.clone()
+            desk.navigation.entries.offset = .None
+        }
         if result.focus is .Some(.Group(_)) { desk.navigation.expanded.clear() }
         if desk.past.len() > history+1 { desk.past.truncate(history+1) }
     }

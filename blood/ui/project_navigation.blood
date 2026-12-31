@@ -19,6 +19,25 @@ priv fn project_navigation(f:ccn_desktop.Prepared) -> ProjectNavigation {
     let nav = f.navigation
     let state = ProjectNavigation { level:f.grouping,start:nav.path_from.clone(),end:nav.path_to.clone(),
         start_label:f.start_label.clone(),end_label:f.end_label.clone() }
+    if f.location.mode == .EntryPoints {
+        if f.projection_error is .Some(error) {
+            state.retry = true
+            state.title = "Entry Points unavailable"
+            state.message = error.message.clone()
+        } else if nav.entry_point.is_some() || !nav.entries.listing {
+            state.empty = f.world.with({ w => w.geometry.cards.is_empty() })
+            if state.empty {
+                state.title = if f.pending { "Preparing entry points…" } else { "Entry Points" }
+                if !f.pending {
+                    state.message = f.graph.with({ g =>
+                        if g.connection is .Some(page) && !page.message.is_empty() { page.message.clone() }
+                        else { "No recognized entry points to display." }
+                    })
+                }
+            }
+        }
+        return state
+    }
     if f.location.mode != .Project { return state }
     state.empty = f.world.with({ w => w.geometry.cards.is_empty() })
     if f.pending {
@@ -87,7 +106,7 @@ priv fn project_controls(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
 priv fn navigation_change(action:ccn_desktop.Action) -> bool {
     match action {
         .Explorer(.Activate(_)) | .Lookup(.Activate(_)) | .Lookup(.Neighbor(_,_)) |
-        .Project(_) | .Back | .Forward | .Navigate(_) | .Focus(_) | .Inspect(_) |
+        .Connection(_) | .Project(_) | .Back | .Forward | .Navigate(_) | .Focus(_) | .Inspect(_) |
         .GraphInput(.Method(_)) | .GraphInput(.Press(_,_,_)) | .GraphInput(.DoublePress(_)) |
         .Canvas(.Fit) | .Canvas(.Zoom(_,_)) | .Canvas(.Wheel(_,_)) | .Canvas(.EndDrag(false)) => true,
         _ => false,

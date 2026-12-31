@@ -82,6 +82,10 @@ priv fn draw_live(s:Shell,mut v:ui.View<ShellMsg>,reader:std.sync.Shared<ccn_des
     draw_workspace(s,mut v,{ mut canvas =>
         let d = s.drawing
         let p = palette(s.dark)
+        if entry_active(s) {
+            reader.with({ frame => frame.graph.with({ g => entry_listing(s,p,g,mut canvas) }) })
+            return
+        }
         let size = ui.Size.new(d.bounds.w,d.bounds.h)
         reader.with({ frame => frame.visible.with({ scene =>
             graph_layer(mut canvas,p,d.backend,scene,frame.paint_offset,size,d.styles,{ mut layer =>

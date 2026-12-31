@@ -16,6 +16,8 @@ pub struct SavedClass { build: str, project: str, container: str }
 
 pub struct ConnectionView {
     listing: bool = false
+    zoom: f64 = 1.0
+    anchor: Option<str> = .None
     depth: Option<u64> = .None
     camera: Option<Camera> = .None
     offset: Option<Point> = .None

@@ -31,6 +31,10 @@ priv fn saved_connection(n: std.json.DocNode, index: u64) -> ConnectionView {
             state.camera = saved_camera(cameras.at(index))
         }
     }
+    if n.get("listing_zooms") is .Some(zooms) && zooms.len() == 2 &&
+        zooms.at(index) is .Some(value) && value.as_f64() is .Some(zoom) && zoom.is_finite() {
+        state.zoom = std.f64.clamp(zoom,0.4,3.0)
+    }
     if n.get("listing_offsets") is .Some(offsets) && offsets.len() == 2 {
         state.offset = saved_point(offsets.at(index))
     }

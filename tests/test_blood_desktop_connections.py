@@ -1,6 +1,8 @@
 """Only saved graphs exercise CLI evidence offsets and Rust desktop layout together."""
+import json
 import unittest
 
+from blood_inference import InferenceFixture
 from blood_saved_query import SavedQuery
 import test_blood_desktop_projection as projection
 import test_blood_query_boundaries as boundaries
@@ -61,6 +63,7 @@ class DesktopConnections(SavedQuery, unittest.TestCase):
         expected = self.reports([rust], [snapshot, dict(entries=queries[0]), dict(invocation=queries[1])])
         entry, invocation, selected, automatic = self.pages(
             entries(), calls(), dict(calls(), selected='route-0'), dict(navigation=dict(view='Boundaries')))
+        self.assertEqual({e['symbol']: e['start'] for e in entry['entries']}, {'jobs': True, 'web': False})
         self.assertEqual(invocation['template'], 'map')
         self.assertEqual(invocation['endpoints'], automatic['endpoints'])
         self.assertTrue(automatic['report'] or automatic['details'])
@@ -82,7 +85,10 @@ class DesktopConnections(SavedQuery, unittest.TestCase):
         matches, roots, regions, detail = self.pages(
             dict(entries(), search='store'), dict(entries(connection_modes=listing), count=1),
             calls(connection_modes=listing), calls(boundary_gateway=gateway, depth=2))
-        self.assertTrue(matches['hits'])
+        self.assertCountEqual(matches['hits'], [
+            ['web', ['web', 'gateway', 'store'], False],
+            ['jobs', ['jobs', 'gateway', 'store'], True],
+        ])
         symbol, witness, _ = matches['hits'][0]
         self.assertEqual(witness[0], symbol)
         focus, = self.pages(entries(entry_point=symbol, entry_witness=witness, depth=2))
@@ -136,3 +142,94 @@ class DesktopConnections(SavedQuery, unittest.TestCase):
         group = listing['rows'][0][0].removeprefix('architecture-group-')
         detail, = self.pages(dict(navigation=dict(nav, architecture_group=group)))
         self.assertTrue(detail['projection']['nodes'])
+
+
+class CompilerEntries(InferenceFixture, unittest.TestCase):
+    reports = projection.DesktopProjection.reports
+    pages = DesktopConnections.pages
+
+    def next_project(self, path):
+        target = self.web('export function uncalledHelper() { return 7; }')
+        self.write('web/src/app/about/page.tsx', 'export default function About(){return null}')
+        self.write('web/src/destination.ts', 'export function finish(): number { return 9; }')
+        # TypeScript uses file containers. The route has 14 distinct direct
+        # callees, only one of which reaches destination beyond the witness cap.
+        chain = ["import {finish} from './destination';"]
+        chain.extend(f'function step{i}(): number {{ return step{i+1}(); }}' for i in range(65))
+        chain.append('function step65(): number { return finish(); }')
+        imports, calls = [], []
+        prefix = '../' * (1 + len(path.split('/')))
+        for i in range(14):
+            name = f'leaf{i:02}'
+            value = 'step0()' if i == 0 else str(i)
+            body = [f'export function {name}(): number {{ return {value}; }}']
+            self.write(f'web/src/{name}.ts', '\n'.join(chain + body if i == 0 else body))
+            imports.append(f"import {{{name}}} from '{prefix}{name}';")
+            calls.append(f'{name}()')
+        imports.append('export function GET(): number { return ' + ' + '.join(calls) + '; }')
+        self.write(f'web/src/app/{path}/route.ts', '\n'.join(imports))
+        return target
+
+    def test_next_routes_and_witnesses(self):
+        # A compiler-backed publication is needed to exercise actual route
+        # aliases, method identities and file containers through both readers.
+        path = 'api/' + 'long-segment-' * 8 + 'reports/monthly'
+        self.analyze([self.next_project(path)])
+        graph = self.paired(dict(kind='snapshot'))
+        self.generation = self.events[1]['digest']
+        ids = {n['label']: n['id'] for n in graph['nodes']}
+        self.assertIn(ids['uncalledHelper'], graph['entry_points']['candidates'])
+        listing = entries(connection_modes=['Listing', 'Overview'])
+        label = f'GET/HEAD /{path}'
+        queries = (label, 'GET', 'leaf13.ts', 'destination.ts', 'uncalledHelper')
+        overview, catalog, route, handler, leaf, deep, empty = self.pages(
+            entries(), listing, *(dict(entries(), search=text) for text in queries))
+        self.assertEqual({row['symbol'] for row in overview['entries']}, {ids['GET'], ids['About']})
+        self.assertCountEqual(catalog['entries'], overview['entries'])
+        http, = [e for e in catalog['entries'] if e['routes']]
+        self.assertEqual((http['label'], http['routes']), (label, [label]))
+        self.assertFalse(http['start'])
+        framework, = [e for e in catalog['entries'] if not e['routes']]
+        self.assertTrue(framework['detail'].startswith('Framework · '))
+        self.assertFalse(framework['start'])
+        preview = catalog['previews'][ids['GET']]
+        view = preview['projection']
+        self.assertEqual((view['omitted_nodes'], view['omitted_edges']), (2, 2))
+        self.assertEqual(len(view['nodes']), 13)
+        self.assertEqual(len(view['edges']), 12)
+        self.assertEqual(preview['cards'], 13)
+        self.assertEqual(preview['links'], 12)
+        self.assertGreater(preview['height'], preview['width'])
+        for page in (route, handler):
+            self.assertEqual(page['hits'], [[ids['GET'], [], False]])
+        self.assertEqual(empty['hits'], [])
+        self.assertTrue(empty['complete'])
+        self.assertEqual(leaf['hits'], [[ids['GET'], [ids['GET'], ids['leaf13']], False]])
+        self.assertTrue(leaf['complete'])
+        (symbol, witness, possible), = deep['hits']
+        self.assertFalse(possible)
+        self.assertFalse(deep['complete'])
+        self.assertEqual(deep['truncated'], [True])
+        self.assertEqual(witness, [ids['GET'], ids['leaf00']] + [ids[f'step{i}'] for i in range(63)])
+        focused, = self.pages(entries(entry_point=symbol, entry_witness=witness, depth=1))
+        self.assertEqual(focused['projection']['focus_keys'], [ids['GET']])
+        counts = {n[1]: n[2] for n in focused['projection']['nodes']}
+        self.assertEqual(counts['src/leaf13.ts'], 1)
+        self.assertEqual(counts['src/leaf00.ts'], len(witness) - 1)
+        self.assertNotIn('src/destination.ts', counts)
+        self.check_legacy_graph(graph, listing)
+
+    def check_legacy_graph(self, graph, listing):
+        # Current compilers always emit entry metadata. Round-trip a structural
+        # copy of the real graph as a legacy artifact without either metadata source.
+        nodes = graph['nodes']
+        edges = [dict(edge, **{k: nodes[edge[k]]['id'] for k in ('from', 'to')})
+                 for edge in graph['edges']]
+        self.env['CODECALLNAVIGATOR_GRAPH_LIBRARY'] = str(self.library)
+        structural = dict(nodes=nodes, edges=edges, roots=['@repo/'], diagnostics=[])
+        portable = json.dumps(structural, ensure_ascii=False).replace(str(self.project) + '/', '@repo/')
+        self.generation = self.publish(json.loads(portable))
+        overview, catalog, search = self.pages(entries(), listing, dict(entries(), search='GET'))
+        for page in (overview, catalog, search):
+            self.assertEqual(page['message'], 'Refresh the graph to collect entry-point metadata.')
+            self.assertFalse(page['rows'] or page['hits'] or page['projection']['nodes'])

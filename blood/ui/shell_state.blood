@@ -4,6 +4,7 @@ namespace ccn_ui
 priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity, Within, Grouping }
 
 priv enum ShellMsg {
+    Entry(EntryMsg), OpenEntry(u64,str),
     Explorer(ExplorerMsg), Inspect(InspectorMsg), Lookup(SearchMsg),
     Grouping, ExpandGroup, Endpoint(bool), FindPath, RetryLayout,
     GraphEvent(ui.InputEvent), GraphMethod(u32), Within(WithinSummary),
@@ -18,6 +19,8 @@ priv enum ShellMsg {
 priv struct SplitDrag { files:bool, initial:f32, moved:bool = false }
 
 priv struct Shell {
+    entries:EntryListing = EntryListing {}
+    route:EntryRoute = EntryRoute {}
     explorer:ExplorerPanel = ExplorerPanel {}
     inspection:InspectorPanel = InspectorPanel {}
     search:SearchPanel = SearchPanel {}
@@ -104,7 +107,10 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.callers = v.navigation.direction == .Callers
     sync_controls(mut s,v)
     s.project_nav = project_navigation(v)
-    s.zoom = (v.camera.zoom*100.0+0.5).to_u32()
+    sync_entries(mut s,v)
+    sync_route(mut s,v)
+    let zoom = if entry_active(s) { v.navigation.entries.zoom } else { v.camera.zoom }
+    s.zoom = (zoom*100.0+0.5).to_u32()
     s.phase = if v.progress is .Some(progress) { progress.message.clone() } else { "" }
     if v.freshness.manual_pending { s.phase = s.activity.detail.clone() }
     if s.phase.is_empty() && !v.builds.busy {
@@ -174,6 +180,12 @@ priv fn drag_pane(mut s:Shell,files:bool,event:ui.DragEvent) {
 priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> ui.Cmds<ShellMsg> {
     if !(msg is .GraphEvent(_)) { graph_interrupt(mut s,true) }
     match msg {
+        .Entry(event) => on_entry(mut s,event.clone(),mut cmds)
+        .OpenEntry(epoch,symbol) => {
+            if epoch == s.epoch && s.mode == .EntryPoints && !s.controls.focused && !s.controls.listing {
+                s.actions.push(.Connection(.Open(.Entry(symbol.clone(),[]))))
+            }
+        }
         .Grouping => graph_menu(mut s,.Grouping,mut cmds)
         .ExpandGroup => {
             if s.project_nav.group is .Some(key) { s.actions.push(.Project(.Expand(key.clone()))) }

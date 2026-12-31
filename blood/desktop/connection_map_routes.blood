@@ -2,14 +2,17 @@ namespace ccn_desktop
 
 priv fn map_p(x: f64, y: f64) -> Point { Point { x,y } }
 
+priv fn entry_preview_height(classes:u64) -> f64 {
+    std.f64.max(1.0,classes.to_f64())*120.0+12.0
+}
+
 priv fn map_preview(edges: [Connector], mut g: ConnectionGeometry) fails { ClientError } {
     let n = g.cards.len()
-    let h = std.f64.max(1.0,n.to_f64()-1.0)
     g.width = 652.0
-    g.height = h*120.0+12.0
+    g.height = entry_preview_height(if n == 0 { 0u64 } else { n-1 })
     for i in 0..n {
         g.cards[i].x = if i == 0 { 24.0 } else { 380.0 }
-        g.cards[i].y = 24.0+if i == 0 { (h-1.0)*60.0 } else { (i.to_f64()-1.0)*120.0 }
+        g.cards[i].y = 24.0+if i == 0 { (g.height-132.0)*0.5 } else { (i.to_f64()-1.0)*120.0 }
     }
     for i in 0..g.endpoints.len() {
         if g.endpoints[i].card is .Some(id) { g.endpoints[i].bounds = g.cards[id] }
@@ -260,4 +263,17 @@ priv fn map_routes(canvas: ConnectionCanvas, owners: [u64], mut g: ConnectionGeo
         let b = g.cards[edge.target]
         g.links[i] = map_curve(map_wire(a,b,MapSlots {},MapSlots {},g.cards,false),false,false)
     }
+}
+
+pub fn entry_preview_edges(canvas:ConnectionCanvas,camera:Camera,width:f64,height:f64) -> VisibleScene {
+    let visible = VisibleScene {}
+    if width <= 0.0 || height <= 0.0 || camera.zoom <= 0.0 || !width.is_finite() || !height.is_finite() ||
+        !camera.x.is_finite() || !camera.y.is_finite() || !camera.zoom.is_finite() { return visible }
+    let clip = Rect { x:0.0,y:0.0,width,height }
+    for i in 0..std.num.min(canvas.geometry.links.len(),canvas.projection.edges.len()) {
+        let edge = canvas.projection.edges[i]
+        let route = scene_route(canvas.geometry.links[i],camera.zoom)
+        scene_paint(mut visible,i,route,camera,clip,edge.kind != .Call || edge.resolution != .Direct,1.0)
+    }
+    visible
 }

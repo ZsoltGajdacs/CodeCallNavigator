@@ -154,6 +154,35 @@ priv fn probe_geometry(geometry: WorldGeometry) -> str {
     "[[${geometry.size.width},${geometry.size.height}],[${std.text.join(cards, ",")}],[${std.text.join(routes, ",")}]]"
 }
 
+priv fn probe_entry_cards(mut cards: Vec<str>, canvas: ConnectionCanvas) {
+    for card in canvas.projection.nodes {
+        if !card.entry_root { continue }
+        let fact = "{\"symbol\":${std.json.encode(card.key)},\"label\":${std.json.encode(card.label)}"
+        fact.push(",\"detail\":${std.json.encode(card.detail)},\"start\":${card.application_start},\"routes\":${std.json.encode(card.routes)}}")
+        cards.push(move fact)
+    }
+}
+
+priv fn probe_entry_details(page: ConnectionPage) -> str {
+    let cards = Vec.new<str>()
+    let previews = Vec.new<str>()
+    probe_entry_cards(mut cards, page.canvas)
+    for row in page.rows {
+        if row.preview is .Some(canvas) && canvas.entry && !canvas.projection.nodes.is_empty() {
+            probe_entry_cards(mut cards, canvas)
+            let g = canvas.geometry
+            let fact = "${std.json.encode(canvas.projection.nodes[0].key)}:{\"projection\":${projection_facts(canvas.projection)}"
+            fact.push(",\"cards\":${g.cards.len()},\"links\":${g.links.len()},\"width\":${g.width},\"height\":${g.height}}")
+            previews.push(move fact)
+        }
+    }
+    let truncated = Vec.new<bool>()
+    for hit in page.hits { truncated.push(hit.truncated) }
+    let facts = ",\"complete\":${page.complete},\"truncated\":${std.json.encode(truncated)}"
+    facts.push(",\"entries\":[${std.text.join(cards, ",")}],\"previews\":{${std.text.join(previews, ",")}}")
+    facts
+}
+
 priv fn probe_connections(mut client: QueryClient, row: std.json.DocNode, nav: SavedNavigation)
     -> str needs { Processes } fails { ClientError } {
     let request = ConnectionRequest { navigation: nav.clone(), search: saved_value<str>(row, "search"),
@@ -200,6 +229,7 @@ priv fn probe_connections(mut client: QueryClient, row: std.json.DocNode, nav: S
         bundles.push(std.json.encode(route.edges))
     }
     let out = "{\"projection\":${projection_facts(page.canvas.projection)},\"template\":\"$shape\""
+    if nav.location.mode == .EntryPoints { out.push(probe_entry_details(page)) }
     out.push(",\"areas\":[${std.text.join(areas, ",")}],\"rows\":[${std.text.join(rows, ",")}]")
     out.push(",\"hits\":[${std.text.join(hits, ",")}],\"message\":${std.json.encode(page.message)}")
     out.push(",\"endpoints\":[${std.text.join(endpoints, ",")}],\"totals\":[${std.text.join(totals, ",")}]")

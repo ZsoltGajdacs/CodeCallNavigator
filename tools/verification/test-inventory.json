@@ -25227,6 +25227,28 @@
       "purpose": "Carry saved search witnesses and gateway identities across real CLI catalog, preview and focused queries."
     },
     {
+      "id": "tests/test_blood_desktop_connections.py::CompilerEntries.test_next_routes_and_witnesses",
+      "runner": "python",
+      "file": "tests/test_blood_desktop_connections.py",
+      "test_name": "test_blood_desktop_connections.CompilerEntries.test_next_routes_and_witnesses",
+      "ignored": false,
+      "component": "blood-desktop",
+      "category": "integration",
+      "requirements": [
+        "process-table",
+        "blood",
+        "rust-reference",
+        "rust-analyzer",
+        "node",
+        "typescript",
+        "java",
+        "dotnet",
+        "git",
+        "binary-inspection"
+      ],
+      "purpose": "Compare compiler-backed Next routes, handler matches, fan-out, truncated class witnesses, missing metadata and focused projections through both CLI readers."
+    },
+    {
       "id": "tests/test_blood_desktop_connections.py::DesktopConnections.test_saved_architecture_roles",
       "runner": "python",
       "file": "tests/test_blood_desktop_connections.py",

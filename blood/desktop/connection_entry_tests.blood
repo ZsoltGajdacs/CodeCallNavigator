@@ -73,3 +73,21 @@ test "entry focus ranks class members by nearest depth and retains concrete clas
     focus.members.clear()
     assert (try entry_focus_canvas(graph, focus)).is_err()
 }
+
+test "entry catalog retains the full row index while preparing only visible previews" {
+    let graph = grouped_fixture()?
+    let other = connection_fixture_entry()
+    other.symbol = "a"
+    let catalog = EntryCatalogCache { descriptor:job_context("/project","seed")?, filter:"{}", rows:[
+        EntryRow { entry:connection_fixture_entry(), classes:[], omitted_classes:0, omitted_edges:0 },
+        EntryRow { entry:other, classes:[], omitted_classes:2, omitted_edges:0 }
+    ] }
+    let page = entry_catalog_page(graph,catalog,1,1,{ => false })?
+    assert page.rows.len() == 2 && page.rows[0].preview.is_none() && page.rows[1].preview.is_some()
+    assert page.rows[1].omitted && page.rows[0].preview_height == 132.0
+    assert (try entry_catalog_page(graph,catalog,0,1,{ => true })).is_err()
+    let desk = desktop()
+    desk.loaded = .Some(Loaded { descriptor:catalog.descriptor.clone(), inventory:navigation_inventory(graph), graph })
+    desk.navigation.entry_witness = ["z","a"]
+    assert entry_witness_labels(desk) == ["run()","check()"]
+}

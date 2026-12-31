@@ -264,6 +264,7 @@ pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
                 graph_inspection_changed(mut desk)
             } else { desk.panel_revision += 1 }
         },
+        .Connection(.Visible(_,_,_)) => {},
         .Connection(.Bundle(_)) => desk.canvas.graph_revision += 1,
         .Canvas(.Fit) => trace_fitted(mut desk),
         .Connection(_) | .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {

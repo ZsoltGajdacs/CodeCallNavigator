@@ -1,0 +1,71 @@
+namespace ccn_ui
+
+priv struct EntryRoute {
+    name:str = ""
+    handler:str = ""
+    routes:Vec<str> = []
+    witness:Vec<str> = []
+    omitted_nodes:u64 = 0
+    omitted_edges:u64 = 0
+}
+
+priv fn route_summary(g:ccn_desktop.GraphView,symbol:str) -> EntryRoute {
+    let .Some(page) = g.connection else { return EntryRoute {} }
+    let projection = page.canvas.projection
+    if projection.nodes.is_empty() || projection.nodes[0].key != symbol { return EntryRoute {} }
+    let root = projection.nodes[0]
+    EntryRoute { name:root.label.clone(),handler:ccn_desktop.card_detail(root),routes:root.routes.clone(),
+        witness:g.witness_labels.clone(),omitted_nodes:projection.omitted_nodes,omitted_edges:projection.omitted_edges }
+}
+
+priv fn sync_route(mut s:Shell,v:ccn_desktop.Prepared) {
+    if s.mode != .EntryPoints || !s.controls.focused || v.pending || v.projection_error.is_some() {
+        s.route = EntryRoute {}
+        return
+    }
+    if v.reused.graph && !s.route.name.is_empty() { return }
+    let .Some(symbol) = v.navigation.entry_point else { return }
+    s.route = v.graph.with({ g => route_summary(g,symbol) })
+}
+
+priv fn entry_route(route:EntryRoute,p:Palette,mut v:ui.View<ShellMsg>) {
+    if route.name.is_empty() { return }
+    let heading = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+    v.col("entry-route",ui.Box { gap:6.0 }) { mut v =>
+        v.text_box("name",route.name,.Fill,.Hug,heading)
+        v.describe_heading()
+        inspector_detail(mut v,p,"handler",route.handler)
+        for i in 0..route.routes.len() {
+            if route.routes[i] != route.name { inspector_detail(mut v,p,"route-$i",route.routes[i]) }
+        }
+        if !route.witness.is_empty() {
+            v.text("path","Search path",heading)
+            v.describe_heading()
+            for i in 0..route.witness.len() {
+                inspector_detail(mut v,p,"step-$i","${i+1}. ${route.witness[i]}")
+            }
+        }
+        if route.omitted_nodes > 0 || route.omitted_edges > 0 {
+            inspector_detail(mut v,p,"omitted","${route.omitted_nodes} symbols and ${route.omitted_edges} links omitted")
+        }
+    }
+}
+
+// Use the same painted title as the graph. The clear target supplies
+// keyboard and accessibility activation without laying out a second label.
+priv fn entry_header(mut v:ui.View<ShellMsg>,i:u64,epoch:u64,key:str,label:str,r:ui.Rect,z:f32) {
+    let left = r.x+12.0*z
+    let top = r.y+12.0*z
+    let width = r.w-24.0*z
+    let height = 60.0*z
+    if width <= 0.0 || left+width <= 0.0 || top+height <= 0.0 { return }
+    let pad = ui.Insets { left,top,right:0.0,bottom:0.0 }
+    v.stack("entry-header-$i",ui.Box { pad,h:.Fill }) { mut v =>
+        let id = v.scope_id().child("open")
+        let style = v.style(ui.Style { bg:.Some(ui.Color.clear()),focus_for:id })
+        v.row("open",ui.Box { style,w:ui.Sizing.fixed(width),h:ui.Sizing.fixed(height) }) { mut v =>
+            v.on_click(.OpenEntry(epoch,key.clone()))
+            v.describe_label("Open entry point $label")
+        }
+    }
+}

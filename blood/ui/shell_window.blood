@@ -149,6 +149,7 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
         if kind != .Idle { view.with({ v => graph_exclusions(mut s,scene,v) }) }
         let _ = sh.present(mut scene,kind,false)
         place_explorer(mut s,mut scene)
+        if entry_active(s) { place_entries(mut s,mut scene) }
         if !shown { sh.set_visible(true); shown = true }
     }
     ccn_desktop.release_view(move view)

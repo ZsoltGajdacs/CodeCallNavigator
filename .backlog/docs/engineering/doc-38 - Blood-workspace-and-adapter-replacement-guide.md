@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-31T10:48:29Z'
+updated_date: '2026-12-31T11:23:25Z'
 ---
 ## TASK-151 workspace
 
@@ -166,3 +166,9 @@ Retain the per-class scroll offsets until an SDK list can preserve independent p
 Files uses a native scroll container, fixed 32 pt rows and spacers outside the mounted range. Keep SDK momentum and the focused graph when a file is selected. Search uses the measured row rectangles with Scene.scroll_range_of because wrapped results vary in height. Consider shift_list when the standard list handles both native momentum and the required row heights. Recheck offscreen reveal, category change, keyboard travel and resize without a selection jump.
 
 Use the SDK text field for editing and undo. The current host reports aggregate modifier changes. Retire the Shift sequence when a standard shortcut supports two standalone press and release pairs within 400 ms, including overlap, chord and focus loss tests. Replace whole-value copying of wrapped signatures, provenance and evidence when a read-only multiline control permits selecting substrings without losing wrapping or keyboard access. Review SF Symbols against Rune file-type glyphs during native acceptance.
+
+## TASK-204 · Entry listings
+
+The desktop query worker retains one completed entry catalog keyed by pinned descriptor and filter. Only the requested range gets preview geometry. Offset changes inside the mounted range must preserve in-flight work. The overview camera and listing scale and offsets remain independent. Listing zoom defaults to 1 for Rust imports. Search return uses a temporary symbol anchor until the first visible range is reported.
+
+Keep a cumulative row-height index and native vertical scroll container until the SDK supports variable-height virtualization and horizontal scroll with momentum in one control. The replacement must pass the 78-row headless test, witness return, zoom, filter and native trackpad tests. Listing previews use the existing graph paint functions and the desktop stroke clipper. Verify omission text, possible-call dashes and clipping before a renderer change.

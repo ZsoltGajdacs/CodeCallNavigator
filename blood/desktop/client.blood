@@ -7,6 +7,7 @@ priv struct QueryClient {
     descriptor: Descriptor
     capabilities: Option<Capabilities> = .None
     graph: Option<ccn_core.GraphIndex> = .None
+    entry_catalog: Option<EntryCatalogCache> = .None
     activity: u64 = 0
     once: bool = false
 }

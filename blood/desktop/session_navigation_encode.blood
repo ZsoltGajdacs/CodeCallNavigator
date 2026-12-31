@@ -51,6 +51,9 @@ priv fn navigation_json(nav: SavedNavigation) -> str {
     out.push(",\"overview_depths\":[${std.json.encode(nav.entries.depth)},${std.json.encode(nav.boundaries.depth)}]")
     out.push(",\"overview_cameras\":[${saved_camera_json(nav.entries.camera)},${saved_camera_json(nav.boundaries.camera)}]")
     out.push(",\"boundary_overview_camera_layout\":4,\"boundary_overview_template\":\"$template\"")
+    if nav.entries.zoom != 1.0 || nav.boundaries.zoom != 1.0 {
+        out.push(",\"listing_zooms\":[${std.json.encode(nav.entries.zoom)},${std.json.encode(nav.boundaries.zoom)}]")
+    }
     out.push(",\"listing_offsets\":[${saved_offset_json(nav.entries.offset)},${saved_offset_json(nav.boundaries.offset)}]")
     out.push(",\"entry_point\":${std.json.encode(nav.entry_point)},\"entry_witness\":${std.json.encode(nav.entry_witness)}")
     out.push(",\"boundary_gateway\":${std.json.encode(nav.boundary_gateway)},\"boundary_style\":${saved_style_json(nav.boundary_style)}")

@@ -26,16 +26,25 @@ priv fn entry_match(graph: ccn_core.GraphIndex, hit: EntryHit) -> EntryMatch fai
     item
 }
 
-priv fn entry_listing(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
-    -> ConnectionPage needs { Processes } fails { ClientError } {
-    let page = ConnectionPage {}
+// Keep one complete catalog on the worker. Only visible rows become
+// projections, and partial or cancelled catalogs are never published.
+priv struct EntryCatalogCache {
+    descriptor: Descriptor
+    filter: str
+    rows: Vec<EntryRow> = []
+    message: str = ""
+}
+
+priv fn load_entry_catalog(mut client:QueryClient, filter:SavedFilter, cancelled:() -> bool)
+    -> EntryCatalogCache needs { Processes } fails { ClientError } {
+    let page = EntryCatalogCache { descriptor:client.descriptor.clone(), filter:filter_json(filter) }
     let seen = Set.new<str>()
     let total: u64 = 0
     loop {
         if cancelled() { fail job_stopped() }
         let offset = page.rows.len()
         let selection = "{\"kind\":\"catalog\",\"offset\":$offset,\"limit\":50}"
-        let answer = connection_query(mut client, .EntryPoints, selection, request.navigation.filter, cancelled)?
+        let answer = connection_query(mut client, .EntryPoints, selection, filter, cancelled)?
         let .EntryCatalog(batch) = answer else { fail protocol("Expected entry catalog") }
         let .Some(graph) = client.graph else { fail protocol("Missing entry graph") }
         if offset == 0 { total = batch.total_rows }
@@ -43,19 +52,45 @@ priv fn entry_listing(mut client: QueryClient, request: ConnectionRequest, cance
             fail protocol("Inconsistent entry catalog page")
         }
         for item in batch.rows {
-            let i = page.rows.len()
             let symbol = item.entry.symbol
             if !seen.insert(symbol.clone()) { fail protocol("Repeated entry row") }
             let _ = connection_method(graph, symbol)?
-            let row = CatalogRow { key: "overview-entry-$symbol", label: item.entry.name.clone(),
-                detail: item.entry.handler.clone(), target: .Entry(symbol.clone(), []) }
-            if i >= request.first && i-request.first < request.count { accept_preview(mut row, try entry_preview(graph, item))? }
-            page.rows.push(move row)
+            page.rows.push(item.clone())
         }
         if total == 0 { page.message = entry_missing(batch.metadata_available) }
         if !batch.more { break }
     }
     page
+}
+
+priv fn entry_catalog_page(graph:ccn_core.GraphIndex, catalog:EntryCatalogCache, first:u64, count:u64, cancelled:() -> bool)
+    -> ConnectionPage fails { ClientError } {
+    let page = ConnectionPage { message:catalog.message.clone() }
+    for item in catalog.rows {
+        if cancelled() { fail job_stopped() }
+        let i = page.rows.len()
+        let symbol = item.entry.symbol
+        let row = CatalogRow { key: "overview-entry-$symbol", label: item.entry.name.clone(),
+            detail: item.entry.handler.clone(), target: .Entry(symbol.clone(), []),
+            preview_height:entry_preview_height(item.classes.len()),
+            omitted:item.omitted_classes > 0 || item.omitted_edges > 0 }
+        if i >= first && i-first < count { accept_preview(mut row, try entry_preview(graph, item))? }
+        page.rows.push(move row)
+    }
+    page
+}
+
+priv fn entry_listing(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+    -> ConnectionPage needs { Processes } fails { ClientError } {
+    let filter = request.navigation.filter
+    let reuse = client.entry_catalog is .Some(old) && old.descriptor == client.descriptor && old.filter == filter_json(filter)
+    if !reuse {
+        let catalog = load_entry_catalog(mut client,filter,cancelled)?
+        client.entry_catalog = .Some(move catalog)
+    }
+    let .Some(catalog) = client.entry_catalog else { fail protocol("Missing entry catalog") }
+    let .Some(graph) = client.graph else { fail protocol("Missing entry graph") }
+    entry_catalog_page(graph,catalog,request.first,request.count,cancelled)?
 }
 
 priv fn entry_page(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)

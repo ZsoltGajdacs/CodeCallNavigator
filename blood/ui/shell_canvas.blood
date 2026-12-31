@@ -30,7 +30,7 @@ priv fn shell_canvas(s: Shell, mut v: ui.View<ShellMsg>,body:|mut ui.View<ShellM
             if s.graph && !s.project_nav.retry { body(mut v) }
             if !s.graph || s.project_nav.empty || s.project_nav.retry { shell_empty_canvas(s,p,mut v) }
         }
-        if s.graph { graph_input(s,mut v) }
+        if s.graph && !entry_active(s) && !s.project_nav.retry { graph_input(s,mut v) }
         v.col("insets",ui.Box { h:.Fill,pad:ui.Insets.all(SPACE),justify:.End }) { mut v =>
             // Rune centers the camera tools in the entire canvas. Only a
             // wide viewport has room to put the activity at the same y.

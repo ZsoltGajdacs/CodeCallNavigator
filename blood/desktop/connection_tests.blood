@@ -67,3 +67,102 @@ test "missing focused page returns to saved listing and a layout change requires
     adopt_connections(mut desk, ConnectionPage { canvas: ConnectionCanvas { overview: true, template: .CallMap } })
     assert desk.navigation.boundary_overview_template == .CallMap && desk.auto_fit
 }
+
+test "entry overview activates only recognized roots and restores the overview on Back" {
+    let desk = desktop()
+    install_example(mut desk, job_context("/project", "seed")?)?
+    assert dispatch(mut desk, .Navigate(.EntryPoints))
+    let canvas = ConnectionCanvas { overview:true, entry:true, projection:Projection { nodes:[
+        Card { key:"z", member:.Some(0), entry_root:true }, Card { key:"a", member:.Some(1) }
+    ] } }
+    desk.canvas.scene.keys = ["z","a"]
+    assert connection_hit(canvas, desk.canvas.scene, .Card(1)) is .Some(.Select(_))
+    desk.connection = .Some(ConnectionPage { canvas })
+    assert connection_press(mut desk, .Card(0))
+    assert desk.selection == .Some("z") && desk.navigation.entry_point == .Some("z")
+    assert dispatch(mut desk,.Back)
+    assert desk.here.mode == .EntryPoints && desk.navigation.entry_point.is_none()
+    assert dispatch(mut desk,.Forward)
+    assert desk.navigation.entry_point == .Some("z")
+}
+
+test "listing offsets retain loaded previews and moving through a pending range keeps its job" {
+    let desk = desktop()
+    let context = job_context("/project","seed")?
+    install_example(mut desk,context)?
+    assert dispatch(mut desk,.Navigate(.EntryPoints))
+    assert dispatch(mut desk,.Connection(.Listing(true)))
+    desk.connection = .Some(ConnectionPage { rows:[
+        CatalogRow { key:"z", label:"Z", target:.Entry("z",[]), preview:.Some(ConnectionCanvas {}) },
+        CatalogRow { key:"a", label:"A", target:.Entry("a",[]) }
+    ] })
+    assert dispatch(mut desk,.Connection(.Visible(0,1,map_p(0.0,1.0))))
+    assert desk.connection.is_some()
+    assert dispatch(mut desk,.Connection(.Visible(1,1,map_p(0.0,120.0))))
+    assert desk.connection.is_none() && desk.canvas.previous_connection.is_some()
+    let request = connection_request(desk)
+    let job = schedule(mut desk,"cli",context,.Connections(request))?
+    assert dispatch(mut desk,.Connection(.Visible(1,1,map_p(0.0,121.0))))
+    assert desk.projection_id == job.id
+    assert !dispatch(mut desk,.Connection(.Visible(1,1,map_p(0.0,121.0))))
+}
+
+test "list zoom and offset round trip and do not rewrite overview camera or history" {
+    let desk = desktop()
+    install_example(mut desk, job_context("/project","seed")?)?
+    assert dispatch(mut desk,.Navigate(.EntryPoints))
+    assert dispatch(mut desk,.Connection(.Listing(true)))
+    let camera = desk.camera
+    assert dispatch(mut desk,.Canvas(.Zoom(map_p(0.0,0.0),5.0)))
+    assert dispatch(mut desk,.Connection(.Visible(2,5,map_p(3.0,280.0))))
+    let nav = read_navigation(navigation_json(desk.navigation))?
+    assert nav.entries.zoom == 3.0 && nav.boundaries.zoom == 1.0
+    assert nav.entries.offset is .Some(point) && point.y == 280.0
+    assert desk.camera.zoom == camera.zoom
+    assert dispatch(mut desk,.Connection(.Open(.Entry("z",[]))))
+    assert dispatch(mut desk,.Back)
+    assert connection_listing(desk.navigation) && desk.navigation.entries.zoom == 3.0
+    assert dispatch(mut desk,.Canvas(.Fit))
+    assert desk.navigation.entries.zoom == 1.0
+    assert dispatch(mut desk,.Back)
+    assert !desk.navigation.entries.listing
+}
+
+test "entry preview strokes reuse graph dashes and clip to the row viewport" {
+    let canvas = ConnectionCanvas { preview:true, entry:true }
+    canvas.geometry.links.push([map_p(0.0,10.0),map_p(100.0,10.0)])
+    canvas.projection.edges.push(Connector { source:0, target:1, resolution:.Possible })
+    let view = entry_preview_edges(canvas,Camera {x:-10.0,y:0.0},40.0,20.0)
+    assert view.strokes.len() > 1 && view.arrows.is_empty()
+    for stroke in view.strokes { assert stroke.start.x >= 0.0 && stroke.end.x <= 40.0 }
+    assert entry_preview_height(0) == 132.0 && entry_preview_height(3) == 372.0
+}
+
+test "entry search reveals its row on list return and Back retains the previous scroll" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/project","seed")?)?
+    assert dispatch(mut desk,.Navigate(.EntryPoints))
+    assert dispatch(mut desk,.Connection(.Listing(true)))
+    assert dispatch(mut desk,.Connection(.Visible(8,5,map_p(0.0,720.0))))
+    assert lookup_navigate(mut desk,.EntryPoints,.Connection(.Open(.Entry("z",[]))),RevealResult {})
+    assert desk.navigation.entries.anchor == .Some("z") && desk.navigation.entries.offset.is_none()
+    assert dispatch(mut desk,.Back)
+    assert desk.navigation.entries.offset is .Some(old) && old.y == 720.0
+    assert dispatch(mut desk,.Forward)
+    assert dispatch(mut desk,.Connection(.Listing(true)))
+    assert desk.navigation.entries.anchor == .Some("z")
+    assert dispatch(mut desk,.Connection(.Visible(0,5,map_p(0.0,0.0))))
+    assert desk.navigation.entries.anchor.is_none()
+}
+
+test "entry filters retain the visible catalog range together with its scroll offset" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/project","seed")?)?
+    assert dispatch(mut desk,.Navigate(.EntryPoints))
+    assert dispatch(mut desk,.Connection(.Listing(true)))
+    assert dispatch(mut desk,.Connection(.Visible(51,9,map_p(0.0,9200.0))))
+    assert dispatch(mut desk,.Connection(.Filters(SavedFilter { include_tests:true })))
+    let query = connection_request(desk)
+    assert query.navigation.entries.offset is .Some(pos) && pos.y == 9200.0
+    assert query.first == 51 && query.count == 9 && query.navigation.filter.include_tests
+}

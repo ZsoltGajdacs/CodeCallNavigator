@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-31T10:48:26Z'
+updated_date: '2026-12-31T11:23:22Z'
 ---
 ## TASK-150 reference and restore
 
@@ -751,3 +751,11 @@ The UI scene probe scrolls two class lists independently and inspects heading an
 Compare src/view/explorer.rs, src/view/search_modal.rs, src/search_shortcut.rs and src/inspector.rs. The Blood UI scenes exercise pointer selection, retry, symlink activation, focus preservation, virtual scrolling and reveal. The search cases exercise Cmd-F and Ctrl-F, Unicode editing and undo, retained text, category changes, disabled paging, keyboard travel, Enter and Escape. Host-event sequences test two standalone Shift taps within 400 ms and interrupt them with input or blur.
 
 The real desktop lookup probe traverses 64 equal-label matches and more than 60 neighbors, reopens a selected result on page two after an unsuccessful file reveal, and checks linked sources, hidden classes and methods, parallel relationships and evidence signatures. The flow probe activates a search hit above a real saved flow. Both passed on macOS and Linux. Mac changes-afb1m58x passed 20 headless stages including 224 desktop and 68 UI tests. Live controls, modifier delivery, IME candidate placement, file artwork and VoiceOver remain for the native review.
+
+## TASK-204 · Entry Points
+
+Compare src/view/connection_listing.rs and src/view/graph_canvas/cards.rs. Headless SDK scenes cover header activation by pointer and keyboard, stale activation rejection, a 78-row scroll, search return by symbol, horizontal and vertical wheel input, route labels, ordered search steps and omission counts. Desktop checks cover history, camera isolation, clipped preview strokes, independent offsets and preserving the visible range after filtering beyond the first batch.
+
+CompilerEntries.test_next_routes_and_witnesses compares both CLI readers on a real Next.js project. The route has 14 direct callee files, 12 displayed and two omitted, plus a long chain yielding a truncated 65-symbol search path. Tests distinguish framework entries from uncalled candidates, query routes, handlers and reachable classes, and check no matches. A legacy copy strips both metadata sources to verify refresh guidance. The catalog fixture separately covers starts, possible calls and page boundaries.
+
+Snapshot 903b26d8 passed the 22 headless macOS stages in changes-y2wohggr, including 231 desktop and 74 UI unit cases. The native controls gate remains deferred. Compare live zoom, trackpad momentum, dense labels, clipping and drag versus header activation with Rune during native acceptance.

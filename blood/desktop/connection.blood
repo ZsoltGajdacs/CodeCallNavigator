@@ -23,6 +23,8 @@ pub struct CatalogRow {
     label: str
     detail: str = ""
     target: ConnectionTarget
+    preview_height: f64 = 0.0
+    omitted: bool = false
     preview: Option<ConnectionCanvas> = .None
     problem: Option<ClientError> = .None
 }

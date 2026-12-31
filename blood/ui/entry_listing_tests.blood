@@ -1,0 +1,86 @@
+namespace ccn_ui
+
+priv fn example_catalog(count:u64) -> ccn_desktop.GraphView {
+    let page = ccn_desktop.ConnectionPage { canvas:ccn_desktop.ConnectionCanvas { entry:true },message:"Refresh the graph to collect entry-point metadata." }
+    for i in 0..count {
+        page.rows.push(ccn_desktop.CatalogRow { key:"overview-entry-$i",label:"GET /orders/$i",
+            target:.Entry("handler-$i",[]),preview_height:if i == 1 { 1452.0 } else { 132.0 },omitted:i == 1 })
+    }
+    ccn_desktop.GraphView { projection:.None,connection:.Some(move page) }
+}
+
+priv fn draw_example_entries(s:Shell,mut v:ui.View<ShellMsg>) {
+    let g = example_catalog(if s.graph { 78u64 } else { 0u64 })
+    draw_workspace(s,mut v,{ mut canvas => entry_listing(s,palette(s.dark),g,mut canvas) })
+}
+
+test "entry listing mounts only visible previews and opens the correct symbol after scrolling" {
+    let s = Shell { graph:true,mode:.EntryPoints,controls:GraphControls { listing:true } }
+    let scene = ui.Scene.open<ShellMsg>(1024,1100.0,720.0)
+    let sh = ui.Window.headless(.Light)
+    entry_index(mut s.entries,example_catalog(78),1100.0,1.0)
+    assert s.entries.tops[1] > 170.0 && s.entries.tops[1] < 171.0
+    assert std.f32.abs(s.entries.tops[2]-s.entries.tops[1]-476.0) < 0.01
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_example_entries)
+    place_entries(mut s,mut scene)
+    let list = entry_scroll_id()
+    let last = list.child("open-overview-entry-77")
+    assert scene.rect_of(last).is_none() && s.entries.end < 20
+    let .Some(span) = scene.scroll_range_of(list) else { assert false; return }
+    assert scene.eph.scroll_by(list,span.most,span.most,scene.now_ns)
+    scene.scroll_moved = true
+    place_entries(mut s,mut scene)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_example_entries)
+    assert scene.rect_of(last).is_some() && s.entries.first > 60
+    assert scene.a11y.speak(last).contains("Open entry point GET /orders/77")
+    let n = s.actions.len()
+    assert n > 0 && s.actions[n-1] is .Connection(.Visible(first,count,point)) && first+count == 78 && point.y > 0.0
+    place_entries(mut s,mut scene)
+    assert s.actions.len() == n
+    scene.input_with(mut s,.Activate { id:last },draw_example_entries,on_shell)
+    assert s.actions[n] is .Connection(.Open(.Entry(id,witness))) && id == "handler-77" && witness.is_empty()
+}
+
+test "entry listing scale fits both extents and horizontal wheel movement is bounded" {
+    assert entry_scale(652.0,132.0,1.0) == 1.0
+    assert entry_scale(2000.0,132.0,1.0) == 1.2
+    assert entry_scale(652.0,880.0,2.0) == 1.0
+    let s = Shell { graph:true,mode:.EntryPoints,controls:GraphControls { listing:true } }
+    entry_index(mut s.entries,example_catalog(4),684.0,2.0)
+    let cmds = ui.Cmds.new<ShellMsg>()
+    on_entry(mut s,.Pan(1000.0),mut cmds)
+    assert s.entries.x == 652.0
+    on_entry(mut s,.Pan(-10.0),mut cmds)
+    assert s.entries.x == 642.0
+    entry_index(mut s.entries,example_catalog(4),684.0,1.0)
+    assert s.entries.x == 0.0
+    s.controls.focused = true
+    on_entry(mut s,.Open(0,"late"),mut cmds)
+    assert s.actions.is_empty()
+}
+
+test "empty catalog distinguishes a missing annotation inventory from loading" {
+    assert entry_message(example_catalog(0)) == "Refresh the graph to collect entry-point metadata."
+    assert entry_message(ccn_desktop.GraphView { projection:.None,connection:.None }) == "Loading entry points…"
+}
+
+test "entry listing restores a search witness row by symbol and scrolls both axes" {
+    let s = Shell { graph:true,mode:.EntryPoints,controls:GraphControls { listing:true } }
+    let scene = ui.Scene.open<ShellMsg>(1024,1100.0,720.0)
+    let sh = ui.Window.headless(.Light)
+    let g = example_catalog(78)
+    entry_index(mut s.entries,g,1100.0,1.5)
+    entry_restore_anchor(mut s.entries,g,"handler-41")
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_example_entries)
+    place_entries(mut s,mut scene)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_example_entries)
+    let list = entry_scroll_id()
+    let .Some(box) = scene.rect_of(list) else { assert false; return }
+    let .Some(hit) = scene.rect_of(list.child("open-overview-entry-41")) else { assert false; return }
+    assert std.f32.abs(hit.y-box.y-12.0) < 0.1
+    scene.input_with(mut s,.Wheel { x:box.x+100.0,y:box.y+55.0,dx:50.0,dy:0.0,precise:true },draw_example_entries,on_shell)
+    assert s.entries.x == 50.0
+    let before = scene.scroll_of(list)
+    scene.input_with(mut s,.Wheel { x:box.x+100.0,y:box.y+55.0,dy:100.0,precise:true },draw_example_entries,on_shell)
+    assert scene.scroll_of(list) > before
+}

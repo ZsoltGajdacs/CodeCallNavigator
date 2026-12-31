@@ -11,6 +11,12 @@ priv fn connection_hit(canvas:ConnectionCanvas,scene:Scene,hit:SceneHit) -> Opti
         .Card(i) => {
             if i >= scene.keys.len() { return .None }
             let key = scene.keys[i]
+            if canvas.overview && canvas.entry && i < canvas.projection.nodes.len() {
+                let card = canvas.projection.nodes[i]
+                if card.entry_root && card.member.is_some() && card.key == key {
+                    return .Some(.Open(.Entry(key.clone(),[])))
+                }
+            }
             if canvas.overview && !canvas.entry && !scene.compact && trace_member(canvas,key).is_some() {
                 return .Some(.Trace(.Some(key.clone())))
             }

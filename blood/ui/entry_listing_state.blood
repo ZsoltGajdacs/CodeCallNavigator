@@ -1,0 +1,146 @@
+namespace ccn_ui
+
+priv enum EntryMsg { Open(u64,str), Pan(f32) }
+
+priv struct EntryListing {
+    epoch:u64 = 0
+    width:f32 = 0.0
+    zoom:f32 = 1.0
+    x:f32 = 0.0
+    y:f32 = 0.0
+    published_x:f32 = 0.0
+    restore:bool = true
+    first:u64 = 0
+    end:u64 = 0
+    tops:Vec<f32> = []
+}
+
+priv fn entry_active(s:Shell) -> bool { s.mode == .EntryPoints && listing_controls(s) }
+
+priv fn entry_scroll_id() -> ui.Id {
+    canvas_id().child("canvas-workspace").child("graph-canvas").child("connection-overview").child("connection-overview-scroll")
+}
+
+priv fn entry_scale(width:f32,height:f32,zoom:f32) -> f32 {
+    std.f32.min(1.2,std.f32.min(width/652.0,440.0/std.f32.max(1.0,height)))*zoom
+}
+
+priv fn entry_pan_limit(list:EntryListing) -> f32 {
+    ui.nonneg_f32((list.zoom-1.0)*list.width)
+}
+
+// The CLI supplies the class count and omissions for every row, while
+// only the visible subset has arranged previews. Index those exact heights
+// so expanding the mounted range never shifts the scroll position.
+priv fn entry_index(mut list:EntryListing,g:ccn_desktop.GraphView,width:f32,zoom:f32) {
+    list.width = std.f32.max(1.0,width-32.0)
+    list.zoom = zoom
+    let limit = entry_pan_limit(list)
+    list.x = std.f32.clamp(list.x,0.0,limit)
+    list.tops.clear()
+    let .Some(page) = g.connection else { return }
+    if !page.canvas.entry || page.canvas.overview || !page.canvas.projection.nodes.is_empty() { return }
+    let top = 0.0f32
+    list.tops.push(top)
+    for row in page.rows {
+        let h = row.preview_height.to_f32()
+        let preview = if h > 0.0 { h*entry_scale(list.width,h,zoom) } else { 150.0*zoom }
+        top += preview+12.0+if row.omitted { 24.0 } else { 0.0 }
+        list.tops.push(top)
+    }
+}
+
+priv fn entry_restore_anchor(mut list:EntryListing,g:ccn_desktop.GraphView,symbol:str) {
+    let .Some(page) = g.connection else { return }
+    if !page.canvas.entry || list.tops.len() != page.rows.len()+1 { return }
+    for i in 0..page.rows.len() {
+        if page.rows[i].target is .Entry(key,_) && key == symbol {
+            list.y = ui.nonneg_f32(list.tops[i]-12.0)
+            list.restore = true
+            return
+        }
+    }
+}
+
+priv fn sync_entries(mut s:Shell,v:ccn_desktop.Prepared) {
+    if !entry_active(s) || s.project_nav.retry {
+        if !s.entries.tops.is_empty() { s.entries = EntryListing {} }
+        return
+    }
+    if v.pending && s.entries.tops.is_empty() { return }
+    let nav = v.navigation.entries
+    let width = v.viewport.width.to_f32()
+    let zoom = nav.zoom.to_f32()
+    let offset = nav.offset ?? ccn_desktop.Point { x:0.0,y:0.0 }
+    if s.entries.epoch != v.epoch || s.entries.tops.is_empty() ||
+        s.entries.y != offset.y.to_f32() || s.entries.published_x != offset.x.to_f32() {
+        s.entries = EntryListing { epoch:v.epoch,x:offset.x.to_f32(),y:offset.y.to_f32(),published_x:offset.x.to_f32() }
+    }
+    if s.entries.tops.is_empty() || !v.reused.graph || s.entries.zoom != zoom ||
+        s.entries.width != std.f32.max(1.0,width-32.0) {
+        v.graph.with({ g =>
+            entry_index(mut s.entries,g,width,zoom)
+            if nav.offset.is_none() && nav.anchor is .Some(symbol) {
+                entry_restore_anchor(mut s.entries,g,symbol)
+            }
+        })
+    }
+}
+
+priv fn on_entry(mut s:Shell,event:EntryMsg,mut cmds:ui.Cmds<ShellMsg>) {
+    if !entry_active(s) || s.project_nav.retry { return }
+    match event {
+        .Open(epoch,symbol) => {
+            if s.epoch != epoch { return }
+            s.actions.push(.Connection(.Open(.Entry(symbol.clone(),[]))))
+            cmds.focus(explorer_graph_id())
+        }
+        .Pan(dx) => {
+            let limit = entry_pan_limit(s.entries)
+            if dx.is_finite() { s.entries.x = std.f32.clamp(s.entries.x+dx,0.0,limit) }
+        }
+    }
+}
+
+priv fn entry_at(tops:[f32],y:f32) -> u64 {
+    let lo = 0u64
+    let hi = tops.len()
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if tops[mid] <= y { lo = mid+1 } else { hi = mid }
+    }
+    if lo > 0 { lo-1 } else { 0u64 }
+}
+
+priv fn place_entries(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
+    if !entry_active(s) || s.entries.tops.len() < 2 { return }
+    let id = entry_scroll_id()
+    let bounds = scene.rect_of(id) ?? return
+    if bounds.h <= 0.0 { return }
+    let count = s.entries.tops.len()-1
+    let most = ui.nonneg_f32(s.entries.tops[count]-bounds.h)
+    let current = scene.eph.scroll_at(id,scene.now_ns).x
+    let target = if s.entries.restore { s.entries.y } else { current }
+    let y = std.f32.clamp(target,0.0,most)
+    s.entries.restore = false
+    if y != current && scene.eph.scroll_by(id,y-current,most,scene.now_ns) {
+        scene.scroll_moved = true
+        scene.invalidate()
+    }
+    // Keep an extra screen on either side. Momentum inside this band
+    // updates the saved offset without restarting preview preparation.
+    let top = entry_at(s.entries.tops,y)
+    let bottom = std.num.min(count,entry_at(s.entries.tops,y+bounds.h)+1)
+    let shift = top < s.entries.first || bottom > s.entries.end || s.entries.end > count
+    if shift {
+        s.entries.first = entry_at(s.entries.tops,ui.nonneg_f32(y-bounds.h))
+        s.entries.end = std.num.min(count,entry_at(s.entries.tops,y+2.0*bounds.h)+1)
+        scene.invalidate()
+    }
+    if shift || y != s.entries.y || s.entries.x != s.entries.published_x {
+        s.entries.y = y
+        s.entries.published_x = s.entries.x
+        let pos = ccn_desktop.Point { x:s.entries.x.to_f64(),y:y.to_f64() }
+        s.actions.push(.Connection(.Visible(s.entries.first,s.entries.end-s.entries.first,pos)))
+    }
+}

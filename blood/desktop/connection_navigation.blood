@@ -20,7 +20,8 @@ priv struct ConnectionState {
     selected: Option<str> = .None
     entry_first: u64 = 0
     boundary_first: u64 = 0
-    count: u64 = 10
+    entry_count: u64 = 10
+    boundary_count: u64 = 10
 }
 
 priv fn connection_request(desk: Desktop) -> ConnectionRequest {
@@ -29,7 +30,7 @@ priv fn connection_request(desk: Desktop) -> ConnectionRequest {
     let entries = desk.here.mode == .EntryPoints
     let trace: Option<str> = if state.trace == state.selected { state.trace.clone() } else { .None }
     ConnectionRequest { metrics: desk.canvas.metrics.clone(), navigation: move point.navigation, selected: state.selected.clone(), trace,
-        search: state.search.clone(), offset: state.offset, count: state.count,
+        search: state.search.clone(), offset: state.offset, count: if entries { state.entry_count } else { state.boundary_count },
         first: if entries { state.entry_first } else { state.boundary_first } }
 }
 
@@ -123,6 +124,7 @@ priv fn open_connection(mut nav: SavedNavigation, target: ConnectionTarget, load
 priv fn connection_action(mut desk: Desktop, action: ConnectionAction) -> bool {
     if desk.here.mode == .Project { return false }
     let .Some(snapshot) = desk.loaded else { return false }
+    if action is .Visible(first,count,point) { return listing_visible(mut desk,first,count,point) }
     if action is .Trace(key) { return trace_action(mut desk,key) }
     if action is .Bundle(key) { return trace_bundle(mut desk,key) }
     let next = projection_request(desk)
@@ -150,19 +152,7 @@ priv fn connection_action(mut desk: Desktop, action: ConnectionAction) -> bool {
         .Open(target) => {
             if !open_connection(mut nav, target, snapshot) { return false }
         },
-        .Visible(first, count, point) => {
-            if !connection_listing(nav) || count == 0 || count > std.u64.MAX - first ||
-                !point.x.is_finite() || !point.y.is_finite() { return false }
-            if entry {
-                state.entry_first = first
-                nav.entries.offset = .Some(point)
-            } else {
-                state.boundary_first = first
-                nav.boundaries.offset = .Some(point)
-            }
-            state.count = count
-            remember = false
-        },
+        .Visible(_,_,_) => return false,
         .Search(query, offset) => {
             if !entry || offset > std.u64.MAX - 30 { return false }
             if !query.is_empty() { state.search = .Some(query.clone()) }
@@ -211,7 +201,9 @@ priv fn connection_action(mut desk: Desktop, action: ConnectionAction) -> bool {
         .Filters(filter) => {
             nav.filter = filter.clone()
             nav.page = 0
-            if entry { state.entry_first = 0 } else { state.boundary_first = 0 }
+            // The entry list retains its offset. If row heights are unchanged,
+            // the viewport will not send another Visible after this query.
+            if !entry { state.boundary_first = 0 }
         },
         .AllModules(all) => {
             let modules = nav.boundary_style == .BuildModules || (desk.connection is .Some(page) &&
@@ -249,4 +241,61 @@ priv fn adopt_connections(mut desk: Desktop, move page: ConnectionPage) {
     }
     trace_adopt(mut desk,page.canvas)
     desk.connection = .Some(move page)
+}
+
+priv fn listing_zoom(mut nav:SavedNavigation, value:f64) -> bool {
+    if !value.is_finite() || value <= 0.0 { return false }
+    let zoom = std.f64.clamp(value,0.4,3.0)
+    if nav.location.mode == .EntryPoints {
+        if nav.entries.zoom == zoom { return false }
+        nav.entries.zoom = zoom
+    } else {
+        if nav.boundaries.zoom == zoom { return false }
+        nav.boundaries.zoom = zoom
+    }
+    true
+}
+
+// Offsets belong to navigation, not the projection. A pixel scroll must
+// neither evict loaded previews nor cancel a worker preparing the same rows.
+priv fn listing_visible(mut desk:Desktop, first:u64, count:u64, point:Point) -> bool {
+    if !connection_listing(desk.navigation) || count == 0 || count > std.u64.MAX-first ||
+        !point.x.to_f32().is_finite() || !point.y.to_f32().is_finite() { return false }
+    let entry = desk.here.mode == .EntryPoints
+    let same = if entry { desk.connections.entry_first == first && desk.connections.entry_count == count }
+        else { desk.connections.boundary_first == first && desk.connections.boundary_count == count }
+    let offset = if entry { desk.navigation.entries.offset } else { desk.navigation.boundaries.offset }
+    if same && offset is .Some(old) && old.x == point.x && old.y == point.y { return false }
+    if entry {
+        desk.connections.entry_first = first
+        desk.connections.entry_count = count
+        desk.navigation.entries.anchor = .None
+        desk.navigation.entries.offset = .Some(point)
+    } else {
+        desk.connections.boundary_first = first
+        desk.connections.boundary_count = count
+        desk.navigation.boundaries.offset = .Some(point)
+    }
+    if same { return true }
+    if desk.connection is .Some(page) {
+        let missing = false
+        for i in first..std.num.min(first+count,page.rows.len()) {
+            if page.rows[i].preview.is_none() && page.rows[i].problem.is_none() { missing = true; break }
+        }
+        if !missing { return true }
+    }
+    invalidate_projection(mut desk)
+    true
+}
+
+pub fn entry_witness_labels(desk:Desktop) -> Vec<str> {
+    let labels = Vec.new<str>()
+    let .Some(snapshot) = desk.loaded else { return labels }
+    for symbol in desk.navigation.entry_witness {
+        if ccn_core.node_index(snapshot.graph,symbol) is .Some(i) {
+            let node = snapshot.graph.data.nodes[i.to_u64()]
+            labels.push(if node.signature.is_empty() { node.label.clone() } else { node.signature.clone() })
+        }
+    }
+    labels
 }

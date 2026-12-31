@@ -1,0 +1,47 @@
+namespace ccn_ui
+
+priv fn draw_route_case(s:Shell,mut v:ui.View<ShellMsg>) {
+    v.stack("overview",ui.Box.fill()) { mut v =>
+        entry_header(mut v,3,s.epoch,"handler-id","GET /orders",ui.Rect { x:100.0,y:52.0,w:240.0,h:84.0 },1.0)
+    }
+}
+
+test "entry header opens by keyboard or click and rejects obsolete overview actions" {
+    let id = ui.key("overview").child("entry-header-3").child("open")
+    for keyboard in [false,true] {
+        let s = Shell { graph:true,mode:.EntryPoints }
+        let scene = ui.Scene.open<ShellMsg>(128,1050.0,680.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_route_case)
+        assert scene.a11y.speak(id).contains("Open entry point GET /orders")
+        if keyboard {
+            scene.input_with(mut s,.Focus { id },draw_route_case,on_shell)
+            scene.input_with(mut s,.Key { key:.Enter },draw_route_case,on_shell)
+        } else {
+            scene.input_with(mut s,.Down { x:120.0,y:90.0 },draw_route_case,on_shell)
+            scene.input_with(mut s,.Up { x:120.0,y:90.0 },draw_route_case,on_shell)
+        }
+        assert s.actions.len() == 1 && s.actions[0] is .Connection(.Open(.Entry(symbol,path))) &&
+            symbol == "handler-id" && path.is_empty()
+        let _ = on_shell(mut s,.OpenEntry(s.epoch+1,"stale"),ui.Cmds.new<ShellMsg>())
+        assert s.actions.len() == 1
+        s.controls.focused = true
+        scene.input_with(mut s,.Activate { id },draw_route_case,on_shell)
+        assert s.actions.len() == 1
+    }
+}
+
+test "entry inspector presents routes, ordered search steps and partial coverage" {
+    let s = Shell { graph:true,mode:.EntryPoints,inspector:350.0,route:EntryRoute {
+        name:"GET /orders",handler:"Orders.get",routes:["GET /orders","GET /recent"],
+        witness:["Orders.get()","Service.load()"],omitted_nodes:8,omitted_edges:10 } }
+    let scene = ui.Scene.open<ShellMsg>(512,1420.0,900.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let route = split_id().child("panes").child("inspector").child("inspector-scroll").child("entry-route")
+    assert scene.rect_of(route.child("route-0")).is_none()
+    assert scene.a11y.speak(route.child("route-1")).contains("GET /recent")
+    assert scene.a11y.speak(route.child("step-0")).contains("1. Orders.get()")
+    assert scene.a11y.speak(route.child("step-1")).contains("2. Service.load()")
+    assert scene.a11y.speak(route.child("omitted")).contains("8 symbols and 10 links omitted")
+}
