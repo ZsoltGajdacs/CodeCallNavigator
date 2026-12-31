@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-30T22:01:36Z'
+updated_date: '2026-12-30T23:02:59Z'
 ---
 ## TASK-151 workspace
 
@@ -142,3 +142,9 @@ The Mac acceptance helper observes creation of the real open panel and restores 
 ## TASK-215 · Graph renderer lifetime and replacement evidence
 
 Run the native substitution check on every candidate. Test zero-drop traces per window, glyph emission and resolved clips, not just declaration totals. A successful Metal detach means the post-pass was unregistered under the SDK lock and its weak owner reference cleared. The host can then be reused. GPU resources retained by in-flight commands may finish later. Retained RSS alone does not demonstrate a leaked pass. Check independent per-process RSS before frames, after frames and at peak alongside the visual and latency criteria above. Keep the two standard consumers and the grouped boundary scene. Review doc-37 and repeat these comparisons on SDK upgrades.
+
+## TASK-198 · Session authorization and diagnostic text
+
+Use direct opt-in from Analysis details as in Rune. Dispatch against the painted desktop revision and reject consent following another queued command that could retarget it. Keep authorization in the current session. A target or project change revokes it. Attempt cancellation leaves the observer active. Manual work waits for monitor retirement and can be cancelled separately. Never authorize analysis from a retry of passive verification.
+
+Blood 0.0.28 text boxes wrap the diagnostic paths. The current row selection and Cmd-C shortcut copy whole entries. Replace this behavior with selectable read-only wrapped text when the SDK supports range selection without editing, preserving keyboard copy and the independent full-report action. Exercise Unicode paths, quote escaping, nested scrolling, omissions and refresh while selected. Generic non-capability transport errors use the fallback label because the observer has no separate error-origin field.

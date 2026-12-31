@@ -134,7 +134,7 @@ priv fn shell_status(s: Shell, p: Palette, mut v: ui.View<ShellMsg>) {
                 v.describe_label("Analysis activity details")
                 if s.popup == .Activity { v.describe(ui.EXPANDED,"") }
                 if s.phase.is_empty() || s.reduced || s.failed {
-                    v.image("activity-indicator",ui.Size.new(24.0,24.0),s.icons.activity)
+                    v.image("activity-indicator",ui.Size.new(24.0,24.0),if s.activity.warning || !s.dialog_error.is_empty() { s.icons.attention } else { s.icons.activity })
                 } else {
                     ui.kit.spinner(mut v,"activity-indicator",28.0,ink(p.text_accent))
                 }
@@ -149,10 +149,11 @@ priv fn shell_status(s: Shell, p: Palette, mut v: ui.View<ShellMsg>) {
                 }
             }
         }
-        if s.picker.can_cancel && !s.picker.confirming {
+        let manual = s.picker.can_cancel && !s.picker.confirming
+        if manual || s.refresh.can_cancel {
             let rule = v.style(ui.Style { bg:.Some(ink(p.border_base)) })
             v.rect("divider",ui.Box { style:rule,w:.Fixed { pt:1.0 },h:.Fixed { pt:30.0 } })
-            action(mut v,p,"activity-cancel","Cancel",ActionSpec { kind:.Outline },.Picker(.Cancel))
+            action(mut v,p,"activity-cancel","Cancel",ActionSpec { kind:.Outline },if manual { .Picker(.Cancel) } else { .Refresh(.CancelAttempt) })
         }
     }
 }

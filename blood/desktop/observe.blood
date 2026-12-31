@@ -17,6 +17,7 @@ pub struct RefreshView {
 }
 
 priv struct RefreshState {
+    engine: str = ""
     supported: bool = false
     automatic: bool = false
     authorized: Option<str> = .None
@@ -50,13 +51,15 @@ priv fn revoke_refresh(mut desk: Desktop) {
 }
 
 priv fn mark_refresh_selection(mut desk: Desktop) {
+    desk.manual_failure = .None
     revoke_refresh(mut desk)
     desk.refresh.changed = true
 }
 
 priv fn refresh_selected(desk: Desktop) -> bool {
-    desk.saved.is_none() || desk.refresh.changed ||
-        (!desk.picker.project.is_empty() && desk.picker.project != desk.project)
+    !desk.picker.selected.is_empty() && !desk.picker.project.is_empty() &&
+        desk.picker.folder == desk.settings.root &&
+        (desk.saved.is_none() || desk.refresh.changed || desk.picker.project != desk.project)
 }
 
 priv fn refresh_project(desk: Desktop) -> str {
@@ -64,8 +67,11 @@ priv fn refresh_project(desk: Desktop) -> str {
 }
 
 priv fn refresh_available(desk: Desktop) -> bool {
-    if !refresh_selected(desk) { return desk.saved.is_some() }
-    !desk.picker.project.is_empty() && !desk.picker.selected.is_empty() && desk.picker.folder == desk.settings.root
+    // Deselecting every target falls back to the published selection. Do
+    // not use a previous project's descriptor under an edited folder.
+    if !desk.picker.folder.is_empty() && desk.picker.folder != desk.settings.root { return false }
+    refresh_selected(desk) || (desk.saved.is_some() &&
+        (desk.picker.project.is_empty() || desk.picker.project == desk.project))
 }
 
 priv fn observed_generation(desk: Desktop) -> Option<str> {
@@ -88,7 +94,7 @@ priv fn refresh_view(desk: Desktop) -> RefreshView {
         can_disable: !desk.closing && enabled,
         can_cancel: !desk.closing && enabled && connected && active && !state.cancelling,
         can_retry: idle && available && (state.failure.is_some() || phase == .Unavailable),
-        can_reload: idle && connected && state.failure.is_none() && !state.reload && desk.saved.is_some() &&
+        can_reload: idle && available && connected && state.failure.is_none() && !state.reload && desk.saved.is_some() &&
             state.selected.is_empty() && observed_generation(desk).is_some() }
 }
 
@@ -98,7 +104,13 @@ priv fn refresh_action(mut desk: Desktop, command: RefreshAction) -> bool {
         .Enable => {
             if !view.can_enable { return false }
             let project = refresh_project(desk)
-            if refresh_selected(desk) { desk.refresh.selected = selected_targets(desk) }
+            if refresh_selected(desk) {
+                desk.manual_failure = .None
+                desk.picker.failure = .None
+                desk.picker.problem = .None
+                desk.issue = .None
+                desk.refresh.selected = selected_targets(desk)
+            }
             desk.refresh.authorized = .Some(project)
         },
         .Disable => {
@@ -189,6 +201,7 @@ priv fn monitor_start(mut desk: Desktop, lane: Monitor, engine: str) {
         descriptor_for(project, project_roots(desk.settings, desk.picker.folder), .None) ?? return
     } else { desk.saved.clone() ?? return }
     if automatic && desk.refresh.authorized != .Some(context.project.clone()) { return }
+    desk.refresh.engine = engine.clone()
     desk.sequence += 1
     let id = desk.sequence
     let request = MonitorRequest { id, engine: engine.clone(), context, automatic, selected: desk.refresh.selected.clone(), probe }

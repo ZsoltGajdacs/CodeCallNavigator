@@ -1,0 +1,64 @@
+namespace ccn_desktop
+
+priv fn freshness_quote(value:str) -> str {
+    let escaped = value.replace("'","'\\''")
+    "'$escaped'"
+}
+
+priv fn freshness_command(saved:Descriptor,engine:str) -> str {
+    let executable = if engine.is_empty() { "ccnavigator" } else { freshness_quote(engine) }
+    let command = "$executable verify --project ${freshness_quote(saved.project)}"
+    for root in saved.roots {
+        let mapping = "${root.name}=${root.path}"
+        command.push(" --root ${freshness_quote(mapping)}")
+    }
+    command
+}
+
+priv fn freshness_description(item:RefreshReason) -> str {
+    let (detail,recovery) = ccn_core.reason_text(item.code)
+    let parts = Vec.new<str>()
+    parts.push(item.code.clone())
+    if item.path is .Some(path) { parts.push(path.clone()) }
+    if item.operation is .Some(operation) { parts.push(operation.clone()) }
+    parts.push(item.detail.clone() ?? detail)
+    parts.push(item.recovery.clone() ?? recovery)
+    std.text.join(parts,"\n")
+}
+
+priv fn freshness_details(mut out:Freshness,state:RefreshState,saved:Descriptor) {
+    let incomplete = false
+    if state.report is .Some(report) {
+        incomplete = !report.complete
+        out.omitted = report.omitted
+        for reason in report.reasons {
+            if reason.code != "unmapped_input" { out.entries.push(freshness_description(reason)) }
+        }
+    }
+    let activity = state.activity
+    if activity.phase == .Unavailable {
+        let blocker = "${activity.code}: ${activity.message}"
+        if !out.entries.contains(blocker) {
+            if activity.code == "incomplete_observation" {
+                // A trigger can have extra blockers. Keep partial matches,
+                // including a public reason truncated in the trigger report.
+                let kept = Vec.new<str>()
+                for entry in out.entries { if !blocker.contains(entry) { kept.push(entry.clone()) } }
+                out.entries = move kept
+            }
+            out.entries.push(move blocker)
+        }
+    }
+    if out.entries.is_empty() && out.omitted == 0 { return }
+    out.summary = if incomplete {
+        "Required inputs could not be checked completely. Automatic refresh is blocked; the previous graph remains available."
+    } else {
+        "The engine reported input conditions that need attention. The saved graph's freshness is shown above."
+    }
+    out.command = freshness_command(saved,state.engine)
+    out.copy = out.summary.clone()
+    for entry in out.entries { out.copy.push("\n\n$entry") }
+    if out.omitted > 0 { out.copy.push("\n\n${out.omitted} additional diagnostics omitted from this bounded response.") }
+    out.copy.push("\n\nFull read-only verification report:\n${out.command}")
+    out.copy.push("\n\nRetry freshness checks the inputs again; it does not rebuild the graph. Refresh reruns analysis.")
+}

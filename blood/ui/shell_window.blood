@@ -61,12 +61,9 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
             if !running { apply_shell(mut s,mut desk); break }
             if s.alert.is_some() { for event in ev { if event.kind == ui.EV_ALERT { cache_response(mut s,event.a,event.b) } } }
             if s.choose_folder || s.clear_cache { shell_dialogs(mut s,sh); scene.invalidate() }
-            if s.copy {
-                s.copy = false
-                if s.activity.failure is .Some(f) && f.compiler {
-                    let body = std.text.join(f.details,"\n")
-                    if !sh.clipboard_write("${f.summary}\n$body") { s.dialog_error = "Could not copy diagnostic locations." }
-                }
+            if !s.clipboard.is_empty() {
+                if !sh.clipboard_write(s.clipboard) { s.dialog_error = "Could not copy diagnostic details."; scene.invalidate() }
+                s.clipboard = ""
             }
             apply_shell(mut s,mut desk)
         }
@@ -106,6 +103,7 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
             shell_cursor(mut sh,s,scene)
             cursor = scene.hovered()
         }
+        if refresh_tick(mut s) { scene.invalidate() }
         place_popup(mut s,mut scene)
         let kind = scene.step_host_with(s,mut sh,draw_shell)
         let _ = sh.present(mut scene,kind,false)

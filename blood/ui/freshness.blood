@@ -1,0 +1,136 @@
+namespace ccn_ui
+
+priv struct RefreshControls {
+    notice:ccn_desktop.Freshness = ccn_desktop.Freshness {}
+    enabled:bool = false
+    can_enable:bool = false
+    can_disable:bool = false
+    can_cancel:bool = false
+    can_retry:bool = false
+    can_reload:bool = false
+    run:Option<u64> = .None
+    timing:bool = false
+    since:u64 = 0
+    elapsed:u64 = 0
+    selected:Option<u64> = .None
+}
+
+priv fn sync_refresh(mut s:Shell,v:ccn_desktop.Prepared) {
+    let source = v.refresh
+    let stage = v.freshness.progress
+    let timing = source.activity.phase == .Running && !stage.is_empty()
+    let same = timing == s.refresh.timing && source.activity.run == s.refresh.run && stage == s.refresh.notice.progress
+    let old = s.refresh
+    let selected:Option<u64> = if old.notice.copy == v.freshness.copy { old.selected } else { .None }
+    s.refresh = RefreshControls { notice:v.freshness.clone(),enabled:source.enabled,
+        can_enable:source.can_enable,can_disable:source.can_disable,can_cancel:source.can_cancel,
+        can_retry:source.can_retry,can_reload:source.can_reload,run:source.activity.run,selected,timing,
+        since:if same { old.since } else { s.now_ms },elapsed:if same { old.elapsed } else { 0 } }
+}
+
+priv fn refresh_tick(mut s:Shell) -> bool {
+    if s.popup != .Activity || !s.refresh.timing || s.now_ms < s.refresh.since { return false }
+    let elapsed = (s.now_ms-s.refresh.since)/1000
+    if elapsed == s.refresh.elapsed { return false }
+    s.refresh.elapsed = elapsed
+    true
+}
+
+priv fn show_refresh(r:RefreshControls) -> bool {
+    r.notice.manual_pending || r.enabled || r.can_enable || r.can_retry || r.can_reload || !r.notice.message.is_empty() || !r.notice.copy.is_empty()
+}
+
+priv fn route_refresh(mut s:Shell,event:ccn_desktop.RefreshAction) {
+    // Never apply consent after another command in the same input batch
+    // could have changed the target or loaded another project.
+    if !s.actions.is_empty() || s.restoring || s.failed { return }
+    let r = s.refresh
+    let allowed = match event {
+        .Enable => s.popup == .Activity && !r.enabled && r.can_enable
+        .Disable => s.popup == .Activity && r.enabled && r.can_disable
+        .CancelAttempt => r.enabled && r.can_cancel
+        .Retry => s.popup == .Activity && r.can_retry
+        .Reload => s.popup == .Activity && r.can_reload
+    }
+    if allowed { s.actions.push(.Refresh(event)) }
+}
+
+priv fn refresh_buttons(r:RefreshControls,p:Palette,mut v:ui.View<ShellMsg>) {
+    let label = if r.enabled { "Disable automatic refresh" }
+        else if r.notice.selected { "Analyze with automatic refresh" } else { "Enable automatic refresh" }
+    let enabled = if r.enabled { r.can_disable } else { r.can_enable }
+    if r.notice.newer && r.can_retry {
+        action(mut v,p,"freshness-reload","Reload saved graph",ActionSpec { disabled:!r.can_reload },.Refresh(.Reload))
+    }
+    v.row("actions",ui.Box { gap:8.0,align:.Center }) { mut v =>
+        if (r.notice.newer || r.can_reload) && !r.can_retry {
+            action(mut v,p,"freshness-reload",if r.notice.loading { "Loading saved graph…" } else { "Reload saved graph" },
+                ActionSpec { disabled:!r.can_reload },.Refresh(.Reload))
+        } else if r.can_retry {
+            action(mut v,p,"freshness-retry","Retry freshness",ActionSpec {},.Refresh(.Retry))
+        }
+        action(mut v,p,"freshness-auto-toggle",label,ActionSpec { disabled:!enabled },
+            .Refresh(if r.enabled { .Disable } else { .Enable }))
+        if r.can_cancel && !r.can_retry && !r.notice.newer {
+            action(mut v,p,"freshness-auto-cancel","Cancel current attempt",ActionSpec {},.Refresh(.CancelAttempt))
+        }
+    }
+    if r.can_cancel && (r.can_retry || r.notice.newer) {
+        action(mut v,p,"freshness-auto-cancel","Cancel current attempt",ActionSpec {},.Refresh(.CancelAttempt))
+    }
+}
+
+priv fn refresh_diagnostics(r:RefreshControls,p:Palette,style:ui.StyleId,mut v:ui.View<ShellMsg>) {
+    let d = r.notice
+    v.text_box("freshness-diagnostics-summary",d.summary,.Fill,.Hug,style)
+    v.scroll("freshness-diagnostics-scroll",ui.Box { h:.Fixed { pt:200.0 } }) { mut v =>
+        v.col("entries",ui.Box { gap:12.0 }) { mut v =>
+            for i in 0..d.entries.len() {
+                let selected = r.selected == .Some(i)
+                let row = v.style(ui.Style { bg:if selected { .Some(ink(p.selected_card)) } else { .None } })
+                v.col_ix(i,ui.Box { style:row }) { mut v =>
+                    v.on_click(.SelectDiagnostic(i))
+                    v.describe_label(d.entries[i])
+                    v.text_box("reason",d.entries[i],.Fill,.Hug,style)
+                }
+            }
+            if d.omitted > 0 {
+                v.text_box("freshness-diagnostics-omitted","${d.omitted} additional diagnostics omitted. Use the full verification report below.",.Fill,.Hug,style)
+            }
+        }
+    }
+    if r.selected.is_some() { v.key(.Char { ch:'c' },ui.Mods { cmd:true },.CopyEntry) }
+    v.text_box("freshness-verification-command","Full read-only verification report:\n${d.command}",.Fill,.Hug,style)
+    v.text_box("freshness-retry-explanation","Retry freshness checks the inputs again; it does not rebuild the graph. Refresh reruns analysis.",.Fill,.Hug,style)
+    action(mut v,p,"freshness-copy-details","Copy details",ActionSpec {},.CopyFreshness)
+}
+
+priv fn freshness_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let r = s.refresh
+    let style = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
+    v.col("freshness-status",ui.Box { gap:8.0 }) { mut v =>
+        if !r.notice.message.is_empty() { v.text_box("freshness-message",r.notice.message,.Fill,.Hug,style) }
+        if r.enabled && !r.notice.automatic.is_empty() {
+            v.text_box("automatic-refresh-activity",r.notice.automatic,.Fill,.Hug,style)
+        }
+        if !r.notice.cleanup.is_empty() { v.text_box("freshness-cleanup-warning",r.notice.cleanup,.Fill,.Hug,style) }
+        if !r.notice.copy.is_empty() { refresh_diagnostics(r,p,style,mut v) }
+        refresh_buttons(r,p,mut v)
+        if r.notice.manual_pending && s.picker.can_cancel {
+            action(mut v,p,"freshness-manual-cancel","Cancel manual analysis",ActionSpec {},.Picker(.Cancel))
+        }
+    }
+}
+
+priv fn activity_height(s:Shell) -> f32 {
+    if !s.refresh.notice.copy.is_empty() { return std.f32.max(200.0,s.anchor.y-17.0) }
+    if s.activity.failure.is_some() { return 600.0 }
+    if !show_refresh(s.refresh) { return 382.0 }
+    let h = 463.0f32
+    if !s.refresh.notice.message.is_empty() { h += 28.0 }
+    if !s.refresh.notice.automatic.is_empty() { h += 28.0 }
+    if s.refresh.timing { h += 32.0 }
+    if s.refresh.notice.manual_pending { h += 32.0 }
+    if s.refresh.can_retry && s.refresh.notice.newer { h += 32.0 }
+    std.f32.min(h,std.f32.max(200.0,s.anchor.y-17.0))
+}

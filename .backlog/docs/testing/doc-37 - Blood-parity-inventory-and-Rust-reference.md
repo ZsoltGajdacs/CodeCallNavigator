@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T22:01:33Z'
+updated_date: '2026-12-30T23:02:57Z'
 ---
 ## TASK-150 reference and restore
 
@@ -723,3 +723,11 @@ Dense 300 cards and 6,000 edges. Cells give median / p95 GPU-complete millisecon
 | Full ezbzjmur | 2× | 22.01 / 31.06 | 89.39 / 103.85 · 149.56 | 137.45 / 145.94 · 182.09 | 13.61 / 27.52 · 127.45 |
 
 Metal dense mean absolute channel differences from Rune were 3.23 and 2.75 at 1× and 2×. Saved differences were 1.13 and 1.12. Boundary differences were 0.02 and 0.01. In the full run at 2× all three consumers peaked between 91 and 93 MiB for saved and boundary graphs. Retain Metal for dense views. No standard path met the dense latency target. Metal also missed p95 in the loaded full run. Use TASK-209 for matched application-level memory and latency with an idle host.
+
+## TASK-198 · Freshness and automatic refresh
+
+Compare the activity summary and Analysis details against activity_model.rs, automatic_refresh.rs and freshness_workspace/diagnostics.rs. The validity message describes the recorded inputs. The stage timer describes only an active analysis attempt. A newer saved generation may be available even when a disconnected observer needs a retry. Preserve both facts. A complete valid observation with only unmapped inputs and no omitted reasons stays quiet without claiming that all inputs match.
+
+The native Rune and Blood comparison adds stale input, generation replacement and eight long diagnostic paths with three omitted reasons. At 1050 × 680 and 1420 × 900 in both appearances the corrected panels pass the half-physical-pixel bounds check. Diagnostic entries scroll within 200 pt. Cmd-C copies the selected entry as a whole. Copy details includes the remaining report context and read-only verification command. Revisit arbitrary text selection and glyph weight in TASK-208.
+
+DesktopObserve drives both CLI implementations on macOS and Linux. It covers observation loss and retry, external generation reload, automatic publication before and after generation, failure and recovery, cancellation, disabling, and renewed consent after adding a build. It reads the resulting snapshot to check both builds. The Linux selectors passed on 1da49f4a, and the Mac run xhqiz9_n passed all 36 non-windowed stages. See TASK-198 for desktop acceptance.

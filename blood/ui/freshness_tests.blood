@@ -1,0 +1,108 @@
+namespace ccn_ui
+
+priv fn refresh_example(s:Shell,mut v:ui.View<ShellMsg>) {
+    v.col("example",ui.Box.fill()) { mut v => freshness_body(s,palette(s.dark),mut v) }
+}
+
+test "refresh commands respect explicit opt-in, disabled controls and the last painted revision" {
+    let desk = ccn_desktop.desktop()
+    for dark in [true,false] {
+        let s = Shell { dark,popup:.Activity }
+        s.refresh.notice.selected = true
+        s.refresh.can_enable = true
+        let scene = ui.Scene.open<ShellMsg>(512,448.0,600.0)
+        let sh = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},refresh_example)
+        let root = ui.key("example").child("freshness-status").child("actions")
+        let toggle = root.child("freshness-auto-toggle")
+        assert scene.a11y.speak(toggle).contains("Analyze with automatic refresh")
+        assert s.actions.is_empty()
+        scene.input_with(mut s,.Activate { id:toggle },refresh_example,on_shell)
+        assert s.actions.len() == 1 && s.actions[0] is .Refresh(.Enable)
+        s.revision = desk.version()+1
+        apply_shell(mut s,mut desk)
+        assert s.actions.is_empty()
+        s.refresh.can_enable = false
+        s.refresh.notice.message = "Checking saved-input freshness…"
+        scene.invalidate()
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},refresh_example)
+        scene.input_with(mut s,.Activate { id:toggle },refresh_example,on_shell)
+        assert s.actions.is_empty()
+        s.refresh.enabled = true
+        s.refresh.can_disable = true
+        s.refresh.can_cancel = true
+        scene.invalidate()
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},refresh_example)
+        assert scene.a11y.speak(toggle).contains("Disable automatic refresh")
+        scene.input_with(mut s,.Activate { id:root.child("freshness-auto-cancel") },refresh_example,on_shell)
+        assert s.actions.len() == 1 && s.actions[0] is .Refresh(.CancelAttempt)
+        s.actions.clear()
+        scene.input_with(mut s,.Activate { id:toggle },refresh_example,on_shell)
+        assert s.actions.len() == 1 && s.actions[0] is .Refresh(.Disable)
+    }
+}
+
+test "copy and retry preserve diagnostics without implicitly analyzing" {
+    let s = Shell { popup:.Activity }
+    s.refresh.can_retry = true
+    s.refresh.notice.copy = "check failed\n\nverify --project '/repo/東京'"
+    s.refresh.notice.entries = ["check failed"]
+    let _ = on_shell(mut s,.CopyFreshness,ui.Cmds.new<ShellMsg>())
+    assert s.clipboard == s.refresh.notice.copy && s.actions.is_empty()
+    let _ = on_shell(mut s,.Refresh(.Retry),ui.Cmds.new<ShellMsg>())
+    assert s.actions.len() == 1 && s.actions[0] is .Refresh(.Retry)
+    let _ = on_shell(mut s,.Refresh(.Enable),ui.Cmds.new<ShellMsg>())
+    assert s.actions.len() == 1
+    s.actions.clear()
+    s.refresh.can_reload = true
+    let _ = on_shell(mut s,.Refresh(.Reload),ui.Cmds.new<ShellMsg>())
+    assert s.actions.len() == 1 && s.actions[0] is .Refresh(.Reload)
+}
+
+test "an offline newer graph retains a working retry independent of reload" {
+    let s = Shell { popup:.Activity }
+    s.refresh.can_retry = true
+    s.refresh.notice.newer = true
+    let scene = ui.Scene.open<ShellMsg>(512,448.0,600.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},refresh_example)
+    let root = ui.key("example").child("freshness-status").child("actions")
+    scene.input_with(mut s,.Activate { id:root.child("freshness-retry") },refresh_example,on_shell)
+    assert s.actions.len() == 1 && s.actions[0] is .Refresh(.Retry)
+}
+
+test "the selected diagnostic and Copy details retain different scopes" {
+    let s = Shell { popup:.Activity }
+    s.refresh.notice.entries = ["one","a long path to 東京"]
+    s.refresh.notice.copy = "both\n\none\n\na long path to 東京"
+    let scene = ui.Scene.open<ShellMsg>(512,448.0,720.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},refresh_example)
+    let root = ui.key("example").child("freshness-status")
+    let scroll = root.child("freshness-diagnostics-scroll")
+    let .Some(box) = scene.rect_of(scroll) else { assert false; return }
+    assert box.h == 200.0 && box.w <= 448.0
+    scene.input_with(mut s,.Activate { id:scroll.child("entries").index(1) },refresh_example,on_shell)
+    assert s.refresh.selected == .Some(1)
+    scene.invalidate()
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},refresh_example)
+    scene.input_with(mut s,.Key { key:.Char { ch:'c' },mods:ui.Mods { cmd:true } },refresh_example,on_shell)
+    assert s.clipboard == "a long path to 東京" && s.actions.is_empty()
+    scene.input_with(mut s,.Activate { id:root.child("freshness-copy-details") },refresh_example,on_shell)
+    assert s.clipboard == s.refresh.notice.copy && s.actions.is_empty()
+}
+
+test "consent cannot follow a queued project change and the stage clock stops outside running details" {
+    let s = Shell { popup:.Activity,now_ms:5000 }
+    s.refresh.can_enable = true
+    s.actions.push(.SelectFolder("/next"))
+    route_refresh(mut s,.Enable)
+    assert s.actions.len() == 1
+    s.refresh.since = 1000
+    assert !refresh_tick(mut s)
+    s.refresh.timing = true
+    assert refresh_tick(mut s) && s.refresh.elapsed == 4 && !refresh_tick(mut s)
+    s.now_ms = 6100
+    s.popup = .None
+    assert !refresh_tick(mut s)
+}

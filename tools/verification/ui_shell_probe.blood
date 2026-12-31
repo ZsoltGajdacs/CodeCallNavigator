@@ -206,11 +206,31 @@ priv fn verify_shell_keys(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Sh
     0
 }
 
+priv fn freshness_frame(mut s:Shell,name:str) {
+    s.popup = .Activity
+    let d = ccn_desktop.Freshness { message:"Source files changed · refresh to update this graph",warning:true }
+    if name == "replacement" { d.newer = true; d.message = "A newer saved graph is available" }
+    if name == "blockers" {
+        d.summary = "Required inputs could not be checked completely. Automatic refresh is blocked; the previous graph remains available."
+        d.command = "ccnavigator verify --project '/workspace/example'"
+        d.omitted = 3
+        let dir = "@repo/required/"
+        for _ in 0u64..8u64 { dir.push("long-directory/") }
+        for i in 0u64..8u64 {
+            d.entries.push("unreadable_input\n${dir}Input$i.java\nA required input could not be read; complete coverage cannot be established.\nRestore the required path or link target and read/search permissions, then Retry freshness. Retry checks inputs; it does not rebuild the graph.")
+        }
+        d.copy = std.text.join(d.entries,"\n\n")
+    }
+    s.project = "example"
+    s.activity = Activity { detail:d.message.clone(),current:"Discovery complete" }
+    s.refresh = RefreshControls { can_enable:true,can_reload:d.newer,notice:move d }
+}
+
 // Presentation inputs only. CLI and persistence are exercised separately
 // through the desktop workflow probe on real project directories.
 priv fn workflow_frames(path:str,mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut sh:ui.Window,mut report:ShellReport) -> u8 needs { ui.WindowHost } {
     let panel = ui.key("root").child("overlay").child("placement").child("panel")
-    for name in ["picker","no-builds","running","details","cancelled","failure","completion"] {
+    for name in ["picker","no-builds","running","details","cancelled","failure","completion","stale","replacement","blockers"] {
         s.popup = .None
         if name == "picker" { s.popup = .Project }
         if name == "no-builds" { s.popup = .Builds }
@@ -228,6 +248,7 @@ priv fn workflow_frames(path:str,mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut sh
         }
         if name == "failure" { s.activity = Activity { title:"Graph needs attention",detail:"Analysis failed",warning:true } }
         if name == "completion" { s.activity = Activity { detail:"Discovery complete" } }
+        if name == "stale" || name == "replacement" || name == "blockers" { freshness_frame(mut s,name) }
         place_popup(mut s,mut scene)
         scene.invalidate()
         let kind = scene.step_host_with(s,mut sh,draw_shell)

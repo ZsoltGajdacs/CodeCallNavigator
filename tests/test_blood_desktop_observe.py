@@ -55,12 +55,22 @@ class DesktopObserve(AnalysisFixture, unittest.TestCase):
             self.assertEqual((process.returncode, output, stream.pending), (0, b'', b''), err[-2000:])
 
     def test_passive_reconnect_and_pinned_reload(self):
+        extra = self.project / 'extra'
+        extra.mkdir()
+        (extra / 'tsconfig.json').write_bytes(self.config.read_bytes())
+        (extra / 'main.ts').write_text('export function added(): number { return 7; }\n')
         for engine in self.projects():
             original = self.serve(self.base)[-1]['digest']
             with self.subTest(engine=engine), self.observer(engine, 'passive') as (process, command):
                 first = command(b'I')
                 self.assertEqual((first['loaded'], first['observed']), (original, original))
                 self.assertFalse(first['enabled'])
+                self.assertFalse(first['selected'] or first['newer'])
+                # Only the external SDK is unmapped. Rune hides that lone
+                # condition without certifying a fully matched input scope.
+                self.assertEqual(first['title'], 'Graph ready')
+                self.assertFalse(first['validity'])
+                self.assertFalse(first['copy'])
                 # Force loss of just the passive observer belonging to this probe.
                 processes = subprocess.check_output(
                     ['/bin/ps', '-Aww', '-o', 'pid=,ppid=,command='], timeout=5)
@@ -73,17 +83,57 @@ class DesktopObserve(AnalysisFixture, unittest.TestCase):
                 self.edit(2)
                 stale = command(b'S')
                 self.assertFalse(stale['enabled'])
+                self.assertEqual(stale['title'], 'Graph out of date')
+                self.assertIn('Source files changed', stale['validity'])
+                self.assertIn('main.ts', stale['copy'])
+                self.assertIn(f"verify --project '{self.project}'", stale['copy'])
                 self.assertEqual(self.query()['generation'], original)
                 changed = self.serve(self.base)[-1]['digest']
                 self.assertNotEqual(changed, original)
                 notice = command(b'N')
                 self.assertEqual((notice['observed'], notice['loaded']), (changed, original))
+                self.assertEqual(notice['title'], 'New graph available')
+                self.assertIn('A newer saved graph is available', notice['validity'])
+                self.assertTrue(notice['newer'])
                 self.assertEqual(command(b'L')['loaded'], changed)
+                self.check_saved_consent(command, changed)
+
+    def check_saved_consent(self, command, generation):
+        # A saved observer watches its recorded inputs. The desktop must
+        # retire it before a newly selected build can acquire authorization.
+        watching = command(b'W')
+        self.assertTrue(watching['enabled'])
+        self.assertFalse(watching['selected'] or watching['newer'])
+        self.assertEqual((watching['loaded'], watching['runs']), (generation, 0))
+        self.edit(3)
+        published = command(b'P')
+        self.assertTrue(published['enabled'] and published['metrics'])
+        self.assertNotEqual(published['loaded'], generation)
+        self.assertEqual(published['loaded'], self.query()['generation'])
+        changed = command(b'T')
+        self.assertFalse(changed['enabled'] or changed['can_cancel'])
+        self.assertTrue(changed['selected'])
+        self.edit(4)
+        stale = command(b'S')
+        self.assertFalse(stale['enabled'])
+        self.assertEqual(stale['runs'], 0)
+        self.assertEqual(stale['loaded'], published['loaded'])
+        self.assertEqual(self.query()['generation'], published['loaded'])
+        # The second opt-in binds both targets, which a full graph read proves.
+        combined = command(b'E')
+        self.assertTrue(combined['enabled'] and combined['metrics'])
+        self.assertNotEqual(combined['loaded'], published['loaded'])
+        snapshot = self.once(self.reference, self.request(dict(kind='snapshot'), combined['loaded']))
+        self.assertIsNone(snapshot['error'])
+        self.assertTrue({'run', 'added'} <= {node['label'] for node in snapshot['result']['nodes']})
+        self.assertFalse(command(b'D')['enabled'])
 
     def test_opt_in_cancel_failure_recovery_and_disable(self):
         for engine in self.projects():
             with self.subTest(engine=engine), self.observer(engine, 'selected') as (_, command):
-                self.assertFalse(command(b'I')['enabled'])
+                initial = command(b'I')
+                self.assertFalse(initial['enabled'])
+                self.assertTrue(initial['selected'])
                 self.assertEqual(self.query()['error']['code'], 'graph_missing')
                 # Queue cancellation before the first full compiler pass can complete.
                 self.assertTrue(command(b'AC')['can_cancel'])
@@ -99,6 +149,7 @@ class DesktopObserve(AnalysisFixture, unittest.TestCase):
                 self.edit('"invalid"')
                 failure = command(b'F')
                 self.assertTrue(failure['code'] and failure['message'])
+                self.assertTrue(failure['compiler'])
                 self.assertEqual(failure['loaded'], original)
                 self.assertEqual(self.query()['generation'], original)
                 self.edit(3)

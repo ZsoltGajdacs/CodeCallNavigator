@@ -661,6 +661,42 @@ fn empty_workspace_bounds(
     report
 }
 
+// A presentation fixture only. DesktopObserve verifies real generation changes
+// on both CLI implementations without relying on fabricated analyzer output.
+fn freshness_frame(state: &mut State, name: &str) {
+    use crate::engine_client::{Descriptor, QueryContext};
+    use codecallnavigator::artifact::verification::Reason;
+    let descriptor = Descriptor {
+        project: "/workspace/example".into(),
+        ..Default::default()
+    };
+    let backend = crate::runtime::Runtime {
+        engine: "/unused".into(),
+        resources: "/".into(),
+        dot: "/unused".into(),
+    };
+    state.query_context = Some(QueryContext::new(&backend, descriptor));
+    state.generation = Some("a".repeat(64));
+    let digest = if name == "replacement" { "b" } else { "a" }.repeat(64);
+    let mut observation = freshness_workspace::fixture(InputStatus::Stale, &digest);
+    if name == "blockers" {
+        observation.coverage.complete = false;
+        for i in 0..8 {
+            observation.reasons.push(Reason::new(
+                "unreadable_input",
+                Some(format!(
+                    "@repo/required/{}Input{i}.java",
+                    "long-directory/".repeat(8)
+                )),
+            ));
+        }
+        observation.reasons_total = 11;
+        observation.omitted_reasons = 3;
+    }
+    state.freshness.accept(observation);
+    state.ui.overlay = Some(crate::presentation::Overlay::Activity);
+}
+
 fn workflow_frames(
     runtime: &mut Runtime<State>,
     size: (f32, f32),
@@ -676,6 +712,9 @@ fn workflow_frames(
         "cancelled",
         "failure",
         "completion",
+        "stale",
+        "replacement",
+        "blockers",
     ] {
         runtime.update(|state, _| {
             state.ui.overlay = match name {
@@ -694,6 +733,7 @@ fn workflow_frames(
                 "running" => state.status = "Analyzing project".into(),
                 "cancelled" => state.status = "Cancelled".into(),
                 "completion" => state.status = "Discovery complete".into(),
+                "stale" | "replacement" | "blockers" => freshness_frame(state, name),
                 _ => {}
             }
         });
@@ -721,7 +761,7 @@ fn workflow_frames(
         if let Some(key) = match name {
             "picker" => Some("project-picker"),
             "no-builds" => Some("build-picker"),
-            "details" => Some("activity-popover-content"),
+            "details" | "stale" | "replacement" | "blockers" => Some("activity-popover-content"),
             _ => None,
         } {
             let panel = rect(runtime, key);

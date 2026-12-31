@@ -13,7 +13,7 @@ pub struct InputReason {
     recovery: Option<str> = .None
 }
 
-priv fn reason_text(code: str) -> (str, str) {
+pub fn reason_text(code: str) -> (str, str) {
     match code {
         "input_changed" => (
             "This recorded input differs from the saved analysis.",

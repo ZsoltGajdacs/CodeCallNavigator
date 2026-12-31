@@ -1,0 +1,150 @@
+namespace ccn_desktop
+
+priv fn freshness_example() -> Desktop fails { ClientError } {
+    let desk = desktop()
+    let context = descriptor_for(r#"/app/it's $(literal)"#,[RootPath { name:"lib",path:"/deps/it's here" }],
+        .Some(ccn_core.graph_digest("saved")))?
+    install_example(mut desk,context)?
+    desk.canvas.pending = false
+    desk.refresh.running = 7
+    desk.refresh.engine = "/bin/it's here"
+    desk
+}
+
+priv fn freshness_report(desk:Desktop,status:InputState) -> InputReport {
+    InputReport { generation:desk.generation.clone(),revision:.Some(ccn_core.graph_digest("inputs")),
+        valid:true,complete:true,status,reasons:[],omitted:0,milliseconds:1.0 }
+}
+
+test "freshness hides only complete unmapped diagnostics without erasing raw evidence or newer generations" {
+    let desk = freshness_example()?
+    let checking = freshness_view(desk)
+    assert checking.title == "Checking graph" && checking.checking && checking.progress.is_empty()
+    let report = freshness_report(desk,.Unverifiable)
+    report.reasons.push(RefreshReason { code:"unmapped_input" })
+    desk.refresh.report = .Some(report.clone())
+    let quiet = freshness_view(desk)
+    assert quiet.title == "Graph ready" && quiet.message.is_empty() && quiet.copy.is_empty() && !quiet.warning
+    assert refresh_view(desk).report is .Some(raw) && raw.reasons.len() == 1
+    report.generation = ccn_core.graph_digest("changed")
+    desk.refresh.report = .Some(report.clone())
+    let newer = freshness_view(desk)
+    assert newer.newer && newer.warning && newer.title == "New graph available"
+    assert newer.message == "A newer saved graph is available"
+    report.valid = false
+    desk.refresh.report = .Some(report.clone())
+    assert freshness_view(desk).title == "Freshness unknown"
+    report.valid = true
+    report.generation = desk.generation.clone()
+    report.omitted = 2
+    desk.refresh.report = .Some(move report)
+    let omitted = freshness_view(desk)
+    assert omitted.warning && omitted.entries.is_empty() && omitted.omitted == 2
+    assert omitted.message.contains("full verification command") && omitted.copy.contains("2 additional diagnostics")
+}
+
+test "freshness copy quotes the executable and roots and preserves truncated and coordinator-only causes" {
+    let desk = freshness_example()?
+    let report = freshness_report(desk,.Unverifiable)
+    report.complete = false
+    report.reasons.push(RefreshReason { code:"unmapped_input" })
+    report.reasons.push(RefreshReason { code:"unreadable_input",path:.Some("@repo/file"),
+        operation:.Some("read"),detail:.Some("denied"),recovery:.Some("restore") })
+    report.reasons.push(RefreshReason { code:"unavailable_root" })
+    desk.refresh.report = .Some(move report)
+    let view = freshness_view(desk)
+    assert view.summary.contains("Automatic refresh is blocked")
+    assert view.message.contains("unreadable_input: @repo/file") && !view.copy.contains("unmapped_input")
+    assert view.entries[0] == "unreadable_input\n@repo/file\nread\ndenied\nrestore"
+    assert view.entries[1].contains("Restore the checkout")
+    assert view.command == r#"'/bin/it'\''s here' verify --project '/app/it'\''s $(literal)' --root 'lib=/deps/it'\''s here'"#
+    assert view.copy.contains(view.command) && view.copy.contains("does not rebuild")
+    desk.refresh.authorized = .Some(desk.project.clone())
+    desk.refresh.activity = RefreshActivity { phase:.Unavailable,code:"incomplete_observation",
+        message:"${view.entries[0]}\nunavailable_root\nAdditional blocker" }
+    let blocked = freshness_view(desk)
+    assert blocked.entries.len() == 2 && blocked.entries[0] == view.entries[1]
+    assert blocked.entries[1].contains("Additional blocker") && blocked.progress.is_empty()
+    assert blocked.automatic.contains("blocked") && blocked.warning
+}
+
+test "active phases stay separate from a prior match and stop showing progress after work ends" {
+    let desk = freshness_example()?
+    let report = freshness_report(desk,.Match)
+    desk.refresh.report = .Some(move report)
+    assert freshness_view(desk).title == "Graph up to date"
+    desk.refresh.authorized = .Some(desk.project.clone())
+    desk.refresh.activity = RefreshActivity { phase:.Running,message:"Compiling" }
+    let active = freshness_view(desk)
+    assert active.title == "Graph up to date" && active.progress == "Compiling" && active.automatic == "Compiling"
+    desk.refresh.activity = RefreshActivity { phase:.Cancelled,code:"user_cancelled" }
+    let idle = freshness_view(desk)
+    assert idle.progress.is_empty() && idle.automatic.contains("waiting for another edit")
+    desk.refresh.activity = RefreshActivity { phase:.Published,retention:.Some(r#"{"status":"working_only","reason":"Modified"}"#) }
+    assert freshness_view(desk).automatic == "Saved working graph only. Modified"
+    desk.refresh.failure = .Some(incompatible("update"))
+    assert freshness_view(desk).title == "Freshness unavailable"
+    desk.refresh.failure = .None
+    let stale = freshness_report(desk,.Stale)
+    desk.refresh.report = .Some(move stale)
+    let alert = freshness_view(desk)
+    assert alert.title == "Graph out of date" && alert.message.contains("Source files changed")
+}
+
+test "an empty edited selection falls back to the saved scope only for the same folder" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/app","before")?)?
+    let target = picker_target("/app","gradle")
+    install_builds(mut desk,"/alias","/app",[target.clone()])
+    assert dispatch(mut desk,.Build(.Choose(choice_of(target),false)))
+    desk.refresh.automatic = true
+    assert refresh_view(desk).can_enable && !freshness_view(desk).selected
+    assert dispatch(mut desk,.Refresh(.Enable)) && desk.refresh.selected.is_empty()
+    assert dispatch(mut desk,.Refresh(.Disable))
+    assert dispatch(mut desk,.Build(.Choose(choice_of(target),true)))
+    assert freshness_view(desk).selected
+    assert dispatch(mut desk,.EditRoot("/elsewhere"))
+    desk.refresh.automatic = true
+    assert !refresh_view(desk).can_enable && !dispatch(mut desk,.Refresh(.Enable))
+    install_builds(mut desk,"/elsewhere","/elsewhere",[])
+    desk.refresh.automatic = true
+    assert !refresh_view(desk).can_enable
+}
+
+test "a dropped observer can be retried before publication and after detecting a replacement" {
+    let desk = feedback_desk()
+    desk.refresh.failure = .Some(transport_error("Interrupted"))
+    assert freshness_view(desk).message.contains("Interrupted") && refresh_view(desk).can_retry
+    desk.refresh.cleanup_failed = true
+    assert freshness_view(desk).warning && !refresh_view(desk).can_retry
+    let loaded = freshness_example()?
+    let report = freshness_report(loaded,.Match)
+    report.generation = ccn_core.graph_digest("published")
+    loaded.refresh.report = .Some(move report)
+    loaded.refresh.running = 0
+    loaded.refresh.failure = .Some(transport_error("Offline"))
+    assert freshness_view(loaded).newer && refresh_view(loaded).can_retry && !refresh_view(loaded).can_reload
+}
+
+test "a new selection or authorized attempt retires the previous manual failure" {
+    let desk = feedback_desk()
+    let selected = selected_targets(desk)
+    record_failure(mut desk,feedback_error(),selected)
+    desk.refresh.automatic = true
+    assert analysis_feedback(desk).is_some()
+    assert dispatch(mut desk,.Refresh(.Enable)) && analysis_feedback(desk).is_none()
+    record_failure(mut desk,feedback_error(),selected)
+    mark_refresh_selection(mut desk)
+    assert desk.manual_failure.is_none()
+}
+
+test "cancel manual analysis while the old monitor retires never cancels a later automatic attempt" {
+    let desk = feedback_desk()
+    let selected = selected_targets(desk)
+    desk.refresh.running = 4
+    desk.refresh.retiring = true
+    desk.picker.pending = .Some(.Analyze(move selected))
+    assert freshness_view(desk).manual_pending && !refresh_view(desk).can_cancel
+    assert dispatch(mut desk,.Build(.Cancel))
+    assert !freshness_view(desk).manual_pending && !desk.refresh.cancel
+}

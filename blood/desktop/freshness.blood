@@ -1,0 +1,129 @@
+namespace ccn_desktop
+
+// The activity strip combines these facts with foreground job state. Keep
+// the underlying observation intact for reload and automatic refresh.
+pub struct Freshness {
+    title: str = ""
+    message: str = ""
+    warning: bool = false
+    checking: bool = false
+    automatic: str = ""
+    progress: str = ""
+    summary: str = ""
+    entries: Vec<str> = []
+    omitted: u64 = 0
+    command: str = ""
+    copy: str = ""
+    selected: bool = false
+    newer: bool = false
+    loading: bool = false
+    manual_pending: bool = false
+    cleanup: str = ""
+}
+
+priv fn freshness_retention(text:str) -> str fails { ClientError } {
+    let doc = client_document(text)?
+    let row = doc.root()
+    if string_value(row,"status")? == "verified" {
+        let commit = string_value(row,"commit")?
+        return "Saved a verified snapshot for $commit."
+    }
+    let reason = string_value(row,"reason")?
+    "Saved working graph only. $reason"
+}
+
+priv fn automatic_message(activity:RefreshActivity) -> str {
+    match activity.phase {
+        .Idle => "",
+        .Watching => "Automatic refresh is watching saved inputs",
+        .Debouncing => "Automatic refresh is waiting for edits to settle…",
+        .Running => if activity.message.is_empty() { "Analyzing saved inputs…" } else { activity.message.clone() },
+        .Busy => "Automatic refresh is waiting for another analysis",
+        .Published => {
+            if activity.retention is .Some(text) && (try freshness_retention(text)) is .Ok(message) {
+                return message.clone()
+            }
+            "Automatic refresh published a saved graph"
+        },
+        .Failed => "Automatic refresh failed · waiting for another saved edit",
+        .Cancelled => {
+            let reason = match activity.code {
+                "superseded" => "newer saved changes are pending",
+                "user_cancelled" => "waiting for another edit",
+                _ => "monitor stopped",
+            }
+            "Automatic refresh cancelled · $reason"
+        },
+        .Unavailable => "Automatic refresh is blocked · open details for the cause and recovery",
+    }
+}
+
+priv fn observed_status(mut out:Freshness,report:InputReport) {
+    if out.newer {
+        out.title = "New graph available"
+        out.message = "A newer saved graph is available"
+        out.warning = true
+        return
+    }
+    match report.status {
+        .Match => {
+            out.title = "Graph up to date"
+            out.message = "Recorded inputs match · observed scope only"
+        },
+        .Stale => {
+            out.title = "Graph out of date"
+            out.message = "Source files changed · refresh to update this graph"
+            out.warning = true
+        },
+        .Unverifiable => {
+            let reason = if report.omitted > 0 { "open details for the full verification command" }
+                else { "no complete input manifest" }
+            let hidden = report.valid && report.complete && report.omitted == 0 && !report.reasons.is_empty()
+            for item in report.reasons {
+                if item.code == "unmapped_input" { continue }
+                hidden = false
+                reason = item.code.clone()
+                if item.path is .Some(path) { reason.push(": $path") }
+                reason.push(" · open details for the cause and recovery")
+                break
+            }
+            if hidden { return }
+            out.title = "Freshness unknown"
+            out.message = "Saved inputs are unverifiable · $reason"
+            out.warning = true
+        },
+    }
+}
+
+priv fn freshness_view(desk:Desktop) -> Freshness {
+    let state = desk.refresh
+    let out = Freshness { selected:refresh_selected(desk),title:"Ready to explore" }
+    out.manual_pending = desk.picker.pending is .Some(.Analyze(_)) && state.running != 0
+    if state.authorized.is_some() && !state.retiring {
+        let phase = state.activity.phase
+        let working = phase == .Running || phase == .Busy || phase == .Debouncing
+        if !working || (state.running != 0 && state.failure.is_none()) {
+            out.automatic = automatic_message(state.activity)
+            if working { out.progress = out.automatic.clone() }
+        }
+    }
+    if desk.saved.is_some() { out.title = "Graph ready" }
+    out.loading = state.reload || (state.reload_ticket != 0 && state.reload_ticket == desk.ticket && desk.progress.is_some())
+    out.newer = !desk.generation.is_empty() && observed_generation(desk).is_some()
+    if state.failure is .Some(error) {
+        out.warning = true
+        if state.cleanup_failed { out.cleanup = error.message.clone() }
+        out.title = if out.newer { "New graph available" } else { "Freshness unavailable" }
+        out.message = if error.kind == .Capability {
+            "Continuous freshness unavailable · update the CLI or refresh manually"
+        } else { "Freshness check failed · ${error.message}" }
+    } else if state.report is .Some(report) {
+        observed_status(mut out,report)
+    } else if desk.saved.is_some() && state.running != 0 && !state.retiring && state.selected.is_empty() {
+        out.title = "Checking graph"
+        out.message = "Checking saved-input freshness…"
+        out.checking = true
+    }
+    if desk.saved is .Some(saved) { freshness_details(mut out,state,saved) }
+    out
+}

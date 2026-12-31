@@ -14,11 +14,12 @@ priv struct ShellIcons {
     fit:ui.ImageId = ui.ImageId.none()
     plus:ui.ImageId = ui.ImageId.none()
     minus:ui.ImageId = ui.ImageId.none()
+    attention:ui.ImageId = ui.ImageId.none()
     activity:ui.ImageId = ui.ImageId.none()
 }
 
 priv fn shell_images(i:ShellIcons) -> Vec<ui.ImageId> {
-    [i.close,i.files,i.inspector,i.back,i.forward,i.refresh,i.filters,i.code,i.file_code,i.fit,i.plus,i.minus,i.activity]
+    [i.close,i.files,i.inspector,i.back,i.forward,i.refresh,i.filters,i.code,i.file_code,i.fit,i.plus,i.minus,i.activity,i.attention]
 }
 
 priv fn free_icons(mut sh:ui.Window,i:ShellIcons) needs { ui.WindowHost } {
@@ -42,6 +43,7 @@ priv fn load_icons(mut sh:ui.Window, mut s:Shell, scale:u64) -> bool needs { ui.
         fit:upload_icon(mut sh,.Expand,16*scale,p.text_base)
         plus:upload_icon(mut sh,.Plus,16*scale,p.text_muted)
         minus:upload_icon(mut sh,.Minus,16*scale,p.text_muted)
+        attention:upload_icon(mut sh,.Refresh,24*scale,p.warning_fg)
         activity:upload_icon(mut sh,.Refresh,24*scale,p.text_accent)
     }
     for id in shell_images(i) {

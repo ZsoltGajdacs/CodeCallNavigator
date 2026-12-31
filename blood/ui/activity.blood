@@ -2,6 +2,7 @@ namespace ccn_ui
 
 priv struct Activity {
     title:str = "Ready to explore"
+    current:str = ""
     detail:str = "Choose a project folder to begin"
     warning:bool = false
     symbols:str = "0 shown · 0 omitted · 0 filtered"
@@ -25,18 +26,31 @@ priv fn activity_summary(v:ccn_desktop.Prepared) -> Activity {
         a.detail = error.message.clone()
         a.warning = true
     } else if v.progress.is_some() || v.builds.busy {
-        a.detail = if v.progress is .Some(progress) { progress.message.clone() } else { v.builds.message.clone() }
-        a.title = match v.builds.stage {
+        a.detail = if v.freshness.manual_pending { "Stopping automatic refresh before manual analysis…" }
+            else if v.progress is .Some(progress) { progress.message.clone() } else { v.builds.message.clone() }
+        a.title = if v.freshness.loading { "Loading saved graph" } else { match v.builds.stage {
             .Discover => "Finding builds"
             .Load => "Loading saved graph"
             _ => "Updating graph"
-        }
+        } }
+    } else if !v.freshness.progress.is_empty() {
+        a.title = "Updating graph"
+        a.detail = v.freshness.progress.clone()
     } else if v.feedback.is_some() || v.builds.failure.is_some() || v.issue.is_some() {
         a.title = "Graph needs attention"
         a.warning = true
         a.detail = if v.feedback is .Some(f) { f.summary.clone() }
             else if v.builds.failure is .Some(message) { message.clone() }
             else if v.issue is .Some(problem) { problem.message.clone() } else { "" }
+    } else if v.refresh.enabled && v.refresh.activity.phase == .Unavailable {
+        a.title = "Graph needs attention"
+        a.detail = "${v.refresh.activity.code}: ${v.refresh.activity.message}"
+        a.warning = true
+    } else if !v.freshness.message.is_empty() {
+        if v.commands.graph || v.refresh.failure.is_some() { a.title = v.freshness.title.clone() }
+        a.detail = v.freshness.message.clone()
+        a.warning = (v.commands.graph || v.refresh.failure.is_some()) && v.freshness.warning
+        a.current = v.builds.message.clone()
     } else {
         if v.commands.graph { a.title = "Graph ready" }
         if !v.builds.message.is_empty() { a.detail = v.builds.message.clone() }
@@ -93,7 +107,12 @@ priv fn activity_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
     v.scroll("details",ui.Box.fill()) { mut v =>
         v.col("content",ui.Box { gap:12.0 }) { mut v =>
             v.text("current","Current activity",section)
-            v.text_box("active-analysis",if !s.dialog_error.is_empty() { s.dialog_error.clone() } else { s.activity.detail.clone() },.Fill,.Hug,text)
+            v.text_box("active-analysis",if !s.dialog_error.is_empty() { s.dialog_error.clone() } else if !s.activity.current.is_empty() { s.activity.current.clone() } else { s.activity.detail.clone() },.Fill,.Hug,text)
+            if s.refresh.timing && s.phase == s.refresh.notice.progress {
+                let seconds = s.refresh.elapsed%60
+                let pad = if seconds < 10 { "0" } else { "" }
+                v.text("analysis-stage-elapsed","Stage shown for ${s.refresh.elapsed/60}:${pad}$seconds",text)
+            }
             if s.failed { action(mut v,p,"restore","Retry workspace restore",ActionSpec {},.Restore) }
             v.rect("line",ui.Box { style:divider,h:.Fixed { pt:1.0 } })
             v.col("activity-graph-summary",ui.Box { gap:6.0 }) { mut v =>
@@ -122,6 +141,11 @@ priv fn activity_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
                 if f.compiler { action(mut v,p,"compiler-diagnostic-copy","Copy diagnostic locations",ActionSpec {},.CopyDiagnostics) }
                 if f.logs is .Some(path) { v.text_box("analysis-failure-logs","Logs · $path",.Fill,.Hug,text) }
                 recovery_actions(f,p,false,mut v)
+            }
+            if show_refresh(s.refresh) {
+                v.rect("freshness-divider",ui.Box { style:divider,h:.Fixed { pt:1.0 } })
+                v.text("freshness","Freshness",section)
+                freshness_body(s,p,mut v)
             }
             stage_metrics(s.activity.report,p,mut v)
         }

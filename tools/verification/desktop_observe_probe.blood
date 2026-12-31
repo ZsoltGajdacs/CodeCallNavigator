@@ -3,8 +3,16 @@ namespace ccn_desktop
 // The harness gates file edits on observable desktop state. All transitions,
 // CLI negotiation and publication decisions remain in the desktop package.
 priv fn observation_command(mut desk: Desktop, key: u8) fails { ClientError } {
+    if key == 'T' {
+        let rows = build_view(desk).rows
+        for row in rows {
+            if row.choice.path.ends_with("/extra/tsconfig.json") && !row.selected &&
+                dispatch(mut desk, .Build(.Choose(row.choice.clone(), true))) { return }
+        }
+        fail protocol("Expected a second, unselected TypeScript project")
+    }
     let action: RefreshAction = match key {
-        'A' => .Enable, 'C' => .CancelAttempt, 'D' => .Disable, 'R' => .Retry, 'L' => .Reload,
+        'A' | 'W' | 'E' => .Enable, 'C' => .CancelAttempt, 'D' => .Disable, 'R' => .Retry, 'L' => .Reload,
         'I' | 'S' | 'P' | 'N' | 'F' | 'X' => return,
         _ => fail protocol("Unknown observation probe command"),
     }
@@ -22,15 +30,17 @@ priv fn observation_ready(desk: Desktop, key: u8, previous: str) -> bool fails {
         fail protocol(state.activity.message)
     }
     match key {
-        'I' => refresh_view(desk).can_enable && (desk.saved.is_none() || state.report.is_some()),
+        'I' => refresh_view(desk).can_enable && (!desk.folder_session || desk.saved.is_some()) &&
+            (desk.saved.is_none() || state.report.is_some()),
         'S' => state.report is .Some(report) && report.status == .Stale,
         'N' => refresh_view(desk).can_reload,
         'L' => !workflow_busy(desk) && desk.generation != previous,
-        'R' | 'D' => !state.retiring && state.running != 0 && state.report.is_some(),
+        'R' | 'D' | 'T' => !state.retiring && state.running != 0 && state.report.is_some(),
+        'W' => phase == .Watching && state.report.is_some(),
         'A' => phase == .Running,
         'C' => phase == .Cancelled,
         'F' => phase == .Failed,
-        'P' => !workflow_busy(desk) && phase == .Published && desk.generation != previous,
+        'P' | 'E' => !workflow_busy(desk) && phase == .Published && desk.generation != previous,
         _ => false,
     }
 }
@@ -41,10 +51,15 @@ priv fn observation_response(desk: Desktop) -> str {
     let rendered = publish(desk, frame, metrics)
     let text = rendered.with({ view =>
         let state = view.refresh
+        let validity = view.freshness
+        let compiler = view.feedback is .Some(problem) && problem.compiler
         let observed = if state.report is .Some(row) { row.generation.clone() } else { "" }
         let out = "{\"loaded\":\"${view.generation}\",\"observed\":\"$observed\",\"enabled\":${state.enabled}"
         out.push(",\"can_reload\":${state.can_reload},\"can_cancel\":${state.can_cancel},\"can_retry\":${state.can_retry}")
         out.push(",\"code\":${std.json.encode(state.activity.code)},\"message\":${std.json.encode(state.activity.message)}")
+        out.push(",\"title\":${std.json.encode(validity.title)},\"validity\":${std.json.encode(validity.message)}")
+        out.push(",\"copy\":${std.json.encode(validity.copy)},\"newer\":${validity.newer},\"selected\":${validity.selected}")
+        out.push(",\"compiler\":$compiler")
         out.push(",\"runs\":${state.activity.runs},\"metrics\":${state.activity.metrics.is_some()}}")
         out
     })
@@ -57,7 +72,7 @@ priv fn observation_probe_loop(monitor: Monitor, workers: Workers, engine: str, 
     let desk = desktop()
     if selected {
         if !dispatch(mut desk, .Build(.Scan(project.clone()))) { fail protocol("Cannot discover project") }
-    } else { probe_open(mut desk, workers, engine, project)? }
+    } else if !dispatch(mut desk, .SelectFolder(project.clone())) { fail protocol("Cannot load saved project") }
     loop {
         let input = std.bytes.Bytes.new()
         let count = std.sys.Stdio.read_in_max(mut input, 1) ?? fail protocol("Cannot read observation command")

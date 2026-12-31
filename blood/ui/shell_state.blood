@@ -4,6 +4,7 @@ namespace ccn_ui
 priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity }
 
 priv enum ShellMsg {
+    Refresh(ccn_desktop.RefreshAction), CopyFreshness, SelectDiagnostic(u64), CopyEntry,
     Retry, CopyDiagnostics, Picker(PickerMsg), Toggle(bool), Drag(bool,ui.DragEvent), Reset(bool), RefreshFiles,
     Project, Back, Forward, Overview, Compare, Collapse, Search, Filters,
     Activity, Fit, Zoom(bool), Depth, Mode, Direction(bool), Dismiss,
@@ -15,7 +16,8 @@ priv struct SplitDrag { files:bool, initial:f32, moved:bool = false }
 
 priv struct Shell {
     activity:Activity = Activity {}
-    copy:bool = false
+    clipboard:str = ""
+    refresh:RefreshControls = RefreshControls {}
     picker:ProjectPicker = ProjectPicker {}
     choose_folder:bool = false
     clear_cache:bool = false
@@ -68,6 +70,7 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.failed = v.storage_error.is_some()
     s.epoch = v.epoch
     sync_picker(mut s,v)
+    sync_refresh(mut s,v)
     s.activity = activity_summary(v)
     s.mode = v.location.mode
     s.selected = v.selection.clone()
@@ -75,6 +78,11 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.depth = v.navigation.depth.to_u32()
     s.zoom = (v.camera.zoom*100.0+0.5).to_u32()
     s.phase = if v.progress is .Some(progress) { progress.message.clone() } else { "" }
+    if v.freshness.manual_pending { s.phase = s.activity.detail.clone() }
+    if s.phase.is_empty() && !v.builds.busy {
+        if !v.freshness.progress.is_empty() { s.phase = v.freshness.progress.clone() }
+        else if v.freshness.checking { s.phase = "Checking graph inputs…" }
+    }
     if s.failed { s.phase = "Workspace unavailable" }
     let path = v.settings.active_folder.clone() ?? v.project.clone()
     s.project = ""
@@ -158,7 +166,22 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
             s.actions.push(.Project(.Direction(if callers { .Callers } else { .Callees })))
         }
         .Retry => { s.actions.push(.RetryAnalysis); s.popup = .None; cmds.focus(s.return_focus) }
-        .CopyDiagnostics => s.copy = true
+        .Refresh(event) => route_refresh(mut s,event)
+        .CopyFreshness => { if s.popup == .Activity { s.clipboard = s.refresh.notice.copy.clone() } }
+        .SelectDiagnostic(i) => {
+            if s.popup == .Activity && i < s.refresh.notice.entries.len() { s.refresh.selected = .Some(i) }
+        }
+        .CopyEntry => {
+            if s.popup == .Activity && s.refresh.selected is .Some(i) && i < s.refresh.notice.entries.len() {
+                s.clipboard = s.refresh.notice.entries[i].clone()
+            }
+        }
+        .CopyDiagnostics => {
+            if s.activity.failure is .Some(f) && f.compiler {
+                let body = std.text.join(f.details,"\n")
+                s.clipboard = "${f.summary}\n$body"
+            }
+        }
         .Picker(event) => on_picker(mut s,event.clone(),mut cmds)
         .Project => s.popup = .Project
         .Filters => s.popup = .Filters
