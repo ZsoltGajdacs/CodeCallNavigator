@@ -79,6 +79,39 @@ class DesktopSession(AnalysisFixture, unittest.TestCase):
         self.assertEqual(report['depth'], 1)
         self.assertIs(report['cache'], cache)
 
+    def check_navigation(self, engine, folder):
+        # Reuse the compiled graph and a separate copy of the Rust catalog.
+        # A codec roundtrip alone cannot detect IDs discarded during adoption.
+        response = self.once(engine, self.request(dict(kind='snapshot'), self.digest))
+        self.assertIsNone(response['error'])
+        nodes = {node['label']: node for node in response['result']['nodes']}
+        leaf = nodes['leaf']
+        # Group IDs are opaque strings. Match serde_json's compact UTF-8 bytes
+        # for the non-ASCII project path inside the nested JSON identifier.
+        group = json.dumps(['project', leaf['build'], leaf['project']], ensure_ascii=False, separators=(',', ':'))
+        navigation = dict(
+            view='Project', direction='Callers', depth=2, expanded=[group],
+            focus=leaf['id'], focus_target={'Method': leaf['id']}, selected=leaf['id'],
+            path_from=nodes['run']['id'], path_to=leaf['id'], show_path=False,
+            camera=dict(pan=[-43.5, 87.25], zoom=1.75),
+        )
+        folder.mkdir()
+        source = folder / 'catalog.sqlite3'
+        path = folder / 'ccn-blood-v1.sqlite3'
+        shutil.copyfile(self.copied, source)
+        with closing(sqlite3.connect(source)) as db:
+            db.execute("UPDATE catalog SET value=? WHERE key='session'",
+                       (json.dumps(self.session | dict(navigation=navigation)),))
+            db.commit()
+        before = source.read_bytes()
+        imported = self.invoke(engine, path, source, 'save')
+        restored = self.invoke(engine, path)
+        for state in (imported, restored):
+            self.assertEqual(state['generation'], self.digest)
+            self.assertTrue(state['cache'])
+            self.assertEqual({key: state['navigation'][key] for key in navigation}, navigation)
+        self.assertEqual(source.read_bytes(), before)
+
     def test_import_queue_restart_and_cache_recovery(self):
         for i, engine in enumerate((self.reference, self.engine)):
             with self.subTest(engine=engine):
@@ -115,6 +148,7 @@ class DesktopSession(AnalysisFixture, unittest.TestCase):
                                            inspector_open=False, inspector=0)
                 self.assertEqual(self.invoke(engine, path, mode='panes'), expected | dict(window_width=1200))
                 self.assertEqual(self.invoke(engine, path), expected)
+                self.check_navigation(engine, self.root / f'Navigation {i}')
                 self.verify_untouched()
 
     def test_reject_foreign_formats_and_failed_save(self):

@@ -19,7 +19,13 @@ class DesktopObserve(AnalysisFixture, unittest.TestCase):
 
     def edit(self, value):
         replacement = self.root / 'incoming.ts'
-        replacement.write_text(f'export function run(): number {{ return {value}; }}\n')
+        # Two revisions keep the same method identity. The next publication
+        # inlines its implementation, removing the selected symbol entirely.
+        statement = f'export function run(): number {{ return {value}; }}\n'
+        if value in (1, 2):
+            statement = (f'function leaf(): number {{ return {value}; }}\n'
+                         'export function run(): number { return leaf(); }\n')
+        replacement.write_text(statement)
         replacement.replace(self.source)
 
     def projects(self):
@@ -80,6 +86,15 @@ class DesktopObserve(AnalysisFixture, unittest.TestCase):
                 os.kill(observer, signal.SIGTERM)
                 self.assertTrue(command(b'X')['can_retry'])
                 self.assertEqual(command(b'R')['observed'], original)
+                focused = command(b'G')
+                snapshot = self.once(engine, self.request(dict(kind='snapshot'), original))
+                self.assertIsNone(snapshot['error'])
+                leaf, = (n['id'] for n in snapshot['result']['nodes'] if n['label'] == 'leaf')
+                nav = focused['navigation']
+                self.assertEqual((nav['focus'], nav['selected'], nav['focus_target']),
+                                 (leaf, leaf, {'Method': leaf}))
+                self.assertTrue(focused['focused'])
+                self.assertAlmostEqual(nav['camera']['zoom'], 1.5)
                 self.edit(2)
                 stale = command(b'S')
                 self.assertFalse(stale['enabled'])
@@ -95,10 +110,13 @@ class DesktopObserve(AnalysisFixture, unittest.TestCase):
                 self.assertEqual(notice['title'], 'New graph available')
                 self.assertIn('A newer saved graph is available', notice['validity'])
                 self.assertTrue(notice['newer'])
-                self.assertEqual(command(b'L')['loaded'], changed)
-                self.check_saved_consent(command, changed)
+                reloaded = command(b'L')
+                self.assertEqual(reloaded['loaded'], changed)
+                self.assertTrue(reloaded['focused'])
+                self.assertEqual(reloaded['navigation'], nav)
+                self.check_saved_consent(command, changed, nav['camera'])
 
-    def check_saved_consent(self, command, generation):
+    def check_saved_consent(self, command, generation, camera):
         # A saved observer watches its recorded inputs. The desktop must
         # retire it before a newly selected build can acquire authorization.
         watching = command(b'W')
@@ -110,6 +128,10 @@ class DesktopObserve(AnalysisFixture, unittest.TestCase):
         self.assertTrue(published['enabled'] and published['metrics'])
         self.assertNotEqual(published['loaded'], generation)
         self.assertEqual(published['loaded'], self.query()['generation'])
+        self.assertFalse(published['focused'])
+        for key in ('focus', 'focus_target', 'selected'):
+            self.assertIsNone(published['navigation'][key])
+        self.assertEqual(published['navigation']['camera'], camera)
         changed = command(b'T')
         self.assertFalse(changed['enabled'] or changed['can_cancel'])
         self.assertTrue(changed['selected'])

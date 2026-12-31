@@ -42,7 +42,9 @@ pub struct Prepared {
     flow: std.sync.Shared<FlowView>
     comparison: std.sync.Shared<ComparisonView>
     priv stamps: ViewStamps
-    priv group_key: Option<str>
+    group_key: Option<str>
+    start_label:str
+    end_label:str
     priv connection_key: Option<str>
     priv connector_key: Option<u64>
     reused: Reuse
@@ -154,6 +156,14 @@ priv fn view_stamps(desk: Desktop) -> ViewStamps {
         project_ready:comparison_project(desk).starts_with("/") && !desk.closing }
 }
 
+priv fn endpoint_label(desk:Desktop,endpoint:Option<str>) -> str {
+    if endpoint is .Some(symbol) && desk.loaded is .Some(snapshot) &&
+        ccn_core.node_index(snapshot.graph,symbol) is .Some(i) {
+        return snapshot.graph.data.nodes[i.to_u64()].label.clone()
+    }
+    "not selected"
+}
+
 priv fn assemble_view(desk: Desktop, frame: Frame, metrics: TextMetrics, reused: Reuse,
     move visible: std.sync.Shared<VisibleScene>,
     move graph: std.sync.Shared<GraphView>,
@@ -169,7 +179,9 @@ priv fn assemble_view(desk: Desktop, frame: Frame, metrics: TextMetrics, reused:
     nav.location = desk.here.clone()
     nav.selection = desk.selection.clone()
     nav.camera = desk.camera
+    nav.project_grouping = desk.grouping
     std.sync.Shared.new(Prepared { graph, world, panels, flow, comparison, reused, stamps:view_stamps(desk),
+        start_label:endpoint_label(desk,nav.path_from),end_label:endpoint_label(desk,nav.path_to),
         group_key:selected_group(desk), connection_key:desk.connections.selected.clone(), connector_key:selected_connector(desk),
         viewport:desk.canvas.view, visible, paint_offset:Point { x:desk.camera.x-desk.canvas.paint_origin.x, y:desk.camera.y-desk.canvas.paint_origin.y }, active:motion_active(desk.canvas.motion),
         pending:desk.canvas.pending, theme:desk.theme, shell:shell_view(desk), hover:current_hover(desk),

@@ -142,10 +142,19 @@ test "substitution rejects a displaced label or a changed camera on the actual v
     assert !card_anchors(v,drawing.fixture)
 }
 
-test "the workspace places the method list above the canvas and keeps member activation distinct from panning" {
+// Access.speak replaces every non-ASCII byte with '?'. Read the UTF-8
+// labels used by the native accessibility adapter to check visibility marks.
+priv fn graph_access_label(access:ui.engine.Access,id:ui.Id) -> str {
+    let node = access.node(id) ?? return ""
+    let begin = node.label_at.to_u64()
+    let end = begin+node.label_len.to_u64()
+    std.text.from_utf8_lossy(access.curr.name_bytes()[begin..end])
+}
+
+test "two class lists scroll independently above the graph and expose qualified visibility and overloads" {
     let desk = ccn_desktop.desktop()
     assert ccn_desktop.dispatch(mut desk,.Canvas(.Viewport(ccn_desktop.Viewport { width:900.0,height:810.0 })))
-    ccn_desktop.workspace_graph(mut desk,false)
+    ccn_desktop.workspace_graph(mut desk,false,true)
     let frame = ccn_desktop.Frame { width:1420.0,height:900.0,scale:1.0,now_ms:0 }
     let view = ccn_desktop.publish(desk,frame,ccn_desktop.TextMetrics { width:100.0,ascent:12.0,descent:3.0 })
     defer ccn_desktop.release_view(move view)
@@ -155,29 +164,50 @@ test "the workspace places the method list above the canvas and keeps member act
         let bounds = graph_bounds(s,1420.0,900.0)
         assert update_drawing(mut s.drawing,.Standard,f,bounds,false)
     })
-    assert s.graph && s.drawing.styles.len() == 3
+    assert s.graph && s.drawing.styles.len() == 1
     let scene = ui.Scene.open<ShellMsg>(1024,1420.0,900.0)
     let sh = ui.Window.headless(.Light)
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},{ state,mut v => draw_live(state,mut v,view) })
     view.with({ f => graph_exclusions(mut s,scene,f) })
     let canvas = canvas_id().child("canvas-workspace").child("graph-canvas")
     let layer = canvas.child("graph").child("cards")
+    let header = layer.child("header-0").child("graph-node-0")
+    assert scene.rect_of(header).is_some()
+    assert scene.a11y.node(header) is .Some(title) && title.role == .Heading
+    assert graph_access_label(scene.a11y,header).contains("+ Orders · public · sample.Orders")
     let id = layer.child("methods-orders").child("members")
+    let second = layer.child("methods-returns").child("members")
+    let other = second.child("rows").child("graph-method-19")
+    let .Some(other_box) = scene.rect_of(second) else { assert false; return }
+    let .Some(initial) = scene.rect_of(other) else { assert false; return }
     let .Some(box) = scene.rect_of(id) else { assert false; return }
     let x = box.x+12.0
     let y = box.y+12.0
     assert !graph_free(s,x,y)
-    let row = id.child("rows").child("member-0")
+    let row = id.child("rows").child("graph-method-0")
+    assert graph_access_label(scene.a11y,row) == "− work · private · work()"
+    assert graph_access_label(scene.a11y,id.child("rows").child("graph-method-1")) == "# work · protected · work(String)"
+    assert graph_access_label(scene.a11y,other) == "# work · protected · work(String)"
     let .Some(before) = scene.rect_of(row) else { assert false; return }
-    scene.input_with(mut s,.Wheel { x,y,dy:72.0,precise:true },{ state,mut v => draw_live(state,mut v,view) },on_shell)
+    scene.input_with(mut s,.Wheel { x,y,dy:500.0,precise:true },{ state,mut v => draw_live(state,mut v,view) },on_shell)
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},{ state,mut v => draw_live(state,mut v,view) })
     let .Some(after) = scene.rect_of(row) else { assert false; return }
     assert after.y < before.y && s.actions.is_empty()
-    let .Some(target) = scene.rect_of(id.child("rows").child("member-5")) else { assert false; return }
+    assert scene.rect_of(other) == .Some(initial)
+    let last = id.child("rows").child("graph-method-17")
+    let .Some(target) = scene.rect_of(last) else { assert false; return }
     let cy = target.y+target.h*0.5
+    assert cy > box.y && cy < box.y+box.h
+    let ox = other_box.x+12.0
+    let oy = other_box.y+12.0
+    assert !graph_free(s,ox,oy)
+    scene.input_with(mut s,.Wheel { x:ox,y:oy,dy:70.0,precise:true },{ state,mut v => draw_live(state,mut v,view) },on_shell)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},{ state,mut v => draw_live(state,mut v,view) })
+    assert scene.rect_of(other) is .Some(moved) && moved.y < initial.y
+    assert scene.rect_of(last) == .Some(target) && s.actions.is_empty()
     scene.input_with(mut s,.Down { x,y:cy },{ state,mut v => draw_live(state,mut v,view) },on_shell)
     scene.input_with(mut s,.Up { x,y:cy },{ state,mut v => draw_live(state,mut v,view) },on_shell)
-    assert s.actions.len() == 1 && s.actions[0] is .GraphInput(.Method(5))
+    assert s.actions.len() == 1 && s.actions[0] is .GraphInput(.Method(17))
 }
 
 // The replay checks isolated primitives. These extra native frames cover the

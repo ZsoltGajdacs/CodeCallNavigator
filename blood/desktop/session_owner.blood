@@ -64,6 +64,7 @@ priv fn current_session(desk: Desktop) -> WorkspaceSession {
     nav.location = desk.here.clone()
     nav.selection = desk.selection.clone()
     nav.camera = trace_base_camera(desk)
+    nav.project_grouping = desk.grouping
     let context = if desk.loaded.is_some() { desk.saved.clone() } else { desk.store.unavailable.clone() }
     WorkspaceSession { settings: desk.settings.clone(), navigation: nav, context, marker: desk.store.marker.clone() }
 }
@@ -111,7 +112,7 @@ priv fn restore_session(mut desk: Desktop, move restored: Restored) -> bool {
     constrain_panes(mut desk)
     desk.navigation = session.navigation
     desk.connections = ConnectionState {}
-    desk.grouping = .Hierarchy
+    desk.grouping = desk.navigation.project_grouping
     desk.store.marker = session.marker
     desk.here = desk.navigation.location.clone()
     desk.selection = desk.navigation.selection.clone()

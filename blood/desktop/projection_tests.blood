@@ -62,3 +62,109 @@ test "paging restores the prior page and stale results cannot displace a later p
     assert dispatch(mut desk, .Project(.Drill(.Method("z"))))
     assert render_fields(desk.navigation)?.contains("\"kind\":\"overview\"")
 }
+
+test "path endpoints capture the selected method without scheduling layout or adding history" {
+    let desk = gesture_example()?
+    assert !dispatch(mut desk,.Project(.Endpoint(true)))
+    assert dispatch(mut desk,.Inspect("a"))
+    assert dispatch(mut desk,.Project(.Endpoint(true)))
+    assert dispatch(mut desk,.Inspect("z"))
+    assert dispatch(mut desk,.Project(.Endpoint(false)))
+    assert desk.past.is_empty() && desk.projection.is_some() && !desk.canvas.pending
+    assert desk.navigation.path_from == .Some("a") && desk.navigation.path_to == .Some("z")
+    assert dispatch(mut desk,.Navigate(.EntryPoints))
+    assert dispatch(mut desk,.Inspect("a"))
+    assert dispatch(mut desk,.Project(.Endpoint(true)))
+    let prior = desk.past.len()
+    assert dispatch(mut desk,.Project(.Path(.Some("a"),.Some("z"),true)))
+    assert desk.here.mode == .Project && desk.navigation.show_path && desk.past.len() == prior+1
+    assert dispatch(mut desk,.Back) && desk.here.mode == .EntryPoints
+    assert dispatch(mut desk,.Forward) && desk.navigation.show_path
+    let direction = desk.navigation.direction
+    assert dispatch(mut desk,.Project(.Direction(direction))) && !desk.navigation.show_path
+}
+
+test "missing focus retries overview preserving selection while path results need no focused node" {
+    let desk = desktop()
+    let context = job_context("/demo","missing")?
+    install_example(mut desk,context)?
+    assert dispatch(mut desk,.Project(.Drill(.Method("a"))))
+    assert dispatch(mut desk,.Project(.Path(.Some("a"),.Some("z"),true)))
+    let path = schedule(mut desk,"cli",context,.Project(projection_request(desk)))?
+    assert deliver(mut desk,Completion { job:path,result:.Ok(.Projected(Projection {},Scene {})) })
+    assert desk.projection.is_some() && desk.navigation.show_path && desk.here.focus == .Some("a")
+    assert dispatch(mut desk,.Project(.Direction(.Callers)))
+    let count = desk.past.len()
+    let job = schedule(mut desk,"cli",context,.Project(projection_request(desk)))?
+    assert deliver(mut desk,Completion { job,result:.Ok(.Projected(Projection {},Scene {})) })
+    assert desk.projection.is_none() && desk.canvas.pending && desk.past.len() == count
+    assert desk.navigation.focus_target.is_none() && desk.here.focus.is_none() && desk.selection == .Some("a")
+    assert desk.auto_fit && !desk.canvas.gesture.center
+    let retry = schedule(mut desk,"cli",context,.Project(projection_request(desk)))?
+    assert deliver(mut desk,Completion { job:retry,result:.Ok(.Projected(Projection {},Scene {})) })
+    assert desk.projection.is_some() && !desk.canvas.pending
+}
+
+test "depth recenters focused geometry at current zoom and overview actions retain the method" {
+    let desk = gesture_example()?
+    assert dispatch(mut desk,.Project(.Drill(.Method("a"))))
+    desk.camera.zoom = 0.75
+    assert dispatch(mut desk,.Project(.Depth(3)))
+    assert !desk.auto_fit && desk.canvas.gesture.center
+    let scene = owner_scene_fixture()
+    scene.focus = .Some(scene.world.cards[0])
+    install_scene(mut desk,move scene)
+    let p = screen_point(desk.camera,map_p(140.0,58.0))
+    assert p.x == 400.0 && p.y == 250.0 && desk.camera.zoom == 0.75
+    assert dispatch(mut desk,.Project(.Overview)) && desk.selection == .Some("a")
+    assert dispatch(mut desk,.Project(.Drill(.Method("z"))))
+    assert dispatch(mut desk,.Project(.CollapseAll)) && desk.selection == .Some("z")
+}
+
+test "navigation keeps the latest hundred checkpoints and history interrupts camera tracking" {
+    let desk = gesture_example()?
+    for i in 0..105 {
+        assert dispatch(mut desk,.Project(.Depth(2+i%8)))
+    }
+    assert desk.past.len() == 100
+    desk.canvas.gesture.center = true
+    desk.canvas.motion.camera = .Some(motion_camera(.None,desk.camera,Camera { x:111.0 }))
+    assert dispatch(mut desk,.Back)
+    assert !desk.canvas.gesture.center && desk.canvas.motion.camera.is_none() && !desk.auto_fit
+    for i in 0..99 { assert dispatch(mut desk,.Back) }
+    assert !dispatch(mut desk,.Back) && desk.future.len() == 100 && desk.navigation.depth == 6
+    for i in 0..100 { assert dispatch(mut desk,.Forward) }
+    assert !dispatch(mut desk,.Forward) && desk.past.len() == 100
+}
+
+test "expanding a focused class opens its project and retains other expanded classes" {
+    let desk = gesture_example()?
+    let project = saved_group_key(["project","/repo/demo.CSPROJ","demo"])
+    let route = saved_group_key(["class","/repo/demo.CSPROJ","demo","billing.Route"])
+    let work = saved_group_key(["class","/repo/demo.CSPROJ","demo","billing.Work"])
+    assert dispatch(mut desk,.Project(.Drill(.GroupChildren(project.clone()))))
+    assert dispatch(mut desk,.Project(.Expand(route.clone())))
+    assert desk.navigation.focus_target.is_none() && desk.navigation.expanded == [project.clone(),route.clone()]
+    assert dispatch(mut desk,.Project(.Expand(work.clone())))
+    assert desk.navigation.expanded == [project.clone(),route.clone(),work.clone()]
+    assert dispatch(mut desk,.Project(.Expand(route.clone())))
+    assert desk.navigation.expanded == [project.clone(),work.clone()]
+    assert dispatch(mut desk,.Back)
+    assert desk.navigation.expanded == [project,route,work]
+}
+
+test "changing an active path endpoint exits path and history restores the prior route" {
+    let desk = gesture_example()?
+    assert dispatch(mut desk,.Inspect("m"))
+    assert dispatch(mut desk,.Project(.Path(.Some("a"),.Some("z"),true)))
+    install_scene(mut desk,owner_scene_fixture())
+    desk.projection = .Some(Projection {})
+    let count = desk.past.len()
+    assert dispatch(mut desk,.Project(.Endpoint(false)))
+    assert !desk.navigation.show_path && desk.navigation.path_to == .Some("m")
+    assert desk.canvas.pending && desk.projection.is_none() && desk.past.len() == count+1
+    assert dispatch(mut desk,.Back)
+    assert desk.navigation.show_path && desk.navigation.path_from == .Some("a") && desk.navigation.path_to == .Some("z")
+    assert dispatch(mut desk,.Forward)
+    assert !desk.navigation.show_path && desk.navigation.path_to == .Some("m")
+}

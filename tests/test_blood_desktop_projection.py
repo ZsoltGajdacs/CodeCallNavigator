@@ -28,8 +28,8 @@ def link(source, target, certainty='direct', count=1, site='compiler'):
 
 
 class DesktopProjection(SavedQuery, unittest.TestCase):
-    def load(self, nodes, edges):
-        self.generation = self.publish(dict(nodes=nodes, edges=edges, roots=['@repo/'], diagnostics=[]))
+    def load(self, nodes, edges, **facts):
+        self.generation = self.publish(dict(nodes=nodes, edges=edges, roots=['@repo/'], diagnostics=[], **facts))
         reply = self.once(self.reference, self.request({'kind': 'snapshot'}, self.generation))
         self.assertIsNone(reply['error'])
         self.snapshot = reply['result']
@@ -97,7 +97,17 @@ class DesktopProjection(SavedQuery, unittest.TestCase):
     def test_graphviz_geometry_and_timeout(self):
         import math
         nodes = [node(i, f'C{i}') for i in range(5)]
-        self.load(nodes, [link(0, 0), link(0, 1), link(0, 1, 'possible'), link(1, 2), link(2, 0)])
+        nodes.append(node(5, 'Generated', is_generated=True))
+        files = []
+        for item in nodes:
+            item.update(language='java', build='@repo/service', file=f"@repo/service/src/{item['container']}.java")
+            files.append({key: item[key] for key in ('language', 'build', 'project', 'file')})
+        config = self.project / '.codecallnavigator/layers.yml'
+        config.parent.mkdir(exist_ok=True)
+        config.write_text('version: 1\nlanguages:\n  java:\n    layers:\n'
+                          '      - name: Entry\n        matchers: [{suffix: C0}]\n')
+        self.load(nodes, [link(0, 0), link(0, 1), link(0, 1, 'possible'), link(1, 2), link(2, 0)],
+                  architecture=dict(version=1, files=files))
         expanded = [self.group('m0000', 'project')] + [self.group(n['id'], 'class') for n in nodes]
         nav = dict(expanded=expanded, filter=dict(version=2, include_tests=True,
                    relationship_kinds=['call'], target_resolutions=['direct', 'possible']))
@@ -124,6 +134,76 @@ class DesktopProjection(SavedQuery, unittest.TestCase):
                 compare(normal, expected)
             self.assertEqual(failed['error']['code'], 'timeout')
             self.assertEqual(normal, recovered)
+            with self.subTest(engine=engine, scenario='navigation'):
+                self.check_project_journey(command, rust)
+
+    def check_project_journey(self, command, rust):
+        # Replay against real layouts. A pure navigation test cannot catch a
+        # stale hit index or a replaced camera after async projection adoption.
+        project = self.group('m0000', 'project')
+        first = self.group('m0000', 'class')
+        steps = dict(
+            loaded=['open'], panned=['pan'], children=['double', project],
+            within=['double', first], classes=['back'], focused=['method', 'm0000'],
+            deeper=['depth'], prior=['back'], restored=['forward'], start=['start'],
+            next_method=['click', 'm0002'], end=['end'], path=['path'],
+            reverse=['callers'], overview=['overview'], expanded=['expand', project],
+            row=['method', 'm0000'], returned=['overview'], collapsed=['collapse'],
+            generated=['include'], hidden_focus=['double', project],
+            selected=['method', 'm0005'], filtered=['exclude'],
+        )
+        modes = ['Project', 'Class', 'Method', 'Namespace', 'Folder', 'File', 'Layer', 'Hierarchy']
+        sequence = list(steps.values()) + [['group', mode] for mode in modes]
+        states, = self.reports(command, [dict(journey=sequence)])
+        self.assertIsInstance(states, list, states)
+        actual = dict(zip(steps, states[:len(steps)], strict=True))
+        # These extra grouping choices are Blood-only. Check their concrete
+        # identities and membership against each engine's loaded snapshot.
+        groups = dict(zip(modes, states[len(steps):], strict=True))
+        self.assertEqual(groups['Hierarchy']['view'], actual['filtered']['view'])
+        self.assertEqual(groups['Project']['view'], groups['Hierarchy']['view'])
+        labels = {mode: {n[1]: n[2] for n in group['view']['nodes']} for mode, group in groups.items()}
+        self.assertEqual(labels['Project'], {'demo': 5})
+        self.assertEqual(labels['Class'], {f'C{i}': 1 for i in range(5)})
+        self.assertEqual(labels['Method'], {f'm{i:04}': 1 for i in range(5)})
+        self.assertEqual(labels['Namespace'], {'demo': 5})
+        self.assertEqual(labels['Folder'], {'src': 5})
+        self.assertEqual(labels['File'], {f'src/C{i}.java': 1 for i in range(5)})
+        self.assertEqual(labels['Layer'], {'Entry': 1, 'Other': 4})
+        navigation = {name: state['navigation'] for name, state in actual.items()}
+        oracle = self.reports([rust], [self.snapshot, *navigation.values()])
+        for name, expected in zip(steps, oracle, strict=True):
+            view = actual[name]['view']
+            self.check_offsets(view)
+            view['edges'] = [edge[:5] for edge in view['edges']]
+            self.assertEqual(view, expected, name)
+        self.assertNotEqual(navigation['loaded']['camera'], navigation['panned']['camera'])
+        self.assertEqual(navigation['children']['focus_target'], {'GroupChildren': project})
+        self.assertEqual(navigation['within']['focus_target'], {'ClassMethods': first})
+        self.assertEqual(actual['within']['back'], 2)
+        self.assertEqual(navigation['children'], navigation['classes'])
+        self.assertEqual(navigation['focused']['focus'], 'm0000')
+        self.assertEqual(navigation['focused'], navigation['prior'])
+        self.assertEqual(navigation['deeper'], navigation['restored'])
+        self.assertEqual(navigation['deeper']['depth'], 2)
+        self.assertEqual(navigation['focused']['camera']['zoom'], navigation['deeper']['camera']['zoom'])
+        for name in ('children', 'within', 'focused', 'deeper', 'next_method'):
+            x, y = actual[name]['center']
+            self.assertAlmostEqual(x, 1200, places=3, msg=name)
+            self.assertAlmostEqual(y, 750, places=3, msg=name)
+        self.assertEqual(actual['start']['back'], actual['restored']['back'])
+        self.assertEqual(actual['end']['back'], actual['next_method']['back'])
+        self.assertEqual(navigation['next_method']['selected'], 'm0002')
+        self.assertTrue(navigation['path']['show_path'])
+        self.assertEqual([row[0] for row in actual['path']['view']['nodes']], ['m0000', 'm0001', 'm0002'])
+        self.assertFalse(navigation['reverse']['show_path'])
+        self.assertEqual(navigation['reverse']['direction'], 'Callers')
+        self.assertEqual(navigation['returned']['expanded'], [project])
+        self.assertEqual(navigation['collapsed']['expanded'], [])
+        self.assertEqual(navigation['selected']['focus'], 'm0005')
+        self.assertIsNone(navigation['filtered']['focus'])
+        self.assertIsNone(navigation['filtered']['focus_target'])
+        self.assertEqual(actual['filtered']['view']['hidden_nodes'], 1)
 
     def test_directed_focus_paths_and_group_expansion(self):
         # 1 is equidistant on both sides of 0. 2 is nearer on the outgoing

@@ -55,10 +55,8 @@ priv fn gesture_focus(mut desk:Desktop,move previous:ProjectionRequest,move targ
     if desk.here.mode != .Project {
         change_mode(mut desk,.Project)
     } else {
-        desk.past.push(move previous)
-        desk.future.clear()
+        checkpoint(mut desk, move previous)
     }
-    if desk.past.len() > 100 { let _ = try desk.past.remove(0) }
     desk.here.focus = if target is .Method(id) { .Some(id.clone()) } else { .None }
     desk.selection = desk.here.focus.clone()
     desk.navigation.focus_target = .Some(move target)

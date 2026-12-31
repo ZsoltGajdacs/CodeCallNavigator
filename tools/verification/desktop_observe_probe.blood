@@ -2,7 +2,23 @@ namespace ccn_desktop
 
 // The harness gates file edits on observable desktop state. All transitions,
 // CLI negotiation and publication decisions remain in the desktop package.
+priv fn observation_leaf(desk:Desktop) -> str fails { ClientError } {
+    let .Some(snapshot) = desk.loaded else { fail protocol("Expected a loaded graph") }
+    for node in snapshot.graph.data.nodes {
+        if node.label == "leaf" { return node.id.clone() }
+    }
+    fail protocol("Expected the compiler's leaf method")
+}
+
 priv fn observation_command(mut desk: Desktop, key: u8) fails { ClientError } {
+    if key == 'G' {
+        let symbol = observation_leaf(desk)?
+        if !dispatch(mut desk,.Canvas(.Viewport(Viewport { width:800.0,height:600.0,scale:2.0 }))) ||
+            !dispatch(mut desk,.Project(.Drill(.Method(move symbol)))) {
+            fail protocol("Cannot focus the saved method")
+        }
+        return
+    }
     if key == 'T' {
         let rows = build_view(desk).rows
         for row in rows {
@@ -30,6 +46,7 @@ priv fn observation_ready(desk: Desktop, key: u8, previous: str) -> bool fails {
         fail protocol(state.activity.message)
     }
     match key {
+        'G' => true,
         'I' => refresh_view(desk).can_enable && (!desk.folder_session || desk.saved.is_some()) &&
             (desk.saved.is_none() || state.report.is_some()),
         'S' => state.report is .Some(report) && report.status == .Stale,
@@ -55,6 +72,8 @@ priv fn observation_response(desk: Desktop) -> str {
         let compiler = view.feedback is .Some(problem) && problem.compiler
         let observed = if state.report is .Some(row) { row.generation.clone() } else { "" }
         let out = "{\"loaded\":\"${view.generation}\",\"observed\":\"$observed\",\"enabled\":${state.enabled}"
+        let focused = view.graph.with({ g => if g.projection is .Some(page) { page.focus_valid } else { false } })
+        out.push(",\"navigation\":${navigation_json(view.navigation)},\"focused\":$focused")
         out.push(",\"can_reload\":${state.can_reload},\"can_cancel\":${state.can_cancel},\"can_retry\":${state.can_retry}")
         out.push(",\"code\":${std.json.encode(state.activity.code)},\"message\":${std.json.encode(state.activity.message)}")
         out.push(",\"title\":${std.json.encode(validity.title)},\"validity\":${std.json.encode(validity.message)}")
@@ -70,6 +89,7 @@ priv fn observation_response(desk: Desktop) -> str {
 priv fn observation_probe_loop(monitor: Monitor, workers: Workers, engine: str, project: str, selected: bool)
     needs { Processes, std.sys.Stdio } fails { ClientError } {
     let desk = desktop()
+    let navigating = false
     if selected {
         if !dispatch(mut desk, .Build(.Scan(project.clone()))) { fail protocol("Cannot discover project") }
     } else if !dispatch(mut desk, .SelectFolder(project.clone())) { fail protocol("Cannot load saved project") }
@@ -78,6 +98,7 @@ priv fn observation_probe_loop(monitor: Monitor, workers: Workers, engine: str, 
         let count = std.sys.Stdio.read_in_max(mut input, 1) ?? fail protocol("Cannot read observation command")
         if count == 0 { break }
         let key = input.view_of()[0]
+        if key == 'G' { navigating = true }
         let previous = desk.generation.clone()
         observation_command(mut desk, key)?
         let started = std.perf.now_ns()
@@ -86,6 +107,21 @@ priv fn observation_probe_loop(monitor: Monitor, workers: Workers, engine: str, 
             if observation_ready(desk, key, previous)? { break }
             if std.perf.now_ns()-started > 60000000000 { fail protocol("Observation timeout $key: ${observation_response(desk)}") }
             Processes.pause()
+        }
+        // Check the installed projection, not just the transient navigation
+        // state between graph adoption and a layout replacing the camera.
+        if navigating && (key == 'G' || key == 'L' || key == 'P') {
+            while desk.projection.is_none() {
+                pump_projection(mut desk,workers,engine)
+                if desk.projection_error is .Some(reason) { fail reason.clone() }
+                if std.perf.now_ns()-started > 60000000000 { fail protocol("Refresh layout did not arrive") }
+                Processes.pause()
+            }
+            if key == 'G' {
+                let factor = 1.5/desk.camera.zoom
+                if !dispatch(mut desk,.Canvas(.Zoom(Point { x:400.0,y:300.0 },factor))) ||
+                    !dispatch(mut desk,.Pan(-31.5,23.25)) { fail protocol("Cannot set manual camera") }
+            }
         }
         let text = observation_response(desk)
         std.sys.Stdio.write_out_no_sigpipe("$text\n") ?? fail protocol("Cannot write observation state")

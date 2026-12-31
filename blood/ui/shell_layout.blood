@@ -91,6 +91,7 @@ priv fn inspector_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
         v.scroll("inspector-scroll",ui.Box { h:.Fill,gap:12.0,pad:ui.Insets.all(16.0) }) { mut v =>
             let hint = v.style(ui.Style { font:ui.Font { size_pt:12.0,..font(.Compact) },color:.Some(ink(p.text_muted)) })
             v.text_box("instruction","Click an element to center its caller/callee tree. Double-click groups to reach classes, then click a method row or double-click the class header to explore methods.",.Fill,.Hug,hint)
+            if s.graph { project_controls(s,p,mut v) }
             let section = v.style(ui.Style {
                 font:ui.Font { size_pt:13.0,..font(.Medium) },color:.Some(ink(p.text_base))
                 bg:.Some(ui.Color.clear()),hover_bg:.Some(ink(p.hover)),radius:4.0

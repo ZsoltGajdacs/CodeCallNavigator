@@ -24,10 +24,11 @@ priv fn shell_canvas(s: Shell, mut v: ui.View<ShellMsg>,body:|mut ui.View<ShellM
     let width = ui.nonneg_f32(v.width()-s.files-s.inspector)
     let wrap = shell_wrap(s,width)
     let wide = width >= 1440.0
-    let canvas = v.style(ui.Style { bg:if s.graph { .None } else { .Some(ink(p.canvas)) },clip_children:true })
+    let canvas = v.style(ui.Style { bg:if s.graph && !s.project_nav.retry { .None } else { .Some(ink(p.canvas)) },clip_children:true })
     v.stack("canvas-workspace",ui.Box { style:canvas,h:.Fill }) { mut v =>
         v.stack("graph-canvas",ui.Box.fill()) { mut v =>
-            if s.graph { body(mut v) } else { shell_empty_canvas(s,p,mut v) }
+            if s.graph && !s.project_nav.retry { body(mut v) }
+            if !s.graph || s.project_nav.empty || s.project_nav.retry { shell_empty_canvas(s,p,mut v) }
         }
         if s.graph { graph_input(s,mut v) }
         v.col("insets",ui.Box { h:.Fill,pad:ui.Insets.all(SPACE),justify:.End }) { mut v =>
@@ -59,6 +60,14 @@ priv fn shell_empty_canvas(s:Shell,p: Palette, mut v: ui.View<ShellMsg>) {
                 v.text_box("description",f.summary,.Fill,.Hug,detail)
                 v.text_box("analysis-failure-excerpt",f.excerpt,.Fill,.Hug,warning)
                 recovery_actions(f,p,true,mut v)
+            }
+        } else if s.graph {
+            v.text("title",s.project_nav.title,title)
+            if s.project_nav.retry {
+                action(mut v,p,"retry-layout","Retry layout",ActionSpec { kind:.Outline },.RetryLayout)
+            }
+            v.col("message",ui.Box { max_w:580.0 }) { mut v =>
+                v.text_box("description",s.project_nav.message,.Fill,.Hug,detail)
             }
         } else {
             v.text("title","See how your application connects",title)

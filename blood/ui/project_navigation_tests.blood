@@ -1,0 +1,75 @@
+namespace ccn_ui
+
+test "project inspector exposes every grouping through the same keyboard menu" {
+    let s = Shell { graph:true,inspector:300.0 }
+    let scene = ui.Scene.open<ShellMsg>(512,1420.0,900.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let trigger = popup_trigger(.Grouping)
+    assert scene.rect_of(trigger).is_some()
+    scene.input_with(mut s,.Activate { id:trigger },draw_shell,on_shell)
+    place_popup(mut s,mut scene)
+    assert s.popup == .Grouping && s.menu.entries.len() == 8
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    scene.input_with(mut s,.Key { key:.Down },draw_shell,on_shell)
+    scene.input_with(mut s,.Key { key:.Enter },draw_shell,on_shell)
+    assert s.actions.len() == 1 && s.actions[0] is .Project(.GroupBy(.Project))
+    assert s.popup == .None
+}
+
+test "path and expand actions use the published addresses without deriving membership" {
+    let s = Shell { graph:true,selected:.Some("leaf") }
+    let _ = on_shell(mut s,.FindPath,ui.Cmds.new<ShellMsg>())
+    assert s.actions.is_empty()
+    s.project_nav.start = .Some("start")
+    s.project_nav.end = .Some("leaf")
+    s.project_nav.group = .Some("represented")
+    let _ = on_shell(mut s,.Endpoint(true),ui.Cmds.new<ShellMsg>())
+    let _ = on_shell(mut s,.Endpoint(false),ui.Cmds.new<ShellMsg>())
+    let _ = on_shell(mut s,.FindPath,ui.Cmds.new<ShellMsg>())
+    let _ = on_shell(mut s,.ExpandGroup,ui.Cmds.new<ShellMsg>())
+    assert s.actions.len() == 4 && s.actions[0] is .Project(.Endpoint(true)) && s.actions[1] is .Project(.Endpoint(false))
+    assert s.actions[2] is .Project(.Path(.Some(a),.Some(b),true)) && a == "start" && b == "leaf"
+    assert s.actions[3] is .Project(.Expand(key)) && key == "represented"
+}
+
+test "navigation writes coalesce wheel gestures, wait for release and drain a close batch" {
+    let desk = ccn_desktop.desktop()
+    let s = Shell { graph:true,revision:desk.version(),now_ms:1000 }
+    let p = ccn_desktop.Point { x:80.0,y:40.0 }
+    assert !navigation_change(.Hover(p)) && !navigation_change(.Canvas(.Tick(10)))
+    assert navigation_change(.Project(.GroupBy(.Layer))) && navigation_change(.Back)
+    s.actions.push(.Canvas(.Zoom(p,1.2)))
+    apply_shell(mut s,mut desk)
+    assert s.save_navigation_at == .Some(1400)
+    s.revision = desk.version()
+    s.now_ms = 1260
+    s.actions.push(.Canvas(.Wheel(p,8.0)))
+    apply_shell(mut s,mut desk)
+    assert s.save_navigation_at == .Some(1660)
+    s.now_ms = 1460
+    save_navigation(mut s,mut desk,false)
+    assert s.save_navigation_at.is_some()
+    s.now_ms = 1700
+    s.gesture.down = .Some(p)
+    save_navigation(mut s,mut desk,false)
+    assert s.save_navigation_at.is_some()
+    s.gesture.down = .None
+    save_navigation(mut s,mut desk,false)
+    assert s.save_navigation_at.is_none() && s.revision == desk.version()
+    s.save_navigation_at = .Some(2200)
+    save_navigation(mut s,mut desk,true)
+    assert s.save_navigation_at.is_none()
+}
+
+test "failed replacement offers canvas recovery even with prior cards and inspector closed" {
+    let s = Shell { graph:true,inspector:0.0,project_nav:ProjectNavigation {
+        retry:true,title:"Graph view unavailable",message:"Layout failed" } }
+    let scene = ui.Scene.open<ShellMsg>(512,1420.0,900.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let retry = canvas_id().child("canvas-workspace").child("graph-canvas").child("empty-canvas").child("retry-layout")
+    assert scene.rect_of(retry).is_some()
+    scene.input_with(mut s,.Activate { id:retry },draw_shell,on_shell)
+    assert s.actions.len() == 1 && s.actions[0] is .Canvas(.Retry)
+}

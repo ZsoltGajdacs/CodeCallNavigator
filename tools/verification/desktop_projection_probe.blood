@@ -39,6 +39,9 @@ priv fn projection_facts(view: Projection) -> str {
 
 priv fn probe_projection(mut client: QueryClient, text: str) -> str needs { Processes } fails { ClientError } {
     let doc = client_document(text)?
+    if saved_value<Vec<Vec<str>>>(doc.root(),"journey") is .Some(steps) {
+        return projection_journey(mut client,steps)?
+    }
     let nav = restore_navigation(doc.root())
     if nav.location.mode != .Project { return probe_connections(mut client, doc.root(), nav)? }
     let grouping: Grouping = match string_value(doc.root(), "grouping")? {
@@ -53,6 +56,90 @@ priv fn probe_projection(mut client: QueryClient, text: str) -> str needs { Proc
         return probe_geometry(geometry)
     }
     projection_facts(page)
+}
+
+// Exercise the real snapshot, layout and completion boundaries synchronously.
+// The reduced-motion preference lets each press target a settled frame.
+priv fn projection_journey(mut client:QueryClient,steps:[Vec<str>]) -> str needs { Processes } fails { ClientError } {
+    let desk = desktop()
+    let _ = query_cli(mut client,.Snapshot,"{}",{ => false })?
+    let graph = client.graph.take() ?? fail protocol("Missing navigation graph")
+    let job = schedule(mut desk,client.pipe.engine,client.descriptor,.Open)?
+    let loaded = Loaded { descriptor:client.descriptor.clone(),inventory:navigation_inventory(graph),graph }
+    if !deliver(mut desk,Completion { job,result:.Ok(.Adopt(move loaded)) }) { fail protocol("Open rejected") }
+    let _ = dispatch(mut desk,.Canvas(.Viewport(Viewport { width:2400.0,height:1600.0,bottom:100.0 })))
+    let _ = dispatch(mut desk,.Canvas(.Reduced(true)))
+    let frames = Vec.new<str>()
+    for step in steps {
+        if step.is_empty() { fail protocol("Missing navigation step") }
+        let op = step[0]
+        let key = if step.len() > 1 { step[1].clone() } else { "" }
+        if !projection_step(mut desk,op,key) { fail protocol("Rejected navigation step $op $key") }
+        // A filtered-out focus may require a second pass for overview.
+        let passes = 0u64
+        while desk.projection.is_none() && passes < 2 {
+            passes += 1
+            let request = projection_request(desk)
+            let task = schedule(mut desk,client.pipe.engine,client.descriptor,.Project(request.clone()))?
+            let output = prepare_project(mut client,request,task.metrics,{ => false })?
+            if !deliver(mut desk,Completion { job:move task,result:.Ok(move output) }) { fail protocol("Layout rejected") }
+        }
+        let .Some(page) = desk.projection else { fail protocol("Unsettled projection after $op") }
+        let center = "null"
+        if desk.canvas.scene.focus is .Some(r) {
+            let pos = screen_point(desk.camera,Point { x:r.x+r.width*0.5,y:r.y+r.height*0.5 })
+            center = "[${pos.x},${pos.y}]"
+        }
+        let nav = navigation_json(projection_request(desk).navigation)
+        frames.push("{\"navigation\":$nav,\"center\":$center,\"back\":${desk.past.len()},\"view\":${projection_facts(page)}}")
+    }
+    "[${std.text.join(frames,",")}]"
+}
+
+priv fn projection_step(mut desk:Desktop,op:str,key:str) -> bool {
+    let action:Action = match op {
+        "open" => return desk.loaded.is_some(),
+        "pan" => .Pan(35.0,-22.0),
+        "double" | "click" => return projection_click(mut desk,key,op == "double"),
+        "method" => {
+            let .Some(view) = desk.projection else { return false }
+            let member:Option<u32> = .None
+            for card in view.nodes {
+                for row in card.methods { if row.id == key { member = .Some(row.member) } }
+            }
+            .GraphInput(.Method(member ?? return false))
+        },
+        "back" => .Back, "forward" => .Forward,
+        "start" => .Project(.Endpoint(true)), "end" => .Project(.Endpoint(false)),
+        "path" => .Project(.Path(desk.navigation.path_from.clone(),desk.navigation.path_to.clone(),true)),
+        "callers" => .Project(.Direction(.Callers)),
+        "depth" => .Project(.Depth(2)),
+        "expand" => .Project(.Expand(key.clone())),
+        "overview" => .Project(.Overview), "collapse" => .Project(.CollapseAll),
+        "include" | "exclude" => .Project(.Filters(SavedFilter { include_generated:op == "include" })),
+        "group" => {
+            for mode in project_groupings() {
+                if mode.title() == key { return dispatch(mut desk,.Project(.GroupBy(mode))) }
+            }
+            return false
+        },
+        _ => return false,
+    }
+    dispatch(mut desk,action)
+}
+
+priv fn projection_click(mut desk:Desktop,key:str,drill:bool) -> bool {
+    let target:Option<Point> = .None
+    for i in 0..desk.canvas.scene.keys.len() {
+        if desk.canvas.scene.keys[i] == key {
+            let r = desk.canvas.shown.cards[i]
+            target = .Some(screen_point(desk.camera,Point { x:r.x+r.width*0.5,y:r.y+42.0 }))
+        }
+    }
+    let point = target ?? return false
+    if !dispatch(mut desk,.GraphInput(.Press(point,100,300))) { return false }
+    if drill { dispatch(mut desk,.GraphInput(.DoublePress(point))) }
+    else { dispatch(mut desk,.GraphInput(.Tick(400))) }
 }
 
 priv fn probe_geometry(geometry: WorldGeometry) -> str {

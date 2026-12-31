@@ -65,7 +65,11 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
             s.now_ms = std.perf.now_ns()/1000000
             let bounds = s.drawing.bounds
             graph_host(mut s,ev,bounds,scene.vp().h)
-            if !running { apply_shell(mut s,mut desk); break }
+            if !running {
+                apply_shell(mut s,mut desk)
+                save_navigation(mut s,mut desk,true)
+                break
+            }
             if s.alert.is_some() { for event in ev { if event.kind == ui.EV_ALERT { cache_response(mut s,event.a,event.b) } } }
             if s.choose_folder || s.clear_cache { shell_dialogs(mut s,sh); scene.invalidate() }
             if !s.clipboard.is_empty() {
@@ -75,7 +79,9 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
             apply_shell(mut s,mut desk)
         }
         if ccn_desktop.graph_deadline(desk) is .Some(at) && graph_tick_due(s,at) {
-            let _ = ccn_desktop.dispatch(mut desk,.GraphInput(.Tick(s.now_ms)))
+            if ccn_desktop.dispatch(mut desk,.GraphInput(.Tick(s.now_ms))) {
+                s.save_navigation_at = .Some(s.now_ms+400)
+            }
         }
         if view.with({ v => v.active }) { let _ = ccn_desktop.dispatch(mut desk,.Canvas(.Tick(s.now_ms))) }
         let dark = s.dark
@@ -120,6 +126,9 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
                 s.revision = desk.version()
             }
             scene.invalidate()
+        }
+        if s.save_navigation_at.is_some() && !view.with({ v => v.pending || v.active || v.progress.is_some() }) {
+            save_navigation(mut s,mut desk,false)
         }
         if scale != ratio || dark != s.dark || files != (s.files>0.0) || inspector != (s.inspector>0.0) {
             if !load_icons(mut sh,mut s,ratio) { status = 5; break }

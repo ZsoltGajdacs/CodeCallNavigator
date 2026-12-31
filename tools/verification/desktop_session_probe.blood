@@ -49,6 +49,7 @@ priv fn workspace_case(lane: StoreLane, source: str, mode: str) -> str needs { P
         text.push(",\"files\":${std.json.encode(v.shell.files)},\"inspector\":${std.json.encode(v.shell.inspector)}")
         text.push(",\"inspector_width\":${std.json.encode(v.settings.inspector_width)},\"inspector_open\":${std.json.encode(v.settings.inspector_open)}")
         text.push(",\"window_width\":${std.json.encode(v.shell.window_width)}")
+        text.push(",\"navigation\":${navigation_json(v.navigation)}")
         text.push(",\"depth\":${v.navigation.depth},\"cache\":${std.json.encode(v.retained)}}")
         text
     })

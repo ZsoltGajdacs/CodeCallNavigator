@@ -1,9 +1,10 @@
 namespace ccn_ui
 
 @derive(Copy, Eq)
-priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity, Within }
+priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity, Within, Grouping }
 
 priv enum ShellMsg {
+    Grouping, ExpandGroup, Endpoint(bool), FindPath, RetryLayout,
     GraphEvent(ui.InputEvent), GraphMethod(u32), Within(WithinSummary),
     Refresh(ccn_desktop.RefreshAction), CopyFreshness, SelectDiagnostic(u64), CopyEntry,
     Retry, CopyDiagnostics, Picker(PickerMsg), Toggle(bool), Drag(bool,ui.DragEvent), Reset(bool), RefreshFiles,
@@ -16,6 +17,8 @@ priv enum ShellMsg {
 priv struct SplitDrag { files:bool, initial:f32, moved:bool = false }
 
 priv struct Shell {
+    save_navigation_at:Option<u64> = .None
+    project_nav:ProjectNavigation = ProjectNavigation {}
     gesture:GraphGesture = GraphGesture {}
     drawing:GraphDrawing = GraphDrawing {}
     activity:Activity = Activity {}
@@ -80,6 +83,7 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.graph = v.commands.graph || v.world.with({ w => !w.geometry.cards.is_empty() })
     s.restoring = v.shell.restoring
     s.failed = v.storage_error.is_some()
+    if s.epoch != v.epoch { s.save_navigation_at = .None }
     s.epoch = v.epoch
     sync_picker(mut s,v)
     sync_refresh(mut s,v)
@@ -91,6 +95,7 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.container = move container
     s.callers = v.navigation.direction == .Callers
     sync_controls(mut s,v)
+    s.project_nav = project_navigation(v)
     s.zoom = (v.camera.zoom*100.0+0.5).to_u32()
     s.phase = if v.progress is .Some(progress) { progress.message.clone() } else { "" }
     if v.freshness.manual_pending { s.phase = s.activity.detail.clone() }
@@ -113,6 +118,7 @@ priv fn apply_shell(mut s:Shell,mut desk:ccn_desktop.Desktop) {
         if s.failed && !(action is .RetryStorage) { continue }
         let rev = desk.version()
         if ccn_desktop.dispatch_at(mut desk,rev,action) {
+            if s.graph && navigation_change(action) { s.save_navigation_at = .Some(s.now_ms+400) }
             if action is .Shell(_) { let _ = ccn_desktop.dispatch(mut desk,.Save) }
             if action is .SelectFolder(_) || action is .Build(_) || action is .RetryAnalysis { s.dialog_error = "" }
         }
@@ -157,6 +163,17 @@ priv fn drag_pane(mut s:Shell,files:bool,event:ui.DragEvent) {
 priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> ui.Cmds<ShellMsg> {
     if !(msg is .GraphEvent(_)) { graph_interrupt(mut s,true) }
     match msg {
+        .Grouping => graph_menu(mut s,.Grouping,mut cmds)
+        .ExpandGroup => {
+            if s.project_nav.group is .Some(key) { s.actions.push(.Project(.Expand(key.clone()))) }
+        }
+        .Endpoint(start) => { if s.selected.is_some() { s.actions.push(.Project(.Endpoint(start))) } }
+        .FindPath => {
+            if s.project_nav.start.is_some() && s.project_nav.end.is_some() {
+                s.actions.push(.Project(.Path(s.project_nav.start.clone(),s.project_nav.end.clone(),true)))
+            }
+        }
+        .RetryLayout => s.actions.push(.Canvas(.Retry))
         .GraphEvent(event) => on_graph_event(mut s,event)
         .GraphMethod(member) => s.actions.push(.GraphInput(.Method(member)))
         .Within(summary) => {

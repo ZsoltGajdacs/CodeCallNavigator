@@ -8,6 +8,7 @@ priv fn popup_trigger(which:Popup) -> ui.Id {
         .Mode => shell_scope_id(canvas_id()).child("view-mode-trigger").child("action")
         .Depth => shell_scope_id(canvas_id()).child("depth-trigger").child("action")
         .Activity => shell_activity_id(canvas_id())
+        .Grouping => split_id().child("panes").child("inspector").child("inspector-scroll").child("project-grouping").child("grouping-trigger").child("action")
         .None | .Within => ui.NO_KEY
     }
 }
@@ -16,13 +17,13 @@ priv fn place_popup(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
     if s.popup == .None { return }
     let id = if s.popup == .Within { s.within.anchor } else { popup_trigger(s.popup) }
     let .Some(anchor) = scene.rect_of(id) else { s.popup = .None; scene.invalidate(); return }
-    if s.popup == .Depth || s.popup == .Mode { select_reveal(mut s.menu,mut scene,ui.key("root")) }
+    if s.popup == .Depth || s.popup == .Mode || s.popup == .Grouping { select_reveal(mut s.menu,mut scene,ui.key("root")) }
     s.return_focus = id
     if s.anchor != anchor { s.anchor = anchor; scene.invalidate() }
 }
 
 priv fn popup_layer(s:Shell,mut v:ui.View<ShellMsg>) {
-    if s.popup == .Depth || s.popup == .Mode {
+    if s.popup == .Depth || s.popup == .Mode || s.popup == .Grouping {
         select_layer(mut v,palette(s.dark),s.menu,s.anchor,{ event => ShellMsg.GraphMenu(event) })
         return
     }

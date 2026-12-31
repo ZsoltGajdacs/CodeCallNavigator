@@ -22,6 +22,7 @@ pub struct ConnectionView {
 }
 
 pub struct SavedNavigation {
+    project_grouping: Grouping = .Hierarchy
     location: Location = Location {}
     selection: Option<str> = .None
     camera: Camera = Camera {}
@@ -89,7 +90,16 @@ priv fn restore_navigation(root: std.json.DocNode) -> SavedNavigation {
         "vertical_slice" => .VerticalSlice, "call_map" => .CallMap,
         "functional_core_imperative_shell" => .FunctionalCoreImperativeShell, _ => .Adaptive,
     }
+    // Rust used to write "grouping" but deliberately ignores it now.
+    // Only opt into a flattened view for an explicit Blood choice.
+    let project_grouping = Grouping.Hierarchy
+    if saved_value<str>(n,"project_grouping") is .Some(name) {
+        for level in project_groupings() {
+            if level.title() == name { project_grouping = level; break }
+        }
+    }
     let nav = SavedNavigation {
+        project_grouping,
         location: Location { mode, focus: saved_value<str>(n, "focus") },
         selection: saved_value<str>(n, "selected"), camera: saved_camera(n.get("camera")) ?? Camera {},
         direction, depth: (saved_value<u32>(n, "depth") ?? 1).to_u64(), filter: saved_filter(n),

@@ -199,7 +199,7 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
     if desk.generation.is_empty() { return false }
     match action {
         .Connection(command) => return connection_action(mut desk, command),
-        .Project(command) => return desk.here.mode == .Project && projection_action(mut desk, command),
+        .Project(command) => return projection_action(mut desk, command),
         .Pan(x, y) => {
             return pan_canvas(mut desk, x, y)
         },
@@ -229,6 +229,7 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
 
 pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
     let comparing = desk.pane is .Comparison(_,_)
+    let editing_path = desk.navigation.show_path
     if desk.closing || !apply_action(mut desk, action) { return false }
     match action {
         .GraphInput(_) | .Hover(_) | .LeaveCanvas | .Theme(_) | .Save | .Retain |
@@ -256,10 +257,18 @@ pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
     if desk.pane is .Comparison(_,_) { flow_active(mut desk.flow) }
     else if !(desk.pane is .Flow(_)) && !desk.flow.current.symbol.is_empty() { flow_close(mut desk.flow) }
     match action {
+        .Project(.Endpoint(_)) => {
+            if editing_path {
+                desk.canvas.gesture = GraphGesture {}
+                invalidate_projection(mut desk)
+                graph_inspection_changed(mut desk)
+            } else { desk.panel_revision += 1 }
+        },
         .Connection(.Bundle(_)) => desk.canvas.graph_revision += 1,
         .Canvas(.Fit) => trace_fitted(mut desk),
         .Connection(_) | .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {
             desk.canvas.gesture = GraphGesture {}
+            if action is .Project(.Depth(_)) && project_focused(desk) { desk.canvas.gesture.center = true }
             if action is .Inspect(_) && update_project_selection(mut desk) { desk.canvas.graph_revision += 1 }
             else { invalidate_projection(mut desk) }
             graph_inspection_changed(mut desk)

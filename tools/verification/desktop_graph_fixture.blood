@@ -225,7 +225,7 @@ test "switching readers retains the published call map and rejects lost offsets 
 
 // A small, deterministic projection for the assembled workspace. Exercise real
 // desktop indexing, viewport fitting, motion and publication without a process.
-pub fn workspace_graph(mut desk:Desktop,shift:bool) {
+pub fn workspace_graph(mut desk:Desktop,shift:bool,two_lists:bool = false) {
     let methods = Vec.new<MethodRow>()
     for i in 0u32..18u32 {
         methods.push(MethodRow { id:"member-$i",member:i,label:"validateOrder$i()",name:"validateOrder$i",description:"Checks a pending order" })
@@ -250,6 +250,22 @@ pub fn workspace_graph(mut desk:Desktop,shift:bool) {
         world.cards.push(Rect { x,y,width:248.0,height:84.0 })
         world.routes.push([Point { x:272.0,y:206.0 },Point { x:312.0,y:206.0 },
             Point { x:x-40.0,y:y+42.0 },Point { x,y:y+42.0 }])
+    }
+    if two_lists {
+        let rows = Vec.new<MethodRow>()
+        for i in 19u32..37u32 {
+            rows.push(MethodRow { id:"member-$i",member:i,label:"# work",name:"work",description:"protected · work(String)" })
+        }
+        project.nodes[0].label = "+ Orders"
+        project.nodes[0].description = "public · sample.Orders"
+        project.nodes[0].methods[0] = MethodRow { id:"member-0",member:0,label:"− work",name:"work",description:"private · work()" }
+        project.nodes[0].methods[1] = MethodRow { id:"member-1",member:1,label:"# work",name:"work",description:"protected · work(String)" }
+        project.nodes.truncate(2)
+        project.nodes[1] = Card { key:"returns",label:"Returns",group:.Class,count:18,methods:move rows,height:380.0 }
+        project.edges.truncate(1)
+        world.cards.truncate(2)
+        world.cards[1].height = 380.0
+        world.routes = [[Point { x:272.0,y:206.0 },Point { x,y:206.0 }]]
     }
     let scene = projected_scene(project,move world,[],false)
     desk.projection = .Some(move project)

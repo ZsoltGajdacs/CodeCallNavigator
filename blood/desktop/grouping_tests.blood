@@ -93,12 +93,20 @@ test "explicit partitions retain unassigned files and avoid conflating them with
     let selection = grouped_selection(graph)
     let nav = default_navigation()
     let layers = Map.new<str,str>()
-    layers.insert("/repo/jobs/Work.cs", "Unassigned")
+    let file = graph.data.nodes[2]
+    layers.insert(ccn_core.file_key(file.build, file.project, file.file), "Unassigned")
     assert aggregate(graph, selection, nav, .Namespace, layers)?.nodes.len() == 1
     assert aggregate(graph, selection, nav, .File, layers)?.nodes.len() == 2
     assert aggregate(graph, selection, nav, .Folder, layers)?.nodes.len() == 2
     let grouped = aggregate(graph, selection, nav, .Layer, layers)?
     assert grouped.nodes.len() == 2 && grouped.nodes[0].key != grouped.nodes[1].key
+    // Linked source can participate in more than one project.
+    let linked = file.clone()
+    linked.project = "second"
+    layers.insert(ccn_core.file_key(linked.build, linked.project, linked.file), "Services")
+    assert grouping_display(linked, .Layer, layers).text == "Services"
+    assert grouping_display(file, .Layer, layers).text == "Unassigned"
+    assert grouping_key(linked, .Layer, layers) != grouping_key(file, .Layer, layers)
     let node = ccn_core.Node { id: "f", language: "TypeScript", container: "src/hello.test.ts", container_visibility: .Some(.Public) }
     assert grouping_class_label(node).text == "src/hello.test.ts"
 }

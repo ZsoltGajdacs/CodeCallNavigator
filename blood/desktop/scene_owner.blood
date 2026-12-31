@@ -125,7 +125,9 @@ priv fn install_scene(mut desk: Desktop, move next: Scene) {
     if desk.auto_fit && desk.canvas.view.width > 0.0 {
         target = fit_target(desk.canvas.view, next, desk.navigation.focus_target is .Some(.FileClasses(_)))
     } else if desk.canvas.gesture.center && valid_viewport(desk.canvas.view) && next.focus is .Some(bounds) {
-        target = camera_center(target,desk.canvas.view,bounds)
+        target = if desk.navigation.focus_target is .Some(.FileClasses(_)) {
+            fit_target(desk.canvas.view,next,true)
+        } else { camera_center(target,desk.canvas.view,bounds) }
     }
     desk.canvas.gesture.center = false
     let snap = desk.canvas.reduced || desk.canvas.scene.overview || next.overview || !desk.canvas.scene.areas.is_empty() || !next.areas.is_empty()

@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-31T09:46:41Z'
+updated_date: '2026-12-31T10:26:17Z'
 ---
 ## TASK-150 reference and restore
 
@@ -739,3 +739,9 @@ Compare src/view/graph_canvas/cards.rs, src/edges.rs, src/graph_emphasis.rs, src
 The TASK-215 substitution test checks the same published geometry across renderers. The assembled workspace case in ui_graph_swap_probe.blood uses a deterministic four-card projection with 18 methods, three relationship styles, a cycle and a two-line title. It checks scroll ownership and member activation. The native GPU test captures Fit, reading zoom, active drag, moving geometry and reduced motion at 1× and 2×. It checks actual pane and row colors, connector pixels, primitive counts, movement, and motion completion. This is offscreen evidence. TASK-201 owns traversal on loaded projects, TASK-204 and TASK-205 own specialized maps, TASK-208 owns the full window review and TASK-209 owns end-to-end performance.
 
 From develop 11aed0f, snapshot 22810617 passed both Linux selectors (changes-lbjhlos0 and changes-ml7djcb5). Mac changes-fiscandz passed 66 stages including 214 desktop and 54 UI unit tests and 467 integration Python tests. The console was locked for four window checks. A matching desktop-only run is still required.
+
+## TASK-201 · Project navigation
+
+Use the graph and traversal cases above with TASK-200 checkpoint a0f37f8. The headless replay in tests/test_blood_desktop_projection.py applies navigation actions on the same saved graph with both CLI engines and compares the resulting projections with the Rust desktop reference. Check the project and class drill-down, method routes, incoming and outgoing links, cycles, depth, camera center, history and filtered selections. The separate large snapshot exercises the 1,500-node and 6,000-edge limits. Blood's additional groupings have explicit membership checks, including a Java layer assignment.
+
+The UI scene probe scrolls two class lists independently and inspects heading and visibility semantics. Real TypeScript reload and copied-session tests exercise selection reconciliation, Unicode group keys and camera persistence. macOS changes-9gfwgptw passed all 31 headless stages including the three performance tests. The controls gate was deferred. These checks compare navigation state and projections. Repeat identical pointer sequences with Rune and Blood and review presentation before native sign-off.

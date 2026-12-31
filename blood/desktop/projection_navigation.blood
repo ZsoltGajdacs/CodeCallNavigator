@@ -3,13 +3,14 @@ namespace ccn_desktop
 pub enum ProjectionAction {
     GroupBy(Grouping), Expand(str), Drill(SavedFocus), Overview, CollapseAll,
     Depth(u64), Direction(FlowDirection), Filters(SavedFilter),
-    Path(Option<str>, Option<str>, bool), Page(u64),
+    Endpoint(bool), Path(Option<str>, Option<str>, bool), Page(u64),
 }
 
 priv struct ProjectionRequest { navigation: SavedNavigation, grouping: Grouping, connections: ConnectionState = ConnectionState {} }
 
 priv fn projection_request(desk: Desktop) -> ProjectionRequest {
     let navigation = desk.navigation.clone()
+    navigation.project_grouping = desk.grouping
     navigation.location = desk.here.clone()
     navigation.selection = desk.selection.clone()
     navigation.camera = desk.camera
@@ -27,23 +28,35 @@ priv fn restore_location(mut desk: Desktop, move point: ProjectionRequest) {
     desk.pane = .Graph
 }
 
+priv fn push_location(mut stack: Vec<ProjectionRequest>, move point: ProjectionRequest) {
+    if stack.len() >= 100 { let _ = try stack.remove(0) }
+    stack.push(move point)
+}
+
+priv fn checkpoint(mut desk: Desktop, move point: ProjectionRequest) {
+    push_location(mut desk.past, move point)
+    desk.future.clear()
+}
+
 priv fn remember_location(mut desk: Desktop) {
     let current = projection_request(desk)
-    desk.past.push(move current)
-    desk.future.clear()
+    checkpoint(mut desk, move current)
 }
 
 priv fn travel(mut desk: Desktop, forward: bool) -> bool {
     let current = projection_request(desk)
     let target = if forward {
         let next = desk.future.pop() ?? return false
-        desk.past.push(move current)
+        push_location(mut desk.past, move current)
         next
     } else {
         let prior = desk.past.pop() ?? return false
-        desk.future.push(move current)
+        push_location(mut desk.future, move current)
         prior
     }
+    // A history entry owns its exact saved camera, even during a spring.
+    interrupt_camera(mut desk.canvas.motion)
+    desk.canvas.gesture.center = false
     restore_location(mut desk, move target)
     true
 }
@@ -69,34 +82,84 @@ priv fn retained_locations(graph: ccn_core.GraphIndex, inventory: NavigationInve
     kept
 }
 
-priv fn reset_focus(mut nav: SavedNavigation) {
+priv fn project_overview(mut nav: SavedNavigation) {
     nav.location.focus = .None
     nav.focus_target = .None
-    nav.selection = .None
     nav.show_path = false
+    nav.page = 0
+}
+
+priv fn reset_focus(mut nav: SavedNavigation) {
+    project_overview(mut nav)
+    nav.selection = .None
+}
+
+priv fn project_focused(desk: Desktop) -> bool {
+    desk.here.mode == .Project && !desk.navigation.show_path &&
+        (desk.navigation.focus_target.is_some() || desk.here.focus.is_some())
 }
 
 priv fn projection_action(mut desk: Desktop, action: ProjectionAction) -> bool {
     let .Some(loaded) = desk.loaded else { return false }
+    if action is .Endpoint(start) {
+        let symbol = desk.selection ?? return false
+        if ccn_core.node_index(loaded.graph, symbol).is_none() { return false }
+        let endpoint = symbol.clone()
+        // Only a displayed route needs a checkpoint and a replacement layout.
+        if desk.navigation.show_path {
+            remember_location(mut desk)
+            desk.navigation.show_path = false
+            desk.navigation.page = 0
+            desk.auto_fit = true
+        }
+        if start { desk.navigation.path_from = .Some(move endpoint) }
+        else { desk.navigation.path_to = .Some(move endpoint) }
+        return true
+    }
+    if desk.here.mode != .Project {
+        let .Path(start,end,show) = action else { return false }
+        if !show || start.is_none() || end.is_none() || !survives(loaded.graph,start) || !survives(loaded.graph,end) { return false }
+        // Mode changes already checkpoint the previous graph and restore its project filter.
+        let selection = desk.selection.clone()
+        change_mode(mut desk,.Project)
+        desk.selection = move selection
+        desk.navigation.path_from = start.clone()
+        desk.navigation.path_to = end.clone()
+        desk.navigation.show_path = true
+        desk.auto_fit = true
+        return true
+    }
     let next = projection_request(desk)
     let nav = move next.navigation
-    if !(action is .Page(_)) { nav.page = 0 }
+    if !(action is .Page(_)) && !(action is .Depth(_)) { nav.page = 0 }
     match action {
         .GroupBy(grouping) => {
             if grouping == desk.grouping { return false }
             next.grouping = grouping
+            nav.project_grouping = grouping
             nav.expanded.clear()
             reset_focus(mut nav)
         },
-        .Overview => reset_focus(mut nav),
+        .Overview => project_overview(mut nav),
         .CollapseAll => {
-            reset_focus(mut nav)
+            project_overview(mut nav)
             nav.expanded.clear()
         },
         .Expand(key) => {
             if !has_group(loaded.inventory, key) { return false }
             if nav.expanded.contains(key) { nav.expanded.retain { item => item != key } }
-            else { nav.expanded.push(key.clone()) }
+            else {
+                // A focused project's children are visible even when the
+                // project is still collapsed in the underlying overview.
+                if next.grouping == .Hierarchy || next.grouping == .Project {
+                    let parts = std.json.decode<Vec<str>>(key) ?? return false
+                    if parts.len() == 4 && parts[0] == "class" {
+                        let parent = saved_group_key(["project",parts[1].clone(),parts[2].clone()])
+                        if !nav.expanded.contains(parent) { nav.expanded.push(move parent) }
+                    }
+                }
+                nav.expanded.push(key.clone())
+            }
             reset_focus(mut nav)
         },
         .Drill(target) => {
@@ -113,10 +176,12 @@ priv fn projection_action(mut desk: Desktop, action: ProjectionAction) -> bool {
             nav.depth = value
         },
         .Direction(direction) => {
-            if direction == nav.direction { return false }
+            if direction == nav.direction && !nav.show_path { return false }
             nav.direction = direction
+            nav.show_path = false
         },
         .Filters(filter) => nav.filter = filter.clone(),
+        .Endpoint(_) => return false,
         .Path(start, end, show) => {
             if !survives(loaded.graph, start) || !survives(loaded.graph, end) ||
                 (show && (start.is_none() || end.is_none())) { return false }
@@ -132,7 +197,7 @@ priv fn projection_action(mut desk: Desktop, action: ProjectionAction) -> bool {
     }
     remember_location(mut desk)
     restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping, connections: move next.connections })
-    desk.auto_fit = !(action is .Page(_)) || (desk.navigation.focus_target.is_none() && desk.here.focus.is_none())
+    desk.auto_fit = !((action is .Page(_) || action is .Depth(_)) && project_focused(desk))
     true
 }
 

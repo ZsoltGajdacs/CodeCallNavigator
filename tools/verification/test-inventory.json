@@ -25116,9 +25116,10 @@
         "java",
         "dotnet",
         "git",
-        "binary-inspection"
+        "binary-inspection",
+        "graphviz"
       ],
-      "purpose": "Only an actual observer stream can prove reconnect and digest-specific reload without implicit analysis."
+      "purpose": "Verify real observer reconnect, digest-specific reload without implicit analysis, focus reconciliation and camera restoration across Graphviz layouts."
     },
     {
       "id": "tests/test_blood_desktop_observe.py::DesktopObserve.test_opt_in_cancel_failure_recovery_and_disable",

@@ -46,7 +46,7 @@ priv fn grouping_key(node: ccn_core.Node, grouping: Grouping, layers: Map<str,st
         .Namespace => saved_group_key(["namespace", node.build.clone(), node.project.clone(), node.r#namespace.clone()]),
         .File => saved_group_key(["file", node.build.clone(), node.project.clone(), std.path.normalize(node.file)]),
         .Folder => saved_group_key(["folder", node.build.clone(), node.project.clone(), grouping_folder(node.file)]),
-        .Layer => match layers.lookup(node.file) {
+        .Layer => match layers.lookup(ccn_core.file_key(node.build, node.project, node.file)) {
             .Some(name) => saved_group_key(["layer", name]),
             .None => saved_group_key(["layer"]),
         },
@@ -65,7 +65,7 @@ priv fn grouping_display(node: ccn_core.Node, grouping: Grouping, layers: Map<st
             let path = grouping_folder(grouping_relative_file(node))
             if path.is_empty() { "." } else { path }
         },
-        .Layer => layers.lookup(node.file) ?? "Unassigned",
+        .Layer => layers.lookup(ccn_core.file_key(node.build, node.project, node.file)) ?? "Unassigned",
     }
     GroupingLabel { text: text.clone(), description: text }
 }

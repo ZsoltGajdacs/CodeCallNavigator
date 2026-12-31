@@ -47,3 +47,20 @@ test "reconciliation drops unresolved selection, witness, group and path while r
     assert !nav.show_path && nav.path_to.is_none() && nav.path_from == .Some("z")
     assert nav.page == 0 && nav.depth == 1 && nav.expanded == [key]
 }
+
+test "Blood grouping round trips independently of obsolete Rust grouping" {
+    let legacy = read_navigation(r#"{"grouping":"Method","depth":3}"#)?
+    assert legacy.project_grouping == .Hierarchy && legacy.depth == 3
+    let invalid = read_navigation(r#"{"project_grouping":"Unknown","depth":3}"#)?
+    assert invalid.project_grouping == .Hierarchy && invalid.depth == 3
+    for grouping in project_groupings() {
+        let desk = desktop()
+        desk.grouping = grouping
+        let session = current_session(desk)
+        let nav = read_navigation(navigation_json(session.navigation))?
+        assert nav.project_grouping == grouping
+        let restored = desktop()
+        assert restore_session(mut restored,Restored { session,loaded:.None })
+        assert restored.grouping == grouping
+    }
+}

@@ -1,0 +1,103 @@
+namespace ccn_ui
+
+// Only retain addresses and labels needed by the inspector. The projection
+// and its group membership stay in the published desktop reader.
+priv struct ProjectNavigation {
+    level:ccn_desktop.Grouping = .Hierarchy
+    group:Option<str> = .None
+    start:Option<str> = .None
+    end:Option<str> = .None
+    start_label:str = "not selected"
+    end_label:str = "not selected"
+    empty:bool = false
+    title:str = ""
+    message:str = ""
+    retry:bool = false
+}
+
+priv fn project_navigation(f:ccn_desktop.Prepared) -> ProjectNavigation {
+    let nav = f.navigation
+    let state = ProjectNavigation { level:f.grouping,start:nav.path_from.clone(),end:nav.path_to.clone(),
+        start_label:f.start_label.clone(),end_label:f.end_label.clone() }
+    if f.location.mode != .Project { return state }
+    state.empty = f.world.with({ w => w.geometry.cards.is_empty() })
+    if f.pending {
+        state.title = "Preparing graph view…"
+        state.message = "The complete analysis is available while the visible layout is prepared."
+    } else if f.projection_error is .Some(error) {
+        state.title = "Graph view unavailable"
+        state.message = error.message.clone()
+        state.retry = true
+    } else {
+        state.group = f.group_key.clone()
+        if nav.focus_target is .Some(.Group(key)) { state.group = .Some(key.clone()) }
+        if nav.show_path { state.group = .None }
+        state.message = f.graph.with({ g =>
+            if g.projection is .Some(page) { page.message.clone() } else { "" }
+        })
+        if state.empty && !nav.show_path {
+            state.title = "No symbols in this view"
+            state.message = "Adjust the filters, search for a method, or return to Overview."
+        } else { state.title = "Graph view" }
+    }
+    state
+}
+
+priv fn project_controls(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let nav = s.project_nav
+    let small = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    if s.mode == .Project {
+        v.row("project-grouping",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+            v.text("label","Group by",small)
+            select_trigger(mut v,p,"grouping-trigger","Group by",nav.level.title(),s.popup == .Grouping,ChoiceState {},.Grouping)
+        }
+        if nav.group.is_some() {
+            action(mut v,p,"expand-group","Expand group",ActionSpec { kind:.Outline },.ExpandGroup)
+        }
+        if !nav.message.is_empty() {
+            v.text_box("projection-message",nav.message,.Fill,.Hug,small)
+        }
+        if nav.retry {
+            action(mut v,p,"retry-projection","Retry layout",ActionSpec { kind:.Outline },.RetryLayout)
+        }
+    }
+    if s.selected.is_none() && nav.start.is_none() && nav.end.is_none() { return }
+    v.col("path-tools",ui.Box { gap:6.0 }) { mut v =>
+        for start in [true,false] {
+            let key = if start { "path-from" } else { "path-to" }
+            let label = if start { "Set start · ${nav.start_label}" } else { "Set end · ${nav.end_label}" }
+            let spec = ActionSpec { kind:.Ghost,disabled:s.selected.is_none() }
+            let st = v.style(action_style(p,spec,v.scope_id().child(key),false))
+            if spec.disabled {
+                v.text_box(key,label,.Fill,.Fixed { pt:32.0 },st)
+                v.describe(ui.DISABLED,"")
+            } else {
+                v.button_box(key,label,.Fill,.Fixed { pt:32.0 },st,.Endpoint(start))
+                v.describe_label(label)
+            }
+        }
+        action(mut v,p,"find-path","Find path",ActionSpec { kind:.Outline,disabled:nav.start.is_none() || nav.end.is_none() },.FindPath)
+        v.text_box("path-hint","Uses the current possible-target and callback filters. An empty result means no path in this analyzed graph.",.Fill,.Hug,small)
+    }
+}
+
+// Coalesce a stream of wheel events and save the camera after layout settles.
+// A hover or an animation tick alone must never start a storage operation.
+priv fn navigation_change(action:ccn_desktop.Action) -> bool {
+    match action {
+        .Project(_) | .Back | .Forward | .Navigate(_) | .Focus(_) | .Inspect(_) |
+        .GraphInput(.Method(_)) | .GraphInput(.Press(_,_,_)) | .GraphInput(.DoublePress(_)) |
+        .Canvas(.Fit) | .Canvas(.Zoom(_,_)) | .Canvas(.Wheel(_,_)) | .Canvas(.EndDrag(false)) => true,
+        _ => false,
+    }
+}
+
+priv fn save_navigation(mut s:Shell,mut desk:ccn_desktop.Desktop,closing:bool) {
+    let .Some(due) = s.save_navigation_at else { return }
+    if s.failed || s.restoring || !s.graph { return }
+    if !closing && (s.now_ms < due || s.gesture.down.is_some() || ccn_desktop.graph_deadline(desk).is_some()) { return }
+    if ccn_desktop.dispatch(mut desk,.Save) {
+        s.save_navigation_at = .None
+        if !closing { s.revision = desk.version() }
+    }
+}

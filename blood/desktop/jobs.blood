@@ -179,9 +179,19 @@ priv fn deliver(mut desk: Desktop, move done: Completion) -> bool {
                     desk.projection_error = .None
                 },
                 .Ok(.Projected(view, scene)) => {
-                    install_scene(mut desk, move scene)
-                    desk.navigation.page = view.page
-                    desk.projection = .Some(move view)
+                    if !view.focus_valid && project_focused(desk) {
+                        // A filter can remove a valid symbol from the visible graph.
+                        // Let the next pump request an overview, keeping the inspector.
+                        project_overview(mut desk.navigation)
+                        desk.here.focus = .None
+                        desk.canvas.gesture = GraphGesture {}
+                        desk.auto_fit = true
+                        invalidate_projection(mut desk)
+                    } else {
+                        install_scene(mut desk, move scene)
+                        desk.navigation.page = view.page
+                        desk.projection = .Some(move view)
+                    }
                     desk.projection_error = .None
                 },
                 .Err(reason) => reject_scene(mut desk, move reason),

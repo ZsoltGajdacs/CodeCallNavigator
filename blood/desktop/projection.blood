@@ -3,6 +3,17 @@ namespace ccn_desktop
 @derive(Copy, Eq)
 pub enum Grouping { Hierarchy, Project, Class, Method, Namespace, Folder, File, Layer }
 
+pub fn project_groupings() -> Vec<Grouping> {
+    [.Hierarchy,.Project,.Class,.Method,.Namespace,.Folder,.File,.Layer]
+}
+
+pub fn Grouping.title(level:Grouping) -> str {
+    match level {
+        .Hierarchy => "Hierarchy", .Project => "Project", .Class => "Class", .Method => "Method",
+        .Namespace => "Namespace", .Folder => "Folder", .File => "File", .Layer => "Layer",
+    }
+}
+
 pub struct MethodRow { name: str, description: str, member: u32, id: str, label: str }
 pub struct SourcePath { label: str, path: str, language: str }
 pub struct RelationCount { kind: SavedRelationship, resolution: SavedResolution, count: u64 }

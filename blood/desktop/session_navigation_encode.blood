@@ -44,6 +44,9 @@ priv fn navigation_json(nav: SavedNavigation) -> str {
     }
     let direction = if nav.direction == .Callers { "Callers" } else { "Callees" }
     let out = "{\"view\":\"$view\",\"direction\":\"$direction\",\"depth\":${nav.depth},\"page\":${nav.page}"
+    if nav.project_grouping != .Hierarchy {
+        out.push(",\"project_grouping\":\"${nav.project_grouping.title()}\"")
+    }
     out.push(",\"connection_modes\":[\"${saved_mode_name(nav.entries)}\",\"${saved_mode_name(nav.boundaries)}\"]")
     out.push(",\"overview_depths\":[${std.json.encode(nav.entries.depth)},${std.json.encode(nav.boundaries.depth)}]")
     out.push(",\"overview_cameras\":[${saved_camera_json(nav.entries.camera)},${saved_camera_json(nav.boundaries.camera)}]")

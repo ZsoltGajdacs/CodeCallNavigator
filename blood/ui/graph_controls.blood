@@ -69,7 +69,16 @@ priv fn graph_overview(mut s:Shell) {
 }
 
 priv fn graph_menu(mut s:Shell,which:Popup,mut cmds:ui.Cmds<ShellMsg>) {
-    if which == .Depth {
+    if which == .Grouping {
+        let options = ccn_desktop.project_groupings()
+        let labels = Vec.new<str>()
+        let index = 0u32
+        for i in 0..options.len() {
+            labels.push(options[i].title())
+            if options[i] == s.project_nav.level { index = i.to_u32() }
+        }
+        s.menu = select_menu(labels,.Some(index))
+    } else if which == .Depth {
         if listing_controls(s) { return }
         let labels = Vec.new<str>()
         let all = optional_depth(s)
@@ -87,10 +96,17 @@ priv fn graph_menu(mut s:Shell,which:Popup,mut cmds:ui.Cmds<ShellMsg>) {
 
 priv fn choose_graph_menu(mut s:Shell,event:SelectAction,mut cmds:ui.Cmds<ShellMsg>) {
     let which = s.popup
-    if which != .Mode && which != .Depth { return }
+    if which != .Mode && which != .Depth && which != .Grouping { return }
     let pick = select_action(mut s.menu,event,ui.key("root"),mut cmds)
     if !s.menu.state.open { s.popup = .None }
     let index = pick ?? return
+    if which == .Grouping {
+        let options = ccn_desktop.project_groupings()
+        if index.to_u64() < options.len() && options[index.to_u64()] != s.project_nav.level {
+            s.actions.push(.Project(.GroupBy(options[index.to_u64()])))
+        }
+        return
+    }
     if which == .Mode {
         let mode:ccn_desktop.Mode = match index { 0 => .Project,1 => .EntryPoints,_ => .Boundaries }
         if mode != s.mode { s.actions.push(.Navigate(mode)) }

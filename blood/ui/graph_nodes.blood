@@ -21,11 +21,27 @@ priv fn method_rows(mut v:ui.View<ShellMsg>,p:Palette,card:ccn_desktop.Card,r:ui
         v.scroll("members",ui.Box.fixed(width,height)) { mut v =>
             v.col("rows",ui.Box {}) { mut v =>
                 for row in card.methods {
-                    v.button_box(row.id,row.label,.Fill,ui.Sizing.fixed(h),style,.GraphMethod(row.member))
+                    v.button_box("graph-method-${row.member}",row.label,.Fill,ui.Sizing.fixed(h),style,.GraphMethod(row.member))
                     v.describe_label("${row.label} · ${row.description}")
                 }
             }
         }
+    }
+}
+
+// Painted labels do not create accessibility nodes. Give the header its
+// own bounds without intercepting canvas drag or double-press gestures.
+priv fn graph_heading(mut v:ui.View<ShellMsg>,i:u64,card:ccn_desktop.Card,r:ui.Rect,z:f32,detail:str) {
+    let left = r.x+12.0*z
+    let top = r.y+12.0*z
+    let width = r.w-24.0*z
+    let height = 60.0*z
+    if width <= 0.0 || left+width <= 0.0 || top+height <= 0.0 { return }
+    let pad = ui.Insets { left,top,right:0.0,bottom:0.0 }
+    v.stack("header-$i",ui.Box { pad,h:.Fill }) { mut v =>
+        v.text_box("graph-node-$i","",ui.Sizing.fixed(width),ui.Sizing.fixed(height),ui.StyleId.none())
+        v.describe_heading()
+        v.describe_label("${card.label} · ${card.description} · $detail")
     }
 }
 
@@ -49,8 +65,10 @@ priv fn graph_nodes(mut v:ui.View<ShellMsg>,p:Palette,f:ccn_desktop.Prepared,g:c
             } else if i < project.nodes.len() {
                 let card = project.nodes[i]
                 let entry = card.application_start || card.entry_root || card.gateway.is_some() || card.architecture_entry
-                let _ = paint_graph_card(mut v,p,at,z,card.label,ccn_desktop.card_detail(card),
+                let detail = ccn_desktop.card_detail(card)
+                let _ = paint_graph_card(mut v,p,at,z,card.label,detail,
                     CardPaint { selected,cyclic:card.cyclic,entry,hover,opacity })
+                if g.connection.is_none() { graph_heading(mut v,i,card,at,z,detail) }
                 if g.connection.is_none() || z >= 0.35 {
                     if !f.pending && f.projection_error.is_none() {
                         within_trigger(mut v,p,i,card.label,card.within,at,z,opacity)
