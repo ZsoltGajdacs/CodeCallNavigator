@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-31T11:23:22Z'
+updated_date: '2026-12-31T11:48:44Z'
 ---
 ## TASK-150 reference and restore
 
@@ -738,13 +738,13 @@ Compare src/view/graph_canvas/cards.rs, src/edges.rs, src/graph_emphasis.rs, src
 
 The TASK-215 substitution test checks the same published geometry across renderers. The assembled workspace case in ui_graph_swap_probe.blood uses a deterministic four-card projection with 18 methods, three relationship styles, a cycle and a two-line title. It checks scroll ownership and member activation. The native GPU test captures Fit, reading zoom, active drag, moving geometry and reduced motion at 1× and 2×. It checks actual pane and row colors, connector pixels, primitive counts, movement, and motion completion. This is offscreen evidence. TASK-201 owns traversal on loaded projects, TASK-204 and TASK-205 own specialized maps, TASK-208 owns the full window review and TASK-209 owns end-to-end performance.
 
-From develop 11aed0f, snapshot 22810617 passed both Linux selectors (changes-lbjhlos0 and changes-ml7djcb5). Mac changes-fiscandz passed 66 stages including 214 desktop and 54 UI unit tests and 467 integration Python tests. The console was locked for four window checks. A matching desktop-only run is still required.
+From develop 11aed0f, snapshot 22810617 passed both Linux selectors (changes-lbjhlos0 and changes-ml7djcb5). Mac changes-fiscandz passed 66 stages including 214 desktop and 54 UI unit tests and 467 integration Python tests. The console was locked for four window checks. The desktop retry below completed the four deferred gates.
 
 ## TASK-201 · Project navigation
 
 Use the graph and traversal cases above with TASK-200 checkpoint a0f37f8. The headless replay in tests/test_blood_desktop_projection.py applies navigation actions on the same saved graph with both CLI engines and compares the resulting projections with the Rust desktop reference. Check the project and class drill-down, method routes, incoming and outgoing links, cycles, depth, camera center, history and filtered selections. The separate large snapshot exercises the 1,500-node and 6,000-edge limits. Blood's additional groupings have explicit membership checks, including a Java layer assignment.
 
-The UI scene probe scrolls two class lists independently and inspects heading and visibility semantics. Real TypeScript reload and copied-session tests exercise selection reconciliation, Unicode group keys and camera persistence. macOS changes-9gfwgptw passed all 31 headless stages including the three performance tests. The controls gate was deferred. These checks compare navigation state and projections. Repeat identical pointer sequences with Rune and Blood and review presentation before native sign-off.
+The UI scene probe scrolls two class lists independently and inspects heading and visibility semantics. Real TypeScript reload and copied-session tests exercise selection reconciliation, Unicode group keys and camera persistence. macOS changes-9gfwgptw passed all 31 headless stages including the three performance tests. The controls gate passed on retry. These checks compare navigation state and projections. Repeat identical pointer sequences with Rune and Blood and review presentation before native sign-off.
 
 ## TASK-202 · Files, search and relationship inspection
 
@@ -758,4 +758,10 @@ Compare src/view/connection_listing.rs and src/view/graph_canvas/cards.rs. Headl
 
 CompilerEntries.test_next_routes_and_witnesses compares both CLI readers on a real Next.js project. The route has 14 direct callee files, 12 displayed and two omitted, plus a long chain yielding a truncated 65-symbol search path. Tests distinguish framework entries from uncalled candidates, query routes, handlers and reachable classes, and check no matches. A legacy copy strips both metadata sources to verify refresh guidance. The catalog fixture separately covers starts, possible calls and page boundaries.
 
-Snapshot 903b26d8 passed the 22 headless macOS stages in changes-y2wohggr, including 231 desktop and 74 UI unit cases. The native controls gate remains deferred. Compare live zoom, trackpad momentum, dense labels, clipping and drag versus header activation with Rune during native acceptance.
+Snapshot 903b26d8 passed the 22 headless macOS stages in changes-y2wohggr, including 231 desktop and 74 UI unit cases. The native controls gate passed on retry. Compare live zoom, trackpad momentum, dense labels, clipping and drag versus header activation with Rune during native acceptance.
+
+## Native retry for TASK-200, TASK-201, TASK-202 and TASK-204
+
+On develop ca5ceaf the desktop-only selector from 11aed0f passed all seven stages in changes-dv5dvuhm. The retained Rust app inputs match 22810617. The Blood controls probe validated its current source fingerprint. C# desktop, Blood accessibility and shell controls, flow comparison and flow expansion all passed. Setup took 4.38 s, test execution 211.85 s and cleanup 1.54 s. No rebuild was needed.
+
+Pair these results with the earlier runs above. The native shell probe exercises appearance, accessibility, resizing, focus, reduced motion and project dialogs. It does not open a populated Blood graph. Matching traversal clicks, populated search and inspector journeys, and live Entry Points presentation remain open in TASK-201, TASK-202 and TASK-204 respectively.

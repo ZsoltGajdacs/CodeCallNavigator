@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - codex
 created_date: '2026-12-27T19:06:20Z'
-updated_date: '2026-12-31T10:31:30Z'
+updated_date: '2026-12-31T11:48:33Z'
 labels:
   - blood
   - 05-ui
@@ -50,4 +50,6 @@ Match exploration paths across the entire graph, rather than a bounded flat diag
 
 <!-- SECTION:NOTES:BEGIN -->
 Headless checkpoint from a0f37f8 tested as ed3e1947. Docs 37 and 38 record parity coverage and replacement conditions. Fixed class expansion under a collapsed project, stale route editing, linked-file layer identity and retry after layout failure. Corrected copied session fixture to use the compact UTF-8 identifier produced by Rust. Mac changes-9gfwgptw passed 31 stages (setup 18.98s, compilation 542.24s, tests 215.36s, cleanup 6.83s, other 0.28s), incomplete only for the deferred windowed controls. Linux cloud-unit changes-h7qim5ga and cloud changes-xoyq8a54 passed with 185 integration cases (setup 30.74s, compilation 334.72s, tests 695.36s, cleanup 1.14s). AC2 remains open for identical native input sequences. Compare with Rune using the combined base 11aed0f when desktop checks resume.
+
+Desktop retry changes-dv5dvuhm passed 7/7 on develop ca5ceaf with --desktop-only --base 11aed0f. The current fingerprinted Blood controls passed, clearing the deferred automated gate. Setup 4.38 s, compilation skipped, tests 211.85 s, cleanup 1.54 s. AC2 still needs matching pointer sequences through the Rune and Blood graph views. The Rust projection comparison uses supplied navigation states.
 <!-- SECTION:NOTES:END -->

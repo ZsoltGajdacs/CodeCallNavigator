@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - codex
 created_date: '2026-12-27T19:06:22Z'
-updated_date: '2026-12-31T10:55:43Z'
+updated_date: '2026-12-31T11:48:33Z'
 labels:
   - blood
   - 05-ui
@@ -59,4 +59,6 @@ Blood 0.0.28 substitution review (TASK-223)
 Compare ui.doc word boundaries, selection, grapheme limits and undo/redo with Rust search behavior. Verify Unicode punctuation, keyboard selection, Escape, IME and list scrolling. Recheck upstream fixes for field selection after the next stable release.
 
 Headless implementation from fdc98fd tested as a9416abe. Docs 37 and 38 record headless journeys and SDK replacement conditions. The 224 desktop and 68 UI tests passed, including Shift timing and scene keyboard and mouse tests. Mac changes-afb1m58x passed 20 stages, incomplete only for deferred controls (setup 15.43s, compilation 363.57s, tests 194.82s, cleanup 4.72s, other 0.04s). Linux cloud-unit changes-rvi0tj2k and cloud changes-szy59szr passed with 185 integration cases (setup 28.09s, compilation 313.04s, tests 649.00s, cleanup 1.29s). Physical modifier, IME, accessibility and file icon fidelity remain for native validation. Source and Flow route to desktop commands, with their UI owned by TASK-203 and TASK-206. Inspector copies complete values rather than selecting substrings. Leave AC2 and AC3 open pending those checks. Combined native base 11aed0f.
+
+Desktop retry changes-dv5dvuhm passed 7/7 on develop ca5ceaf with --desktop-only --base 11aed0f. The current fingerprinted Blood controls passed, clearing the deferred automated gate. Setup 4.38 s, compilation skipped, tests 211.85 s, cleanup 1.54 s. AC2 and AC3 still need the native search and inspector journeys. The window probe tests shell keys and project dialogs. It does not deliver double Shift to search or navigate the populated inspector.
 <!-- SECTION:NOTES:END -->
