@@ -86,6 +86,20 @@ uint64_t ccn_probe_shell(uint64_t step, uint64_t width, uint64_t height) {
     static BOOL issued, transitioned;
     static id observer;
     @autoreleasepool {
+        // Lookup uses the same visible window, without advancing the resize
+        // and full-screen sequence. Wait for the presented AX tree to arrive.
+        if (step == 10 || step == 11) {
+            if (![NSThread isMainThread] || !target.isVisible) return 40;
+            NSMutableSet *names = [NSMutableSet set];
+            visitViews(target.contentView, names, NO);
+            NSArray *expected = step == 10
+                ? @[@"Search classes and methods", @"Method · Clone · Owner 0"]
+                : @[@"Copy signature · RootEntry()", @"View source · main.rs:1", @"Callers (62)"];
+            for (NSString *name in expected) {
+                if (![names containsObject:name]) return 1;
+            }
+            return 0;
+        }
         if (![NSThread isMainThread] || step > 4 || step > next) return 40;
         if (step < next) return 0;
         if (step == 0) {

@@ -139,9 +139,9 @@ priv fn verify_access(fonts: str) -> u8 needs { ui.WindowHost, Appearance, Probe
 
 pub fn main() -> u8 needs { std.sys.Stdio,std.sys.Env } {
     let path = std.sys.Env.arg(0) ?? return 2
-    if path == "shell" {
+    if path == "shell" || path == "project" || path == "lookup" || path == "entries" {
         let assets = std.sys.Env.arg(1) ?? return 3
-        return provide { ui.WindowHost,Appearance,Probe,ui.desktop.DesktopSys,ui.desktop.Host.Live } { verify_window(assets) }
+        return provide { ui.WindowHost,Appearance,Probe,ui.desktop.DesktopSys,ui.desktop.Host.Live } { verify_window(assets,path) }
     }
     if path == "access" {
         let assets = std.sys.Env.arg(1) ?? return 3

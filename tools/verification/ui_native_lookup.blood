@@ -1,0 +1,158 @@
+namespace ccn_ui
+
+// Only prepared presentation inputs are supplied here. The paired desktop
+// lookup probe exercises the saved graph, CLI and command results separately.
+priv fn lookup_paint(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell) needs { ui.WindowHost } {
+    place_popup(mut s,mut scene)
+    scene.invalidate()
+    let kind = scene.step_host_with(s,mut sh,draw_shell)
+    let _ = sh.present(mut scene,kind,false)
+}
+
+priv fn lookup_receive(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,kind:u32,count:u64)
+    -> bool needs { ui.WindowHost } {
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let start = std.perf.now_ns()
+    let received = 0u64
+    loop {
+        if std.perf.now_ns()-start > 2000000000 { return false }
+        let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+        for i in 0u64..128u64 { ev[i].kind = 0 }
+        if !sh.poll_inputs_with(16,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell) { return false }
+        for item in ev { if item.kind == kind { received += 1 } }
+        if shift_search(mut s.shortcut,ev) {
+            scene.input_with(mut s,.Key { key:.Char { ch:'f' },mods:ui.Mods { cmd:true } },draw_shell,on_shell)
+        }
+        lookup_paint(mut sh,mut scene,mut s)
+        if received >= count { return true }
+    }
+}
+
+priv fn lookup_key(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,mods:u32,key:i32)
+    -> bool needs { ui.WindowHost } {
+    sh.post_event(ui.engine.EV_KEY,mods,key,0) && lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_KEY,1)
+}
+
+priv fn lookup_ax(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,step:u64)
+    -> bool needs { ui.WindowHost,Probe } {
+    let start = std.perf.now_ns()
+    while Probe.shell(step,0,0) != 0 {
+        if std.perf.now_ns()-start > 2000000000 { return false }
+        if !lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_TICK,0) { return false }
+    }
+    true
+}
+
+priv fn native_search(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell)
+    -> u8 needs { ui.WindowHost,Probe } {
+    s.search.editor.set("clone")
+    s.search.page = ccn_desktop.SearchView { text:"clone",more:true }
+    for i in 0u64..30u64 {
+        s.search.page.rows.push(ccn_desktop.LookupRow { name:"Clone",detail:"Owner $i",target:.Method("clone-$i") })
+    }
+    lookup_paint(mut sh,mut scene,mut s)
+    for bits in [2u32,0u32,2u32,0u32] {
+        if !sh.post_event(ui.engine.EV_MODS,bits,0,0) { return 100 }
+    }
+    if !lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_MODS,4) { return 101 }
+    if s.popup != .Search || scene.focused() != search_field_id() || s.search.editor.selected() != "clone" { return 102 }
+    if !lookup_ax(mut sh,mut scene,mut s,10) { return 103 }
+    for mods in [ui.Mods { ctrl:true },ui.Mods { cmd:true }] {
+        if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_ESCAPE) { return 104 }
+        if s.popup != .None || scene.focused() != popup_trigger(.Search) { return 105 }
+        if !lookup_key(mut sh,mut scene,mut s,ui.engine.mac_mod_bits(mods),102) { return 106 }
+        if s.popup != .Search || scene.focused() != search_field_id() || s.search.editor.selected() != "clone" { return 107 }
+    }
+    for _ in 0u64..29u64 {
+        if !sh.post_event(ui.engine.EV_KEY,0,ui.engine.HOST_KEY_DOWN,0) { return 108 }
+    }
+    if !lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_KEY,29) { return 109 }
+    if s.search.page.selected != 29 || scene.scroll_of(search_scroll_id()) <= 0.0 { return 110 }
+    if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_UP) { return 111 }
+    if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_ENTER) { return 112 }
+    if s.popup != .None || s.actions.is_empty() || !(s.actions[s.actions.len()-1] is .Lookup(.Activate(28))) { return 113 }
+    if !lookup_key(mut sh,mut scene,mut s,1,102) { return 114 }
+    if !sh.post_event(ui.engine.EV_TEXT,0,0,0x732b) || !lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_TEXT,1) { return 115 }
+    if s.search.editor.value != "猫" || !s.search.page.loading || !s.search.page.rows.is_empty() { return 116 }
+    if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_ESCAPE) || s.popup != .None { return 117 }
+    s.actions.clear()
+    0
+}
+
+priv fn native_relation(index:u32,alias:bool) -> ccn_desktop.InspectorEdge {
+    let certainty = if alias { "possible" } else { "direct" }
+    let edge = ccn_desktop.BoundaryEdge { from:"a",to:"b",kind:if alias { "reference" } else { "call" },
+        classification:ccn_desktop.BoundaryClass { kind:if alias { "function_reference" } else { "call" },resolution:certainty.clone() },
+        certainty,provenance:if alias { "alias" } else { "compiler" },count:1,evidence:[] }
+    if alias {
+        edge.evidence.push(ccn_desktop.BoundaryEvidence { rule:"reference",version:1,semantics:"reference",
+            invocation:ccn_desktop.BoundarySite { file:"main.rs",line:1 },supporting_symbols:["b"] })
+    }
+    ccn_desktop.InspectorEdge { index,edge,source:"RootEntry",target:"LinkedMethod",
+        source_signature:"RootEntry()",target_signature:"LinkedMethod()",build:"demo" }
+}
+
+priv fn native_inspection(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell)
+    -> u8 needs { ui.WindowHost,Probe } {
+    s.selected = .Some("a")
+    s.inspector = 320.0
+    s.inspection.data = ccn_desktop.InspectorView { symbol:.Some("a"),file:"main.rs",line:1,language:"rust",
+        kind:"method",label:"RootEntry",signature:"RootEntry()",can_source:true,caller_count:62,caller_page:2,
+        relationship_count:2,relationships:[native_relation(3,false),native_relation(41,true)] }
+    for i in 60u64..62u64 {
+        s.inspection.data.incoming.push(ccn_desktop.InspectorNeighbor { symbol:"clone-$i",label:"Clone",
+            signature:"Owner$i.Clone()",file:"main.rs",line:1 })
+    }
+    lookup_paint(mut sh,mut scene,mut s)
+    let root = split_id().child("panes").child("inspector").child("inspector-scroll")
+    if !lookup_ax(mut sh,mut scene,mut s,11) { return 120 }
+    let flow = root.child("method-actions").child("open-flowchart")
+    if !scene.a11y.speak(flow).contains("dimmed") { return 121 }
+    scene.input_with(mut s,.Activate { id:flow },draw_shell,on_shell)
+    if !s.actions.is_empty() { return 122 }
+    let pager = root.child("neighbors-true-pager")
+    scene.input_with(mut s,.Activate { id:pager.child("neighbors-true-prev") },draw_shell,on_shell)
+    if s.actions.len() != 1 || !(s.actions[0] is .Lookup(.InspectPage(.Callers,false))) { return 123 }
+    let callers = root.child("neighbor-list-true")
+    scene.input_with(mut s,.Focus { id:callers.index(0) },draw_shell,on_shell)
+    if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_DOWN) || scene.focused() != callers.index(1) { return 124 }
+    if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_ENTER) { return 125 }
+    if s.actions.len() != 2 || !(s.actions[1] is .Lookup(.Neighbor(.Callers,1))) { return 126 }
+    for key in ["callers-section","callees-section","relationships-section"] {
+        scene.input_with(mut s,.Activate { id:root.child(key) },draw_shell,on_shell)
+    }
+    lookup_paint(mut sh,mut scene,mut s)
+    let edges = root.child("relationship-list")
+    scene.input_with(mut s,.Focus { id:edges.index(0) },draw_shell,on_shell)
+    if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_DOWN) || scene.focused() != edges.index(1) { return 127 }
+    if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_ENTER) || s.inspection.edge != .Some(41) { return 128 }
+    // Evidence extends below the native viewport. Scroll through the host,
+    // then click the visible control instead of activating an offscreen ID.
+    let panel = scene.rect_of(root) ?? return 130
+    let x = ((panel.x+panel.w*0.5)*16.0).to_i32()
+    let y = ((panel.y+panel.h*0.5)*16.0).to_i32()
+    if !sh.post_event(ui.engine.EV_MOVE,0,x,y) || !sh.post_event(ui.engine.EV_SCROLL,0,0,-32000) ||
+        !lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_SCROLL,1) { return 131 }
+    let copy = scene.rect_of(root.child("copy-evidence")) ?? return 132
+    let cx = ((copy.x+copy.w*0.5)*16.0).to_i32()
+    let cy = ((copy.y+copy.h*0.5)*16.0).to_i32()
+    if copy.y < panel.y || copy.y+copy.h > panel.y+panel.h { return 133 }
+    for kind in [ui.engine.EV_MOVE,ui.engine.EV_DOWN,ui.engine.EV_UP] {
+        if !sh.post_event(kind,0,cx,cy) { return 134 }
+    }
+    if !lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_UP,1) || s.clipboard.is_empty() { return 135 }
+    for fact in ["From: RootEntry()","To: LinkedMethod()","Possible targets","Provenance: alias","Occurrences: 1",
+        "Rule: reference · v1","Evidence site: main.rs:1","invocation is not guaranteed"] {
+        if !s.clipboard.contains(fact) { return 129 }
+    }
+    0
+}
+
+priv fn verify_native_lookup(mut sh:ui.Window,size:ui.Size,icons:ShellIcons)
+    -> u8 needs { ui.WindowHost,Probe } {
+    let s = Shell { icons,graph:true,project:"demo" }
+    let scene = ui.Scene.new<ShellMsg>(size.w,size.h)
+    let status = native_search(mut sh,mut scene,mut s)
+    if status != 0 { return status }
+    native_inspection(mut sh,mut scene,mut s)
+}

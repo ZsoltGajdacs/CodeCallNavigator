@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-31T11:48:44Z'
+updated_date: '2026-12-31T13:16:36Z'
 ---
 ## TASK-150 reference and restore
 
@@ -765,3 +765,13 @@ Snapshot 903b26d8 passed the 22 headless macOS stages in changes-y2wohggr, inclu
 On develop ca5ceaf the desktop-only selector from 11aed0f passed all seven stages in changes-dv5dvuhm. The retained Rust app inputs match 22810617. The Blood controls probe validated its current source fingerprint. C# desktop, Blood accessibility and shell controls, flow comparison and flow expansion all passed. Setup took 4.38 s, test execution 211.85 s and cleanup 1.54 s. No rebuild was needed.
 
 Pair these results with the earlier runs above. The native shell probe exercises appearance, accessibility, resizing, focus, reduced motion and project dialogs. It does not open a populated Blood graph. Matching traversal clicks, populated search and inspector journeys, and live Entry Points presentation remain open in TASK-201, TASK-202 and TASK-204 respectively.
+
+## Populated native window journeys for TASK-201, TASK-202 and TASK-204
+
+The controls gate now starts separate visible Blood windows for Project, lookup and Entry Points. The retained probe includes the staged test sources in its fingerprint. Run the normal selector first, then use the desktop-only retry with the same base when necessary. The first successful scoped run was changes-k4jsd3o_ (11 stages). These checks complement the compiler, saved-graph, projection and scene checks above.
+
+- Project follows the Rune traversal test single_click_walks_both_sides_and_restores_previous_selection_and_camera. Both start focused on m1, click the similarly named m2, use Back and Forward, return to Overview and double-click app and Center. Compare selection before focus commitment, caller and callee order, camera, history, four classes and sixteen methods. Fixed test geometry isolates hit delivery. The paired projection oracle covers Graphviz geometry, paths, cycles, cross-links, paging and hidden counts.
+- Lookup posts modifier, key and Unicode text events to the window inbox. Check native accessibility names, query retention, row scrolling, keyboard activation, disabled Flow, caller paging and parallel relationships. Scroll to Copy relationship and click it in the visible Inspector. Check the prepared text without overwriting the user clipboard. Real query results, filtering and flow transitions remain covered by the paired desktop tests.
+- Entry Points uses 64 recognized entries over two catalog pages and an excluded candidate. Replay list zoom, wheel scrolling, framework activation, Back, overview magnification, pointer drag, card activation and camera restoration. The window uses the production gesture handler for a 1.2 scale sample. Route metadata, callee previews and directed exploration also have separate compiler-backed and scene checks.
+
+The probes use explicit presentation fixtures and window-local input. They do not measure physical trackpad momentum, keyboard hardware, IME composition, external VoiceOver speech or pixel fidelity. Keep the visual review in TASK-208.

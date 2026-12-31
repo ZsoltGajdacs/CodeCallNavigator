@@ -27723,7 +27723,7 @@
       "requirements": [
         "native"
       ],
-      "purpose": "Read actual AppKit accessibility names and effective appearance in a hidden native Blood window. Offscreen renderers cannot expose the platform accessibility tree.",
+      "purpose": "Exercise AppKit accessibility and appearance, dialogs, Project traversal, search, Inspector and Entry Points in Blood. Offscreen tests cannot verify native window input routing or the platform accessibility tree.",
       "arguments": []
     },
     {

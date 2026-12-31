@@ -1,0 +1,117 @@
+namespace ccn_desktop
+
+// Staged counterpart of src/ui_tests/traversal.rs::runtime. The fixture
+// supplies the same 19 symbols, ambiguous labels and deterministic layout.
+// All traversal, history, gesture, camera and hit testing use the desktop.
+pub fn traversal_desktop(view:Viewport,width:f64) -> Desktop fails { ClientError } {
+    let desk = desktop()
+    let data = ccn_core.GraphData {}
+    for i in 0u64..19u64 {
+        let container = match i { 0 => "Caller",17 => "Sink",18 => "Unrelated",_ => "Center" }
+        let label = if i == 1 || i == 2 { "work" } else { "work$i" }
+        data.nodes.push(ccn_core.Node { id:"m$i",project:"app",build:"/build",r#namespace:"sample",
+            kind:"method",label,signature:"${container}::work($i)",container })
+    }
+    for a in 0u32..3u32 {
+        let b = if a == 2 { 17u32 } else { a+1 }
+        data.edges.push(ccn_core.Edge { source:a,target:b,kind:"call",certainty:.Direct,count:1 })
+    }
+    let graph = ccn_core.graph_index(move data) ?? fail protocol("Invalid traversal fixture")
+    let descriptor = descriptor_for("/fixture",[],.Some(ccn_core.graph_digest("traversal")))?
+    let job = schedule(mut desk,"cli",descriptor,.Open)?
+    let loaded = Loaded { descriptor,inventory:navigation_inventory(graph),graph }
+    if !deliver(mut desk,Completion { job,result:.Ok(.Adopt(move loaded)) }) { fail protocol("Cannot load traversal fixture") }
+    let _ = dispatch(mut desk,.Shell(.Constrain(width)))
+    let _ = dispatch(mut desk,.Canvas(.Viewport(view)))
+    let _ = dispatch(mut desk,.Canvas(.Reduced(true)))
+    if !dispatch(mut desk,.GraphInput(.Method(1))) { fail protocol("Cannot focus traversal method") }
+    traversal_layout(mut desk)?
+    desk
+}
+
+// Match scenes::position. project_page orders the cards by signed rank.
+priv fn traversal_positions(page:Projection) -> WorldGeometry {
+    let world = WorldGeometry {}
+    let y = 30.0f64
+    let x = 30.0f64
+    let width = 400.0f64
+    let height = 61.2f64
+    for i in 0..page.nodes.len() {
+        let node = page.nodes[i]
+        if i > 0 && node.rank != page.nodes[i-1].rank {
+            y += height+80.0
+            x = 30.0
+            height = 61.2
+        }
+        world.cards.push(Rect { x,y,width:node.width,height:node.height })
+        x += node.width+50.0
+        width = std.f64.max(width,x)
+        height = std.f64.max(height,node.height)
+    }
+    world.size = LayoutSize { width,height:std.f64.max(300.0,y+height+80.0) }
+    for edge in page.edges {
+        let a = world.cards[edge.source]
+        let b = world.cards[edge.target]
+        world.routes.push([Point { x:a.x+a.width*0.5,y:a.y+a.height },Point { x:b.x+b.width*0.5,y:b.y }])
+    }
+    world
+}
+
+pub fn traversal_layout(mut desk:Desktop) fails { ClientError } {
+    let request = projection_request(desk)
+    let nav = request.navigation
+    let descriptor = desk.saved.clone() ?? fail protocol("Missing traversal context")
+    let task = schedule(mut desk,"cli",descriptor,.Project(request.clone()))?
+    let .Some(snapshot) = desk.loaded else { fail protocol("Missing traversal graph") }
+    let graph = snapshot.graph
+    let filter = ccn_core.Filter {}
+    let data = ccn_core.select_render(graph,.Overview,filter) ?? fail protocol("Cannot select traversal nodes")
+    let summary = ccn_core.filter_summary(graph,filter)
+    let selection = RenderSelection { nodes:data.nodes,edges:data.edges,roots:data.roots,omitted_nodes:0,omitted_edges:0,
+        summary:RenderSummary { cyclic:Set.new(),hidden_nodes:summary.hidden_nodes,hidden_edges:summary.hidden_edges },
+        classifications:Map.new() }
+    for i in 0..summary.cyclic.len() {
+        if summary.cyclic[i] { let _ = selection.summary.cyclic.insert(i.to_u32()) }
+    }
+    for i in selection.edges { selection.classifications.insert(i,graph.classifications[i.to_u64()]) }
+    let all = aggregate(graph,selection,nav,request.grouping,Map.new())?
+    let page = project_page(move all,nav.direction,nav.depth,nav.page)
+    measure_projection(mut page,task.metrics)?
+    let scene = projected_scene(page,traversal_positions(page),[],false)
+    if !deliver(mut desk,Completion { job:move task,result:.Ok(.Projected(move page,move scene)) }) {
+        fail protocol("Cannot install traversal layout")
+    }
+}
+
+pub fn traversal_immediate(desk:Desktop) -> bool {
+    desk.past.len() == 1 && desk.selection == .Some("m2") && desk.navigation.focus_target == .Some(.Method("m1"))
+        && graph_deadline(desk).is_some()
+}
+
+pub fn traversal_check(desk:Desktop,stage:u64,original:Camera) -> bool {
+    let .Some(page) = desk.projection else { return false }
+    if desk.canvas.pending || desk.projection_error.is_some() || !desk.navigation.expanded.is_empty() { return false }
+    if stage == 4 { return page.nodes.len() == 1 && page.nodes[0].label == "app" && page.nodes[0].group == .Project }
+    if stage == 5 {
+        for node in page.nodes { if node.group != .Class { return false } }
+        return page.nodes.len() == 4 && desk.navigation.focus_target is .Some(.GroupChildren(_))
+    }
+    if stage == 6 {
+        for node in page.nodes { if node.member.is_none() { return false } }
+        return page.focus_keys.len() == 16 && desk.navigation.focus_target is .Some(.ClassMethods(_))
+    }
+    let first = stage == 0 || stage == 2
+    let id = if first { "m1" } else { "m2" }
+    if page.nodes.len() != 3 || page.nodes[1].key != id || desk.selection != .Some(id.clone()) ||
+        desk.navigation.focus_target != .Some(.Method(id.clone())) || desk.past.len() != (if first { 1u64 } else { 2u64 }) { return false }
+    if first {
+        if page.nodes[0].key != "m0" || page.nodes[2].key != "m2" { return false }
+    } else if page.nodes[0].key != "m1" || page.nodes[2].key != "m17" { return false }
+    let camera = desk.camera
+    if stage == 2 && (camera.x != original.x || camera.y != original.y || camera.zoom != original.zoom) { return false }
+    let view = desk.canvas.view
+    let cards = desk.canvas.shown.cards
+    let middle = screen_point(camera,Point { x:map_cx(cards[1]),y:map_cy(cards[1]) })
+    map_cy(cards[0]) < map_cy(cards[1]) && map_cy(cards[1]) < map_cy(cards[2]) &&
+        std.f64.abs(middle.x-view.width*0.5) < 0.1 && std.f64.abs(middle.y-safe_graph_height(view)*0.5) < 0.1
+}

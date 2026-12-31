@@ -121,7 +121,7 @@ priv fn probe_shell(path:str,fonts:str,width:u64,height:u64,dark:bool,scale:u64)
     0
 }
 
-priv fn verify_window(fonts:str) -> u8 needs { ui.WindowHost,Appearance,Probe,ui.desktop.Host } {
+priv fn verify_window(fonts:str,journey:str) -> u8 needs { ui.WindowHost,Appearance,Probe,ui.desktop.Host } {
     let sh = open_shell(true,false)
     if !sh.is_open() { return 50 }
     defer sh.close()
@@ -159,6 +159,10 @@ priv fn verify_window(fonts:str) -> u8 needs { ui.WindowHost,Appearance,Probe,ui
             if step == 0 {
                 let keys = verify_shell_keys(mut sh,mut scene,mut s)
                 if keys != 0 { return keys }
+                // Each journey starts in its own process after AppKit has published the shell.
+                if journey == "project" { return verify_project(mut sh,size,s.icons) }
+                if journey == "lookup" { return verify_native_lookup(mut sh,size,s.icons) }
+                if journey == "entries" { return verify_native_entries(mut sh,size.w,size.h) }
                 motion_preference(mut s,mut scene,mut desk,true)
                 if !scene.clock().is_frozen() { return 76 }
                 motion_preference(mut s,mut scene,mut desk,false)

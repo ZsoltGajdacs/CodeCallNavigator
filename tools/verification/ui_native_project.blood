@@ -1,0 +1,97 @@
+namespace ccn_ui
+
+// Native counterpart to single_click_walks_both_sides_and_restores_previous_selection_and_camera.
+// Coordinates come from the mounted controls, including each graph header,
+// so missing targets and controls hidden by the floating toolbar fail here.
+priv fn traversal_button(scene:ui.Scene<ShellMsg>,view:ccn_desktop.Prepared,stage:u64) -> Option<ui.Rect> {
+    let toolbar = band_id().child("graph-toolbar")
+    if stage == 1 { return scene.rect_of(toolbar.child("back")) }
+    if stage == 2 { return scene.rect_of(toolbar.child("forward")) }
+    if stage == 3 { return scene.rect_of(toolbar.child("overview")) }
+    let id = view.graph.with({ g =>
+        let index:Option<u64> = .None
+        if g.projection is .Some(page) {
+            for i in 0..page.nodes.len() {
+                let card = page.nodes[i]
+                if (stage == 0 && card.member == .Some(2u32)) || (stage == 4 && card.label == "app") ||
+                    (stage == 5 && card.label == "Center") { index = .Some(i) }
+            }
+        }
+        index
+    }) ?? return .None
+    let layer = explorer_graph_id().child("graph").child("cards")
+    scene.rect_of(layer.child("header-$id").child("graph-node-$id"))
+}
+
+priv fn traversal_click(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,
+    frame:std.sync.Shared<ccn_desktop.Prepared>,box:ui.Rect,twice:bool) -> bool needs { ui.WindowHost } {
+    let x = box.x+box.w*0.5
+    let y = box.y+box.h*0.5
+    if box.w <= 0.0 || box.h <= 0.0 || x < 0.0 || x >= scene.vp().w || y < 0.0 || y >= scene.vp().h { return false }
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let start = std.perf.now_ns()
+    let count = if twice { 2u64 } else { 1u64 }
+    for i in 0..count {
+        let n = s.actions.len()
+        for kind in [ui.engine.EV_DOWN,ui.engine.EV_UP] {
+            if !sh.post_event(kind,0,(x*16.0).to_i32(),(y*16.0).to_i32()) { return false }
+        }
+        loop {
+            if std.perf.now_ns()-start > 3000000000 { return false }
+            let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+            s.now_ms = std.perf.now_ns()/1000000
+            if !sh.poll_inputs_with(8,mut ev,mut scene,mut s,ui.OutlineText {},
+                { state,mut v => draw_live(state,mut v,frame) },on_shell) { return false }
+            let matched = false
+            for j in n..s.actions.len() {
+                match s.actions[j] {
+                    .GraphInput(.Press(_,_,_)) | .GraphInput(.DoublePress(_)) | .Back | .Forward | .Project(.Overview) => matched = true
+                    _ => ()
+                }
+            }
+            if matched { break }
+        }
+    }
+    true
+}
+
+priv fn verify_project(mut sh:ui.Window,size:ui.Size,icons:ShellIcons) -> u8 needs { ui.WindowHost } {
+    let metrics = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 130
+    let s = Shell { icons }
+    let scene = ui.Scene.new<ShellMsg>(size.w,size.h)
+    let seed = ccn_desktop.desktop()
+    let scale = if sh.pixel_size().w.to_f32() > 1.5*size.w { 2u64 } else { 1u64 }
+    let frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:scale.to_f64(),now_ms:0 }
+    let _ = ccn_desktop.dispatch(mut seed,.Shell(.Constrain(frame.width)))
+    let start = ccn_desktop.publish(seed,frame,metrics)
+    start.with({ v => sync_shell(mut s,v) })
+    ccn_desktop.release_view(move start)
+    let bounds = graph_bounds(s,size.w,size.h)
+    let desk = ccn_desktop.traversal_desktop(graph_viewport(s,bounds,scale),frame.width) ?? return 131
+    let original = ccn_desktop.Camera {}
+    for stage in 0u64..7u64 {
+        let reader = ccn_desktop.publish(desk,frame,metrics)
+        defer ccn_desktop.release_view(move reader)
+        reader.with({ v =>
+            sync_shell(mut s,v)
+            let _ = update_drawing(mut s.drawing,.Standard,v,bounds,false)
+        })
+        if stage == 0 { original = reader.with({ v => v.camera }) }
+        if !ccn_desktop.traversal_check(desk,stage,original) { return 133+stage.to_u8() }
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,reader) })
+        reader.with({ v => graph_exclusions(mut s,scene,v) })
+        let _ = sh.present(mut scene,kind,false)
+        if stage == 6 { break }
+        let box = reader.with({ v => traversal_button(scene,v,stage) }) ?? return 140+stage.to_u8()
+        if !traversal_click(mut sh,mut scene,mut s,reader,box,stage >= 4) { return 146+stage.to_u8() }
+        apply_shell(mut s,mut desk)
+        if stage == 0 {
+            if !ccn_desktop.traversal_immediate(desk) { return 152 }
+            let deadline = ccn_desktop.graph_deadline(desk) ?? return 153
+            if !ccn_desktop.dispatch(mut desk,.GraphInput(.Tick(deadline))) { return 153 }
+        }
+        if (try ccn_desktop.traversal_layout(mut desk)).is_err() { return 154+stage.to_u8() }
+    }
+    0
+}

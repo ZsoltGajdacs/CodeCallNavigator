@@ -1,0 +1,111 @@
+namespace ccn_ui
+
+// Window-local host input uses sixteenths of a logical point. Resolve every
+// target from the mounted production controls, including virtualized rows.
+priv fn native_entry_click(sh:ui.Window,scene:ui.Scene<ShellMsg>,id:ui.Id) -> bool needs { ui.WindowHost } {
+    let r = scene.rect_of(id) ?? return false
+    let x = ((r.x+r.w*0.5)*16.0).to_i32()
+    let y = ((r.y+r.h*0.5)*16.0).to_i32()
+    sh.post_event(ui.engine.EV_MOVE,0,x,y) && sh.post_event(ui.engine.EV_DOWN,0,x,y) &&
+        sh.post_event(ui.engine.EV_UP,0,x,y)
+}
+
+priv fn native_entry_step(sh:ui.Window,scene:ui.Scene<ShellMsg>,mut s:Shell,step:u64,
+    view:std.sync.Shared<ccn_desktop.Prepared>) -> bool needs { ui.WindowHost } {
+    let modes = shell_scope_id(canvas_id()).child("connection-mode")
+    let footer = shell_floating_id(canvas_id()).child("footer-slot").child("floating-graph-controls").child("graph-footer")
+    let back = band_id().child("graph-toolbar").child("back")
+    let list = entry_scroll_id()
+    let last = list.child("open-overview-entry-start-163")
+    match step {
+        0 => native_entry_click(sh,scene,modes.index(1).child("action")),
+        1 => entry_active(s) && s.entries.tops.len() == 65 && scene.rect_of(last).is_none() &&
+            native_entry_click(sh,scene,footer.child("zoom").child("zoom-in")),
+        2 => {
+            if s.zoom != 125 { return false }
+            let r = scene.rect_of(list) ?? return false
+            sh.post_event(ui.engine.EV_MOVE,0,((r.x+r.w*0.5)*16.0).to_i32(),((r.y+r.h*0.5)*16.0).to_i32()) &&
+                sh.post_event(ui.engine.EV_SCROLL,0,0,-320000)
+        },
+        3 => true, // publish the newly visible range before activating it
+        4 => s.entries.first > 0 && s.entries.end == 64 && s.entries.y > 0.0 &&
+            view.with({ v => v.graph.with({ g => g.connection is .Some(page) &&
+                page.rows.len() == 64 && page.rows[63].preview.is_some() && page.rows[0].preview.is_none() }) }) &&
+            native_entry_click(sh,scene,last),
+        5 => s.controls.focused && s.selected == .Some("start-163") && s.route.name == "App.Run163" &&
+            s.route.handler == "Framework · App.Run163" &&
+            native_entry_click(sh,scene,back),
+        6 => entry_active(s) && s.zoom == 125 && s.entries.y > 0.0 &&
+            native_entry_click(sh,scene,modes.index(0).child("action")),
+        7 => {
+            let b = s.drawing.bounds
+            graph_pinch(mut s,b,b.x+b.w*0.5,b.y+b.h*0.5,1.2)
+            true
+        },
+        8 => {
+            // The center gutter stays clear of card titles after zoom.
+            let cam = view.with({ v => v.camera })
+            let x = ((s.drawing.bounds.x.to_f64()+cam.x+1024.0*cam.zoom)*16.0).to_i32()
+            let y = ((s.drawing.bounds.y.to_f64()+cam.y+480.0*cam.zoom)*16.0).to_i32()
+            sh.post_event(ui.engine.EV_MOVE,0,x,y) && sh.post_event(ui.engine.EV_DOWN,0,x,y) &&
+                sh.post_event(ui.engine.EV_MOVE,0,x+560,y+128) && sh.post_event(ui.engine.EV_UP,0,x+560,y+128)
+        },
+        9 => {
+            let cards = canvas_id().child("canvas-workspace").child("graph-canvas").child("graph").child("cards")
+            !entry_active(s) && native_entry_click(sh,scene,cards.child("entry-header-27").child("open"))
+        },
+        10 => s.controls.focused && s.selected == .Some("start-127") && s.route.name == "App.Run127" &&
+            native_entry_click(sh,scene,back),
+        _ => !s.controls.focused && !entry_active(s) && view.with({ v =>
+            v.graph.with({ g => g.connection is .Some(page) && page.canvas.overview && page.canvas.projection.nodes.len() == 64 })
+        }),
+    }
+}
+
+priv fn verify_native_entries(mut sh:ui.Window,width:f32,height:f32) -> u8 needs { ui.WindowHost } {
+    let desk = ccn_desktop.native_entry_desktop() ?? return 100
+    let s = Shell {}
+    let scene = ui.Scene.new<ShellMsg>(width,height)
+    let scale = if sh.pixel_size().w.to_f32() > 1.5*width { 2u64 } else { 1u64 }
+    let frame = ccn_desktop.Frame { width:width.to_f64(),height:height.to_f64(),scale:scale.to_f64(),now_ms:0 }
+    let text = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 101
+    let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(frame.width)))
+    let initial = ccn_desktop.publish(desk,frame,text)
+    initial.with({ v => sync_shell(mut s,v) })
+    ccn_desktop.release_view(move initial)
+    let bounds = graph_bounds(s,width,height)
+    if !ccn_desktop.dispatch(mut desk,.Canvas(.Viewport(graph_viewport(s,bounds,scale)))) { return 102 }
+    if !load_icons(mut sh,mut s,scale) { return 103 }
+    defer free_icons(mut sh,s.icons)
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let previous = ccn_desktop.Camera {}
+    let saved = ccn_desktop.Camera {}
+    for step in 0u64..12u64 {
+        if !ccn_desktop.native_entry_pump(mut desk) { return 104 }
+        let view = ccn_desktop.publish(desk,frame,text)
+        defer ccn_desktop.release_view(move view)
+        view.with({ v =>
+            sync_shell(mut s,v)
+            let _ = update_drawing(mut s.drawing,.Standard,v,bounds,false)
+        })
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,view) })
+        view.with({ v => graph_exclusions(mut s,scene,v) })
+        let _ = sh.present(mut scene,kind,false)
+        if entry_active(s) { place_entries(mut s,mut scene) }
+        let camera = view.with({ v => v.camera })
+        if step == 8 && std.f64.abs(camera.zoom-previous.zoom*1.2) > 0.00001 { return 106 }
+        if step == 9 {
+            if std.f64.abs(camera.x-previous.x-35.0) > 0.1 || std.f64.abs(camera.y-previous.y-8.0) > 0.1 { return 107 }
+            saved = camera
+        }
+        if step == 11 && (camera.x != saved.x || camera.y != saved.y || camera.zoom != saved.zoom) { return 108 }
+        previous = camera
+        if !native_entry_step(sh,scene,mut s,step,view) { return 110+step.to_u8() }
+        let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+        if !sh.poll_inputs_with(16,mut ev,mut scene,mut s,ui.OutlineText {},
+            { state,mut v => draw_live(state,mut v,view) },on_shell) { return 105 }
+        apply_shell(mut s,mut desk)
+    }
+    0
+}

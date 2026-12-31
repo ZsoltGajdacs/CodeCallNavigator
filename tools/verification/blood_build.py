@@ -419,7 +419,10 @@ if __name__ == '__main__':
         manifest.write_text(manifest.read_text().replace(
             '"ccn_system_dark"', '"ccn_system_dark", "ccn_probe_appearance", "ccn_probe_controls", "ccn_probe_shell", "ccn_probe_dialog"'
         ).replace('"appearance.m"', '"appearance.m", "ui_access.m"'))
-        from blood_controls_desktop_acceptance import retain
+        from blood_controls_desktop_acceptance import NATIVE_SOURCES, retain
+        for name in NATIVE_SOURCES:
+            package = name.split('_', 1)[0]
+            shutil.copyfile(ROOT / 'tools/verification' / name, workspace / package / name)
         probe = Path(os.environ['CARGO_TARGET_DIR']) / 'ui-controls'
         build_entry(workspace, 'ccn_ui.main', probe, scratch / 'stores/controls')
         retain(probe)

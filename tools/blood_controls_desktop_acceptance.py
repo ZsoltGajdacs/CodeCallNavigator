@@ -12,13 +12,16 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / 'target/verification/blood-controls'
 PROBE = CACHE / 'ui-controls'
 STAMP = CACHE / 'fingerprint'
+JOURNEYS = ('project', 'lookup', 'entries')
+FIXTURES = ('desktop_native_entries.blood', 'desktop_native_project.blood')
+NATIVE_SOURCES = FIXTURES + tuple(f'ui_native_{name}.blood' for name in JOURNEYS)
 
 
 def fingerprint(binary):
     digest = hashlib.sha256(binary.read_bytes())
     for directory in ('blood', 'blood/core', 'blood/desktop', 'blood/ui', 'tools/verification'):
         for path in sorted((ROOT / directory).iterdir()):
-            if path.is_file() and (directory != 'tools/verification' or path.name in
+            if path.is_file() and (directory != 'tools/verification' or path.name in NATIVE_SOURCES +
                                    ('ui_controls.blood', 'ui_shell_probe.blood', 'ui_access.m', 'blood_build.py')):
                 digest.update(str(path.relative_to(ROOT)).encode() + b'\0')
                 digest.update(hashlib.sha256(path.read_bytes()).digest())
@@ -39,14 +42,26 @@ def retain(binary):
 if __name__ == '__main__':
     if not PROBE.exists() or not STAMP.exists() or STAMP.read_text() != fingerprint(PROBE):
         raise SystemExit('Missing or outdated Blood controls probe. Rebuild with the original final selector.')
-    for mode, timeout in [('access', 45), ('shell', 90)]:
+    failures = []
+    for mode in ('access', 'shell', *JOURNEYS):
         status = desktop_status()
         if status != DesktopStatus.READY:
+            if failures:
+                raise SystemExit(', '.join(failures))
             print(DEFERRED_DESKTOP_EXITS[status])
             raise SystemExit(status)
         with tempfile.TemporaryDirectory(dir=CACHE) as temp:
             folder = Path(temp) / '例'
             folder.mkdir()
             env = dict(os.environ, CCN_PICKER_FIXTURE=str(folder.resolve()))
-            subprocess.run([PROBE, mode, ROOT / 'vendor/rune/crates/rune/assets'],
-                           timeout=timeout, check=True, env=env)
+            print(f'Blood desktop: {mode}', flush=True)
+            try:
+                result = subprocess.run([PROBE, mode, ROOT / 'vendor/rune/crates/rune/assets'],
+                                        timeout=90 if mode == 'shell' else 45, env=env)
+            except subprocess.TimeoutExpired:
+                failures.append(f'{mode} timed out')
+            else:
+                if result.returncode:
+                    failures.append(f'{mode} exited {result.returncode}')
+    if failures:
+        raise SystemExit(', '.join(failures))

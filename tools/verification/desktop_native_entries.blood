@@ -1,0 +1,85 @@
+namespace ccn_desktop
+
+// Staged only in the native window probe. The public CLI is tested separately.
+// Use the actual core catalog across two pages, including an uncalled non-root.
+priv fn native_entry_identity(entry:ccn_core.EntryPointDescriptor) -> EntryIdentity {
+    EntryIdentity { symbol:entry.symbol.clone(),name:entry.name.clone(),handler:entry.handler.clone(),
+        kind:if entry.kind == .Framework { "framework" } else { "application_start" },routes:entry.routes.clone() }
+}
+
+pub fn native_entry_desktop() -> Option<Desktop> {
+    let starts = Vec.new<str>()
+    let data = ccn_core.GraphData {}
+    for i in 100u64..164u64 {
+        if i < 163 { starts.push("start-$i") }
+        data.nodes.push(ccn_core.Node { id:"start-$i", label:"Run$i", container:"App" })
+    }
+    data.nodes.push(ccn_core.Node { id:"unused",label:"Unused" })
+    data.entry_points = .Some(ccn_core.EntryPoints { application_starts:move starts,framework_entries:["start-163"],candidates:["unused"] })
+    let graph = ccn_core.graph_index(move data) ?? return .None
+    let descriptor = descriptor_for("/sample",[],.Some(ccn_core.graph_digest("entries"))) ?? return .None
+    let desk = desktop()
+    if !begin_open(mut desk,descriptor.project) { return .None }
+    let loaded = Loaded { descriptor,inventory:navigation_inventory(graph),graph }
+    let ticket = desk.ticket
+    if !adopt(mut desk,ticket,move loaded) || !dispatch(mut desk,.Navigate(.EntryPoints)) { return .None }
+    let _ = dispatch(mut desk,.Canvas(.Reduced(true)))
+    .Some(move desk)
+}
+
+priv fn native_entry_page(graph:ccn_core.GraphIndex,descriptor:Descriptor,req:ConnectionRequest)
+    -> ConnectionPage fails { ClientError } {
+    let filter = ccn_core.Filter {}
+    if req.navigation.entry_point is .Some(symbol) {
+        let focused = ccn_core.entry_focus(graph,symbol,1,[],filter) ?? fail protocol("Entry focus")
+        let root = focused ?? fail protocol("Missing root")
+        let focus = EntryFocus { entry:native_entry_identity(root.entry),members:[],edges:[],omitted_nodes:0,omitted_edges:0 }
+        return ConnectionPage { canvas:entry_focus_canvas(graph,focus)? }
+    }
+    if !req.navigation.entries.listing {
+        let result = ccn_core.entry_overview(graph,.None,filter) ?? fail protocol("Entry overview")
+        let overview = EntryOverview { metadata_available:true,entries:[],snapshot_nodes:result.snapshot_nodes,snapshot_edges:[] }
+        for item in result.entries { overview.entries.push(native_entry_identity(item)) }
+        if overview.entries.len() != 64 { fail protocol("Unexpected entry inventory") }
+        let canvas = entry_overview_canvas(graph,overview)?
+        canvas.overview = true
+        return ConnectionPage { canvas }
+    }
+    let catalog = EntryCatalogCache { descriptor:descriptor.clone(),filter:"{}" }
+    for start in [0u64,50u64] {
+        let batch = ccn_core.entry_catalog(graph,start,50,filter) ?? fail protocol("Entry catalog")
+        if batch.total_rows != 64 || batch.more != (start == 0) { fail protocol("Entry paging") }
+        for item in batch.rows {
+            catalog.rows.push(EntryRow { entry:native_entry_identity(item.entry),classes:[],omitted_classes:0,omitted_edges:0 })
+        }
+    }
+    let page = entry_catalog_page(graph,catalog,req.first,req.count,{ => false })?
+    for i in 0..page.rows.len() {
+        if page.rows[i].preview.take() is .Some(value) {
+            let canvas = value
+            canvas.entry = true
+            arrange_connection(mut canvas,.None,1,1.0)?
+            page.rows[i].preview = .Some(move canvas)
+        }
+    }
+    page
+}
+
+// Fixed coordinates isolate native hit delivery from Graphviz and subprocess timing.
+pub fn native_entry_pump(mut desk:Desktop) -> bool {
+    if desk.connection.is_some() { return true }
+    let .Some(snapshot) = desk.loaded else { return false }
+    let page = native_entry_page(snapshot.graph,snapshot.descriptor,connection_request(desk)) ?? return false
+    page.canvas.entry = true
+    let overview = page.canvas.overview
+    let world = WorldGeometry {}
+    if overview { world.size = LayoutSize { width:2048.0,height:960.0 } }
+    for i in 0..page.canvas.projection.nodes.len() {
+        world.cards.push(Rect { x:16.0+(i%8).to_f64()*256.0,y:18.0+(i/8).to_f64()*120.0,width:224.0,height:84.0 })
+    }
+    let scene = projected_scene(page.canvas.projection,move world,[],overview)
+    adopt_connections(mut desk,move page)
+    install_scene(mut desk,move scene)
+    desk.revision += 1
+    desk.connection.is_some()
+}

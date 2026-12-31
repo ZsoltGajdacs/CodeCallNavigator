@@ -175,6 +175,20 @@ fn single_click_walks_both_sides_and_restores_previous_selection_and_camera() {
     click(&mut runtime, "forward");
     assert_eq!(runtime.state.selected(), Some(2));
     centered(&runtime, 2);
+
+    // Mirror the retained Blood window journey through both hierarchy levels.
+    click(&mut runtime, "overview");
+    frames(&mut runtime, 3);
+    assert_eq!(runtime.state.graph_view.nodes.len(), 1);
+    classes(&mut runtime);
+    assert_eq!(runtime.state.graph_view.nodes.len(), 4);
+    let key = node_control(&runtime, "Center");
+    double_click(&mut runtime, &key);
+    assert!(matches!(
+        runtime.state.nav.focus_target,
+        Some(FocusTarget::ClassMethods(_))
+    ));
+    assert_eq!(runtime.state.graph_view.focus_keys.len(), 16);
 }
 
 #[test]

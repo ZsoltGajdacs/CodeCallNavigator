@@ -97,7 +97,11 @@ class RepositoryPolicyTests(unittest.TestCase):
         self.assertTrue(report['final_verification_required'])
         self.assertEqual(report['selected']['tests'], [])
         gates = [g for g in self.inventory['gates'] if g.get('requires_desktop') and g['component'] != 'native-ui']
-        for path in ('blood/ui/choices.blood', 'blood/package.lock'):
+        from blood_controls_desktop_acceptance import NATIVE_SOURCES
+        sources = [f'tools/verification/{name}' for name in NATIVE_SOURCES]
+        for path in sources:
+            self.assertFalse(self.selection(path).full, path)
+        for path in ('blood/ui/choices.blood', 'blood/package.lock', *sources):
             changed = replace(context, decision=self.selection(path))
             retry = build_steps(verify, changed, ROOT / 'target/verification/PLAN')
             probe = 'acceptance-gate-blood_controls_desktop_acceptance'
