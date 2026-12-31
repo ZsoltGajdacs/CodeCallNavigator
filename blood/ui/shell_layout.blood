@@ -16,8 +16,12 @@ priv fn shell_keys(mut v:ui.View<ShellMsg>) {
 }
 
 priv fn draw_shell(s:Shell,mut v:ui.View<ShellMsg>) {
+    draw_workspace(s,mut v,{ mut canvas => })
+}
+
+priv fn draw_workspace(s:Shell,mut v:ui.View<ShellMsg>,body:|mut ui.View<ShellMsg>| -> ()) {
     let p = palette(s.dark)
-    let paper = v.style(ui.Style { bg:.Some(ink(p.bg_base)),clip_children:true })
+    let paper = v.style(ui.Style { bg:if s.graph { .None } else { .Some(ink(p.bg_base)) },clip_children:true })
     v.stack("root",ui.Box { style:paper,h:.Fill }) { mut v =>
         shell_keys(mut v)
         v.col("application",ui.Box.fill()) { mut v =>
@@ -26,7 +30,7 @@ priv fn draw_shell(s:Shell,mut v:ui.View<ShellMsg>) {
             v.stack("split",ui.Box.fill()) { mut v =>
                 v.row("panes",ui.Box.fill()) { mut v =>
                     if s.files > 0.0 { files_pane(s,mut v,p) }
-                    v.stack("canvas",ui.Box.fill()) { mut v => shell_canvas(s,mut v) }
+                    v.stack("canvas",ui.Box.fill()) { mut v => shell_canvas(s,mut v,body) }
                     if s.inspector > 0.0 { inspector_pane(s,mut v,p) }
                 }
                 split_grip(s,mut v,true)
@@ -58,7 +62,7 @@ priv fn split_grip(s:Shell,mut v:ui.View<ShellMsg>,files:bool) {
 }
 
 priv fn files_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
-    let clip = v.style(ui.Style { clip_children:true })
+    let clip = v.style(ui.Style { bg:.Some(ink(p.bg_base)),clip_children:true })
     v.col("drawer",ui.Box { w:ui.Sizing.fixed(s.files),h:.Fill,style:clip }) { mut v =>
         pane_header(s,mut v,true)
         v.col("drawer-scroll",ui.Box { h:.Fill,gap:16.0,pad:ui.Insets.all(SPACE) }) { mut v =>
@@ -81,7 +85,7 @@ priv fn files_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
 }
 
 priv fn inspector_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
-    let clip = v.style(ui.Style { clip_children:true })
+    let clip = v.style(ui.Style { bg:.Some(ink(p.bg_base)),clip_children:true })
     v.col("inspector",ui.Box { w:ui.Sizing.fixed(s.inspector),h:.Fill,style:clip }) { mut v =>
         pane_header(s,mut v,false)
         v.scroll("inspector-scroll",ui.Box { h:.Fill,gap:12.0,pad:ui.Insets.all(16.0) }) { mut v =>

@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-30T23:02:59Z'
+updated_date: '2026-12-31T09:46:43Z'
 ---
 ## TASK-151 workspace
 
@@ -148,3 +148,9 @@ Run the native substitution check on every candidate. Test zero-drop traces per 
 Use direct opt-in from Analysis details as in Rune. Dispatch against the painted desktop revision and reject consent following another queued command that could retarget it. Keep authorization in the current session. A target or project change revokes it. Attempt cancellation leaves the observer active. Manual work waits for monitor retirement and can be cancelled separately. Never authorize analysis from a retry of passive verification.
 
 Blood 0.0.28 text boxes wrap the diagnostic paths. The current row selection and Cmd-C shortcut copy whole entries. Replace this behavior with selectable read-only wrapped text when the SDK supports range selection without editing, preserving keyboard copy and the independent full-report action. Exercise Unicode paths, quote escaping, nested scrolling, omissions and refresh while selected. Generic non-capability transport errors use the fallback label because the observer has no separate error-origin field.
+
+## TASK-200 · Canvas input and compositing
+
+Blood 0.0.28 masked input handles capture, cancellation and nested scrolling. Host wheel flags distinguish momentum, notch and page events. AppKit supplies magnification and the native double-click interval. Remove these bridges when the SDK exposes equivalent window-scoped events and timing. Require the same anchor, click deadline, held second press, nested scroll, overlay exclusion, blur and drag cancellation tests before switching. Linux has no native pinch support.
+
+The Metal pass needs transparent ancestors only over its canvas. Paint the side panes explicitly and give method and badge buttons clear surfaces. An initial capture exposed transparent side panes and unreadable dark-on-dark method rows in light mode. Regression samples in canvas_gpu_performance.rs now check those pane and method surfaces plus grey, purple and amber links. Mac changes-fiscandz passed at both scales. The dense graph-only Metal median/p95 was 4.76/5.29 ms at 1× and 5.02/8.33 ms at 2× over 30 measured frames. These are offscreen GPU completion times. The five assembled workspace frames are correctness captures outside timing. Repeat under a live window in TASK-209.

@@ -6,6 +6,9 @@ pub enum Theme { System, Light, Dark }
 pub struct GraphView {
     projection: Option<Projection>
     connection: Option<ConnectionPage>
+    emphasis: GraphEmphasis = GraphEmphasis {}
+    selected_label: str = ""
+    selected_container: str = ""
 }
 pub struct WorldView {
     keys: Vec<str>
@@ -39,6 +42,9 @@ pub struct Prepared {
     flow: std.sync.Shared<FlowView>
     comparison: std.sync.Shared<ComparisonView>
     priv stamps: ViewStamps
+    priv group_key: Option<str>
+    priv connection_key: Option<str>
+    priv connector_key: Option<u64>
     reused: Reuse
     viewport: Viewport
     visible: std.sync.Shared<VisibleScene>
@@ -92,7 +98,38 @@ priv fn heading_role(desk: Desktop) -> Role {
 priv fn graph_view(desk: Desktop) -> GraphView {
     let connection = if desk.connection.is_some() { desk.connection.clone() } else { desk.canvas.previous_connection.clone() }
     let projection = if desk.projection.is_some() { desk.projection.clone() } else { desk.canvas.previous.clone() }
-    GraphView { projection, connection }
+    let connector = selected_connector(desk)
+    let emphasis = if connection is .Some(page) { connection_emphasis(page.canvas,connector) }
+        else if projection is .Some(view) { projection_emphasis(view,connector) }
+        else { GraphEmphasis {} }
+    let graph = GraphView { projection, connection, emphasis }
+    if desk.selection is .Some(symbol) && desk.loaded is .Some(snapshot) &&
+        ccn_core.node_index(snapshot.graph,symbol) is .Some(index) {
+        let node = snapshot.graph.data.nodes[index.to_u64()]
+        graph.selected_label = node.label.clone()
+        graph.selected_container = node.container.clone()
+    }
+    graph
+}
+
+priv fn same_focus(desk: Desktop, graph: GraphView) -> bool {
+    if graph.connection is .Some(old) {
+        if desk.connection is .Some(page) { return old.canvas.projection.focus_keys == page.canvas.projection.focus_keys }
+        return desk.canvas.previous_connection is .Some(page) &&
+            old.canvas.projection.focus_keys == page.canvas.projection.focus_keys
+    }
+    if graph.projection is .Some(old) {
+        if desk.projection is .Some(page) { return old.focus_keys == page.focus_keys }
+        return desk.canvas.previous is .Some(page) && old.focus_keys == page.focus_keys
+    }
+    desk.connection.is_none() && desk.projection.is_none() &&
+        desk.canvas.previous_connection.is_none() && desk.canvas.previous.is_none()
+}
+
+priv fn same_emphasis(desk: Desktop, prior: Prepared) -> bool {
+    desk.selection == prior.selection && selected_group(desk) == prior.group_key &&
+        desk.connections.selected == prior.connection_key && selected_connector(desk) == prior.connector_key &&
+        prior.graph.with({ graph => same_focus(desk,graph) })
 }
 
 priv fn world_view(state: CanvasState) -> WorldView {
@@ -133,6 +170,7 @@ priv fn assemble_view(desk: Desktop, frame: Frame, metrics: TextMetrics, reused:
     nav.selection = desk.selection.clone()
     nav.camera = desk.camera
     std.sync.Shared.new(Prepared { graph, world, panels, flow, comparison, reused, stamps:view_stamps(desk),
+        group_key:selected_group(desk), connection_key:desk.connections.selected.clone(), connector_key:selected_connector(desk),
         viewport:desk.canvas.view, visible, paint_offset:Point { x:desk.camera.x-desk.canvas.paint_origin.x, y:desk.camera.y-desk.canvas.paint_origin.y }, active:motion_active(desk.canvas.motion),
         pending:desk.canvas.pending, theme:desk.theme, shell:shell_view(desk), hover:current_hover(desk),
         projection_error: desk.projection_error.clone(), grouping: desk.grouping,
@@ -164,7 +202,8 @@ pub fn republish(desk: Desktop, frame: Frame, metrics: TextMetrics,
     let reuse = prior.with({ v =>
         if desk.epoch != v.epoch || desk.project != v.project || desk.generation != v.generation ||
             desk.revision < v.revision { return Reuse {} }
-        Reuse { paint:now.paint == v.stamps.paint && now.world == v.stamps.world, graph:now.graph == v.stamps.graph,
+        Reuse { paint:now.paint == v.stamps.paint && now.world == v.stamps.world,
+            graph:now.graph == v.stamps.graph && same_emphasis(desk,v),
             world:now.world == v.stamps.world,
             panels:now.panels == v.stamps.panels,
             flow:now.flow == v.stamps.flow,

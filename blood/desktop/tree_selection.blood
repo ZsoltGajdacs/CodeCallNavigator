@@ -73,7 +73,7 @@ priv fn tree_highlight(mut state: TreeState, files: [str]) {
 // completion with the same selection and file set must not undo the click.
 priv fn explorer_selection(mut desk: Desktop) {
     if desk.tree.root.is_empty() { return }
-    let visual: Option<str> = if desk.here.mode == .Project { .None } else { desk.connections.selected.clone() }
+    let visual: Option<str> = if desk.here.mode == .Project { selected_group(desk) } else { desk.connections.selected.clone() }
     let files = tree_selected_files(desk,visual)
     let token = TreeSelection { epoch: desk.epoch, visual, member: desk.selection.clone(),
         focus: desk.navigation.focus_target.clone(), files }

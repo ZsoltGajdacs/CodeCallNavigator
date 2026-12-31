@@ -136,6 +136,9 @@ priv fn scene_dashes(mut visible: VisibleScene, edge: u64, a: Point, b: Point,
 
 priv fn scene_paint(mut visible: VisibleScene, edge: u64, route: SceneRoute, camera: Camera, clip: Rect,
     dashed: bool, detail: f64) {
+    // An outgoing hidden path bypasses the index. A tiny loop may
+    // flatten to a point while retaining a valid arrow tangent.
+    if route.points.is_empty() { return }
     let before = visible.strokes.len()
     for i in 1..route.points.len() {
         let a = scene_pan(route.points[i-1],camera)

@@ -1,0 +1,52 @@
+namespace ccn_ui
+
+priv fn within_example(s:Shell,mut v:ui.View<ShellMsg>) {
+    v.stack("root",ui.Box { h:.Fill }) { mut v =>
+        let rows = [ccn_desktop.RelationCount { kind:.Call,resolution:.Direct,count:2 },
+            ccn_desktop.RelationCount { kind:.Call,resolution:.Possible,count:3 }]
+        if s.graph {
+            within_trigger(mut v,palette(s.dark),0,"Example",rows,ui.Rect { x:20.0,y:20.0,w:248.0,h:118.0 },1.0,1.0)
+        }
+        if s.popup != .None { popup_layer(s,mut v) }
+    }
+}
+
+test "class details group possible and virtual calls and retain non-call relationship kinds" {
+    let summary = within_summary(2,"Worker",[
+        ccn_desktop.RelationCount { kind:.Call,resolution:.Direct,count:1 },
+        ccn_desktop.RelationCount { kind:.Call,resolution:.Possible,count:2 },
+        ccn_desktop.RelationCount { kind:.Call,resolution:.VirtualDispatch,count:4 },
+        ccn_desktop.RelationCount { kind:.FunctionReference,resolution:.Direct,count:3 },
+        ccn_desktop.RelationCount { kind:.FunctionReference,resolution:.Other,count:2 },
+        ccn_desktop.RelationCount { kind:.FrameworkLifecycle,resolution:.Other,count:7 },
+        ccn_desktop.RelationCount { kind:.HttpNavigation,resolution:.Direct,count:8 },
+        ccn_desktop.RelationCount { kind:.Other,resolution:.Direct,count:9 }])
+    assert summary.total == 36 && summary.counts == [1,6,5,7,8,9]
+    assert within_summary(0,"",[]).total == 0
+}
+
+test "class badge opens an anchored accessible breakdown and dismisses on close or missing card" {
+    let s = Shell { graph:true }
+    let scene = ui.Scene.open<ShellMsg>(128,720.0,440.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},within_example)
+    let id = within_id(ui.key("root"),0)
+    assert scene.a11y.speak(id).contains("5 relationships within Example")
+    assert scene.rect_of(id) is .Some(r) && r.y == 100.0 && r.h == 26.0
+    scene.input_with(mut s,.Activate { id },within_example,on_shell)
+    place_popup(mut s,mut scene)
+    assert s.popup == .Within && s.return_focus == id && s.within.total == 5
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},within_example)
+    let panel = within_panel_id()
+    assert scene.rect_of(panel) is .Some(b) && b.x > s.anchor.x+s.anchor.w
+    scene.input_with(mut s,.Activate { id:panel.child("close") },within_example,on_shell)
+    assert s.popup == .None
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},within_example)
+    scene.input_with(mut s,.Activate { id },within_example,on_shell)
+    assert s.popup == .Within
+    s.graph = false
+    scene.invalidate()
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},within_example)
+    place_popup(mut s,mut scene)
+    assert s.popup == .None
+}

@@ -87,7 +87,7 @@ priv fn card_anchors(v:ui.View<u64>,fixture:ccn_desktop.RenderFixture,encoded:[L
     n == v.decl.paint_texts.len()
 }
 
-priv fn switch_graph(mut drawing:Drawing,fonts:str,scale:u64) -> u8 needs { ui.WindowHost,GraphMetal } {
+priv fn switch_graph(mut drawing:Drawing,fonts:str,scale:u64,captures:str) -> u8 needs { ui.WindowHost,GraphMetal } {
     if !drawing.fixture.freeze(scale) { return 31 }
     let mode = ui.SurfaceMode.Headless { scale:if scale == 1 { .Scale1x } else { .Retina2x } }
     let sh = ui.Window.open(1900.0,1100.0,"Swap",.Dark,mode)
@@ -116,7 +116,9 @@ priv fn switch_graph(mut drawing:Drawing,fonts:str,scale:u64) -> u8 needs { ui.W
         if !close_renderer(mut renderer) { return 42 }
         if renderer.handle != 0 || !renderer.batch.data.is_empty() || renderer.backend != .Standard { return 42 }
     }
-    if drawing.fixture.release() { 0 } else { 43 }
+    if !drawing.fixture.release() { return 43 }
+    if captures.is_empty() { return 0 }
+    workspace_captures(mut sh,scale,captures)
 }
 
 test "substitution rejects a displaced label or a changed camera on the actual view" {
@@ -138,4 +140,106 @@ test "substitution rejects a displaced label or a changed camera on the actual v
     assert card_anchors(v,drawing.fixture)
     drawing.fixture.camera.y += 1.0
     assert !card_anchors(v,drawing.fixture)
+}
+
+test "the workspace places the method list above the canvas and keeps member activation distinct from panning" {
+    let desk = ccn_desktop.desktop()
+    assert ccn_desktop.dispatch(mut desk,.Canvas(.Viewport(ccn_desktop.Viewport { width:900.0,height:810.0 })))
+    ccn_desktop.workspace_graph(mut desk,false)
+    let frame = ccn_desktop.Frame { width:1420.0,height:900.0,scale:1.0,now_ms:0 }
+    let view = ccn_desktop.publish(desk,frame,ccn_desktop.TextMetrics { width:100.0,ascent:12.0,descent:3.0 })
+    defer ccn_desktop.release_view(move view)
+    let s = Shell {}
+    view.with({ f =>
+        sync_shell(mut s,f)
+        let bounds = graph_bounds(s,1420.0,900.0)
+        assert update_drawing(mut s.drawing,.Standard,f,bounds,false)
+    })
+    assert s.graph && s.drawing.styles.len() == 3
+    let scene = ui.Scene.open<ShellMsg>(1024,1420.0,900.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},{ state,mut v => draw_live(state,mut v,view) })
+    view.with({ f => graph_exclusions(mut s,scene,f) })
+    let canvas = canvas_id().child("canvas-workspace").child("graph-canvas")
+    let layer = canvas.child("graph").child("cards")
+    let id = layer.child("methods-orders").child("members")
+    let .Some(box) = scene.rect_of(id) else { assert false; return }
+    let x = box.x+12.0
+    let y = box.y+12.0
+    assert !graph_free(s,x,y)
+    let row = id.child("rows").child("member-0")
+    let .Some(before) = scene.rect_of(row) else { assert false; return }
+    scene.input_with(mut s,.Wheel { x,y,dy:72.0,precise:true },{ state,mut v => draw_live(state,mut v,view) },on_shell)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},{ state,mut v => draw_live(state,mut v,view) })
+    let .Some(after) = scene.rect_of(row) else { assert false; return }
+    assert after.y < before.y && s.actions.is_empty()
+    let .Some(target) = scene.rect_of(id.child("rows").child("member-5")) else { assert false; return }
+    let cy = target.y+target.h*0.5
+    scene.input_with(mut s,.Down { x,y:cy },{ state,mut v => draw_live(state,mut v,view) },on_shell)
+    scene.input_with(mut s,.Up { x,y:cy },{ state,mut v => draw_live(state,mut v,view) },on_shell)
+    assert s.actions.len() == 1 && s.actions[0] is .GraphInput(.Method(5))
+}
+
+// The replay checks isolated primitives. These extra native frames cover the
+// workspace clip, transparent ancestors and controls above a moving graph.
+priv fn workspace_captures(mut sh:ui.Window,scale:u64,path:str) -> u8 needs { ui.WindowHost,GraphMetal } {
+    let desk = ccn_desktop.desktop()
+    let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(1900.0)))
+    let frame = ccn_desktop.Frame { width:1900.0,height:1100.0,scale:scale.to_f64(),now_ms:0 }
+    let text = ccn_desktop.TextMetrics { width:100.0,ascent:12.0,descent:3.0 }
+    let s = Shell {}
+    let first = ccn_desktop.publish(desk,frame,text)
+    first.with({ f => sync_shell(mut s,f) })
+    ccn_desktop.release_view(move first)
+    let bounds = graph_bounds(s,1900.0,1100.0)
+    let size = graph_viewport(s,bounds,scale)
+    if !ccn_desktop.dispatch(mut desk,.Canvas(.Viewport(size))) { return 44 }
+    ccn_desktop.workspace_graph(mut desk,false)
+    let scene = ui.Scene.new<ShellMsg>(1900.0,1100.0)
+    let renderer = open_renderer(sh.host_handle(),.Metal)
+    defer dispose_renderer(mut renderer)
+    defer free_icons(mut sh,s.icons)
+    let previous = ccn_desktop.Camera {}
+    for stage in ["fit","reading","drag","transition","reduced"] {
+        if stage == "reading" {
+            s.dark = true
+            let _ = on_shell(mut s,.Zoom(true),ui.Cmds.new<ShellMsg>())
+            apply_shell(mut s,mut desk)
+        }
+        if stage == "drag" {
+            if !ccn_desktop.dispatch(mut desk,.Canvas(.BeginDrag)) ||
+                !ccn_desktop.dispatch(mut desk,.Canvas(.Drag(ccn_desktop.Point { x:48.0,y:-16.0 }))) { return 45 }
+        }
+        if stage == "transition" {
+            let _ = ccn_desktop.dispatch(mut desk,.Canvas(.EndDrag(false)))
+            ccn_desktop.workspace_graph(mut desk,true)
+            if !ccn_desktop.dispatch(mut desk,.Canvas(.Tick(32))) { return 46 }
+        }
+        if stage == "reduced" { motion_preference(mut s,mut scene,mut desk,true) }
+        let view = ccn_desktop.publish(desk,frame,text)
+        defer ccn_desktop.release_view(move view)
+        view.with({ f =>
+            sync_shell(mut s,f)
+            prepare_graph(mut s.drawing,mut renderer,f,bounds,s.dark)
+        })
+        let cam = view.with({ f => f.camera })
+        let target = view.with({ f => f.world.with({ w => w.geometry.cards[1].x }) })
+        if stage == "reading" && cam.zoom <= previous.zoom { return 51 }
+        if stage == "drag" && (cam.x != previous.x+48.0 || cam.y != previous.y-16.0) { return 52 }
+        if stage == "transition" && (target <= 360.0 || target >= 440.0) { return 53 }
+        if stage == "reduced" && target != 440.0 { return 54 }
+        previous = cam
+        if s.drawing.backend != .Metal || !load_icons(mut sh,mut s,scale) { return 47 }
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,view) })
+        let _ = sh.present_offscreen(mut scene,kind,false)
+        view.with({ f => graph_exclusions(mut s,scene,f) })
+        if s.gesture.blocked.len() < 3 || scene.slab.v.decl.paint_texts.len() < 8 ||
+            !view.with({ f => f.active == (stage == "transition") && f.visible.with({ visible =>
+                visible.cards.len() == 4 && visible.arrows.len() == (if stage == "transition" { 6 } else { 3 }) &&
+                GraphMetal.count(renderer.handle) == visible.strokes.len()+visible.arrows.len()
+            }) }) { return 48 }
+        if !sh.screenshot("$path/workspace-$stage.png") { return 49 }
+    }
+    if close_renderer(mut renderer) { 0 } else { 50 }
 }

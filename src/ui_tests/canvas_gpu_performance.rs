@@ -384,6 +384,27 @@ fn compare_blood(name: &str, scale: f32, rune: Option<(GraphInput, Image)>) -> a
             );
         }
         let renderer = backend.name();
+        if name == "dense" && backend == Backend::Standard {
+            for stage in ["fit", "reading", "drag", "transition", "reduced"] {
+                let capture = temp.path().join(format!("workspace-{stage}.png"));
+                let frame = Image::read_png(&capture).map_err(anyhow::Error::msg)?;
+                anyhow::ensure!(
+                    frame.width == (1900.0 * scale) as u32
+                        && frame.height == (1100.0 * scale) as u32,
+                    "Unexpected workspace size at {stage}"
+                );
+                if stage == "fit" {
+                    check_workspace_edges(&frame, scale as usize)?;
+                }
+                if let Some(dir) = std::env::var_os("CODECALLNAVIGATOR_FIDELITY_CAPTURES") {
+                    std::fs::create_dir_all(&dir)?;
+                    std::fs::copy(
+                        capture,
+                        Path::new(&dir).join(format!("workspace-{stage}-{scale}x.png")),
+                    )?;
+                }
+            }
+        }
         let capture = temp.path().join(format!("{renderer}.png"));
         let full = Image::read_png(&capture).map_err(anyhow::Error::msg)?;
         let crop = scene.crop(
@@ -403,6 +424,54 @@ fn compare_blood(name: &str, scale: f32, rune: Option<(GraphInput, Image)>) -> a
         };
         report_blood(name, scale, scene, backend, frames, pixels)?;
     }
+    Ok(())
+}
+
+// At Fit the 720pt fixture is centered on x=940 with zoom 1.2. The
+// empty strip between the source and targets contains only the three
+// connectors. A successful upload alone cannot detect an opaque parent.
+fn check_workspace_edges(image: &Image, scale: usize) -> anyhow::Result<()> {
+    // Sample the empty panes and the trailing whitespace in a method row.
+    // These surfaces must cover the transparent Metal viewport in light mode.
+    for (x, y, expected) in [
+        (140, 540, [250, 249, 247]),
+        (1750, 540, [250, 249, 247]),
+        (793, 384, [243, 242, 239]),
+    ] {
+        let start = (y * image.width as usize + x) * scale * 3;
+        let actual = &image.rgb[start..start + 3];
+        anyhow::ensure!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(&a, b)| a.abs_diff(b) <= 2),
+            "Wrong light workspace surface at ({x}, {y}) at {scale}x: {actual:?}"
+        );
+    }
+    let mut direct = 0;
+    let mut reference = 0;
+    let mut uncertain = 0;
+    for y in 300 * scale..700 * scale {
+        for x in 841 * scale..934 * scale {
+            let at = (y * image.width as usize + x) * 3;
+            let [r, g, b] = image.rgb[at..at + 3] else {
+                unreachable!()
+            };
+            if y < 470 * scale && r < 225 && r.abs_diff(b) < 25 {
+                direct += 1;
+            }
+            if b.saturating_sub(g) > 30 && b > r {
+                reference += 1;
+            }
+            if r.saturating_sub(b) > 40 && r > g {
+                uncertain += 1;
+            }
+        }
+    }
+    anyhow::ensure!(
+        direct >= 10 && reference >= 10 && uncertain >= 10,
+        "Workspace connector pixels at {scale}x: direct {direct}, reference {reference}, uncertain {uncertain}"
+    );
     Ok(())
 }
 
@@ -505,7 +574,11 @@ fn check_trace(name: &str, scale: f32, backend: Backend, diagnostic: &str) -> an
         traced
             == [
                 10 + 30 + 2,
-                if backend == Backend::Standard { 5 } else { 0 }
+                match (backend, name) {
+                    (Backend::Standard, "dense") => 10,
+                    (Backend::Standard, _) => 5,
+                    _ => 0,
+                }
             ]
             && glyphs[0] > 0
             && (traced[1] == 0 || glyphs[1] > 0),

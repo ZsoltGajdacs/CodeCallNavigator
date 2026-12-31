@@ -1,0 +1,139 @@
+namespace ccn_desktop
+
+priv fn gesture_example() -> Desktop fails { ClientError } {
+    let desk = selection_example()?
+    assert dispatch(mut desk,.Canvas(.Viewport(Viewport { width:800.0,height:500.0 })))
+    assert dispatch(mut desk,.Canvas(.Reduced(true)))
+    let page = Projection { nodes:[Card { key:"a",member:.Some(1) },Card { key:"z",member:.Some(0) }],
+        edges:[Connector { source:0,target:1,count:5 }] }
+    install_scene(mut desk,owner_scene_fixture())
+    desk.projection = .Some(move page)
+    desk
+}
+
+test "project press inspects immediately and focuses only at the deadline with pre-press history" {
+    let desk = gesture_example()?
+    let p = screen_point(desk.camera,map_p(44.0,45.0))
+    let scale = desk.camera.zoom
+    assert dispatch(mut desk,.GraphInput(.Press(p,100,450)))
+    assert desk.selection == .Some("a") && desk.past.is_empty() && !desk.canvas.pending
+    assert graph_deadline(desk) == .Some(550)
+    assert !dispatch(mut desk,.GraphInput(.Tick(549)))
+    assert dispatch(mut desk,.GraphInput(.Tick(550)))
+    assert desk.here.focus == .Some("a") && desk.navigation.focus_target == .Some(.Method("a"))
+    assert desk.past.len() == 1 && desk.canvas.pending && graph_deadline(desk).is_none()
+    assert !dispatch(mut desk,.GraphInput(.Tick(800)))
+    let next = owner_scene_fixture()
+    next.focus = .Some(next.world.cards[1])
+    install_scene(mut desk,move next)
+    let middle = screen_point(desk.camera,map_p(440.0,58.0))
+    assert std.f64.abs(middle.x-400.0) < 0.001 && desk.camera.zoom == scale
+    assert dispatch(mut desk,.Back)
+    assert desk.selection.is_none() && desk.here.focus.is_none() && desk.past.is_empty()
+}
+
+test "double press drills a visible class or project once and does not focus a stale delayed card" {
+    for group in [Grouping.Class,.Project] {
+        let desk = gesture_example()?
+        let graph = grouped_fixture() ?? fail protocol("Fixture unavailable")
+        let page = selection_page(graph,grouped_selection(graph),default_navigation(),group,Map.new())?
+        let key = page.nodes[0].key.clone()
+        let scene = owner_scene_fixture()
+        scene.keys[0] = key.clone()
+        install_scene(mut desk,move scene)
+        desk.projection = .Some(move page)
+        let p = screen_point(desk.camera,map_p(55.0,50.0))
+        assert dispatch(mut desk,.GraphInput(.Press(p,100,500)))
+        assert selected_group(desk) == .Some(key.clone()) && desk.selection.is_none()
+        assert dispatch(mut desk,.GraphInput(.Press(p,120,500)))
+        assert dispatch(mut desk,.GraphInput(.DoublePress(p)))
+        let expected:SavedFocus = if group == .Class { .ClassMethods(key.clone()) } else { .GroupChildren(key.clone()) }
+        assert desk.navigation.focus_target == .Some(expected) && desk.past.len() == 1
+        assert graph_deadline(desk).is_none() && !dispatch(mut desk,.GraphInput(.Tick(700)))
+        assert !dispatch(mut desk,.GraphInput(.Press(p,800,550)))
+    }
+}
+
+test "edge selection interrupts pending focus and never survives projection replacement" {
+    let desk = gesture_example()?
+    let a = screen_point(desk.camera,map_p(60.0,50.0))
+    let edge = screen_point(desk.camera,map_p(290.0,58.0))
+    assert dispatch(mut desk,.GraphInput(.Press(a,50,500)))
+    assert dispatch(mut desk,.GraphInput(.Press(edge,60,500)))
+    assert selected_connector(desk) == .Some(0) && graph_deadline(desk).is_none()
+    assert !desk.canvas.pending && desk.past.is_empty()
+    assert dispatch(mut desk,.GraphInput(.Press(a,70,500)))
+    assert selected_connector(desk).is_none()
+    assert dispatch(mut desk,.GraphInput(.Method(2)))
+    assert desk.here.focus == .Some("m") && graph_deadline(desk).is_none()
+    assert !dispatch(mut desk,.GraphInput(.Method(77)))
+}
+
+test "manual camera actions, explicit cancellation, navigation and replacement retire a delayed focus" {
+    for command in [Action.Canvas(.BeginDrag),.Canvas(.Fit),.Pan(1.0,1.0),.Canvas(.Wheel(map_p(1.0,1.0),2.0)),
+        .GraphInput(.Cancel),.Project(.Overview),.Inspect("z")] {
+        let desk = gesture_example()?
+        let p = screen_point(desk.camera,map_p(40.0,44.0))
+        assert dispatch(mut desk,.GraphInput(.Press(p,50,300)))
+        assert dispatch(mut desk,command)
+        assert graph_deadline(desk).is_none() && !dispatch(mut desk,.GraphInput(.Tick(400)))
+    }
+    let desk = gesture_example()?
+    let p = screen_point(desk.camera,map_p(40.0,44.0))
+    assert dispatch(mut desk,.GraphInput(.Press(p,50,300)))
+    install_example(mut desk,job_context("/repo","replacement")?)?
+    assert !dispatch(mut desk,.GraphInput(.Tick(400))) && desk.here.focus.is_none()
+}
+
+test "focused paging preserves zoom and module depth exits All for automatically chosen build modules" {
+    let desk = gesture_example()?
+    desk.projection = .Some(Projection { pages:2 })
+    desk.here.focus = .Some("a")
+    assert dispatch(mut desk,.Project(.Page(1))) && !desk.auto_fit
+    assert dispatch(mut desk,.Navigate(.Boundaries))
+    desk.navigation.architecture_group = .Some("group")
+    desk.connection = .Some(ConnectionPage { architecture:.Some(ArchitectureReport { selected:.Some(.BuildModules) }) })
+    assert dispatch(mut desk,.Connection(.AllModules(true)))
+    assert desk.navigation.build_module_focus_all
+    assert dispatch(mut desk,.Connection(.Depth(.Some(4))))
+    assert !desk.navigation.build_module_focus_all && desk.navigation.depth == 4
+}
+
+test "call map interaction selects the route while expanded boundary links use the owning bundle" {
+    let canvas = example_map()
+    arrange_connection(mut canvas,.None,1,1.0)?
+    let scene = boundary_scene(canvas)?
+    assert connection_hit(canvas,scene,.Edge(0)) is .Some(.Select(.Some(key))) && key == "route-0"
+    assert connection_hit(canvas,scene,.Card(1)) is .Some(.Select(.Some(key))) && key == scene.keys[1]
+    assert connection_hit(canvas,scene,.Edge(9)).is_none()
+    scene.compact = false
+    assert connection_hit(canvas,scene,.Edge(2)) is .Some(.Bundle(key)) && key == "route-0"
+}
+
+test "single and expanded boundary links toggle individual selection without collapsing the bundle" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/repo","links")?)?
+    assert dispatch(mut desk,.Navigate(.Boundaries))
+    install_trace_example(mut desk)?
+    assert connection_press(mut desk,.Edge(2)) && selected_connector(desk).is_none()
+    assert connection_press(mut desk,.Edge(2)) && selected_connector(desk) == .Some(2)
+    assert connection_press(mut desk,.Edge(2)) && selected_connector(desk).is_none()
+    assert desk.connection is .Some(page) && page.canvas.expanded_bundle == .Some("route-1")
+    assert connection_press(mut desk,.Edge(3)) && selected_connector(desk) == .Some(3)
+    assert connection_press(mut desk,.Edge(3)) && selected_connector(desk).is_none()
+}
+
+test "selecting a connector clears class tracing and restores only that link after relayout" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/repo","links")?)?
+    assert dispatch(mut desk,.Navigate(.Boundaries))
+    install_trace_example(mut desk)?
+    assert dispatch(mut desk,.Connection(.Trace(.Some("a"))))
+    install_trace_example(mut desk)?
+    assert connection_press(mut desk,.Edge(3))
+    assert desk.connections.trace.is_none() && desk.canvas.pending
+    install_trace_example(mut desk)?
+    assert selected_connector(desk) == .Some(3)
+    assert connection_press(mut desk,.Edge(3)) && selected_connector(desk).is_none()
+    assert desk.connections.trace.is_none() && desk.connections.selected.is_none()
+}

@@ -1,0 +1,164 @@
+namespace ccn_desktop
+
+pub enum GraphInput {
+    Press(Point,u64,u64), DoublePress(Point), Method(u32), Cancel, Tick(u64)
+}
+
+priv struct GraphPress {
+    previous: ProjectionRequest
+    epoch: u64
+    key: str
+    member: Option<u32>
+    index: u64
+    deadline: u64
+}
+
+priv struct GraphGesture {
+    pending: Option<GraphPress> = .None
+    group: Option<str> = .None
+    connector: Option<u64> = .None
+    restore_edge: Option<str> = .None
+    center: bool = false
+}
+
+pub fn graph_deadline(desk:Desktop) -> Option<u64> {
+    let .Some(press) = desk.canvas.gesture.pending else { return .None }
+    .Some(press.deadline)
+}
+
+pub fn selected_connector(desk:Desktop) -> Option<u64> {
+    if desk.pane != .Graph || desk.canvas.pending || desk.projection_error.is_some() { return .None }
+    desk.canvas.gesture.connector
+}
+
+priv fn selected_group(desk:Desktop) -> Option<str> {
+    if desk.here.mode != .Project || desk.selection.is_some() { return .None }
+    desk.canvas.gesture.group.clone()
+}
+
+priv fn cancel_press(mut desk:Desktop) -> bool {
+    desk.canvas.gesture.pending.take().is_some()
+}
+
+priv fn graph_inspection_changed(mut desk:Desktop) {
+    desk.panel_revision += 1
+    close_preview(mut desk)
+    lookup_selection(mut desk)
+    explorer_selection(mut desk)
+    desk.preview_id = 0
+    desk.preview = .None
+}
+
+// Focus changes the requested projection. Preserve scale while centering
+// its final, measured target. Manual camera input may cancel that centering.
+priv fn gesture_focus(mut desk:Desktop,move previous:ProjectionRequest,move target:SavedFocus) {
+    if desk.here.mode != .Project {
+        change_mode(mut desk,.Project)
+    } else {
+        desk.past.push(move previous)
+        desk.future.clear()
+    }
+    if desk.past.len() > 100 { let _ = try desk.past.remove(0) }
+    desk.here.focus = if target is .Method(id) { .Some(id.clone()) } else { .None }
+    desk.selection = desk.here.focus.clone()
+    desk.navigation.focus_target = .Some(move target)
+    desk.navigation.page = 0
+    desk.navigation.show_path = false
+    desk.auto_fit = false
+    invalidate_projection(mut desk)
+    desk.canvas.gesture.center = true
+    graph_inspection_changed(mut desk)
+}
+
+priv fn gesture_commit(mut desk:Desktop,move press:GraphPress,drill:bool) -> bool {
+    if desk.epoch != press.epoch || desk.canvas.pending || desk.projection_error.is_some() ||
+        desk.pane != .Graph || desk.here.mode != .Project { return false }
+    let .Some(page) = desk.projection else { return false }
+    if press.index >= page.nodes.len() { return false }
+    let card = page.nodes[press.index]
+    if card.key != press.key || card.member != press.member { return false }
+    let target:SavedFocus = if press.member is .Some(member) {
+        let .Some(snapshot) = desk.loaded else { return false }
+        if member.to_u64() >= snapshot.graph.data.nodes.len() { return false }
+        .Method(snapshot.graph.data.nodes[member.to_u64()].id.clone())
+    } else if !drill { .Group(press.key.clone()) }
+    else if card.group == .Class { .ClassMethods(press.key.clone()) }
+    else { .GroupChildren(press.key.clone()) }
+    gesture_focus(mut desk,move press.previous,move target)
+    true
+}
+
+priv fn project_press(mut desk:Desktop,index:u64,now:u64,interval:u64,drill:bool) -> bool {
+    let .Some(page) = desk.projection else { return false }
+    if index >= page.nodes.len() || index >= desk.canvas.scene.keys.len() ||
+        page.nodes[index].key != desk.canvas.scene.keys[index] { return false }
+    let key = page.nodes[index].key.clone()
+    let member = page.nodes[index].member
+    let selected:Option<str> = .None
+    if member is .Some(id) {
+        let .Some(snapshot) = desk.loaded else { return false }
+        if id.to_u64() >= snapshot.graph.data.nodes.len() { return false }
+        selected = .Some(snapshot.graph.data.nodes[id.to_u64()].id.clone())
+    }
+    // A native double activation can deliver a second Press first. Preserve
+    // the navigation state from before either immediate inspection.
+    let prior = desk.canvas.gesture.pending.take()
+    if drill && prior is .Some(pending) && (pending.index != index || pending.key != key) { return true }
+    let previous = match prior.take() {
+        .Some(old) => move old.previous,
+        .None => projection_request(desk),
+    }
+    let deadline = if interval > std.u64.MAX-now { std.u64.MAX } else { now+interval }
+    let press = GraphPress { previous,epoch:desk.epoch,key:key.clone(),member,index,deadline }
+    desk.canvas.gesture.connector = .None
+    desk.canvas.gesture.group = if member.is_none() { .Some(move key) } else { .None }
+    if drill { return gesture_commit(mut desk,move press,true) }
+    desk.selection = move selected
+    let view = desk.projection.take() ?? return false
+    for i in 0..view.nodes.len() { view.nodes[i].selected = i == index }
+    desk.projection = .Some(move view)
+    desk.canvas.graph_revision += 1
+    desk.canvas.gesture.pending = .Some(move press)
+    graph_inspection_changed(mut desk)
+    true
+}
+
+priv fn graph_press(mut desk:Desktop,p:Point,now:u64,interval:u64,drill:bool) -> bool {
+    let hit = canvas_hit(desk,p) ?? return cancel_press(mut desk)
+    if desk.here.mode != .Project { return connection_press(mut desk,hit) }
+    if hit is .Card(i) { return project_press(mut desk,i,now,interval,drill) }
+    let .Edge(index) = hit else { return false }
+    let .Some(view) = desk.projection else { return false }
+    if index >= view.edges.len() { return false }
+    let _ = cancel_press(mut desk)
+    desk.canvas.gesture.connector = .Some(index)
+    desk.canvas.graph_revision += 1
+    desk.panel_revision += 1
+    true
+}
+
+priv fn graph_input(mut desk:Desktop,input:GraphInput) -> bool {
+    if input is .Cancel { return cancel_press(mut desk) }
+    if desk.pane != .Graph || desk.loaded.is_none() || desk.canvas.drag.is_some() { return false }
+    match input {
+        .Cancel => return false,
+        .Tick(now) => {
+            let time = graph_deadline(desk) ?? return false
+            if now < time { return false }
+            let press = desk.canvas.gesture.pending.take() ?? return false
+            return gesture_commit(mut desk,move press,false)
+        },
+        .Press(p,now,interval) => return graph_press(mut desk,p,now,interval,false),
+        .DoublePress(p) => return graph_press(mut desk,p,0,0,true),
+        .Method(member) => {
+            if desk.canvas.pending || desk.projection_error.is_some() { return false }
+            let .Some(snapshot) = desk.loaded else { return false }
+            if member.to_u64() >= snapshot.graph.data.nodes.len() { return false }
+            let symbol = snapshot.graph.data.nodes[member.to_u64()].id.clone()
+            let prior = projection_request(desk)
+            desk.canvas.gesture = GraphGesture {}
+            gesture_focus(mut desk,move prior,.Method(move symbol))
+            return true
+        },
+    }
+}

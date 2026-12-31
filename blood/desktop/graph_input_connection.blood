@@ -1,0 +1,69 @@
+namespace ccn_desktop
+
+// Compact map routes index endpoint pairs. Expanded canvases instead
+// index projection edges, several of which can belong to one bundle.
+priv fn connection_hit(canvas:ConnectionCanvas,scene:Scene,hit:SceneHit) -> Option<ConnectionAction> {
+    match hit {
+        .Area(i) => {
+            if i >= scene.areas.len() { return .None }
+            .Some(.Select(.Some(scene.areas[i].clone())))
+        },
+        .Card(i) => {
+            if i >= scene.keys.len() { return .None }
+            let key = scene.keys[i]
+            if canvas.overview && !canvas.entry && !scene.compact && trace_member(canvas,key).is_some() {
+                return .Some(.Trace(.Some(key.clone())))
+            }
+            .Some(.Select(.Some(key.clone())))
+        },
+        .Edge(i) => {
+            if scene.compact {
+                if i >= canvas.geometry.routes.len() { return .None }
+                return .Some(.Select(.Some(canvas.geometry.routes[i].key.clone())))
+            }
+            for route in canvas.geometry.routes {
+                if route.edges.len() > 1 && route.edges.contains(i) && canvas.expanded_bundle != .Some(route.key.clone()) {
+                    return .Some(.Bundle(route.key.clone()))
+                }
+            }
+            .None
+        },
+    }
+}
+
+priv fn connection_press(mut desk:Desktop,hit:SceneHit) -> bool {
+    let .Some(page) = desk.connection else { return false }
+    let choice = connection_hit(page.canvas,desk.canvas.scene,hit)
+    if choice.is_none() && !desk.canvas.scene.compact && hit is .Edge(i) && i < page.canvas.projection.edges.len() {
+        if desk.connections.trace.is_some() {
+            if i >= desk.canvas.scene.edges.len() { return false }
+            let key = desk.canvas.scene.edges[i].key.clone()
+            if !trace_action(mut desk,.None) { return false }
+            invalidate_projection(mut desk)
+            desk.canvas.gesture.restore_edge = .Some(move key)
+            graph_inspection_changed(mut desk)
+            return true
+        }
+        let repeated = desk.canvas.gesture.connector == .Some(i)
+        desk.canvas.gesture.connector = if repeated { .None } else { .Some(i) }
+        desk.canvas.graph_revision += 1
+        desk.panel_revision += 1
+        return true
+    }
+    let command = choice ?? return false
+    let selected:Option<str> = .None
+    if !desk.canvas.scene.compact && hit is .Card(i) && i < page.canvas.projection.nodes.len() &&
+        page.canvas.projection.nodes[i].member is .Some(member) && desk.loaded is .Some(snapshot) {
+        if member.to_u64() >= snapshot.graph.data.nodes.len() { return false }
+        selected = .Some(snapshot.graph.data.nodes[member.to_u64()].id.clone())
+    }
+    if !connection_action(mut desk,command) { return false }
+    desk.canvas.gesture = GraphGesture {}
+    if command is .Bundle(_) { desk.canvas.graph_revision += 1 }
+    else {
+        desk.selection = move selected
+        invalidate_projection(mut desk)
+        graph_inspection_changed(mut desk)
+    }
+    true
+}

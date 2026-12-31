@@ -62,3 +62,16 @@ test "manual framing takes over while rerouted edges crossfade with bounded time
     transition(mut state, Scene {}, b, c, c, false)
     assert !motion_active(state)
 }
+
+priv fn first_host_sample(now:u64) -> f64 {
+    let desk = desktop()
+    install_scene(mut desk,motion_example("old",0.0,100.0))
+    install_scene(mut desk,motion_example("new",100.0,150.0))
+    if !canvas_action(mut desk,.Tick(now)) { return -1.0 }
+    desk.canvas.shown.cards[0].x
+}
+
+test "initial scene sample never measures the animation interval from host startup" {
+    let normal = first_host_sample(16)
+    assert normal > 0.0 && normal == first_host_sample(123456789)
+}

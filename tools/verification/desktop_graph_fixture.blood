@@ -222,3 +222,36 @@ test "switching readers retains the published call map and rejects lost offsets 
         assert fixture.release() && !fixture.unchanged()
     }
 }
+
+// A small, deterministic projection for the assembled workspace. Exercise real
+// desktop indexing, viewport fitting, motion and publication without a process.
+pub fn workspace_graph(mut desk:Desktop,shift:bool) {
+    let methods = Vec.new<MethodRow>()
+    for i in 0u32..18u32 {
+        methods.push(MethodRow { id:"member-$i",member:i,label:"validateOrder$i()",name:"validateOrder$i",description:"Checks a pending order" })
+    }
+    let project = Projection {
+        nodes:[
+            Card { key:"orders",label:"OrderValidationAndFulfillmentService",group:.Class,count:18,
+                methods:move methods,cyclic:true,height:380.0 },
+            Card { key:"main",label:"dispatch()",detail:"Application",member:.Some(18),application_start:true },
+            Card { key:"file",label:"ReceiptProcessor.swift",group:.File,count:2,internal_edges:1 },
+            Card { key:"module",label:"Notifications",group:.Project,count:12,internal_edges:3 }
+        ]
+        edges:[Connector { source:0,target:1,count:3 },
+            Connector { source:0,target:2,kind:.FunctionReference,count:1 },
+            Connector { source:0,target:3,resolution:.Possible,count:2 }]
+    }
+    let x = if shift { 440.0f64 } else { 360.0 }
+    let world = WorldGeometry { size:LayoutSize { width:720.0,height:480.0 },
+        cards:[Rect { x:24.0,y:24.0,width:248.0,height:380.0 }] }
+    for i in 0u64..3u64 {
+        let y = 24.0+i.to_f64()*145.0
+        world.cards.push(Rect { x,y,width:248.0,height:84.0 })
+        world.routes.push([Point { x:272.0,y:206.0 },Point { x:312.0,y:206.0 },
+            Point { x:x-40.0,y:y+42.0 },Point { x,y:y+42.0 }])
+    }
+    let scene = projected_scene(project,move world,[],false)
+    desk.projection = .Some(move project)
+    install_scene(mut desk,move scene)
+}

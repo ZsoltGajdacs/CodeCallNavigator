@@ -1,0 +1,89 @@
+namespace ccn_ui
+
+@derive(Copy)
+priv enum GraphFilter {
+    Tests, Generated, Unavailable, Reset,
+    Relationship(ccn_desktop.SavedRelationship), Resolution(ccn_desktop.SavedResolution)
+}
+
+priv fn changed_filters(f:ccn_desktop.SavedFilter) -> bool {
+    let defaults = ccn_desktop.SavedFilter {}
+    f.include_tests || f.include_generated || f.include_unavailable ||
+        f.relationship_kinds.len() != defaults.relationship_kinds.len() ||
+        f.target_resolutions.len() != defaults.target_resolutions.len()
+}
+
+// Keep both independent lists in canonical order, including empty selections.
+// A second toggle in the same input batch builds on the first one's settings.
+priv fn toggle_graph_filter(mut s:Shell,option:GraphFilter) {
+    if s.popup != .Filters || !s.graph || s.restoring || s.failed { return }
+    let f = s.controls.filter.clone()
+    let defaults = ccn_desktop.SavedFilter {}
+    match option {
+        .Reset => {
+            if !s.filters_changed { return }
+            f = defaults
+        }
+        .Tests => f.include_tests = !f.include_tests
+        .Generated => f.include_generated = !f.include_generated
+        .Unavailable => f.include_unavailable = !f.include_unavailable
+        .Relationship(kind) => {
+            let choices = defaults.relationship_kinds.clone()
+            choices.retain { item => f.relationship_kinds.contains(item) != (item == kind) }
+            f.relationship_kinds = move choices
+        }
+        .Resolution(resolution) => {
+            let choices = defaults.target_resolutions.clone()
+            choices.retain { item => f.target_resolutions.contains(item) != (item == resolution) }
+            f.target_resolutions = move choices
+        }
+    }
+    s.filters_changed = changed_filters(f)
+    s.controls.filter = f.clone()
+    if s.mode == .Project { s.actions.push(.Project(.Filters(move f))) }
+    else { s.actions.push(.Connection(.Filters(move f))) }
+}
+
+priv fn filter_heading(mut v:ui.View<ShellMsg>,p:Palette,key:str,title:str) {
+    let line = v.style(ui.Style { bg:.Some(ink(p.border_muted)) })
+    v.rect("$key-divider",ui.Box { style:line,h:.Fixed { pt:1.0 } })
+    v.decorative()
+    let text = v.style(ui.Style { font:font(.SmallMedium),color:.Some(ink(p.text_muted)) })
+    v.text(key,title,text)
+}
+
+priv fn graph_filters(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let f = s.controls.filter
+    let choice = ChoiceState { disabled:!s.graph || s.restoring || s.failed }
+    let small = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    v.scroll("graph-filter-popover",ui.Box.fill()) { mut v =>
+        v.describe_label("Graph filters")
+        v.col("body",ui.Box { gap:8.0 }) { mut v =>
+            v.row("header",ui.Box { align:.Center }) { mut v =>
+                let style = v.style(ui.Style { font:ui.Font { size_pt:18.0,..font(.Heading) },color:.Some(ink(p.text_base)) })
+                v.text("title","Filters",style)
+                v.spacer("gap",.Fill,.Hug)
+                action(mut v,p,"reset-filters","Reset",ActionSpec { kind:.Ghost,disabled:choice.disabled || !s.filters_changed },.FilterGraph(.Reset))
+            }
+            v.text("caption","Choose what appears in the graph.",small)
+            filter_heading(mut v,p,"code","CODE VISIBILITY")
+            checkbox(mut v,p,"filter-tests","Test code",f.include_tests,choice,.FilterGraph(.Tests))
+            checkbox(mut v,p,"filter-generated","Generated code",f.include_generated,choice,.FilterGraph(.Generated))
+            checkbox(mut v,p,"filter-unavailable","Methods without implementation",f.include_unavailable,choice,.FilterGraph(.Unavailable))
+            filter_heading(mut v,p,"relationships","RELATIONSHIPS")
+            let kinds = f.relationship_kinds
+            checkbox(mut v,p,"filter-calls","Calls",kinds.contains(.Call),choice,.FilterGraph(.Relationship(.Call)))
+            checkbox(mut v,p,"filter-references","Function references",kinds.contains(.FunctionReference),choice,.FilterGraph(.Relationship(.FunctionReference)))
+            checkbox(mut v,p,"filter-framework","Framework / lifecycle",kinds.contains(.FrameworkLifecycle),choice,.FilterGraph(.Relationship(.FrameworkLifecycle)))
+            checkbox(mut v,p,"filter-http-navigation","HTTP / navigation",kinds.contains(.HttpNavigation),choice,.FilterGraph(.Relationship(.HttpNavigation)))
+            checkbox(mut v,p,"filter-other-relationships","Other relationships",kinds.contains(.Other),choice,.FilterGraph(.Relationship(.Other)))
+            filter_heading(mut v,p,"resolution","TARGET RESOLUTION")
+            let resolutions = f.target_resolutions
+            checkbox(mut v,p,"filter-direct","Directly resolved",resolutions.contains(.Direct),choice,.FilterGraph(.Resolution(.Direct)))
+            checkbox(mut v,p,"filter-virtual-calls","Virtual / interface dispatch",resolutions.contains(.VirtualDispatch),choice,.FilterGraph(.Resolution(.VirtualDispatch)))
+            checkbox(mut v,p,"filter-possible","Possible targets",resolutions.contains(.Possible),choice,.FilterGraph(.Resolution(.Possible)))
+            checkbox(mut v,p,"filter-other-resolution","Other / unspecified",resolutions.contains(.Other),choice,.FilterGraph(.Resolution(.Other)))
+            v.text("apply","Changes apply immediately",small)
+        }
+    }
+}

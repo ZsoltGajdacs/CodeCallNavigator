@@ -8,30 +8,45 @@ priv fn popup_trigger(which:Popup) -> ui.Id {
         .Mode => shell_scope_id(canvas_id()).child("view-mode-trigger").child("action")
         .Depth => shell_scope_id(canvas_id()).child("depth-trigger").child("action")
         .Activity => shell_activity_id(canvas_id())
-        .None => ui.NO_KEY
+        .None | .Within => ui.NO_KEY
     }
 }
 
 priv fn place_popup(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
     if s.popup == .None { return }
-    let id = popup_trigger(s.popup)
+    let id = if s.popup == .Within { s.within.anchor } else { popup_trigger(s.popup) }
     let .Some(anchor) = scene.rect_of(id) else { s.popup = .None; scene.invalidate(); return }
+    if s.popup == .Depth || s.popup == .Mode { select_reveal(mut s.menu,mut scene,ui.key("root")) }
     s.return_focus = id
     if s.anchor != anchor { s.anchor = anchor; scene.invalidate() }
 }
 
 priv fn popup_layer(s:Shell,mut v:ui.View<ShellMsg>) {
+    if s.popup == .Depth || s.popup == .Mode {
+        select_layer(mut v,palette(s.dark),s.menu,s.anchor,{ event => ShellMsg.GraphMenu(event) })
+        return
+    }
     let a = s.anchor
     let vw = v.width()
     let vh = v.height()
     let picker = picker_size(s,vh)
     let w = std.f32.min(vw-24.0,match s.popup {
-        .Activity => 480.0, .Project | .Builds => picker.w, .Search => 540.0, .Filters => 360.0, _ => 192.0
+        .Within => 260.0, .Activity => 480.0, .Project | .Builds => picker.w, .Search => 540.0, .Filters => 360.0, _ => 192.0
     })
-    let h = std.f32.min(vh-24.0,if s.popup == .Builds || s.popup == .Project { picker.h } else if s.popup == .Activity { activity_height(s) } else if s.popup == .Depth { 206.0 } else { 132.0 })
+    let h = std.f32.min(vh-24.0,match s.popup {
+        .Builds | .Project => picker.h
+        .Activity => activity_height(s)
+        .Within => within_height(s.within)
+        .Filters => std.f32.min(604.0,ui.nonneg_f32(vh-a.y-a.h-24.0))
+        _ => 132.0
+    })
     let x = if s.popup == .Filters { a.x+a.w-w } else { a.x }
     let gap = if s.popup == .Builds || s.popup == .Activity { 8.0 } else { 12.0 }
     let y = if a.y+a.h+gap+h > vh-12.0 && a.y > h+gap { a.y-h-gap } else { a.y+a.h+gap }
+    if s.popup == .Within {
+        x = if a.x+a.w+6.0+w <= vw-12.0 { a.x+a.w+6.0 } else { a.x-6.0-w }
+        y = a.y
+    }
     let margin = if s.popup == .Activity { 9.0f32 } else { 12.0 }
     let pad = ui.Insets { left:std.f32.clamp(x,12.0,vw-w-12.0),top:std.f32.clamp(y,margin,vh-h-margin),right:0.0,bottom:0.0 }
     let layer = v.style(ui.Style { overlay:true,blocks_input:true })
@@ -59,20 +74,12 @@ priv fn popup_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
         picker_body(s,p,mut v)
     } else if s.popup == .Activity {
         activity_body(s,p,mut v)
-    } else if s.popup == .Mode {
-        action(mut v,p,"project","Project",ghost,.PickMode(.Project))
-        action(mut v,p,"entries","Entry Points",ghost,.PickMode(.EntryPoints))
-        action(mut v,p,"boundaries","Boundaries",ghost,.PickMode(.Boundaries))
-    } else if s.popup == .Depth {
-        v.scroll("depths",ui.Box.fill()) { mut v =>
-            for i in 1u64..65u64 {
-                v.row_ix(i,ui.Box {}) { mut v =>
-                    action(mut v,p,"depth","$i",ActionSpec { selected:s.depth.to_u64()==i,..ghost },.PickDepth(i))
-                }
-            }
-        }
+    } else if s.popup == .Filters {
+        graph_filters(s,p,mut v)
+    } else if s.popup == .Within {
+        within_body(s.within,p,mut v)
     } else {
-        v.text("title",if s.popup == .Search { "Find a symbol…" } else { "Filters" },st)
+        v.text("title","Find a symbol…",st)
         action(mut v,p,"close","Close",ghost,.Dismiss)
     }
 }

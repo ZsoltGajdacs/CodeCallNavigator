@@ -14,20 +14,26 @@ priv fn shell_activity_id(canvas: ui.Id) -> ui.Id {
     shell_floating_id(canvas).child("activity-slot").child("status-bar").child("activity-popover-trigger").child("activity-details")
 }
 
-priv fn shell_canvas(s: Shell, mut v: ui.View<ShellMsg>) {
+// Share the actual control slot height with desktop camera framing.
+priv fn controls_height(wide:bool,wrap:bool) -> f32 {
+    if wide { 64.0 } else if wrap { 151.0 } else { 117.0 }
+}
+
+priv fn shell_canvas(s: Shell, mut v: ui.View<ShellMsg>,body:|mut ui.View<ShellMsg>| -> ()) {
     let p = palette(s.dark)
     let width = ui.nonneg_f32(v.width()-s.files-s.inspector)
-    let wrap = width < 650.0
+    let wrap = shell_wrap(s,width)
     let wide = width >= 1440.0
-    let canvas = v.style(ui.Style { bg:.Some(ink(p.canvas)),clip_children:true })
+    let canvas = v.style(ui.Style { bg:if s.graph { .None } else { .Some(ink(p.canvas)) },clip_children:true })
     v.stack("canvas-workspace",ui.Box { style:canvas,h:.Fill }) { mut v =>
         v.stack("graph-canvas",ui.Box.fill()) { mut v =>
-            if !s.graph { shell_empty_canvas(s,p,mut v) }
+            if s.graph { body(mut v) } else { shell_empty_canvas(s,p,mut v) }
         }
+        if s.graph { graph_input(s,mut v) }
         v.col("insets",ui.Box { h:.Fill,pad:ui.Insets.all(SPACE),justify:.End }) { mut v =>
             // Rune centers the camera tools in the entire canvas. Only a
             // wide viewport has room to put the activity at the same y.
-            let height = if wide { 64.0f32 } else if wrap { 151.0 } else { 117.0 }
+            let height = controls_height(wide,wrap)
             v.stack("floating-controls",ui.Box { h:ui.Sizing.fixed(height) }) { mut v =>
                 v.col("footer-slot",ui.Box { h:.Fill,align:.Center,justify:if wide { .End } else { .Start } }) { mut v =>
                     shell_footer(s,p,wrap,mut v)
@@ -63,18 +69,21 @@ priv fn shell_empty_canvas(s:Shell,p: Palette, mut v: ui.View<ShellMsg>) {
 
 priv fn shell_footer(s: Shell, p: Palette, wrap: bool, mut v: ui.View<ShellMsg>) {
     let panel = v.style(floating_surface(p,s.dark))
+    let width = v.width()-s.files-s.inspector
+    let compact = s.mode != .Project && width < (if s.controls.focused || s.controls.listing { 510.0 } else { 640.0 })
+    let gap = if compact { 4.0f32 } else { 8.0f32 }
     v.col("floating-graph-controls",ui.Box { w:.Hug,style:panel }) { mut v =>
-        let body = ui.Box { w:.Hug,pad:ui.Insets.all(8.0) }
+        let body = ui.Box { w:.Hug,pad:ui.Insets.all(gap) }
         if wrap {
             v.col("graph-footer",ui.Box { gap:6.0,..body }) { mut v =>
-                shell_scope(s,p,mut v)
-                shell_camera(s,p,mut v)
+                shell_scope(s,p,compact,mut v)
+                shell_camera(s,p,compact,mut v)
             }
         } else {
-            v.row("graph-footer",ui.Box { gap:8.0,align:.Center,..body }) { mut v =>
-                shell_scope(s,p,mut v)
+            v.row("graph-footer",ui.Box { gap,align:.Center,..body }) { mut v =>
+                shell_scope(s,p,compact,mut v)
                 shell_separator(p,mut v)
-                shell_camera(s,p,mut v)
+                shell_camera(s,p,compact,mut v)
             }
         }
     }
@@ -86,41 +95,69 @@ priv fn shell_separator(p: Palette, mut v: ui.View<ShellMsg>) {
     v.decorative()
 }
 
-priv fn shell_scope(s: Shell, p: Palette, mut v: ui.View<ShellMsg>) {
-    v.row("scope",ui.Box { w:.Hug,h:.Fixed { pt:28.0 },gap:8.0,align:.Center }) { mut v =>
-        v.image("code",ui.Size.new(16.0,16.0),s.icons.code)
-        v.decorative()
+priv fn shell_scope(s: Shell, p: Palette, compact:bool, mut v: ui.View<ShellMsg>) {
+    v.row("scope",ui.Box { w:.Hug,h:.Fixed { pt:28.0 },gap:if compact { 4.0 } else { 8.0 },align:.Center }) { mut v =>
+        if !compact {
+            v.image("code",ui.Size.new(16.0,16.0),s.icons.code)
+            v.decorative()
+        }
         let mode = match s.mode { .Project => "Project", .EntryPoints => "Entry Points", .Boundaries => "Boundaries" }
         select_trigger(mut v,p,"view-mode-trigger","Graph view",mode,s.popup == .Mode,ChoiceState {},.Mode)
-        segments(mut v,p,"direction","Relationship direction",["Callers","Callees"],if s.callers { 0 } else { 1 },
-            166.0,ChoiceState {},{ i => ShellMsg.Direction(i == 0) })
-        shell_separator(p,mut v)
-        let st = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
-        v.text("depth-label","Depth",st)
-        select_trigger(mut v,p,"depth-trigger","Neighborhood depth","${s.depth}",s.popup == .Depth,ChoiceState {},.Depth)
+        if !s.controls.focused {
+            if s.mode == .Project {
+                segments(mut v,p,"direction","Relationship direction",["Callers","Callees"],if s.callers { 0 } else { 1 },
+                    166.0,ChoiceState {},{ i => ShellMsg.Direction(i == 0) })
+            } else {
+                segments(mut v,p,"connection-mode","Connection view presentation",["Overview","Listing"],
+                    if s.controls.listing { 1 } else { 0 },166.0,ChoiceState {},{ i => ShellMsg.Listing(i == 1) })
+            }
+        }
+        if !listing_controls(s) {
+            shell_separator(p,mut v)
+            let st = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+            v.text("depth-label","Depth",st)
+            let label = if s.controls.modules { "Module depth" } else if optional_depth(s) { "Overview depth" } else { "Neighborhood depth" }
+            let value = if optional_depth(s) && s.depth == 0 { "All" } else { "${s.depth}" }
+            select_trigger(mut v,p,"depth-trigger",label,value,s.popup == .Depth,ChoiceState {},.Depth)
+        }
     }
 }
 
-priv fn shell_camera(s: Shell, p: Palette, mut v: ui.View<ShellMsg>) {
-    v.row("zoom",ui.Box { w:.Hug,h:.Fixed { pt:28.0 },gap:6.0,align:.Center }) { mut v =>
-        let fit = action_style(p,ActionSpec { kind:.Ghost,size:.Large },v.scope_id().child("fit"),false)
-        let style = v.style(fit)
-        v.row("fit",ui.Box { w:.Hug,h:.Fill,style,gap:6.0,align:.Center }) { mut v =>
-            v.on_click(.Fit)
-            v.describe_label("Fit")
-            v.image("icon",ui.Size.new(16.0,16.0),s.icons.fit)
-            v.decorative()
-            let text = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
-            v.text("label","Fit",text)
-            v.decorative()
+priv fn shell_camera(s: Shell, p: Palette, compact:bool, mut v: ui.View<ShellMsg>) {
+    let size:ControlSize = if compact { .Small } else { .Large }
+    let short = compact && !s.controls.focused && !s.controls.listing
+    let disabled = listing_controls(s) && (s.activity.listing ?? 0) == 0
+    v.row("zoom",ui.Box { w:.Hug,h:ui.Sizing.fixed(control_box(size,true).height),gap:6.0,align:.Center }) { mut v =>
+        let spec = ActionSpec { kind:.Quiet,size,disabled }
+        if short {
+            icon_action(mut v,p,"fit","Fit",s.icons.fit,spec,.Fit)
+        } else {
+            let fit = action_style(p,ActionSpec { kind:.Ghost,size,disabled },v.scope_id().child("fit"),false)
+            let style = v.style(fit)
+            v.row("fit",ui.Box { w:.Hug,h:.Fill,style,gap:6.0,align:.Center }) { mut v =>
+                if disabled { v.describe(ui.DISABLED,"") } else { v.on_click(.Fit) }
+                v.describe_label("Fit")
+                v.image("icon",ui.Size.new(16.0,16.0),s.icons.fit)
+                v.decorative()
+                let text = v.style(ui.Style { font:font(if compact { .SmallMedium } else { .Medium }),color:.Some(ink(p.text_base)) })
+                v.text("label","Fit",text)
+                v.decorative()
+            }
         }
-        let spec = ActionSpec { kind:.Quiet,size:.Large }
         icon_action(mut v,p,"zoom-out","Zoom out",s.icons.minus,spec,.Zoom(false))
-        let st = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
-        v.row("percentage",ui.Box { w:.Hug,min_w:40.0 }) { mut v =>
-            v.text("value",if s.zoom == 0 { "<1%" } else { "${s.zoom}%" },st)
+        if !short {
+            let st = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
+            v.row("percentage",ui.Box { w:.Hug,min_w:40.0 }) { mut v =>
+                v.text("value",if disabled { "—" } else if s.zoom == 0 { "<1%" } else { "${s.zoom}%" },st)
+            }
         }
         icon_action(mut v,p,"zoom-in","Zoom in",s.icons.plus,spec,.Zoom(true))
+        if s.controls.pages > 1 {
+            let number = s.controls.page+1
+            let count = "$number/${s.controls.pages}"
+            let label = if s.controls.evidence { "Evidence $count" } else if compact { count.clone() } else { "Page $count" }
+            action(mut v,p,"next-page",label,ActionSpec { size },.NextPage)
+        }
     }
 }
 

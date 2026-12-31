@@ -12,6 +12,7 @@ pub enum Pane {
     Comparison(str, str),
 }
 pub enum Action {
+    GraphInput(GraphInput),
     Shell(ShellAction), SelectFolder(str), RetryAnalysis, RetryStorage,
     Theme(Theme), Hover(Point), LeaveCanvas,
     Comparison(ComparisonAction), Flow(FlowAction), Explorer(ExplorerAction), Lookup(LookupAction), Source(SourceAction),
@@ -194,6 +195,7 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
         return true
     }
     if action is .Canvas(command) { return canvas_action(mut desk, command) }
+    if action is .GraphInput(input) { return graph_input(mut desk,input) }
     if desk.generation.is_empty() { return false }
     match action {
         .Connection(command) => return connection_action(mut desk, command),
@@ -228,6 +230,11 @@ priv fn apply_action(mut desk: Desktop, action: Action) -> bool {
 pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
     let comparing = desk.pane is .Comparison(_,_)
     if desk.closing || !apply_action(mut desk, action) { return false }
+    match action {
+        .GraphInput(_) | .Hover(_) | .LeaveCanvas | .Theme(_) | .Save | .Retain |
+        .Canvas(.Tick(_)) | .Canvas(.Reduced(_)) | .Shell(.Constrain(_)) => {},
+        _ => { let _ = cancel_press(mut desk) },
+    }
     if comparing && !(desk.pane is .Comparison(_,_)) {
         stop_compare(mut desk.comparison)
         desk.comparison.pair = PairView {}
@@ -252,14 +259,10 @@ pub fn dispatch(mut desk: Desktop, action: Action) -> bool {
         .Connection(.Bundle(_)) => desk.canvas.graph_revision += 1,
         .Canvas(.Fit) => trace_fitted(mut desk),
         .Connection(_) | .Project(_) | .Inspect(_) | .Navigate(_) | .Focus(_) | .Back | .Forward => {
+            desk.canvas.gesture = GraphGesture {}
             if action is .Inspect(_) && update_project_selection(mut desk) { desk.canvas.graph_revision += 1 }
             else { invalidate_projection(mut desk) }
-            desk.panel_revision += 1
-            close_preview(mut desk)
-            lookup_selection(mut desk)
-            explorer_selection(mut desk)
-            desk.preview_id = 0
-            desk.preview = .None
+            graph_inspection_changed(mut desk)
         },
         .ShowSource(_, _) | .ShowFlow(_) | .Graph | .Compare(_, _) => {
             desk.panel_revision += 1

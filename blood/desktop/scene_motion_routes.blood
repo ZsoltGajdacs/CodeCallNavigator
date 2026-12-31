@@ -9,6 +9,8 @@ priv struct PortAnchor {
 priv struct DepartingRoute {
     key: str
     dashed: bool
+    reference: bool
+    count: u64
     source: PortAnchor
     target: PortAnchor
     points: Vec<Point>
@@ -55,7 +57,7 @@ priv fn motion_outgoing(route: DepartingRoute, cards: [CardTrack]) -> GhostRoute
     let from = motion_anchor(route.source, cards)
     let to = motion_anchor(route.target, cards)
     let points = motion_curve(route.points, route.source.bounds, route.target.bounds, from, to)
-    GhostRoute { key: route.key.clone(), dashed: route.dashed, points, opacity: motion_alpha(route.opacity) }
+    GhostRoute { key: route.key.clone(), dashed: route.dashed, reference: route.reference, count: route.count, points, opacity: motion_alpha(route.opacity) }
 }
 
 priv fn motion_equal(a: [Point], b: [Point]) -> bool {
@@ -88,7 +90,7 @@ priv fn motion_departures(mut state: SceneMotion, before: Scene, next: Scene) ->
         }
         motion.retarget(mut opacity, 0.0)
         state.outgoing.push(DepartingRoute {
-            key: edge.key.clone(), dashed: edge.dashed, points, opacity
+            key: edge.key.clone(), dashed: edge.dashed, reference: edge.reference, count: edge.count, points, opacity
             source: PortAnchor {
                 key: before.keys[a].clone()
                 bounds: if state.cards.is_empty() { from } else { motion_bounds(state.cards[a]) }

@@ -84,3 +84,28 @@ test "map label visibility follows zoom without rerouting" {
     let .Some(large) = desk.connection else { fail protocol("Map disappeared") }
     assert large.canvas.geometry.routes[0].visible && start.y == desk.canvas.shown.routes[0][0].y
 }
+
+test "bottom controls inset fit and center without clipping paint or changing manual pan" {
+    let view = Viewport { width:800.0, height:500.0, inset_x:10.0, inset_y:5.0, bottom:100.0 }
+    let fit = fit_scene(view, LayoutSize { width:200.0, height:400.0 }, false)
+    assert std.f64.abs(fit.zoom-0.88) < 0.00001
+    let center = screen_point(fit,map_p(100.0,200.0))
+    assert center.x == 410.0 && center.y == 205.0
+    assert scene_inside(scene_window(view,0.0),map_p(400.0,480.0))
+    let desk = desktop()
+    let bounds = Rect { x:60.0, y:70.0, width:80.0, height:90.0 }
+    desk.canvas.scene.focus = .Some(bounds)
+    desk.canvas.view = view
+    desk.auto_fit = false
+    desk.camera = camera_center(Camera { zoom:0.75 },view,bounds)
+    let next = view
+    next.bottom = 180.0
+    assert canvas_action(mut desk,.Viewport(next))
+    assert desk.camera.zoom == 0.75 && screen_point(desk.camera,map_p(100.0,115.0)).y == 165.0
+    desk.camera.x += 40.0
+    let manual = desk.camera
+    assert canvas_action(mut desk,.Viewport(view))
+    assert desk.camera.x == manual.x && desk.camera.y == manual.y
+    next.bottom = -1.0
+    assert !canvas_action(mut desk,.Viewport(next))
+}

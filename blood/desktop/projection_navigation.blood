@@ -132,11 +132,14 @@ priv fn projection_action(mut desk: Desktop, action: ProjectionAction) -> bool {
     }
     remember_location(mut desk)
     restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping, connections: move next.connections })
-    desk.auto_fit = true
+    desk.auto_fit = !(action is .Page(_)) || (desk.navigation.focus_target.is_none() && desk.here.focus.is_none())
     true
 }
 
 priv fn invalidate_projection(mut desk: Desktop) {
+    desk.canvas.gesture.pending = .None
+    desk.canvas.gesture.connector = .None
+    desk.canvas.gesture.restore_edge = .None
     if desk.connection.is_some() { desk.canvas.previous_connection = desk.connection.take() }
     if desk.projection.is_some() { desk.canvas.previous = desk.projection.take() }
     if desk.layout.is_some() { update_visibility(mut desk.canvas, desk.camera, false) }

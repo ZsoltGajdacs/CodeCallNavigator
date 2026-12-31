@@ -1,0 +1,123 @@
+namespace ccn_ui
+
+priv fn gesture_draw(s:Shell,mut v:ui.View<ShellMsg>) {
+    v.stack("canvas",ui.Box.fill()) { mut v => v.text("label","Graph",ui.StyleId.none()) }
+    graph_input(s,mut v)
+}
+
+test "graph captures outside the canvas and cancellation restores the pre-drag camera" {
+    let s = Shell { graph:true }
+    let scene = ui.Scene.open<ShellMsg>(32,400.0,200.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},gesture_draw)
+    scene.input_with(mut s,.Down { x:10.0,y:20.0 },gesture_draw,on_shell)
+    scene.input_with(mut s,.Move { x:30.0,y:10.0 },gesture_draw,on_shell)
+    scene.input_with(mut s,.Move { x:500.0,y:110.0 },gesture_draw,on_shell)
+    scene.input_with(mut s,.Cancel,gesture_draw,on_shell)
+    assert s.gesture.down.is_none()
+    let started = false
+    let outside = false
+    let cancelled = false
+    for action in s.actions {
+        if action is .Canvas(.BeginDrag) { started = true }
+        if action is .Canvas(.Drag(p)) { outside = started && p.x == 490.0 && p.y == 90.0 }
+        if action is .Canvas(.EndDrag(restore)) { cancelled = restore && outside }
+        assert !(action is .GraphInput(.Press(_,_,_)))
+    }
+    assert cancelled
+}
+
+test "click interval belongs to the platform and double click sends one drill" {
+    let s = Shell { graph:true,now_ms:1000,gesture:GraphGesture { interval:650 } }
+    let scene = ui.Scene.open<ShellMsg>(32,400.0,200.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},gesture_draw)
+    for time in [1000u64,1600u64,2400u64] {
+        s.now_ms = time
+        scene.input_with(mut s,.Tick { now_ns:time*1000000 },gesture_draw,on_shell)
+        scene.input_with(mut s,.Down { x:15.0,y:20.0 },gesture_draw,on_shell)
+        scene.input_with(mut s,.Up { x:16.0,y:20.0 },gesture_draw,on_shell)
+    }
+    let presses = 0u64
+    let drills = 0u64
+    for action in s.actions {
+        if action is .GraphInput(.Press(_,time,interval)) {
+            assert interval == 650 && (time == 1000 || time == 2400)
+            presses += 1
+        }
+        if action is .GraphInput(.DoublePress(_)) { drills += 1 }
+    }
+    assert presses == 2 && drills == 1
+}
+
+priv fn timed_pointer(mut s:Shell,move kind:ui.InputKind,time:u64,x:f32) {
+    let event = ui.InputEvent { kind:move kind,x,y:35.0,rect:ui.Rect.new(0.0,0.0,400.0,200.0),
+        time_ns:time*1000000,mods:ui.Mods {} }
+    on_graph_event(mut s,event)
+}
+
+test "a second press within the interval holds delayed focus across the release deadline" {
+    let s = Shell { graph:true,now_ms:940 }
+    timed_pointer(mut s,.Down { button:.Left,clicks:1 },990,10.0)
+    timed_pointer(mut s,.Up { button:.Left },1000,10.0)
+    let .GraphInput(.Press(_,at,interval)) = s.actions[0] else { assert false; return }
+    assert at == 1000 && interval == 500
+    let deadline = at+interval
+    s.now_ms = 1480
+    assert !graph_tick_due(s,deadline)
+    timed_pointer(mut s,.Down { button:.Left,clicks:1 },1490,12.0)
+    s.now_ms = 1510
+    assert !graph_tick_due(s,deadline)
+    timed_pointer(mut s,.Up { button:.Left },1530,12.0)
+    assert s.actions.len() == 2 && s.actions[1] is .GraphInput(.DoublePress(_))
+}
+
+test "a late or distant second press cannot hold a pending single click" {
+    for late in [true,false] {
+        let s = Shell { graph:true,now_ms:1000 }
+        timed_pointer(mut s,.Down { button:.Left,clicks:1 },1000,10.0)
+        timed_pointer(mut s,.Up { button:.Left },1000,10.0)
+        let x = if late { 10.0f32 } else { 15.0f32 }
+        timed_pointer(mut s,.Down { button:.Left,clicks:2 },if late { 1501 } else { 1499 },x)
+        s.now_ms = 1510
+        assert graph_tick_due(s,1500)
+        timed_pointer(mut s,.Up { button:.Left },1530,x)
+        assert s.actions.len() == 2 && s.actions[1] is .GraphInput(.Press(_,_,_))
+    }
+}
+
+test "precise and momentum deltas are applied once, notches retain points and page units follow canvas height" {
+    let s = Shell { graph:true,reduced:true }
+    let scene = ui.Scene.open<ShellMsg>(32,400.0,200.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},gesture_draw)
+    let direct = ui.engine.pack_wheel_mods(ui.Mods {},.Changed,.None,true)
+    let coast = ui.engine.pack_wheel_mods(ui.Mods {},.None,.Changed,true)
+    for mods in [direct,coast,ui.engine.WHEEL_NOTCH,ui.engine.WHEEL_PAGE] {
+        let wire = ui.engine.HostEvent { kind:ui.engine.EV_SCROLL,mods,a:0,b:if mods == ui.engine.WHEEL_PAGE { 5600 } else if mods == ui.engine.WHEEL_NOTCH { -640 } else { 6 },t_ns:0 }
+        let .Some(input) = wire.input(100.0,80.0) else { assert false; return }
+        scene.input_with(mut s,input,gesture_draw,on_shell)
+        graph_wheels(mut s,[wire],400.0)
+        let expected = if mods == ui.engine.WHEEL_PAGE { 175.0 } else if mods == ui.engine.WHEEL_NOTCH { -40.0 } else { 0.375 }
+        assert s.actions.len() == 1
+        let .Canvas(.Wheel(p,delta)) = s.actions[0] else { assert false; return }
+        assert p.x == 100.0 && p.y == 80.0 && delta == expected
+        s.actions.clear()
+    }
+}
+
+test "canvas ignores secondary presses, method scrolling and off-canvas pinch" {
+    let s = Shell { graph:true }
+    let rect = ui.Rect { x:80.0,y:90.0,w:400.0,h:200.0 }
+    s.gesture.blocked.push(ui.Rect { x:100.0,y:110.0,w:80.0,h:20.0 })
+    for kind in [ui.InputKind.Down { button:.Right,clicks:1 },.Wheel { dx:0.0,dy:40.0,precise:false }] {
+        let ev = ui.InputEvent { kind:kind.clone(),x:if kind is .Wheel { 30.0 } else { 100.0 },y:25.0,rect,time_ns:0,mods:ui.Mods {} }
+        assert graph_reply(s,move ev) is .Pass
+    }
+    graph_pinch(mut s,rect,110.0,115.0,1.25)
+    graph_pinch(mut s,rect,50.0,190.0,1.25)
+    graph_pinch(mut s,rect,210.0,190.0,1.25)
+    assert s.actions.len() == 1
+    let .Canvas(.Zoom(p,factor)) = s.actions[0] else { assert false; return }
+    assert p.x == 130.0 && p.y == 100.0 && factor == 1.25
+}

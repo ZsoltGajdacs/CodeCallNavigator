@@ -33,13 +33,14 @@ priv fn shell_preferences(mut sh:ui.Window,mut s:Shell,mut scene:ui.Scene<ShellM
 
 // Keep the published reader for reuse, including while idle. The UI never
 // traverses the graph to decide whether to prepare another frame.
-priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { ui.WindowHost,Appearance,ui.desktop.Host } {
+priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { ui.WindowHost,Appearance,ui.desktop.Host,GraphMetal } {
     let s = Shell { dark:system_dark() }
     let sh = open_shell(true,s.dark)
     if !sh.is_open() { return 3 }
     defer sh.close()
     if !install_fonts(mut sh,fonts) { return 4 }
     let text = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 4
+    let renderer = open_renderer(sh.host_handle(),.Metal)
     let scene = ui.Scene.new<ShellMsg>(1420.0,900.0)
     let desk = ccn_desktop.desktop()
     let _ = ccn_desktop.dispatch(mut desk,.Restore)
@@ -47,6 +48,8 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
     let view = ccn_desktop.publish(desk,frame,text)
     view.with({ v => sync_shell(mut s,v) })
     let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let initial_bounds = s.drawing.bounds
+    graph_host(mut s,[],initial_bounds,900.0)
     let shown = false
     let status = 0u8
     let scale = 0u64
@@ -55,9 +58,13 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
         s.now_ms = std.perf.now_ns()/1000000
         if shown {
             let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
-            let wait = if scene.wants_frame_now() { 0u64 } else if view.with({ v => v.saving || v.pending || v.active || v.progress.is_some() }) { 12 } else { 60 }
-            if s.alert.is_some() { for i in 0u64..128u64 { ev[i].kind = 0 } }
-            let running = sh.poll_inputs_with(wait,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell)
+            let wait = if scene.wants_frame_now() { 0u64 } else if ccn_desktop.graph_deadline(desk).is_some() || view.with({ v => v.saving || v.pending || v.active || v.progress.is_some() }) { 12 } else { 60 }
+            for i in 0u64..128u64 { ev[i].kind = 0 }
+            let running = sh.poll_inputs_with(wait,mut ev,mut scene,mut s,ui.OutlineText {},
+                { state,mut v => draw_live(state,mut v,view) },on_shell)
+            s.now_ms = std.perf.now_ns()/1000000
+            let bounds = s.drawing.bounds
+            graph_host(mut s,ev,bounds,scene.vp().h)
             if !running { apply_shell(mut s,mut desk); break }
             if s.alert.is_some() { for event in ev { if event.kind == ui.EV_ALERT { cache_response(mut s,event.a,event.b) } } }
             if s.choose_folder || s.clear_cache { shell_dialogs(mut s,sh); scene.invalidate() }
@@ -67,6 +74,10 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
             }
             apply_shell(mut s,mut desk)
         }
+        if ccn_desktop.graph_deadline(desk) is .Some(at) && graph_tick_due(s,at) {
+            let _ = ccn_desktop.dispatch(mut desk,.GraphInput(.Tick(s.now_ms)))
+        }
+        if view.with({ v => v.active }) { let _ = ccn_desktop.dispatch(mut desk,.Canvas(.Tick(s.now_ms))) }
         let dark = s.dark
         let files = s.files > 0.0
         let inspector = s.inspector > 0.0
@@ -81,9 +92,24 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
         if desk.version() != s.revision || frame.width != size.w.to_f64() || frame.height != size.h.to_f64() || ratio != scale {
             frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:ratio.to_f64(),now_ms:s.now_ms }
             let next = ccn_desktop.republish(desk,frame,text,view)
+            next.with({ v => sync_shell(mut s,v) })
+            let bounds = graph_bounds(s,size.w,size.h)
+            let previous = next.with({ v => v.viewport })
+            let viewport = graph_viewport(s,bounds,ratio)
+            if viewport.width != previous.width || viewport.height != previous.height ||
+                viewport.scale != previous.scale || viewport.bottom != previous.bottom {
+                if ccn_desktop.dispatch(mut desk,.Canvas(.Viewport(viewport))) {
+                    // Reuse is relative to the last painted frame, even when a
+                    // new graph and a pane resize arrive in the same batch.
+                    ccn_desktop.release_view(move next)
+                    next = ccn_desktop.republish(desk,frame,text,view)
+                    next.with({ v => sync_shell(mut s,v) })
+                }
+            }
             ccn_desktop.release_view(move view)
             view = move next
-            view.with({ v => sync_shell(mut s,v) })
+            let appearance = s.dark
+            view.with({ v => prepare_graph(mut s.drawing,mut renderer,v,bounds,appearance) })
             if was_restoring && !s.restoring && !s.failed {
                 let folder = view.with({ v => v.settings.active_folder.clone() })
                 if folder is .Some(path) { let _ = ccn_desktop.dispatch(mut desk,.SelectFolder(path.clone())) }
@@ -105,11 +131,13 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
         }
         if refresh_tick(mut s) { scene.invalidate() }
         place_popup(mut s,mut scene)
-        let kind = scene.step_host_with(s,mut sh,draw_shell)
+        let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,view) })
+        if kind != .Idle { view.with({ v => graph_exclusions(mut s,scene,v) }) }
         let _ = sh.present(mut scene,kind,false)
         if !shown { sh.set_visible(true); shown = true }
     }
     ccn_desktop.release_view(move view)
+    if !close_renderer(mut renderer) { status = 7 }
     free_icons(mut sh,s.icons)
     if !ccn_desktop.finish_writes(mut desk,pump) { return 6 }
     status

@@ -1,0 +1,190 @@
+namespace ccn_ui
+
+@derive(Copy)
+priv struct WheelSlot { index:u64, time_ns:u64, height:f32 }
+
+priv struct GraphGesture {
+    blocked:Vec<ui.Rect> = []
+    wheels:Vec<WheelSlot> = []
+    down:Option<ccn_desktop.Point> = .None
+    down_ms:u64 = 0
+    dragging:bool = false
+    epoch:u64 = 0
+    last:Option<ccn_desktop.Point> = .None
+    clicked:u64 = 0
+    interval:u64 = 500
+}
+
+priv fn graph_inside(rect:ui.Rect,x:f32,y:f32) -> bool {
+    x >= rect.x && x < rect.x+rect.w && y >= rect.y && y < rect.y+rect.h
+}
+
+priv fn graph_free(s:Shell,x:f32,y:f32) -> bool {
+    if !s.graph || s.restoring || s.failed || s.popup != .None || s.alert.is_some() { return false }
+    for rect in s.gesture.blocked { if graph_inside(rect,x,y) { return false } }
+    true
+}
+
+priv fn graph_reply(s:Shell,move event:ui.InputEvent) -> ui.Reply<ShellMsg> {
+    match event.kind {
+        .Down { button,.. } => {
+            if button != .Left || event.mods.ctrl || !graph_free(s,event.x+event.rect.x,event.y+event.rect.y) { return .Pass }
+        }
+        .Wheel { .. } => {
+            if !graph_free(s,event.x+event.rect.x,event.y+event.rect.y) { return .Pass }
+        }
+        .Move | .Leave | .Cancel | .Blur | .Up { .. } => ()
+        _ => return .Pass
+    }
+    .Send(.GraphEvent(move event))
+}
+
+// Attach after closing the stack. The SDK routes buttons first, and
+// .Pass on method viewports lets their own scroll range own momentum.
+priv fn graph_input(s:Shell,mut v:ui.View<ShellMsg>) {
+    if !s.graph { return }
+    let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Leave).with(.Wheel).with(.Blur)
+    v.on_input_masked(mask) { move event => graph_reply(s,move event) }
+}
+
+priv fn graph_interrupt(mut s:Shell,restore:bool) {
+    if s.gesture.dragging { s.actions.push(.Canvas(.EndDrag(restore))) }
+    s.gesture.down = .None
+    s.gesture.dragging = false
+    s.gesture.last = .None
+}
+
+priv fn graph_near(a:ccn_desktop.Point,b:ccn_desktop.Point) -> bool {
+    let x = a.x-b.x
+    let y = a.y-b.y
+    // Rune's click slop is measured independently on each axis.
+    std.f64.abs(x) <= 4.0 && std.f64.abs(y) <= 4.0
+}
+
+priv fn graph_second_press(g:GraphGesture,origin:ccn_desktop.Point) -> bool {
+    let .Some(previous) = g.last else { return false }
+    graph_near(previous,origin) && g.down_ms >= g.clicked && g.down_ms-g.clicked <= g.interval
+}
+
+// Rune pairs presses by their down timestamps. A valid second down can
+// still be held when the first release's delayed focus would otherwise fire.
+priv fn graph_tick_due(s:Shell,deadline:u64) -> bool {
+    if s.now_ms < deadline { return false }
+    let .Some(origin) = s.gesture.down else { return true }
+    s.gesture.epoch != s.epoch || !graph_second_press(s.gesture,origin)
+}
+
+priv fn graph_release(mut s:Shell,p:ccn_desktop.Point,inside:bool,now:u64) {
+    let .Some(origin) = s.gesture.down.take() else { return }
+    if s.gesture.dragging {
+        s.gesture.dragging = false
+        s.actions.push(.Canvas(.EndDrag(false)))
+        return
+    }
+    if !inside || !graph_near(origin,p) { s.gesture.last = .None; return }
+    if graph_second_press(s.gesture,origin) {
+        s.gesture.last = .None
+        s.actions.push(.GraphInput(.DoublePress(p)))
+        return
+    }
+    s.gesture.clicked = s.gesture.down_ms
+    s.gesture.last = .Some(origin)
+    s.actions.push(.GraphInput(.Press(p,now,s.gesture.interval)))
+}
+
+priv fn graph_motion(mut s:Shell,p:ccn_desktop.Point,inside:bool) {
+    if s.gesture.down is .Some(origin) {
+        if !s.gesture.dragging {
+            if graph_near(origin,p) { return }
+            s.gesture.last = .None
+            s.gesture.dragging = true
+            s.actions.push(.LeaveCanvas)
+            s.actions.push(.Canvas(.BeginDrag))
+        }
+        // The desktop retains the camera at capture, so send total translation.
+        s.actions.push(.Canvas(.Drag(ccn_desktop.Point { x:p.x-origin.x,y:p.y-origin.y })))
+    } else if inside { s.actions.push(.Hover(p)) }
+    else { s.actions.push(.LeaveCanvas) }
+}
+
+priv fn on_graph_event(mut s:Shell,event:ui.InputEvent) {
+    if s.gesture.epoch != s.epoch {
+        graph_interrupt(mut s,false)
+        s.gesture.epoch = s.epoch
+    }
+    let p = ccn_desktop.Point { x:event.x.to_f64(),y:event.y.to_f64() }
+    let inside = graph_free(s,event.rect.x+event.x,event.rect.y+event.y)
+    // Both native UI hosts use std.perf's uptime clock. The shell's own
+    // timestamp precedes the blocking poll and is only a headless fallback.
+    let now = if event.time_ns == 0 { s.now_ms } else { event.time_ns/1000000 }
+    match event.kind {
+        .Down { button,.. } => {
+            if button == .Left && inside {
+                s.gesture.down = .Some(p)
+                s.gesture.down_ms = now
+            }
+        }
+        .Up { button } => { if button == .Left { graph_release(mut s,p,inside,now) } }
+        .Move => graph_motion(mut s,p,inside)
+        .Cancel | .Blur => {
+            graph_interrupt(mut s,true)
+            s.actions.push(.GraphInput(.Cancel))
+            s.actions.push(.LeaveCanvas)
+        }
+        .Leave => s.actions.push(.LeaveCanvas)
+        .Wheel { dy,.. } => {
+            if !inside || dy == 0.0 || !dy.is_finite() { return }
+            graph_interrupt(mut s,false)
+            s.gesture.wheels.push(WheelSlot { index:s.actions.len(),time_ns:event.time_ns,height:event.rect.h })
+            // UI wheel offsets and Rune's content motion have opposite signs.
+            s.actions.push(.Canvas(.Wheel(p,0.0-dy.to_f64())))
+        }
+        _ => ()
+    }
+}
+
+// InputKind.Wheel omits the host's page/notch flags. Rejoin only events
+// already claimed by this canvas, without re-routing scroll or applying
+// easing to device-supplied momentum and point-normalized notches.
+priv fn graph_wheels(mut s:Shell,events:[ui.engine.HostEvent],window_height:f32) {
+    let cursor = 0u64
+    for slot in s.gesture.wheels {
+        if slot.index >= s.actions.len() { continue }
+        let .Canvas(.Wheel(p,delta)) = s.actions[slot.index] else { continue }
+        while cursor < events.len() {
+            let event = events[cursor]
+            cursor += 1
+            if event.kind != ui.engine.EV_SCROLL || (event.t_ns != 0 && event.t_ns != slot.time_ns) || event.b.to_f64()/16.0 != delta { continue }
+            if ui.engine.wheel_momentum_phase(event.mods) != .None || ui.engine.wheel_precise(event.mods)
+                || ui.engine.wheel_notch(event.mods) && !ui.engine.wheel_page(event.mods) { break }
+            if ui.engine.wheel_page(event.mods) && slot.height > 0.0 && slot.height < window_height {
+                let scaled = delta*slot.height.to_f64()/window_height.to_f64()
+                let page = if scaled > -1.0 && scaled < 1.0 { if delta > 0.0 { 1.0 } else { -1.0 } } else { scaled }
+                s.actions[slot.index] = .Canvas(.Wheel(p,page))
+            }
+            break
+        }
+    }
+    s.gesture.wheels.clear()
+}
+
+priv fn graph_pinch(mut s:Shell,bounds:ui.Rect,x:f32,y:f32,factor:f32) {
+    if !graph_inside(bounds,x,y) || !graph_free(s,x,y) || !factor.is_finite() || factor <= 0.0 || factor == 1.0 { return }
+    graph_interrupt(mut s,false)
+    let p = ccn_desktop.Point { x:(x-bounds.x).to_f64(),y:(y-bounds.y).to_f64() }
+    s.actions.push(.Canvas(.Zoom(p,factor.to_f64())))
+}
+
+priv fn graph_host(mut s:Shell,events:[ui.engine.HostEvent],bounds:ui.Rect,window_height:f32) needs { Appearance } {
+    graph_wheels(mut s,events,window_height)
+    for event in events {
+        if event.kind == ui.engine.EV_BLUR && (s.gesture.last.is_some() || s.gesture.down.is_some()) {
+            graph_interrupt(mut s,true)
+            s.actions.push(.GraphInput(.Cancel))
+            s.actions.push(.LeaveCanvas)
+        }
+    }
+    s.gesture.interval = Appearance.double_click_ms()
+    let data = [0.0f32,0.0f32,0.0f32]
+    while Appearance.pinch(mut data) != 0 { graph_pinch(mut s,bounds,data[0],data[1],data[2]) }
+}

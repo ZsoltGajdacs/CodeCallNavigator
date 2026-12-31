@@ -10,17 +10,22 @@ pub fn world_point(camera: Camera, screen: Point) -> Point {
     Point { x: (screen.x-camera.x)/camera.zoom, y: (screen.y-camera.y)/camera.zoom }
 }
 
+// Controls overlay the canvas. Reserve their height for framing only.
+priv fn safe_graph_height(view: Viewport) -> f64 {
+    std.f64.max(1.0,view.height-view.bottom)
+}
+
 priv fn camera_center(cam: Camera, view: Viewport, bounds: Rect) -> Camera {
     Camera {
         x: view.inset_x+view.width*0.5-(bounds.x+bounds.width*0.5)*cam.zoom
-        y: view.inset_y+view.height*0.5-(bounds.y+bounds.height*0.5)*cam.zoom
+        y: view.inset_y+safe_graph_height(view)*0.5-(bounds.y+bounds.height*0.5)*cam.zoom
         zoom: cam.zoom
     }
 }
 
 priv fn fit_scene(view: Viewport, size: LayoutSize, overview: bool) -> Camera {
     let horizontal = std.f64.max(1.0,view.width-48.0)/std.f64.max(1.0,size.width)
-    let vertical = std.f64.max(1.0,view.height-48.0)/std.f64.max(1.0,size.height)
+    let vertical = std.f64.max(1.0,safe_graph_height(view)-48.0)/std.f64.max(1.0,size.height)
     let zoom = std.f64.min(1.2,std.f64.min(horizontal,vertical))
     let cam = checked_camera(Camera { zoom }, overview)
     camera_center(cam, view, Rect { x: 0.0, y: 0.0, width: size.width, height: size.height })

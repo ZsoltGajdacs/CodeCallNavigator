@@ -79,3 +79,13 @@ test "ten thousand hidden units preserve the Rust dash prefix and bounded emissi
     }
     assert matched
 }
+
+test "empty and coincident connector paths produce neither strokes nor arrowheads" {
+    let visible = VisibleScene {}
+    let clip = Rect { x:0.0, y:0.0, width:200.0, height:200.0 }
+    let p = map_p(40.0,40.0)
+    scene_paint(mut visible,0,SceneRoute {},Camera {},clip,false,1.0)
+    scene_paint(mut visible,1,scene_route([p],1.0),Camera {},clip,false,1.0)
+    scene_paint(mut visible,2,scene_route([p,p,p,p],1.0),Camera {},clip,true,1.0)
+    assert visible.routes.is_empty() && visible.strokes.is_empty() && visible.arrows.is_empty()
+}

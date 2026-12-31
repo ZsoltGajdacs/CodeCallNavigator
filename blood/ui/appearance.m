@@ -46,3 +46,53 @@ uint64_t ccn_titlebar_inset(void) {
     if (!zoom || zoom.hiddenOrHasHiddenAncestor || (window.styleMask & NSWindowStyleMaskFullScreen)) return 0;
     return (uint64_t)ceil(NSMaxX([zoom convertRect:zoom.bounds toView:nil]));
 }
+
+uint64_t ccn_double_click_ms(void) {
+    return (uint64_t)llround(NSEvent.doubleClickInterval * 1000);
+}
+
+// Blood 0.0.28 has no magnify event. Keep only the workspace's logical
+// points and incremental scale until the UI thread finishes polling.
+typedef struct { float x, y, factor; } GraphPinch;
+enum { pinchCapacity = 128 };
+static GraphPinch pinchQueue[pinchCapacity];
+static unsigned pinchStart, pinchCount;
+
+uint64_t ccn_pinch_next(float *data, uint64_t count) {
+    static id monitor;
+    if (!monitor) {
+        monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify
+            handler:^NSEvent *(NSEvent *event) {
+                NSWindow *window = event.window;
+                if (!window.isKeyWindow || window != workspaceWindow()) return event;
+                if (event.phase == NSEventPhaseCancelled) {
+                    pinchCount = 0;
+                    return event;
+                }
+                float factor = 1 + event.magnification;
+                if (!isfinite(factor) || factor <= 0 || factor == 1) return event;
+                NSView *view = window.contentView;
+                NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
+                if (!view.isFlipped) point.y = NSMaxY(view.bounds) - point.y;
+                if (pinchCount == pinchCapacity) {
+                    pinchQueue[(pinchStart + pinchCount - 1) % pinchCapacity].factor *= factor;
+                } else {
+                    pinchQueue[(pinchStart + pinchCount++) % pinchCapacity] =
+                        (GraphPinch){point.x, point.y, factor};
+                }
+                return event;
+            }];
+    }
+    if (!pinchCount || count < 3) return 0;
+    if (!workspaceWindow().isKeyWindow) {
+        pinchCount = 0;
+        return 0;
+    }
+    GraphPinch sample = pinchQueue[pinchStart];
+    pinchStart = (pinchStart + 1) % pinchCapacity;
+    --pinchCount;
+    data[0] = sample.x;
+    data[1] = sample.y;
+    data[2] = sample.factor;
+    return 1;
+}

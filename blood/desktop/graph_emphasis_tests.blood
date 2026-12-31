@@ -1,0 +1,112 @@
+namespace ccn_desktop
+
+priv fn emphasis_fixture() -> Projection {
+    Projection { nodes:[Card { key:"caller" },Card { key:"center" },Card { key:"callee" },
+        Card { key:"second-hop" },Card { key:"isolated" }],
+        edges:[Connector { source:0,target:1 },Connector { source:1,target:2 },
+            Connector { source:2,target:3 },Connector { source:0,target:2 },
+            Connector { source:1,target:1 },Connector { source:1,target:2 }] }
+}
+
+test "emphasis includes loops and parallel incident edges but not links between neighbors" {
+    let page = emphasis_fixture()
+    page.focus_keys = ["isolated"]
+    page.nodes[1].selected = true
+    let e = projection_emphasis(page,.None)
+    assert e.active && e.connector.is_none()
+    assert e.anchors == [false,true,false,false,false]
+    assert e.bright == [true,true,true,false,false]
+    assert e.incident == [true,true,false,false,true,true]
+    assert e.card_opacity(0) == 1.0 && e.card_opacity(3) == 0.35
+    assert e.edge_opacity(1) == 1.0 && e.edge_opacity(3) == 0.08
+}
+
+test "connector emphasis selects the exact parallel edge and only its endpoints" {
+    let page = emphasis_fixture()
+    page.nodes[0].selected = true
+    let e = projection_emphasis(page,.Some(5))
+    assert e.active && e.connector == .Some(5)
+    assert e.anchors == [false,true,true,false,false] && e.bright == e.anchors
+    assert e.incident == [false,false,false,false,false,true]
+    let missing = projection_emphasis(page,.Some(6))
+    assert missing.connector.is_none() && missing.anchors[0]
+}
+
+test "incremental graph readers follow focus and visible selection while retaining camera-only frames" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/app","before")?)?
+    desk.canvas.pending = false
+    let page = emphasis_fixture()
+    page.focus_keys = ["missing"]
+    desk.projection = .Some(page.clone())
+    let a = publish(desk,example_frame(),example_metrics())
+    assert a.with({ v => v.graph.with({ g => !g.emphasis.active && g.emphasis.edge_opacity(0) == 1.0 }) })
+    page.focus_keys = ["caller","second-hop","missing"]
+    desk.projection = .Some(page.clone())
+    let b = republish(desk,example_frame(),example_metrics(),a)
+    assert b.with({ v => !v.reused.graph && v.graph.with({ g =>
+        g.emphasis.anchors == [true,false,false,true,false] &&
+        g.emphasis.incident == [true,false,true,true,false,false] }) })
+    desk.selection = .Some("isolated")
+    page.nodes[4].selected = true
+    desk.projection = .Some(move page)
+    let c = republish(desk,example_frame(),example_metrics(),b)
+    assert c.with({ v => !v.reused.graph && v.graph.with({ g => g.emphasis.anchors == [false,false,false,false,true] }) })
+    assert dispatch(mut desk,.Pan(12.0,15.0))
+    let d = republish(desk,example_frame(),example_metrics(),c)
+    assert d.with({ v => v.reused.graph && v.graph.with({ g => g.emphasis.card_opacity(1) == 0.35 }) })
+    release_view(move a)
+    release_view(move b)
+    release_view(move c)
+    release_view(move d)
+}
+
+test "boundary group depth highlights remain independent of single card anchors" {
+    let canvas = ConnectionCanvas { overview:true,projection:emphasis_fixture() }
+    canvas.geometry.highlighted_cards = [true,true,true,true,false]
+    canvas.geometry.highlighted_edges = [true,true,true,false,true,true]
+    let e = connection_emphasis(canvas,.None)
+    assert e.active && e.anchors == [false,false,false,false,false]
+    assert e.bright == canvas.geometry.highlighted_cards && e.incident == canvas.geometry.highlighted_edges
+}
+
+test "card subtitles distinguish internal evidence and application starts from ordinary symbols" {
+    let card = Card { key:"group",detail:"file",count:7,internal_edges:4 }
+    assert card_detail(card) == "7 symbols · 4 links inside"
+    card.within = [RelationCount { kind:.Call,resolution:.Direct,count:4 }]
+    assert card_detail(card) == "7 symbols"
+    card.member = .Some(0)
+    assert card_detail(card) == "file"
+    card.application_start = true
+    assert card_detail(card) == "Application start · file"
+    assert card_detail(Card { key:"empty",detail:"folder" }) == "folder"
+}
+
+test "call map indexes bundled routes and endpoints in paint order" {
+    let area = MapEndpoint { key:"box",name:"Box",bounds:map_rect(100.0,80.0),area:.Some(0) }
+    let node = MapEndpoint { key:"leaf",name:"Leaf",bounds:map_rect(100.0,80.0),card:.Some(2) }
+    let g = ConnectionGeometry { endpoints:[area,node],highlighted_cards:[true,false,true],
+        highlighted_edges:[false,true,true],routes:[
+            MapRoute { key:"route-in",source:0,target:1,edges:[1,2],selected:true },
+            MapRoute { key:"route-out",source:1,target:0,edges:[0] }] }
+    let e = connection_emphasis(ConnectionCanvas { overview:true,template:.CallMap,geometry:g },.None)
+    assert e.active && e.connector == .Some(0)
+    assert e.bright == [true,true] && e.anchors == [false,false] && e.incident == [true,false]
+}
+
+test "the selected breadcrumb follows the member even when its visual card is a group" {
+    let desk = desktop()
+    let context = job_context("/demo","branch")?
+    let graph = ccn_core.graph_index(ccn_core.GraphData { nodes:[
+        ccn_core.Node { id:"member",label:"perform",container:"Worker" }] })?
+    let job = schedule(mut desk,"cli",context,.Open)?
+    let loaded = Loaded { descriptor:context,inventory:navigation_inventory(graph),graph }
+    assert deliver(mut desk,Completion { job,result:.Ok(.Adopt(move loaded)) })
+    desk.projection = .Some(Projection { nodes:[Card { key:"class",label:"Worker",group:.Class,
+        members:[0],selected:true }] })
+    desk.selection = .Some("member")
+    let view = graph_view(desk)
+    assert view.selected_label == "perform" && view.selected_container == "Worker"
+    desk.selection = .None
+    assert graph_view(desk).selected_label.is_empty()
+}

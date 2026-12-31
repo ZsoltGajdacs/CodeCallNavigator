@@ -1,0 +1,105 @@
+namespace ccn_ui
+
+priv struct GraphControls {
+    filter:ccn_desktop.SavedFilter = ccn_desktop.SavedFilter {}
+    page:u64 = 0
+    pages:u64 = 1
+    focused:bool = false
+    listing:bool = false
+    evidence:bool = false
+    modules:bool = false
+}
+
+priv fn sync_controls(mut s:Shell,v:ccn_desktop.Prepared) {
+    let nav = v.navigation
+    let controls = GraphControls { filter:nav.filter.clone(),page:nav.page }
+    let depth = nav.depth
+    if s.mode == .Project {
+        controls.focused = !nav.show_path && (nav.focus_target.is_some() || nav.location.focus.is_some())
+    } else {
+        let entry = s.mode == .EntryPoints
+        controls.evidence = !entry && nav.architecture_group.is_some()
+        controls.focused = if entry { nav.entry_point.is_some() } else { controls.evidence || nav.boundary_gateway.is_some() }
+        controls.listing = if entry { nav.entries.listing } else { nav.boundaries.listing }
+        if !controls.focused {
+            let current = if entry { nav.entries.depth } else { nav.boundaries.depth }
+            depth = current ?? 0
+        }
+        controls.modules = controls.evidence && (nav.boundary_style == .BuildModules ||
+            v.graph.with({ g => g.connection is .Some(page) && page.architecture is .Some(report) &&
+                report.selected == .Some(.BuildModules) }))
+        if controls.modules && nav.build_module_focus_all { depth = 0 }
+    }
+    if !v.pending && v.projection_error.is_none() {
+        controls.pages = v.graph.with({ g =>
+            if g.projection is .Some(page) { page.pages }
+            else if g.connection is .Some(page) { page.canvas.projection.pages }
+            else { 1u64 }
+        })
+    }
+    s.depth = depth.to_u32()
+    s.filters_changed = changed_filters(controls.filter)
+    s.controls = move controls
+}
+
+priv fn shell_wrap(s:Shell,width:f32) -> bool {
+    if s.mode != .Project { return width < 510.0 && !s.controls.focused }
+    s.controls.pages > 1 || width < (if s.controls.focused { 460.0 } else { 650.0 })
+}
+
+priv fn listing_controls(s:Shell) -> bool {
+    s.mode != .Project && !s.controls.focused && s.controls.listing
+}
+
+priv fn optional_depth(s:Shell) -> bool {
+    s.mode != .Project && (!s.controls.focused || s.controls.modules)
+}
+
+priv fn graph_page(mut s:Shell) {
+    if s.controls.pages <= 1 || s.controls.page >= s.controls.pages { return }
+    let next = (s.controls.page+1)%s.controls.pages
+    if s.mode == .Project { s.actions.push(.Project(.Page(next))) }
+    else { s.actions.push(.Connection(.Page(next))) }
+}
+
+priv fn graph_overview(mut s:Shell) {
+    if s.mode == .Project { s.actions.push(.Project(.Overview)) }
+    else if s.controls.listing { s.actions.push(.Connection(.Listing(true))) }
+    else { s.actions.push(.Connection(.Overview)) }
+}
+
+priv fn graph_menu(mut s:Shell,which:Popup,mut cmds:ui.Cmds<ShellMsg>) {
+    if which == .Depth {
+        if listing_controls(s) { return }
+        let labels = Vec.new<str>()
+        let all = optional_depth(s)
+        if all { labels.push("All") }
+        for i in 1u64..65u64 { labels.push("$i") }
+        let index = if all { s.depth } else if s.depth > 0 { s.depth-1 } else { 0u32 }
+        s.menu = select_menu(labels,.Some(index))
+    } else {
+        let index:u32 = match s.mode { .Project => 0, .EntryPoints => 1, .Boundaries => 2 }
+        s.menu = select_menu(["Project","Entry Points","Boundaries"],.Some(index))
+    }
+    s.popup = which
+    let _ = select_action(mut s.menu,.Toggle(popup_trigger(which)),ui.key("root"),mut cmds)
+}
+
+priv fn choose_graph_menu(mut s:Shell,event:SelectAction,mut cmds:ui.Cmds<ShellMsg>) {
+    let which = s.popup
+    if which != .Mode && which != .Depth { return }
+    let pick = select_action(mut s.menu,event,ui.key("root"),mut cmds)
+    if !s.menu.state.open { s.popup = .None }
+    let index = pick ?? return
+    if which == .Mode {
+        let mode:ccn_desktop.Mode = match index { 0 => .Project,1 => .EntryPoints,_ => .Boundaries }
+        if mode != s.mode { s.actions.push(.Navigate(mode)) }
+        return
+    }
+    let depth = if optional_depth(s) { index } else { index+1 }
+    if depth == s.depth || depth > 64 || listing_controls(s) { return }
+    if s.mode == .Project { s.actions.push(.Project(.Depth(depth.to_u64()))) }
+    else if depth > 0 { s.actions.push(.Connection(.Depth(.Some(depth.to_u64())))) }
+    else if s.controls.modules { s.actions.push(.Connection(.AllModules(true))) }
+    else { s.actions.push(.Connection(.Depth(.None))) }
+}

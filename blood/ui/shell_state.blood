@@ -1,20 +1,23 @@
 namespace ccn_ui
 
 @derive(Copy, Eq)
-priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity }
+priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity, Within }
 
 priv enum ShellMsg {
+    GraphEvent(ui.InputEvent), GraphMethod(u32), Within(WithinSummary),
     Refresh(ccn_desktop.RefreshAction), CopyFreshness, SelectDiagnostic(u64), CopyEntry,
     Retry, CopyDiagnostics, Picker(PickerMsg), Toggle(bool), Drag(bool,ui.DragEvent), Reset(bool), RefreshFiles,
     Project, Back, Forward, Overview, Compare, Collapse, Search, Filters,
     Activity, Fit, Zoom(bool), Depth, Mode, Direction(bool), Dismiss,
-    Analysis, FocusSelected, Restore, Edit(ui.FieldChange), PickMode(ccn_desktop.Mode), PickDepth(u64)
+    Analysis, FocusSelected, Restore, Edit(ui.FieldChange), GraphMenu(SelectAction), NextPage, Listing(bool), FilterGraph(GraphFilter)
 }
 
 @derive(Copy)
 priv struct SplitDrag { files:bool, initial:f32, moved:bool = false }
 
 priv struct Shell {
+    gesture:GraphGesture = GraphGesture {}
+    drawing:GraphDrawing = GraphDrawing {}
     activity:Activity = Activity {}
     clipboard:str = ""
     refresh:RefreshControls = RefreshControls {}
@@ -34,6 +37,8 @@ priv struct Shell {
     container:str = ""
     selected_label:str = ""
     filters_changed:bool = false
+    controls:GraphControls = GraphControls {}
+    menu:SelectMenu = SelectMenu {}
     back:bool = false
     forward:bool = false
     graph:bool = false
@@ -48,6 +53,7 @@ priv struct Shell {
     icons:ShellIcons = ShellIcons {}
     revision:u64 = 0
     popup:Popup = .None
+    within:WithinSummary = WithinSummary {}
     return_focus:ui.Id = ui.NO_KEY
     anchor:ui.Rect = ui.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
     filter:ui.TextField = ui.TextField {}
@@ -60,12 +66,18 @@ priv struct Shell {
 }
 
 priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
+    // The trigger index is local to one published graph.
+    if s.popup == .Within && (s.epoch != v.epoch || !v.reused.graph || v.pending ||
+        v.projection_error.is_some() || v.pane != .Graph || (v.location.mode != .Project && v.camera.zoom < 0.35) ||
+        !v.visible.with({ scene => scene.cards.contains(s.within.index) })) {
+        s.popup = .None
+    }
     s.revision = v.revision
     s.files = v.shell.files.to_f32()
     s.inspector = v.shell.inspector.to_f32()
     s.back = v.commands.back
     s.forward = v.commands.forward
-    s.graph = v.commands.graph
+    s.graph = v.commands.graph || v.world.with({ w => !w.geometry.cards.is_empty() })
     s.restoring = v.shell.restoring
     s.failed = v.storage_error.is_some()
     s.epoch = v.epoch
@@ -74,8 +86,11 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.activity = activity_summary(v)
     s.mode = v.location.mode
     s.selected = v.selection.clone()
+    let (label,container) = v.graph.with({ g => (g.selected_label.clone(),g.selected_container.clone()) })
+    s.selected_label = move label
+    s.container = move container
     s.callers = v.navigation.direction == .Callers
-    s.depth = v.navigation.depth.to_u32()
+    sync_controls(mut s,v)
     s.zoom = (v.camera.zoom*100.0+0.5).to_u32()
     s.phase = if v.progress is .Some(progress) { progress.message.clone() } else { "" }
     if v.freshness.manual_pending { s.phase = s.activity.detail.clone() }
@@ -140,7 +155,17 @@ priv fn drag_pane(mut s:Shell,files:bool,event:ui.DragEvent) {
 }
 
 priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> ui.Cmds<ShellMsg> {
+    if !(msg is .GraphEvent(_)) { graph_interrupt(mut s,true) }
     match msg {
+        .GraphEvent(event) => on_graph_event(mut s,event)
+        .GraphMethod(member) => s.actions.push(.GraphInput(.Method(member)))
+        .Within(summary) => {
+            s.actions.push(.GraphInput(.Cancel))
+            s.within = summary.clone()
+            s.return_focus = summary.anchor
+            s.popup = .Within
+            cmds.focus(within_panel_id().child("close"))
+        }
         .Toggle(files) => {
             if files { s.popup = .None }
             s.actions.push(.Shell(.Toggle(side(files))))
@@ -156,11 +181,20 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
         .RefreshFiles => s.actions.push(.Explorer(.Refresh))
         .Back => { if s.back { s.actions.push(.Back) } }
         .Forward => { if s.forward { s.actions.push(.Forward) } }
-        .Collapse => s.actions.push(.Project(.CollapseAll))
-        .Overview => s.actions.push(.Project(.Overview))
+        .Collapse => {
+            if s.mode == .Project { s.actions.push(.Project(.CollapseAll)) }
+            else { graph_overview(mut s) }
+        }
+        .Overview => graph_overview(mut s)
         .Compare => s.actions.push(.Comparison(.Open))
         .Fit => s.actions.push(.Canvas(.Fit))
         .Zoom(plus) => s.actions.push(.Canvas(.Zoom(s.center,if plus { 1.25 } else { 0.8 })))
+        .NextPage => graph_page(mut s)
+        .Listing(listing) => {
+            focus_segment(mut cmds,shell_scope_id(canvas_id()).child("connection-mode"),if listing { 1 } else { 0 })
+            if listing != s.controls.listing { s.actions.push(.Connection(.Listing(listing))) }
+        }
+        .FilterGraph(option) => toggle_graph_filter(mut s,option)
         .Direction(callers) => {
             focus_segment(mut cmds,shell_scope_id(canvas_id()).child("direction"),if callers { 0 } else { 1 })
             s.actions.push(.Project(.Direction(if callers { .Callers } else { .Callees })))
@@ -186,16 +220,15 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
         .Project => s.popup = .Project
         .Filters => s.popup = .Filters
         .Activity => s.popup = .Activity
-        .Mode => s.popup = .Mode
-        .Depth => s.popup = .Depth
+        .Mode => graph_menu(mut s,.Mode,mut cmds)
+        .Depth => graph_menu(mut s,.Depth,mut cmds)
         .Search => s.popup = .Search
-        .PickMode(mode) => { s.actions.push(.Navigate(mode)); s.popup = .None; cmds.focus(s.return_focus) }
-        .PickDepth(depth) => { s.actions.push(.Project(.Depth(depth))); s.popup = .None; cmds.focus(s.return_focus) }
+        .GraphMenu(event) => choose_graph_menu(mut s,event,mut cmds)
         .Dismiss => {
             s.dialog_error = ""
             if s.popup == .Project || s.popup == .Builds { on_picker(mut s,.Dismiss,mut cmds) }
             else if s.popup != .None { s.popup = .None; cmds.focus(s.return_focus) }
-            else { s.actions.push(.Project(.Overview)) }
+            else { graph_overview(mut s) }
         }
     }
     cmds

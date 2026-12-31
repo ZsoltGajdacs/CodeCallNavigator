@@ -10,7 +10,7 @@ pub struct MotionFrame {
 }
 
 pub struct GhostCard { key: str, label: str, bounds: Rect, opacity: f64 }
-pub struct GhostRoute { key: str, dashed: bool, points: Vec<Point>, opacity: f64 }
+pub struct GhostRoute { key: str, dashed: bool, reference: bool, count: u64, points: Vec<Point>, opacity: f64 }
 
 @derive(Copy)
 priv struct CardTrack {

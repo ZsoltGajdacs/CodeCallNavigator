@@ -1,0 +1,100 @@
+namespace ccn_ui
+
+priv struct WithinSummary {
+    index:u64 = 0
+    anchor:ui.Id = ui.NO_KEY
+    name:str = ""
+    counts:Vec<u64> = []
+    total:u64 = 0
+}
+
+priv fn within_id(layer:ui.Id,i:u64) -> ui.Id {
+    layer.child("badge-$i").child("within-class-graph-$i")
+}
+
+priv fn within_panel_id() -> ui.Id {
+    ui.key("root").child("overlay").child("placement").child("panel").child("within-class-popover")
+}
+
+priv fn within_summary(index:u64,name:str,rows:[ccn_desktop.RelationCount]) -> WithinSummary {
+    let summary = WithinSummary { index,name:name.clone(),counts:Vec.filled<u64>(6,0) }
+    for row in rows {
+        let group:u64 = match row.kind {
+            .Call => if row.resolution == .Direct { 0 } else { 1 }
+            .FunctionReference => 2
+            .FrameworkLifecycle => 3
+            .HttpNavigation => 4
+            .Other => 5
+        }
+        summary.counts[group] += row.count
+        summary.total += row.count
+    }
+    summary
+}
+
+priv fn within_trigger(mut v:ui.View<ShellMsg>,p:Palette,i:u64,name:str,rows:[ccn_desktop.RelationCount],r:ui.Rect,z:f32,alpha:f32) {
+    if rows.is_empty() { return }
+    let left = r.x+12.0*z
+    let top = r.y+80.0*z
+    let width = r.w-24.0*z
+    let h = 26.0*z
+    if width <= 0.0 || top+h <= 0.0 || left+width <= 0.0 { return }
+    let summary = within_summary(i,name,rows)
+    if summary.total == 0 { return }
+    summary.anchor = within_id(v.scope_id(),i)
+    let face = ui.Font { size_pt:std.f32.max(7.0,13.0*z),line_height:0.0,..font(.Medium) }
+    let style = v.style(ui.Style { font:face,bg:.Some(ui.Color.clear()),color:.Some(faded(ink(p.text_accent),alpha)),
+        hover_bg:.Some(ink(p.text_accent).with_alpha(0.08*alpha)),focus_for:summary.anchor })
+    let pad = ui.Insets { left,top,right:0.0,bottom:0.0 }
+    let group = v.open_stack("badge-$i",ui.Box { pad,h:.Fill })
+    defer v.end(move group)
+    let total = summary.total
+    v.button_box("within-class-graph-$i","↶  $total within class",ui.Sizing.fixed(width),ui.Sizing.fixed(h),style,.Within(move summary))
+    v.describe_label("$total relationships within $name")
+}
+
+priv fn within_height(summary:WithinSummary) -> f32 {
+    let h = 100.0f32
+    for count in summary.counts { if count > 0 { h += 26.0 } }
+    h
+}
+
+priv fn within_sample(mut v:ui.View<ShellMsg>,p:Palette,i:u64) {
+    let color = if i == 0 { ink(p.text_muted).with_alpha(0.7) } else if i == 2 { ink(p.callback) } else { ink(p.uncertain) }
+    let line = v.style(ui.Style { bg:.Some(color),radius:1.0 })
+    v.row("sample",ui.Box { w:.Fixed { pt:26.0 },h:.Fixed { pt:12.0 },gap:4.0,align:.Center }) { mut v =>
+        if i == 0 {
+            v.rect("solid",ui.Box { w:.Fixed { pt:26.0 },h:.Fixed { pt:2.0 },style:line })
+        } else {
+            for j in 0u64..3u64 {
+                v.row_ix(j,ui.Box { w:.Fixed { pt:6.0 },h:.Fixed { pt:2.0 },style:line }) { mut v => v.decorative() }
+            }
+        }
+    }
+}
+
+priv fn within_body(summary:WithinSummary,p:Palette,mut v:ui.View<ShellMsg>) {
+    let labels = ["Direct calls","Uncertain calls","References","Framework / lifecycle","HTTP / navigation","Other relationships"]
+    let title = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+    let text = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_base)) })
+    let muted = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
+    v.col("within-class-popover",ui.Box { h:.Fill,gap:8.0 }) { mut v =>
+        v.describe_dialog()
+        v.describe_label("Relationships within ${summary.name}")
+        v.scroll("details",ui.Box { h:.Fill }) { mut v =>
+            v.col("rows",ui.Box { gap:6.0 }) { mut v =>
+                v.text_box("name",summary.name,.Fill,.Hug,title)
+                for i in 0..summary.counts.len() {
+                    let count = summary.counts[i]
+                    if count == 0 { continue }
+                    v.row_ix(i,ui.Box { gap:8.0,align:.Center }) { mut v =>
+                        within_sample(mut v,p,i)
+                        v.text_box("kind",labels[i],.Fill,.Hug,text)
+                        v.text("count","$count",muted)
+                    }
+                }
+            }
+        }
+        action(mut v,p,"close","Close",ActionSpec { kind:.Ghost },.Dismiss)
+    }
+}

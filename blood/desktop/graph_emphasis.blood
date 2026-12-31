@@ -1,0 +1,122 @@
+namespace ccn_desktop
+
+// Indices follow the displayed scene, including bundled routes on a call map.
+// An inactive or absent mask leaves everything at normal opacity.
+pub struct GraphEmphasis {
+    active: bool = false
+    anchors: Vec<bool> = []
+    bright: Vec<bool> = []
+    incident: Vec<bool> = []
+    connector: Option<u64> = .None
+}
+
+pub fn GraphEmphasis.card_opacity(e: GraphEmphasis, index: u64) -> f32 {
+    if e.active && index < e.bright.len() && !e.bright[index] { 0.35 } else { 1.0 }
+}
+
+pub fn GraphEmphasis.edge_opacity(e: GraphEmphasis, index: u64) -> f32 {
+    if e.active && index < e.incident.len() && !e.incident[index] { 0.08 } else { 1.0 }
+}
+
+pub fn card_detail(card: Card) -> str {
+    if card.member.is_none() && card.count > 0 {
+        if !card.within.is_empty() { return "${card.count} symbols" }
+        return "${card.count} symbols · ${card.internal_edges} links inside"
+    }
+    if card.member.is_some() && card.application_start { return "Application start · ${card.detail}" }
+    card.detail.clone()
+}
+
+priv fn connector_emphasis(cards: u64, edges: u64, index: u64, source: u64, target: u64) -> GraphEmphasis {
+    let anchors = Vec.filled<bool>(cards,false)
+    anchors[source] = true
+    anchors[target] = true
+    let incident = Vec.filled<bool>(edges,false)
+    incident[index] = true
+    GraphEmphasis { active:true, connector:.Some(index), bright:anchors.clone(), anchors, incident }
+}
+
+priv fn projection_emphasis(page: Projection, connector: Option<u64>) -> GraphEmphasis {
+    if connector is .Some(i) && i < page.edges.len() {
+        let edge = page.edges[i]
+        return connector_emphasis(page.nodes.len(),page.edges.len(),i,edge.source,edge.target)
+    }
+    let anchors = Vec.filled<bool>(page.nodes.len(),false)
+    let active = false
+    for i in 0..page.nodes.len() {
+        if page.nodes[i].selected {
+            anchors[i] = true
+            active = true
+            break
+        }
+    }
+    if !active && !page.focus_keys.is_empty() {
+        let keys = Set.new<str>()
+        for key in page.focus_keys { keys.insert(key.clone()) }
+        for i in 0..page.nodes.len() {
+            if keys.contains(page.nodes[i].key) {
+                anchors[i] = true
+                active = true
+            }
+        }
+    }
+    // Never propagate from a newly bright neighbor into a second hop.
+    let bright = anchors.clone()
+    let incident = Vec.filled<bool>(page.edges.len(),false)
+    if active {
+        for i in 0..page.edges.len() {
+            let edge = page.edges[i]
+            if anchors[edge.source] || anchors[edge.target] {
+                bright[edge.source] = true
+                bright[edge.target] = true
+                incident[i] = true
+            }
+        }
+    }
+    GraphEmphasis { active, anchors, bright, incident }
+}
+
+priv fn compact_emphasis(g: ConnectionGeometry, connector: Option<u64>) -> GraphEmphasis {
+    if connector is .Some(i) && i < g.routes.len() {
+        let route = g.routes[i]
+        return connector_emphasis(g.endpoints.len(),g.routes.len(),i,route.source,route.target)
+    }
+    let out = GraphEmphasis {}
+    for item in g.endpoints {
+        out.anchors.push(item.selected && item.card.is_some())
+        let lit = item.area.is_some() || item.selected ||
+            (item.card is .Some(i) && i < g.highlighted_cards.len() && g.highlighted_cards[i])
+        out.bright.push(lit)
+        if item.selected { out.active = true }
+    }
+    for i in 0..g.routes.len() {
+        let route = g.routes[i]
+        if route.selected { out.connector = .Some(i); out.active = true }
+        let lit = route.selected
+        for edge in route.edges {
+            if edge < g.highlighted_edges.len() && g.highlighted_edges[edge] {
+                lit = true
+                break
+            }
+        }
+        out.incident.push(lit)
+    }
+    out
+}
+
+priv fn connection_emphasis(canvas: ConnectionCanvas, connector: Option<u64>) -> GraphEmphasis {
+    if canvas.overview && !canvas.entry {
+        let g = canvas.geometry
+        if canvas.template == .CallMap { return compact_emphasis(g,connector) }
+        // An area selection already has a depth-limited traversal. It does
+        // not turn all reached nodes into new one-hop anchors.
+        if connector.is_none() && g.highlighted_cards.contains(true) {
+            for card in canvas.projection.nodes {
+                if card.selected { return projection_emphasis(canvas.projection,.None) }
+            }
+            return GraphEmphasis { active:true, anchors:Vec.filled<bool>(g.highlighted_cards.len(),false),
+                bright:g.highlighted_cards.clone(), incident:g.highlighted_edges.clone() }
+        }
+    }
+    projection_emphasis(canvas.projection,connector)
+}

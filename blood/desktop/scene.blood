@@ -26,6 +26,8 @@ pub struct SceneEdge {
     source: u64
     target: u64
     dashed: bool = false
+    reference: bool = false
+    count: u64 = 1
 }
 @derive(Copy)
 pub struct Viewport {
@@ -34,6 +36,8 @@ pub struct Viewport {
     scale: f64 = 1.0
     inset_x: f64 = 0.0
     inset_y: f64 = 0.0
+    // Bottom controls affect fitting only. Input and clipping keep the entire viewport.
+    bottom: f64 = 0.0
 }
 
 priv fn projected_scene(view: Projection, move world: WorldGeometry, areas: [Area], overview: bool) -> Scene {
@@ -58,7 +62,8 @@ priv fn projected_scene(view: Projection, move world: WorldGeometry, areas: [Are
         let ordinal = counts.lookup(pair) ?? 0
         counts.insert(pair.clone(), ordinal+1)
         scene.edges.push(SceneEdge { key: "$pair/$ordinal", source: edge.source, target: edge.target,
-            dashed: edge.resolution != .Direct })
+            reference: edge.kind == .FunctionReference, count: edge.count,
+            dashed: edge.kind != .Call || edge.resolution != .Direct })
     }
     scene
 }

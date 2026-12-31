@@ -1,0 +1,86 @@
+namespace ccn_ui
+
+priv fn graph_rect(cam:ccn_desktop.Camera,r:ccn_desktop.Rect) -> ui.Rect {
+    let point = ccn_desktop.screen_point(cam,ccn_desktop.Point { x:r.x,y:r.y })
+    ui.Rect { x:point.x.to_f32(),y:point.y.to_f32(),w:(r.width*cam.zoom).to_f32(),h:(r.height*cam.zoom).to_f32() }
+}
+
+priv fn method_rows(mut v:ui.View<ShellMsg>,p:Palette,card:ccn_desktop.Card,r:ui.Rect,z:f32,alpha:f32) {
+    if card.methods.is_empty() { return }
+    let h = 24.0*z
+    let height = h*std.f32.min(12.0,card.methods.len().to_f32())
+    let left = r.x+12.0*z
+    let top = r.y+r.h-12.0*z-height
+    let width = r.w-24.0*z
+    if width <= 0.0 || top+height <= 0.0 || left+width <= 0.0 { return }
+    let face = ui.Font { size_pt:std.f32.max(7.0,11.0*z),..font(.Code) }
+    let style = v.style(ui.Style { font:face,bg:.Some(ui.Color.clear()),color:.Some(faded(ink(p.text_base),alpha)),
+        hover_bg:.Some(ink(p.text_accent).with_alpha(0.12*alpha)) })
+    let pad = ui.Insets { left,top,right:0.0,bottom:0.0 }
+    v.stack("methods-${card.key}",ui.Box { pad,h:.Fill }) { mut v =>
+        v.scroll("members",ui.Box.fixed(width,height)) { mut v =>
+            v.col("rows",ui.Box {}) { mut v =>
+                for row in card.methods {
+                    v.button_box(row.id,row.label,.Fill,ui.Sizing.fixed(h),style,.GraphMethod(row.member))
+                    v.describe_label("${row.label} · ${row.description}")
+                }
+            }
+        }
+    }
+}
+
+priv fn graph_nodes(mut v:ui.View<ShellMsg>,p:Palette,f:ccn_desktop.Prepared,g:ccn_desktop.GraphView,
+    w:ccn_desktop.WorldView,visible:[u64]) {
+    let z = f.camera.zoom.to_f32()
+    for ghost in w.animation.ghosts {
+        let _ = paint_graph_card(mut v,p,graph_rect(f.camera,ghost.bounds),z,ghost.label,"",
+            CardPaint { selected:false,cyclic:false,entry:false,opacity:ghost.opacity.to_f32() })
+    }
+    graph_projection(g,{ project =>
+        for i in visible {
+            if i >= w.geometry.cards.len() { continue }
+            let at = graph_rect(f.camera,w.geometry.cards[i])
+            let alpha = if i < w.animation.cards.len() { w.animation.cards[i].to_f32() } else { 1.0 }
+            let opacity = alpha*g.emphasis.card_opacity(i)
+            let selected = i < g.emphasis.anchors.len() && g.emphasis.anchors[i]
+            let hover = f.hover == .Some(.Card(i))
+            if g.connection is .Some(page) && page.canvas.template == .CallMap {
+                let _ = paint_graph_card(mut v,p,at,z,w.labels[i],"",CardPaint { selected,cyclic:false,entry:false,hover,opacity })
+            } else if i < project.nodes.len() {
+                let card = project.nodes[i]
+                let entry = card.application_start || card.entry_root || card.gateway.is_some() || card.architecture_entry
+                let _ = paint_graph_card(mut v,p,at,z,card.label,ccn_desktop.card_detail(card),
+                    CardPaint { selected,cyclic:card.cyclic,entry,hover,opacity })
+                if g.connection.is_none() || z >= 0.35 {
+                    if !f.pending && f.projection_error.is_none() {
+                        within_trigger(mut v,p,i,card.label,card.within,at,z,opacity)
+                    }
+                    method_rows(mut v,p,card,at,z,opacity)
+                }
+            }
+        }
+    })
+}
+
+priv fn graph_exclusions(mut s:Shell,scene:ui.Scene<ShellMsg>,f:ccn_desktop.Prepared) {
+    s.gesture.blocked.clear()
+    if !s.graph { return }
+    let floating = shell_floating_id(canvas_id())
+    for id in [floating.child("footer-slot").child("floating-graph-controls"),floating.child("activity-slot").child("status-bar")] {
+        if scene.rect_of(id) is .Some(r) { s.gesture.blocked.push(r) }
+    }
+    let layer = canvas_id().child("canvas-workspace").child("graph-canvas").child("graph").child("cards")
+    f.graph.with({ g => graph_projection(g,{ project =>
+        f.visible.with({ visible =>
+            for i in visible.cards {
+                if i >= project.nodes.len() { continue }
+                if !project.nodes[i].within.is_empty() && scene.rect_of(within_id(layer,i)) is .Some(badge) {
+                    s.gesture.blocked.push(badge)
+                }
+                if project.nodes[i].methods.is_empty() { continue }
+                let id = layer.child("methods-${project.nodes[i].key}").child("members")
+                if scene.rect_of(id) is .Some(r) { s.gesture.blocked.push(r) }
+            }
+        })
+    }) })
+}

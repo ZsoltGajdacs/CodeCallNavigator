@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T23:02:57Z'
+updated_date: '2026-12-31T09:46:41Z'
 ---
 ## TASK-150 reference and restore
 
@@ -731,3 +731,11 @@ Compare the activity summary and Analysis details against activity_model.rs, aut
 The native Rune and Blood comparison adds stale input, generation replacement and eight long diagnostic paths with three omitted reasons. At 1050 × 680 and 1420 × 900 in both appearances the corrected panels pass the half-physical-pixel bounds check. Diagnostic entries scroll within 200 pt. Cmd-C copies the selected entry as a whole. Copy details includes the remaining report context and read-only verification command. Revisit arbitrary text selection and glyph weight in TASK-208.
 
 DesktopObserve drives both CLI implementations on macOS and Linux. It covers observation loss and retry, external generation reload, automatic publication before and after generation, failure and recovery, cancellation, disabling, and renewed consent after adding a build. It reads the resulting snapshot to check both builds. The Linux selectors passed on 1da49f4a, and the Mac run xhqiz9_n passed all 36 non-windowed stages. See TASK-198 for desktop acceptance.
+
+## TASK-200 · Interactive workspace graph
+
+Compare src/view/graph_canvas/cards.rs, src/edges.rs, src/graph_emphasis.rs, src/graph_interaction.rs, src/view/graph_filters.rs and src/view/graph_controls.rs with the desktop graph_input and graph_emphasis tests and the UI graph tests. The desktop owns hit identity, delayed focus, drill-down, connector selection, history, emphasis, framing and motion. The UI supplies the control inset for framing while keeping the whole canvas available to pan and paint. The window retains the last painted reader through resize. Only direct calls use solid links.
+
+The TASK-215 substitution test checks the same published geometry across renderers. The assembled workspace case in ui_graph_swap_probe.blood uses a deterministic four-card projection with 18 methods, three relationship styles, a cycle and a two-line title. It checks scroll ownership and member activation. The native GPU test captures Fit, reading zoom, active drag, moving geometry and reduced motion at 1× and 2×. It checks actual pane and row colors, connector pixels, primitive counts, movement, and motion completion. This is offscreen evidence. TASK-201 owns traversal on loaded projects, TASK-204 and TASK-205 own specialized maps, TASK-208 owns the full window review and TASK-209 owns end-to-end performance.
+
+From develop 11aed0f, snapshot 22810617 passed both Linux selectors (changes-lbjhlos0 and changes-ml7djcb5). Mac changes-fiscandz passed 66 stages including 214 desktop and 54 UI unit tests and 467 integration Python tests. The console was locked for four window checks. A matching desktop-only run is still required.

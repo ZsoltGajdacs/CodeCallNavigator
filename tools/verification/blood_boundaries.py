@@ -41,7 +41,7 @@ def _package_spec(member):
         }'''
     if member == 'ui':
         fields += ''' ffi: Ffi {
-        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
+        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
         macos: Link { c_sources: ["appearance.m", "graph_metal.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Metal"] }
         linux: Link { c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
     }'''
@@ -81,6 +81,8 @@ def check_source(member, text):
     fn dark() -> u64 = "ccn_system_dark"
     fn reduced() -> u64 = "ccn_reduced_motion"
     fn inset() -> u64 = "ccn_titlebar_inset"
+    fn pinch(mut data: [f32]) -> u64 = "ccn_pinch_next"
+    fn double_click_ms() -> u64 = "ccn_double_click_ms"
 }''', '', 1)
         text = text.replace('''priv extern service GraphMetal {
     fn attach(host:u64) -> u64 = "ccn_graph_attach"

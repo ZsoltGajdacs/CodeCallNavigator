@@ -190,7 +190,10 @@ priv fn connection_action(mut desk: Desktop, action: ConnectionAction) -> bool {
         },
         .Depth(depth) => {
             if depth is .Some(n) && (n == 0 || n > 64) { return false }
-            if connection_detail(nav) { nav.depth = depth ?? return false }
+            if connection_detail(nav) {
+                nav.depth = depth ?? return false
+                nav.build_module_focus_all = false
+            }
             else {
                 if connection_listing(nav) { return false }
                 if entry {
@@ -211,14 +214,17 @@ priv fn connection_action(mut desk: Desktop, action: ConnectionAction) -> bool {
             if entry { state.entry_first = 0 } else { state.boundary_first = 0 }
         },
         .AllModules(all) => {
-            if entry || nav.architecture_group.is_none() || nav.boundary_style != .BuildModules { return false }
+            let modules = nav.boundary_style == .BuildModules || (desk.connection is .Some(page) &&
+                page.architecture is .Some(report) && report.selected == .Some(.BuildModules))
+            if entry || nav.architecture_group.is_none() || !modules { return false }
             nav.build_module_focus_all = all
             nav.page = 0
         },
     }
     if remember { remember_location(mut desk) }
     restore_location(mut desk, ProjectionRequest { navigation: move nav, grouping: next.grouping, connections: move state })
-    if action is .Depth(_) || action is .Style(_) || action is .Open(_) || needs_overview_fit(desk.navigation) { desk.auto_fit = true }
+    if action is .Page(_) { desk.auto_fit = false }
+    else if action is .Depth(_) || action is .Style(_) || action is .Open(_) || needs_overview_fit(desk.navigation) { desk.auto_fit = true }
     true
 }
 

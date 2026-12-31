@@ -1,0 +1,66 @@
+namespace ccn_ui
+
+test "filter controls preserve explicit empty sets, independent toggles and reset" {
+    let s = Shell { graph:true,popup:.Filters }
+    let kinds = ccn_desktop.SavedFilter {}
+    for kind in kinds.relationship_kinds {
+        let _ = on_shell(mut s,.FilterGraph(.Relationship(kind)),ui.Cmds.new<ShellMsg>())
+    }
+    assert s.controls.filter.relationship_kinds.is_empty() && s.filters_changed
+    assert s.controls.filter.target_resolutions == kinds.target_resolutions
+    for resolution in kinds.target_resolutions {
+        let _ = on_shell(mut s,.FilterGraph(.Resolution(resolution)),ui.Cmds.new<ShellMsg>())
+    }
+    let _ = on_shell(mut s,.FilterGraph(.Tests),ui.Cmds.new<ShellMsg>())
+    let _ = on_shell(mut s,.FilterGraph(.Generated),ui.Cmds.new<ShellMsg>())
+    let _ = on_shell(mut s,.FilterGraph(.Unavailable),ui.Cmds.new<ShellMsg>())
+    assert s.actions.len() == 12 && s.popup == .Filters
+    assert s.actions[11] is .Project(.Filters(f)) && f.relationship_kinds.is_empty() &&
+        f.target_resolutions.is_empty() && f.include_tests && f.include_generated && f.include_unavailable
+    let _ = on_shell(mut s,.FilterGraph(.Reset),ui.Cmds.new<ShellMsg>())
+    assert !s.filters_changed && s.controls.filter.relationship_kinds == kinds.relationship_kinds
+    assert s.controls.filter.target_resolutions == kinds.target_resolutions
+    let _ = on_shell(mut s,.FilterGraph(.Reset),ui.Cmds.new<ShellMsg>())
+    assert s.actions.len() == 13
+    s.mode = .EntryPoints
+    let _ = on_shell(mut s,.FilterGraph(.Relationship(.FunctionReference)),ui.Cmds.new<ShellMsg>())
+    assert s.actions[13] is .Connection(.Filters(f)) && !f.relationship_kinds.contains(.FunctionReference)
+}
+
+test "paging wraps, connection depths offer All, and focused project omits direction" {
+    let s = Shell {}
+    assert shell_wrap(s,649.0) && !shell_wrap(s,650.0)
+    s.controls.focused = true
+    assert !shell_wrap(s,460.0)
+    s.controls.pages = 3
+    s.controls.page = 2
+    assert shell_wrap(s,900.0)
+    let _ = on_shell(mut s,.NextPage,ui.Cmds.new<ShellMsg>())
+    assert s.actions[0] is .Project(.Page(0))
+    s.mode = .Boundaries
+    s.controls.page = 0
+    s.controls.focused = false
+    let _ = on_shell(mut s,.NextPage,ui.Cmds.new<ShellMsg>())
+    assert s.actions[1] is .Connection(.Page(1))
+    let _ = on_shell(mut s,.Depth,ui.Cmds.new<ShellMsg>())
+    assert s.menu.entries.len() == 65
+    let _ = on_shell(mut s,.GraphMenu(.Choose(0)),ui.Cmds.new<ShellMsg>())
+    assert s.actions[2] is .Connection(.Depth(.None)) && s.popup == .None
+    let _ = on_shell(mut s,.Listing(true),ui.Cmds.new<ShellMsg>())
+    assert s.actions[3] is .Connection(.Listing(true))
+}
+
+test "native filter activation leaves the popover open for further edits" {
+    let s = Shell { graph:true,popup:.Filters, dark:true }
+    let scene = ui.Scene.open<ShellMsg>(768,1050.0,680.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let root = ui.key("root").child("overlay").child("placement").child("panel").child("graph-filter-popover").child("body")
+    let toggle = root.child("filter-tests").child("action")
+    assert scene.a11y.speak(toggle).contains("Test code")
+    scene.input_with(mut s,.Activate { id:toggle },draw_shell,on_shell)
+    assert s.controls.filter.include_tests && s.popup == .Filters && s.actions.len() == 1
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    scene.input_with(mut s,.Activate { id:root.child("header").child("reset-filters") },draw_shell,on_shell)
+    assert !s.filters_changed && !s.controls.filter.include_tests && s.actions.len() == 2
+}

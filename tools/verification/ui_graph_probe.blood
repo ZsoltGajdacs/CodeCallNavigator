@@ -162,7 +162,7 @@ priv fn graph_probe() -> u8 needs { std.sys.Stdio,std.sys.Env,ui.WindowHost,Grap
     }
     let code = measure_graph(mut drawing,fonts,scale,"$out/$backend.png")
     if code != 0 || backend != "standard" { return code }
-    switch_graph(mut drawing,fonts,scale)
+    switch_graph(mut drawing,fonts,scale,if name == "dense" { out.clone() } else { "" })
 }
 
 test "replay rejects dangling graph endpoints and submits visible cards with text at both scales" {

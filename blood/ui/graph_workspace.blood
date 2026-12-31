@@ -1,0 +1,94 @@
+namespace ccn_ui
+
+priv struct GraphDrawing {
+    backend:GraphBackend = .Standard
+    styles:Vec<EdgePaint> = []
+    bounds:ui.Rect = ui.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    dark:bool = false
+    offset:ccn_desktop.Point = ccn_desktop.Point { x:0.0,y:0.0 }
+    hovered:Option<u64> = .None
+}
+
+priv fn faded(c:ui.Color,opacity:f32) -> ui.Color { c.with_alpha(c.a*opacity) }
+
+priv fn graph_projection(g:ccn_desktop.GraphView,body:|ccn_desktop.Projection| -> ()) {
+    if g.connection is .Some(page) { body(page.canvas.projection) }
+    else if g.projection is .Some(project) { body(project) }
+}
+
+priv fn graph_styles(mut d:GraphDrawing,g:ccn_desktop.GraphView,w:ccn_desktop.WorldView) {
+    d.styles.clear()
+    let p = palette(d.dark)
+    if g.connection is .Some(page) && page.canvas.template == .CallMap {
+        for route in page.canvas.geometry.routes {
+            d.styles.push(edge_paint(p,!route.direct,false,route.edges.len()))
+        }
+    } else {
+        graph_projection(g,{ project =>
+            for e in project.edges {
+                d.styles.push(edge_paint(p,e.resolution != .Direct || e.kind != .Call,e.kind == .FunctionReference,e.count))
+            }
+        })
+    }
+    for i in 0..d.styles.len() {
+        let alpha = if i < w.animation.routes.len() { w.animation.routes[i].to_f32() } else { 1.0 }
+        let hot = d.hovered == .Some(i) || g.emphasis.connector == .Some(i)
+        let a = d.styles[i]
+        d.styles[i] = EdgePaint { ink:faded(a.ink,alpha*g.emphasis.edge_opacity(i)),width:a.width+if hot { 1.0 } else { 0.0 } }
+    }
+    for ghost in w.animation.outgoing {
+        let a = edge_paint(p,ghost.dashed,ghost.reference,ghost.count)
+        d.styles.push(EdgePaint { ink:faded(a.ink,ghost.opacity.to_f32()),width:a.width })
+    }
+}
+
+priv fn graph_bounds(s:Shell,width:f32,height:f32) -> ui.Rect {
+    ui.Rect { x:s.files,y:90.0,w:ui.nonneg_f32(width-s.files-s.inspector),h:ui.nonneg_f32(height-90.0) }
+}
+
+priv fn graph_viewport(s:Shell,bounds:ui.Rect,scale:u64) -> ccn_desktop.Viewport {
+    let wide = bounds.w >= 1440.0
+    let height = controls_height(wide,shell_wrap(s,bounds.w))
+    let bottom = SPACE+if wide { 61.0 } else { height }
+    ccn_desktop.Viewport { width:bounds.w.to_f64(),height:bounds.h.to_f64(),scale:scale.to_f64(),bottom:bottom.to_f64() }
+}
+
+priv fn update_drawing(mut d:GraphDrawing,backend:GraphBackend,v:ccn_desktop.Prepared,
+    bounds:ui.Rect,dark:bool) -> bool {
+    let edge:Option<u64> = if v.hover is .Some(.Edge(i)) { .Some(i) } else { .None }
+    let restyle = !v.reused.graph || !v.reused.world || dark != d.dark || edge != d.hovered
+    if !restyle && v.reused.paint && d.backend == backend && d.bounds.x == bounds.x &&
+        d.bounds.y == bounds.y && d.bounds.w == bounds.w && d.bounds.h == bounds.h &&
+        d.offset.x == v.paint_offset.x && d.offset.y == v.paint_offset.y { return false }
+    d.bounds = bounds
+    d.offset = v.paint_offset
+    d.dark = dark
+    d.hovered = edge
+    if restyle {
+        v.graph.with({ g => v.world.with({ w => graph_styles(mut d,g,w) }) })
+    }
+    true
+}
+
+priv fn prepare_graph(mut d:GraphDrawing,mut renderer:GraphRenderer,v:ccn_desktop.Prepared,
+    bounds:ui.Rect,dark:bool) needs { GraphMetal } {
+    if !update_drawing(mut d,renderer.backend,v,bounds,dark) { return }
+    let ready = v.visible.with({ scene => upload_edges(mut renderer,scene,d.offset,bounds,palette(dark),d.styles) })
+    if !ready { dispose_renderer(mut renderer) }
+    d.backend = renderer.backend
+}
+
+priv fn draw_live(s:Shell,mut v:ui.View<ShellMsg>,reader:std.sync.Shared<ccn_desktop.Prepared>) {
+    draw_workspace(s,mut v,{ mut canvas =>
+        let d = s.drawing
+        let p = palette(s.dark)
+        let size = ui.Size.new(d.bounds.w,d.bounds.h)
+        reader.with({ frame => frame.visible.with({ scene =>
+            graph_layer(mut canvas,p,d.backend,scene,frame.paint_offset,size,d.styles,{ mut layer =>
+                frame.graph.with({ g => frame.world.with({ w =>
+                    graph_nodes(mut layer,p,frame,g,w,scene.cards)
+                }) })
+            })
+        }) })
+    })
+}
