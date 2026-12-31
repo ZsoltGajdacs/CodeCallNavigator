@@ -1,0 +1,180 @@
+namespace ccn_ui
+
+priv enum ExplorerMsg { Press(u64,u64) }
+
+priv struct ExplorerPanel {
+    tree:ccn_desktop.ExplorerView = ccn_desktop.ExplorerView {}
+    first:u64 = 0
+    end:u64 = 0
+    height:f32 = 0.0
+    reveal:Option<u64> = .None
+    reset:bool = false
+    focus:ui.Id = ui.NO_KEY
+    last:str = ""
+    clicked:u64 = 0
+}
+
+priv fn explorer_scroll_id() -> ui.Id {
+    split_id().child("panes").child("drawer").child("drawer-scroll").child("explorer-scroll")
+}
+
+priv fn explorer_graph_id() -> ui.Id {
+    canvas_id().child("canvas-workspace").child("graph-canvas")
+}
+
+priv fn explorer_sync_tree(mut s:Shell,tree:ccn_desktop.ExplorerView) {
+    let changed = s.explorer.tree.root != tree.root
+    if !changed && s.explorer.tree.serial == tree.serial { return }
+    if changed || s.explorer.tree.filter != tree.filter {
+        s.explorer.last = ""
+        s.explorer.reset = true
+    }
+    if s.filter.value != tree.filter { s.filter.set(tree.filter) }
+    s.explorer.tree = tree.clone()
+    s.explorer.reveal = .None
+    if tree.reveal is .Some(path) {
+        for i in 0..tree.rows.len() {
+            if tree.rows[i].selected && tree.rows[i].path == path {
+                s.explorer.reveal = .Some(i)
+                break
+            }
+        }
+    }
+}
+
+priv fn sync_explorer(mut s:Shell,v:ccn_desktop.Prepared) {
+    v.panels.with({ panel => explorer_sync_tree(mut s,panel.explorer) })
+}
+
+priv fn explorer_key(row:ccn_desktop.ExplorerRow) -> str {
+    match row.kind {
+        .File | .Directory | .Symlink => "item-${row.path}",
+        .Error | .Loading | .Empty => "note-${row.path}",
+    }
+}
+
+priv fn on_explorer(mut s:Shell,event:ExplorerMsg,mut cmds:ui.Cmds<ShellMsg>) {
+    let .Press(serial,i) = event
+    if s.explorer.tree.serial != serial || i >= s.explorer.tree.rows.len() { return }
+    let row = s.explorer.tree.rows[i]
+    let activate = s.explorer.last == row.path && s.now_ms >= s.explorer.clicked &&
+        s.now_ms-s.explorer.clicked <= s.gesture.interval
+    s.explorer.last = ""
+    let action:ccn_desktop.ExplorerAction = match row.kind {
+        .Directory => .Toggle(row.path.clone()),
+        .Error => .Retry(row.path.clone()),
+        .File | .Symlink => {
+            if activate {
+                s.actions.push(.Explorer(.Activate(row.path.clone())))
+                cmds.focus(explorer_graph_id())
+                return
+            }
+            s.explorer.last = row.path.clone()
+            s.explorer.clicked = s.now_ms
+            .Select(row.path.clone())
+        },
+        .Empty | .Loading => return,
+    }
+    s.actions.push(.Explorer(move action))
+    cmds.focus(s.explorer.focus)
+}
+
+// Scroll keeps native wheel, momentum and scrollbar behavior. The two
+// spacers account for unmounted rows so reveal can target any file.
+priv fn place_explorer(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
+    if s.files <= 0.0 { return }
+    let id = explorer_scroll_id()
+    let .Some(box) = scene.rect_of(id) else { return }
+    if box.h <= 0.0 { return }
+    let focus = scene.focused()
+    if focus != s.explorer.focus {
+        let local = false
+        let end = std.num.min(s.explorer.end,s.explorer.tree.rows.len())
+        for i in s.explorer.first..end {
+            if focus == id.child(explorer_key(s.explorer.tree.rows[i])) { local = true; break }
+        }
+        if !local { s.explorer.focus = focus }
+    }
+    let count = s.explorer.tree.rows.len()
+    let most = ui.nonneg_f32(count.to_f32()*32.0-box.h)
+    let offset = scene.eph.scroll_at(id,scene.now_ns).x
+    let pos = if s.explorer.reset { 0.0f32 } else { std.f32.clamp(offset,0.0,most) }
+    s.explorer.reset = false
+    if s.explorer.reveal.take() is .Some(index) {
+        let top = index.to_f32()*32.0
+        if top < pos { pos = top }
+        else if top+32.0 > pos+box.h { pos = top+32.0-box.h }
+        s.actions.push(.Explorer(.Revealed))
+    }
+    if pos != offset && scene.eph.scroll_by(id,pos-offset,most,scene.now_ns) {
+        scene.scroll_moved = true
+        scene.invalidate()
+    }
+    let first = (ui.nonneg_f32(pos-2.0*box.h)/32.0).to_u64()
+    let end = std.num.min(count,((pos+3.0*box.h)/32.0).to_u64()+1)
+    // Keep the mounted band stable during small trackpad movements.
+    let margin = (box.h/32.0).to_u64()
+    if s.explorer.height != box.h || end < s.explorer.end || s.explorer.first > first+margin ||
+        s.explorer.end < end && (s.explorer.end+margin < end || end == count) {
+        s.explorer.first = first
+        s.explorer.end = end
+        s.explorer.height = box.h
+        scene.invalidate()
+    }
+}
+
+priv fn explorer_icon(row:ccn_desktop.ExplorerRow) -> str {
+    match row.kind {
+        .Directory => if row.expanded { "folder.fill" } else { "folder" },
+        .Symlink => "link",
+        .File => if row.label.ends_with(".md") { "doc.richtext" } else { "doc.text" },
+        _ => "",
+    }
+}
+
+priv fn explorer_row(mut v:ui.View<ShellMsg>,p:Palette,row:ccn_desktop.ExplorerRow,serial:u64,i:u64) {
+    let note = row.kind == .Loading || row.kind == .Empty
+    let bg = if row.selected { ink(p.text_accent).with_alpha(0.15) } else { ink(p.bg_base) }
+    let style = v.style(ui.Style { bg:.Some(bg),hover_bg:if note { .None } else { .Some(ink(p.layer_01)) },
+        radius:6.0,clip_children:true })
+    let pad = ui.Insets { left:4.0+row.depth.to_f32()*14.0,top:0.0,right:8.0,bottom:0.0 }
+    v.row(explorer_key(row),ui.Box { w:.Fill,h:.Fixed { pt:32.0 },align:.Center,gap:8.0,pad,style }) { mut v =>
+        if !note {
+            v.on_click(.Explorer(.Press(serial,i)))
+            v.describe_label(row.path)
+            if row.selected { v.describe(ui.SELECTABLE | ui.SELECTED,"") }
+            if row.expanded { v.describe(ui.EXPANDED,"") }
+        }
+        if row.kind == .Directory {
+            let arrow = if row.expanded { "chevron.down" } else { "chevron.right" }
+            v.system_symbol("disclosure",arrow,12.0,10.0,ui.FACE_REGULAR,.Color { color:ink(p.text_muted) })
+            v.decorative()
+        } else { v.spacer("disclosure",.Fixed { pt:12.0 },.Fill) }
+        let icon = explorer_icon(row)
+        if icon.is_empty() { v.spacer("glyph",.Fixed { pt:16.0 },.Fill) }
+        else {
+            v.system_symbol("glyph",icon,16.0,14.0,ui.FACE_REGULAR,.Color { color:ink(p.text_base) })
+            v.decorative()
+        }
+        let text = v.style(ui.Style { font:font(if row.selected { .Medium } else { .Body }),color:.Some(ink(p.text_base)) })
+        v.text_box("name",row.label,.Fill,.Fixed { pt:20.0 },text)
+    }
+}
+
+priv fn explorer_rows(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let tree = s.explorer.tree
+    let count = tree.rows.len()
+    let first = std.num.min(s.explorer.first,count)
+    let end = if s.explorer.height <= 0.0 { std.num.min(32u64,count) } else { std.num.min(count,s.explorer.end) }
+    v.scroll("explorer-scroll",ui.Box.fill()) { mut v =>
+        if count == 0 {
+            let hint = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+            let text = if !tree.loading && s.picker.root.value.trim().is_empty() { "Choose a project folder." } else { "Loading…" }
+            v.text("hint",text,hint)
+        } else {
+            if first > 0 { v.spacer("before",.Fill,ui.Sizing.fixed(first.to_f32()*32.0)) }
+            for i in first..end { explorer_row(mut v,p,tree.rows[i],tree.serial,i) }
+            if end < count { v.spacer("after",.Fill,ui.Sizing.fixed((count-end).to_f32()*32.0)) }
+        }
+    }
+}

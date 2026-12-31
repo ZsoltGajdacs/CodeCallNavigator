@@ -1,0 +1,29 @@
+namespace ccn_ui
+
+// The SDK reports aggregate modifiers, without left/right key identities.
+// Treat repeated Shift-down as overlapping taps, never as the second tap.
+@derive(Copy)
+priv enum ShiftSequence { Idle, First(u64), Released(u64,u64), Second(u64,u64) }
+
+priv fn within_tap(start:u64,now:u64) -> bool {
+    now >= start && now-start <= 400000000
+}
+
+priv fn shift_search(mut sequence:ShiftSequence,events:[ui.engine.HostEvent]) -> bool {
+    let open = false
+    for event in events {
+        if event.kind == 0 || event.kind == ui.engine.EV_TICK || event.kind == ui.engine.EV_RESIZE { continue }
+        let prior = sequence
+        sequence = .Idle
+        if event.kind != ui.engine.EV_MODS { continue }
+        let now = event.t_ns
+        if event.mods == ui.engine.mac_mod_bits(ui.Mods { shift:true }) {
+            if prior is .Released(first,up) && now >= up && within_tap(first,now) { sequence = .Second(first,now) }
+            else if prior is .Idle || prior is .Released(_,_) { sequence = .First(now) }
+        } else if event.mods == 0 {
+            if prior is .First(start) && within_tap(start,now) { sequence = .Released(start,now) }
+            if prior is .Second(first,last) && within_tap(first,now) && within_tap(last,now) { open = true }
+        }
+    }
+    open
+}

@@ -46,7 +46,19 @@ priv fn probe_lookup_pages(mut desk: Desktop, workers: Workers, engine: str, mut
     }
     if dispatch(mut desk,.Lookup(.Step(true))) { fail protocol("Advanced past the last page") }
     probe_lookup_step(mut desk,workers,engine,.Lookup(.Step(false)))?
-    if desk.lookup.search.page != 1 || desk.lookup.search.rows.len() != 30 { fail protocol("Lost middle search page") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Choose(17)))?
+    if desk.lookup.search.rows.len() != 30 { fail protocol("Lost middle search page") }
+    let retained = desk.lookup.search.rows[17].detail.clone()
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Close))?
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.File("${desk.project}/missing.rs")))?
+    if desk.lookup.reveal_message.is_empty() || !desk.lookup.search.message.is_empty() {
+        fail protocol("File feedback replaced retained search results")
+    }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Open))?
+    if !desk.lookup.reveal_message.is_empty() || desk.lookup.search.text != "clone" || desk.lookup.search.tab != .Methods ||
+        desk.lookup.search.selected != 17 || desk.lookup.search.rows.len() != 30 ||
+        desk.lookup.search.rows[17].detail != retained { fail protocol("Reopening lost the selected search result") }
+    if desk.lookup.search.page != 1 { fail protocol("Reopening lost middle page") }
     probe_lookup_step(mut desk,workers,engine,.Lookup(.Query("HiddenMethod",.Methods)))?
     if desk.lookup.search.rows.len() != 1 || !desk.lookup.search.rows[0].hidden { fail protocol("Lost hidden method") }
     probe_lookup_step(mut desk,workers,engine,.Lookup(.Activate(0)))?
@@ -60,7 +72,7 @@ priv fn probe_lookup_reveals(mut desk: Desktop, workers: Workers, engine: str, l
     let history = desk.past.len()
     let path = "${desk.project}/hidden.rs"
     probe_lookup_step(mut desk,workers,engine,.Lookup(.File(path.clone())))?
-    if desk.lookup.search.message != "Current filters hide the classes in this file" || desk.past.len() != history {
+    if desk.lookup.reveal_message != "Current filters hide the classes in this file" || desk.past.len() != history {
         fail protocol("Filtered file changed navigation")
     }
     probe_lookup_step(mut desk,workers,engine,.Lookup(.Query("HiddenContainer",.Classes)))?
@@ -110,7 +122,15 @@ priv fn probe_lookup_inspector(mut desk: Desktop, mut report: LookupReport) fail
                     for row in view.relationships {
                         report.offsets.push(row.index)
                         report.sites.push(row.edge.provenance.clone())
-                        if row.edge.to == "b" { report.parallel.push(row.edge.clone()) }
+                        if row.edge.to == "b" {
+                            if row.source_signature != "RootEntry()" || row.target_signature != "LinkedMethod()" {
+                                fail protocol("Lost endpoint signatures")
+                            }
+                            if row.edge.provenance == "alias" && row.supporting.lookup("b") != .Some("LinkedMethod()") {
+                                fail protocol("Lost supporting symbol signature")
+                            }
+                            report.parallel.push(row.edge.clone())
+                        }
                     }
                 },
             }
@@ -136,7 +156,7 @@ priv fn probe_lookup_case(workers: Workers, engine: str, project: str, linked: s
     probe_lookup_reveals(mut desk,workers,engine,linked,mut report)?
     probe_lookup_inspector(mut desk,mut report)?
     probe_lookup_step(mut desk,workers,engine,.Lookup(.Neighbor(.Callees,0)))?
-    if report.outgoing.is_empty() || desk.lookup.inspector.symbol != .Some(report.outgoing[0].clone()) {
+    if report.outgoing.is_empty() || desk.here.focus != .Some(report.outgoing[0].clone()) || desk.lookup.inspector.symbol != .Some(report.outgoing[0].clone()) {
         fail protocol("Inspector neighbor activation failed")
     }
     close_workspace(mut desk,workers)

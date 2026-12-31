@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-31T10:26:20Z'
+updated_date: '2026-12-31T10:48:29Z'
 ---
 ## TASK-151 workspace
 
@@ -160,3 +160,9 @@ The Metal pass needs transparent ancestors only over its canvas. Paint the side 
 Desktop owns group membership, endpoints, history and camera restoration. UI displays prepared labels, sends actions and coalesces navigation saves after 400 ms of inactivity. Rust imports retain hierarchy by default. Only an explicit Blood project_grouping selects another presentation. Use compact UTF-8 group identifiers and build, project and file together for architecture assignments.
 
 Retain the per-class scroll offsets until an SDK list can preserve independent positions and accessibility under graph zoom and camera motion. Require the two-list scene probe and live pointer replay before replacement. Verify pending, empty and failed layouts with the inspector closed, including Retry after a previous nonempty scene.
+
+## TASK-202 · Explorer and search lists
+
+Files uses a native scroll container, fixed 32 pt rows and spacers outside the mounted range. Keep SDK momentum and the focused graph when a file is selected. Search uses the measured row rectangles with Scene.scroll_range_of because wrapped results vary in height. Consider shift_list when the standard list handles both native momentum and the required row heights. Recheck offscreen reveal, category change, keyboard travel and resize without a selection jump.
+
+Use the SDK text field for editing and undo. The current host reports aggregate modifier changes. Retire the Shift sequence when a standard shortcut supports two standalone press and release pairs within 400 ms, including overlap, chord and focus loss tests. Replace whole-value copying of wrapped signatures, provenance and evidence when a read-only multiline control permits selecting substrings without losing wrapping or keyboard access. Review SF Symbols against Rune file-type glyphs during native acceptance.

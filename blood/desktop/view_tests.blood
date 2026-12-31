@@ -83,7 +83,7 @@ test "file lookup before analysis publishes feedback and rejects relative compar
     assert dispatch(mut desk,.Lookup(.File("/demo")))
     let hot = republish(desk,example_frame(),example_metrics(),old)
     assert hot.with({ v => !v.comparison.with({ c => c.can_open }) &&
-        v.panels.with({ p => p.search.message == "No analyzed classes for this file" }) })
+        v.panels.with({ p => p.reveal_message == "No analyzed classes for this file" }) })
     assert !comparison_view(desk).can_open
     release_view(move old)
     release_view(move hot)

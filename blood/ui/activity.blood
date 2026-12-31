@@ -46,6 +46,10 @@ priv fn activity_summary(v:ccn_desktop.Prepared) -> Activity {
         a.title = "Graph needs attention"
         a.detail = "${v.refresh.activity.code}: ${v.refresh.activity.message}"
         a.warning = true
+    } else if v.panels.with({ panel => !panel.reveal_message.is_empty() }) {
+        a.title = "Could not reveal selection"
+        a.detail = v.panels.with({ panel => panel.reveal_message.clone() })
+        a.warning = true
     } else if !v.freshness.message.is_empty() {
         if v.commands.graph || v.refresh.failure.is_some() { a.title = v.freshness.title.clone() }
         a.detail = v.freshness.message.clone()

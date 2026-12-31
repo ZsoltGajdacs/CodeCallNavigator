@@ -136,6 +136,13 @@ priv fn flow_case(workers: Workers, engine: str, project: str) needs { Processes
     let .Some(error) = missing.problem else { fail protocol("Unavailable method reported success") }
     if error.code != "flow_unavailable" || !missing.steps.is_empty() || !dispatch(mut desk,.Flow(.Previous)) ||
         desk.flow.current.symbol != "a" { fail protocol("Wrong unavailable body response") }
+    // A real open flow owns history and retained source. Search should leave
+    // both intact until activation, then return to the chosen graph method.
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Query("Gamma",.Methods)))?
+    if desk.pane != .Flow("a") || desk.lookup.search.rows.len() != 1 { fail protocol("Search obscured the wrong flow") }
+    probe_lookup_step(mut desk,workers,engine,.Lookup(.Activate(0)))?
+    if desk.pane != .Graph || !desk.flow.current.symbol.is_empty() || desk.selection != .Some("c") ||
+        desk.navigation.focus_target != .Some(.Method("c")) { fail protocol("Search left a stale flow open") }
 }
 
 priv fn flow_probe() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, Processes, std.tasks.Tasks } {

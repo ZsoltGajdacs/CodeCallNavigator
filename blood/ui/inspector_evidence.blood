@@ -1,0 +1,70 @@
+namespace ccn_ui
+
+priv fn inspection_kind(kind:str) -> str {
+    match kind {
+        "call" => "Calls", "function_reference" => "Function references",
+        "framework_lifecycle" => "Framework / lifecycle", "http_navigation" => "HTTP / navigation",
+        _ => "Other relationships",
+    }
+}
+
+priv fn inspection_resolution(value:str) -> str {
+    match value {
+        "direct" => "Directly resolved", "possible" => "Possible targets",
+        "virtual_dispatch" => "Virtual / interface dispatch", _ => "Other / unspecified",
+    }
+}
+
+priv fn inspector_relation_title(item:ccn_desktop.InspectorEdge,symbol:Option<str>) -> str {
+    let edge = item.edge
+    let other = if symbol == .Some(edge.from.clone()) { item.target.clone() } else { item.source.clone() }
+    "${inspection_kind(edge.classification.kind)} · ${inspection_resolution(edge.classification.resolution)} ×${edge.count} · $other"
+}
+
+priv fn inspector_site(site:ccn_desktop.BoundarySite) -> str {
+    let at = "${site.file}:${site.line}"
+    if site.column is .Some(column) { at.push(":$column") }
+    if site.span is .Some(span) { at.push(" · bytes ${span.start}..${span.end}") }
+    at
+}
+
+priv fn inspector_evidence(item:ccn_desktop.InspectorEdge,versions:str) -> Vec<str> {
+    let edge = item.edge
+    let label = edge.classification
+    let kind = match label.kind {
+        "call" => "Ordinary calls, construction, accessor invocations and inferred invocation targets.",
+        "function_reference" => "Functions passed, stored or registered. A reference does not establish invocation.",
+        "framework_lifecycle" => "Framework dispatch, rendering and lifecycle relationships. These are static possibilities, not observed execution.",
+        "http_navigation" => "Matched HTTP requests and navigation across application boundaries.",
+        _ => "Structural, bootstrap, field-access and unclassified analyzer relationships. These do not establish invocation.",
+    }
+    let resolution = match label.resolution {
+        "direct" => "Directly resolved targets of any relationship type. A resolved target does not prove execution.",
+        "possible" => "Possible targets reported by static analysis. Their invocation is not guaranteed.",
+        "virtual_dispatch" => "Targets declared as virtual or interface methods, including function references. An override may execute at runtime.",
+        _ => "Analyzer-reported, delegate and otherwise unspecified target resolution. Inspect the relationship for its original analyzer facts.",
+    }
+    let lines:Vec<str> = [
+        "Selected relationship","From: ${item.source_signature}","To: ${item.target_signature}",
+        "Relationship type: ${inspection_kind(label.kind)}","Target resolution: ${inspection_resolution(label.resolution)}",
+        kind,resolution,"Analyzer kind: ${edge.kind}","Analyzer certainty: ${edge.certainty}",
+        "Provenance: ${edge.provenance}","Occurrences: ${edge.count}","Build: ${item.build}","Analyzer: $versions",
+    ]
+    if !edge.evidence.is_empty() { lines.push("Relationship evidence") }
+    for evidence in edge.evidence {
+        lines.push("Rule: ${evidence.rule} · v${evidence.version}")
+        lines.push("Semantics: ${evidence.semantics}")
+        lines.push("Evidence site: ${inspector_site(evidence.invocation)}")
+        if evidence.registration is .Some(site) { lines.push("Registration: ${inspector_site(site)}") }
+        if evidence.channel is .Some(channel) { lines.push("Channel: $channel") }
+        let names = evidence.qualifiers.keys()
+        names.sort()
+        for name in names {
+            if evidence.qualifiers.lookup(name) is .Some(value) { lines.push("$name: $value") }
+        }
+        for symbol in evidence.supporting_symbols {
+            if item.supporting.lookup(symbol) is .Some(signature) { lines.push("Supporting symbol: $signature") }
+        }
+    }
+    lines
+}

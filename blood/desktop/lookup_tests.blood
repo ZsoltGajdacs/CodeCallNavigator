@@ -132,3 +132,47 @@ test "inspector keeps parallel edges, original indices and evidence across page 
     assert view.relationships[0].edge.provenance == "edge-0"
     assert view.relationships[0].edge.evidence[0].invocation.line == 12
 }
+
+test "reopening a cancelled page retries the same query and keeps finished rows on subsequent opens" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/demo","A")?)?
+    assert dispatch(mut desk,.Lookup(.Query("work",.Methods)))
+    let prior = lookup_request(desk)
+    assert dispatch(mut desk,.Lookup(.Close))
+    assert dispatch(mut desk,.Lookup(.Open))
+    assert desk.lookup.search.loading && desk.lookup.search_id != prior.serial
+    assert !deliver_lookup(mut desk,.Search(prior),.Err(protocol("late")))
+    let current = lookup_request(desk)
+    let rows:Vec<LookupRow> = [LookupRow { name:"work",detail:"first",target:.Method("a") },
+        LookupRow { name:"work",detail:"second",target:.Method("z") }]
+    let page = SearchView { open:true,text:"work",tab:.Methods,rows,more:true }
+    assert deliver_lookup(mut desk,.Search(current),.Ok(.Search(move page)))
+    assert dispatch(mut desk,.Lookup(.Choose(1)))
+    assert dispatch(mut desk,.Lookup(.Close))
+    let serial = desk.lookup.serial
+    assert dispatch(mut desk,.Lookup(.Open))
+    assert desk.lookup.search.selected == 1 && desk.lookup.serial == serial
+    assert dispatch(mut desk,.Lookup(.Step(true)))
+    assert dispatch(mut desk,.Lookup(.Close))
+    assert dispatch(mut desk,.Lookup(.Open))
+    assert desk.lookup.search.loading && desk.lookup.search.page == 1 && desk.lookup.search.tab == .Methods
+}
+
+test "activating a search hit leaves flow and reopening cancels an outstanding class reveal" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/demo","A")?)?
+    desk.pane = .Flow("a")
+    desk.flow.current.symbol = "a"
+    assert dispatch(mut desk,.Lookup(.Query("work",.Classes)))
+    let request = lookup_request(desk)
+    let target = LookupTarget.Class { identity:SavedClass { build:"",project:"",container:"" },count:3,file_container:false }
+    let page = SearchView { open:true,text:"work",tab:.Classes,rows:[LookupRow { name:"work",detail:"",target }] }
+    assert deliver_lookup(mut desk,.Search(request),.Ok(.Search(move page)))
+    assert dispatch(mut desk,.Lookup(.Activate(0)))
+    assert desk.pane == .Graph && desk.flow.current.symbol.is_empty()
+    let pending = desk.lookup.reveal.clone() ?? fail protocol("Expected class preflight")
+    assert dispatch(mut desk,.Lookup(.Open))
+    assert !desk.lookup.search.revealing && desk.lookup.search.open
+    assert !deliver_lookup(mut desk,.Reveal(pending),.Err(protocol("late")))
+    assert desk.lookup.search.problem.is_none()
+}

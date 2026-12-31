@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-31T10:26:17Z'
+updated_date: '2026-12-31T10:48:26Z'
 ---
 ## TASK-150 reference and restore
 
@@ -745,3 +745,9 @@ From develop 11aed0f, snapshot 22810617 passed both Linux selectors (changes-lbj
 Use the graph and traversal cases above with TASK-200 checkpoint a0f37f8. The headless replay in tests/test_blood_desktop_projection.py applies navigation actions on the same saved graph with both CLI engines and compares the resulting projections with the Rust desktop reference. Check the project and class drill-down, method routes, incoming and outgoing links, cycles, depth, camera center, history and filtered selections. The separate large snapshot exercises the 1,500-node and 6,000-edge limits. Blood's additional groupings have explicit membership checks, including a Java layer assignment.
 
 The UI scene probe scrolls two class lists independently and inspects heading and visibility semantics. Real TypeScript reload and copied-session tests exercise selection reconciliation, Unicode group keys and camera persistence. macOS changes-9gfwgptw passed all 31 headless stages including the three performance tests. The controls gate was deferred. These checks compare navigation state and projections. Repeat identical pointer sequences with Rune and Blood and review presentation before native sign-off.
+
+## TASK-202 · Files, search and relationship inspection
+
+Compare src/view/explorer.rs, src/view/search_modal.rs, src/search_shortcut.rs and src/inspector.rs. The Blood UI scenes exercise pointer selection, retry, symlink activation, focus preservation, virtual scrolling and reveal. The search cases exercise Cmd-F and Ctrl-F, Unicode editing and undo, retained text, category changes, disabled paging, keyboard travel, Enter and Escape. Host-event sequences test two standalone Shift taps within 400 ms and interrupt them with input or blur.
+
+The real desktop lookup probe traverses 64 equal-label matches and more than 60 neighbors, reopens a selected result on page two after an unsuccessful file reveal, and checks linked sources, hidden classes and methods, parallel relationships and evidence signatures. The flow probe activates a search hit above a real saved flow. Both passed on macOS and Linux. Mac changes-afb1m58x passed 20 headless stages including 224 desktop and 68 UI tests. Live controls, modifier delivery, IME candidate placement, file artwork and VoiceOver remain for the native review.

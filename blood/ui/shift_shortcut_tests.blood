@@ -1,0 +1,25 @@
+namespace ccn_ui
+
+priv fn shift_event(ms:u64,mods:u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind:ui.engine.EV_MODS,mods,a:0,b:0,t_ns:ms*1000000 }
+}
+
+test "double Shift measures first press through second release across host batches" {
+    let sequence = ShiftSequence.Idle
+    assert !shift_search(mut sequence,[shift_event(100,2),shift_event(140,0)])
+    assert !shift_search(mut sequence,[])
+    assert shift_search(mut sequence,[shift_event(401,2),shift_event(500,0)])
+    assert !shift_search(mut sequence,[shift_event(600,2),shift_event(640,0),shift_event(900,2),shift_event(1001,0)])
+    assert !shift_search(mut sequence,[shift_event(1200,2),shift_event(1240,0),shift_event(1300,2),shift_event(1299,0)])
+}
+
+test "double Shift rejects overlapping keys, chords and interrupted taps" {
+    let sequence = ShiftSequence.Idle
+    for kind in [ui.engine.EV_BLUR,ui.engine.EV_KEY,ui.engine.EV_TEXT,ui.engine.EV_DOWN,ui.engine.EV_SCROLL] {
+        let interrupt = ui.engine.HostEvent { kind,mods:0,a:0,b:0,t_ns:200000000 }
+        assert !shift_search(mut sequence,[shift_event(100,2),shift_event(150,0),interrupt,shift_event(230,2),shift_event(300,0)])
+        sequence = .Idle
+    }
+    assert !shift_search(mut sequence,[shift_event(100,2),shift_event(150,2),shift_event(160,0),shift_event(230,2),shift_event(300,0)])
+    assert !shift_search(mut sequence,[shift_event(320,3),shift_event(340,0),shift_event(350,2),shift_event(390,0)])
+}

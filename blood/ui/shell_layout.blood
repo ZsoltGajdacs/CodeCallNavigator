@@ -10,6 +10,7 @@ priv fn shell_keys(mut v:ui.View<ShellMsg>) {
     v.key(.Char { ch:'b' },ui.Mods { shift:true,cmd:true },.Toggle(true))
     v.key(.Char { ch:'o' },ui.Mods { cmd:true },.Picker(.ChooseFolder))
     v.key(.Char { ch:'f' },ui.Mods { cmd:true },.Search)
+    v.key(.Char { ch:'f' },ui.Mods { ctrl:true },.Search)
     v.key(.Left,ui.Mods { opt:true },.Back)
     v.key(.Right,ui.Mods { opt:true },.Forward)
     v.key(.Escape,ui.Mods {},.Dismiss)
@@ -76,10 +77,7 @@ priv fn files_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
                     v.system_symbol("icon","magnifyingglass",16.0,13.0,ui.FACE_REGULAR,.Color { color:ink(p.text_muted) })
                 }
             }
-            v.scroll("explorer-scroll",ui.Box.fill()) { mut v =>
-                let hint = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
-                if s.project.is_empty() { v.text("hint","Choose a project folder.",hint) }
-            }
+            explorer_rows(s,p,mut v)
         }
     }
 }
@@ -89,8 +87,10 @@ priv fn inspector_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
     v.col("inspector",ui.Box { w:ui.Sizing.fixed(s.inspector),h:.Fill,style:clip }) { mut v =>
         pane_header(s,mut v,false)
         v.scroll("inspector-scroll",ui.Box { h:.Fill,gap:12.0,pad:ui.Insets.all(16.0) }) { mut v =>
-            let hint = v.style(ui.Style { font:ui.Font { size_pt:12.0,..font(.Compact) },color:.Some(ink(p.text_muted)) })
-            v.text_box("instruction","Click an element to center its caller/callee tree. Double-click groups to reach classes, then click a method row or double-click the class header to explore methods.",.Fill,.Hug,hint)
+            if s.selected.is_none() {
+                let hint = v.style(ui.Style { font:ui.Font { size_pt:12.0,..font(.Compact) },color:.Some(ink(p.text_muted)) })
+                v.text_box("instruction","Click an element to center its caller/callee tree. Double-click groups to reach classes, then click a method row or double-click the class header to explore methods.",.Fill,.Hug,hint)
+            } else { inspector_details(s,p,mut v) }
             if s.graph { project_controls(s,p,mut v) }
             let section = v.style(ui.Style {
                 font:ui.Font { size_pt:13.0,..font(.Medium) },color:.Some(ink(p.text_base))
@@ -102,6 +102,7 @@ priv fn inspector_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
                 v.describe(ui.EXPANDED,"")
                 stage_metrics(s.activity.report,p,mut v)
                 action(mut v,p,"focus-selected","Focus this method",ActionSpec { kind:.Ghost },.FocusSelected)
+                inspector_analysis(s,p,mut v)
             }
         }
     }

@@ -74,6 +74,7 @@ priv fn query_reveal(mut client: QueryClient, request: RevealRequest, cancelled:
 }
 
 priv fn lookup_cancel_reveal(mut desk: Desktop) {
+    desk.lookup.reveal_message = ""
     if desk.lookup.reveal.is_none() { return }
     desk.lookup.reveal = .None
     desk.lookup.search.revealing = false
@@ -86,8 +87,6 @@ priv fn lookup_begin_reveal(mut desk: Desktop, move target: RevealTarget) -> boo
     desk.lookup.serial += 1
     let request = RevealRequest { serial: desk.lookup.serial, target: move target, filter: desk.navigation.filter.clone() }
     desk.lookup.search.revealing = true
-    desk.lookup.search.message = ""
-    desk.lookup.search.problem = .None
     desk.lookup.reveal = .Some(request.clone())
     queue_browse(mut desk,.Reveal(move request))
     true
@@ -96,7 +95,7 @@ priv fn lookup_begin_reveal(mut desk: Desktop, move target: RevealTarget) -> boo
 priv fn lookup_file(mut desk: Desktop, path: str) -> bool {
     if path.is_empty() || path.contains("\0") { return false }
     if desk.loaded.is_none() {
-        desk.lookup.search.message = "No analyzed classes for this file"
+        desk.lookup.reveal_message = "No analyzed classes for this file"
         return true
     }
     lookup_begin_reveal(mut desk,.File(std.path.normalize(path)))
@@ -126,7 +125,7 @@ priv fn lookup_navigate(mut desk: Desktop, mode: Mode, move action: Action, resu
 
 priv fn lookup_apply(mut desk: Desktop, result: RevealResult) -> bool {
     let .Some(target) = result.focus else {
-        desk.lookup.search.message = result.message.clone()
+        desk.lookup.reveal_message = result.message.clone()
         return true
     }
     let .Some(loaded) = desk.loaded else { return false }
@@ -138,6 +137,7 @@ priv fn lookup_activate(mut desk: Desktop, index: u64) -> bool {
     if !desk.lookup.search.open || index >= desk.lookup.search.rows.len() { return false }
     let target = desk.lookup.search.rows[index].target.clone()
     lookup_close(mut desk)
+    if desk.pane is .Flow(_) { let _ = dispatch(mut desk,.Flow(.Close)) }
     match target {
         .Entry(hit) => {
             let open = ConnectionTarget.Entry(hit.symbol.clone(), hit.witness.clone())

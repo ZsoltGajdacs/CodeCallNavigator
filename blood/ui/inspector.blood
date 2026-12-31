@@ -1,0 +1,145 @@
+namespace ccn_ui
+
+priv struct InspectorPanel {
+    data:ccn_desktop.InspectorView = ccn_desktop.InspectorView {}
+    callers:bool = true
+    callees:bool = true
+    relationships:bool = false
+    path:bool = false
+    provenance:bool = false
+    edge:Option<u32> = .None
+}
+
+priv enum InspectorMsg {
+    Toggle(ccn_desktop.InspectorSection), Path, Provenance, CopySignature, CopyEvidence, CopyProvenance,
+    Page(ccn_desktop.InspectorSection,bool), Neighbor(ccn_desktop.InspectorSection,u64),
+    Highlight(ui.Id), Edge(u32), Source, Flow, Retry
+}
+
+priv fn sync_inspector(mut s:Shell,v:ccn_desktop.Prepared) {
+    if v.reused.panels { return }
+    let next = v.panels.with({ panels => panels.inspector.clone() })
+    if next.symbol != s.inspection.data.symbol || next.loading || next.problem.is_some() {
+        s.inspection.edge = .None
+    }
+    s.inspection.data = move next
+}
+
+priv fn on_inspector(mut s:Shell,event:InspectorMsg,mut cmds:ui.Cmds<ShellMsg>) {
+    let data = s.inspection.data
+    match event {
+        .Toggle(section) => match section {
+            .Callers => s.inspection.callers = !s.inspection.callers,
+            .Callees => s.inspection.callees = !s.inspection.callees,
+            .Relationships => s.inspection.relationships = !s.inspection.relationships,
+        },
+        .Path => s.inspection.path = !s.inspection.path,
+        .Provenance => s.inspection.provenance = !s.inspection.provenance,
+        .CopySignature => s.clipboard = data.signature.clone(),
+        .CopyProvenance => s.clipboard = data.provenance.clone(),
+        .CopyEvidence => {
+            for item in data.relationships {
+                if s.inspection.edge == .Some(item.index) {
+                    s.clipboard = std.text.join(inspector_evidence(item,data.provenance),"\n")
+                }
+            }
+        },
+        .Highlight(id) => cmds.focus(id),
+        .Edge(index) => {
+            for item in data.relationships {
+                if item.index == index { s.inspection.edge = .Some(index); return }
+            }
+        },
+        .Page(section,forward) => {
+            if section == .Relationships { s.inspection.edge = .None }
+            s.actions.push(.Lookup(.InspectPage(section,forward)))
+        },
+        .Neighbor(section,index) => s.actions.push(.Lookup(.Neighbor(section,index))),
+        .Source => { if data.can_source { s.actions.push(.Lookup(.Source(.Analyzed))) } }
+        .Flow => { if data.can_flow { s.actions.push(.Lookup(.Flow)) } }
+        .Retry => { if data.problem.is_some() { s.actions.push(.Lookup(.RetryInspector)) } }
+    }
+}
+
+priv fn inspector_detail(mut v:ui.View<ShellMsg>,p:Palette,key:str,label:str) {
+    let st = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    v.text_box(key,label,.Fill,.Hug,st)
+}
+
+priv fn inspector_location(path:str,line:u32) -> str {
+    let name = path.clone()
+    for part in path.split("/") { name = part.clone() }
+    let base = name.clone()
+    for part in base.split("\\") { name = part.clone() }
+    "$name:$line"
+}
+
+priv fn inspector_disclosure(mut v:ui.View<ShellMsg>,p:Palette,key:str,label:str,open:bool,move event:InspectorMsg) {
+    let st = v.style(ui.Style { font:font(.SmallMedium),color:.Some(ink(p.text_base)),
+        hover_bg:.Some(ink(p.hover)),radius:4.0,focus_for:v.scope_id().child(key) })
+    let arrow = if open { "⌄" } else { "›" }
+    v.button_box(key,"$arrow  $label",.Fill,.Fixed { pt:30.0 },st,.Inspect(move event))
+    v.describe_label(label)
+    if open { v.describe(ui.EXPANDED,"") }
+}
+
+priv fn inspector_path(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) -> bool {
+    inspector_disclosure(mut v,p,"path-section","Shortest directed path",s.inspection.path,.Path)
+    s.inspection.path
+}
+
+priv fn inspector_details(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let data = s.inspection.data
+    if data.symbol.is_none() || data.symbol != s.selected { return }
+    inspector_detail(mut v,p,"method-kind","${data.language} · ${data.kind}")
+    let title = v.style(ui.Style { font:ui.Font { size_pt:21.0,..font(.Heading) },color:.Some(ink(p.text_base)) })
+    v.text_box("method-label",data.label,.Fill,.Hug,title)
+    v.describe_heading()
+    let mono = v.style(ui.Style { font:ui.Font { size_pt:14.0,..font(.Code) },color:.Some(ink(p.text_base)),
+        focus_for:v.scope_id().child("method-signature") })
+    v.text_box("method-signature",data.signature,.Fill,.Hug,mono)
+    v.on_click(.Inspect(.CopySignature))
+    v.describe_label("Copy signature · ${data.signature}")
+    let at = inspector_location(data.file,data.line)
+    let location = v.style(ui.Style { font:font(.Body),color:.Some(ink(if data.can_source { p.text_accent } else { p.text_muted })),
+        focus_for:if data.can_source { v.scope_id().child("selected-source-location") } else { ui.NO_KEY } })
+    v.text_box("selected-source-location",at,.Fill,.Fixed { pt:22.0 },location)
+    if data.can_source { v.on_click(.Inspect(.Source)) } else { v.describe(ui.DISABLED,"") }
+    v.describe_label("View source · ${data.file}:${data.line}")
+    let spec = ActionSpec { kind:.Outline,size:.Small }
+    v.row("method-actions",ui.Box { gap:8.0 }) { mut v =>
+        action(mut v,p,"view-selected-source","View source",ActionSpec { disabled:!data.can_source,..spec },.Inspect(.Source))
+        action(mut v,p,"open-flowchart","Open flowchart",ActionSpec { disabled:!data.can_flow,..spec },.Inspect(.Flow))
+    }
+    if data.body_unavailable {
+        inspector_detail(mut v,p,"missing-body","The analyzer reports this target but no project method body is available.")
+    }
+    if data.loading { inspector_detail(mut v,p,"inspecting","Loading relationships…"); return }
+    if data.problem is .Some(problem) {
+        inspector_detail(mut v,p,"inspect-error",problem.message)
+        action(mut v,p,"retry-inspector","Retry inspection",spec,.Inspect(.Retry))
+        return
+    }
+    inspector_neighbors(mut v,p,data,.Callers,s.inspection.callers)
+    inspector_neighbors(mut v,p,data,.Callees,s.inspection.callees)
+    inspector_relationships(mut v,p,s.inspection)
+    if data.framework_entry { inspector_detail(mut v,p,"framework-entry","Framework entry · statically recognized") }
+}
+
+priv fn inspector_analysis(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let data = s.inspection.data
+    if !s.graph { return }
+    let caption = v.style(ui.Style { font:font(.SmallMedium),color:.Some(ink(p.text_muted)) })
+    v.text("active-inputs","Active analysis inputs",caption)
+    for i in 0..data.roots.len() { inspector_detail(mut v,p,"analysis-root-$i",data.roots[i]) }
+    v.text("provenance-title","Analyzer provenance",caption)
+    for i in 0..data.versions.len() { inspector_detail(mut v,p,"engine-$i",data.versions[i]) }
+    let shown = s.inspection.provenance
+    action(mut v,p,"toggle-provenance",if shown { "Hide full provenance" } else { "Show full provenance" },
+        ActionSpec { kind:.Ghost },.Inspect(.Provenance))
+    if shown && !data.provenance.is_empty() {
+        inspector_detail(mut v,p,"full-provenance",data.provenance)
+        action(mut v,p,"copy-provenance","Copy provenance",ActionSpec { kind:.Ghost },.Inspect(.CopyProvenance))
+    }
+    for i in 0..data.diagnostics.len() { inspector_detail(mut v,p,"analysis-note-$i",data.diagnostics[i]) }
+}

@@ -1,0 +1,85 @@
+namespace ccn_ui
+
+priv fn draw_inspection(s:Shell,mut v:ui.View<ShellMsg>) {
+    inspector_pane(s,mut v,palette(false))
+}
+
+priv fn inspection_fixture() -> Shell {
+    let a = ccn_desktop.InspectorNeighbor { symbol:"one",label:"send",signature:"App.send(int)",file:"app.ts",line:12 }
+    let b = ccn_desktop.InspectorNeighbor { symbol:"two",label:"save",signature:"App.save()",file:"app.ts",line:29 }
+    let data = ccn_desktop.InspectorView { symbol:.Some("root"),language:"typescript",kind:"method",
+        label:"dispatch",signature:"Service.dispatch(Message<T>)",file:"/repo/Service.ts",line:8,
+        can_source:true,body_unavailable:true,caller_count:32,caller_page:1,incoming:[a,b],
+        versions:["CallAtlas · 0123456789ab"],provenance:"engine detail",framework_entry:true }
+    Shell { graph:true,inspector:300.0,selected:.Some("root"),inspection:InspectorPanel { data } }
+}
+
+test "inspector shows unavailable bodies, pages callers independently and focuses rows with arrow keys" {
+    let s = inspection_fixture()
+    let scene = ui.Scene.open<ShellMsg>(512,300.0,900.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_inspection)
+    let root = ui.key("inspector").child("inspector-scroll")
+    let actions = root.child("method-actions")
+    let pager = root.child("neighbors-true-pager")
+    assert scene.rect_of(root.child("missing-body")).is_some()
+    assert scene.rect_of(root.child("framework-entry")).is_some()
+    scene.input_with(mut s,.Activate { id:actions.child("open-flowchart") },draw_inspection,on_shell)
+    scene.input_with(mut s,.Activate { id:pager.child("neighbors-true-next") },draw_inspection,on_shell)
+    assert s.actions.is_empty()
+    scene.input_with(mut s,.Activate { id:root.child("method-signature") },draw_inspection,on_shell)
+    assert s.clipboard == "Service.dispatch(Message<T>)"
+    scene.input_with(mut s,.Activate { id:root.child("selected-source-location") },draw_inspection,on_shell)
+    scene.input_with(mut s,.Activate { id:pager.child("neighbors-true-prev") },draw_inspection,on_shell)
+    assert s.actions.len() == 2 && s.actions[0] is .Lookup(.Source(.Analyzed))
+    assert s.actions[1] is .Lookup(.InspectPage(.Callers,false))
+    let list = root.child("neighbor-list-true")
+    scene.input_with(mut s,.Focus { id:list.index(0) },draw_inspection,on_shell)
+    scene.input_with(mut s,.Key { key:.Down },draw_inspection,on_shell)
+    assert scene.focused() == list.index(1)
+    scene.input_with(mut s,.Key { key:.Enter },draw_inspection,on_shell)
+    assert s.actions.len() == 3 && s.actions[2] is .Lookup(.Neighbor(.Callers,1))
+    scene.input_with(mut s,.Activate { id:root.child("callers-section") },draw_inspection,on_shell)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_inspection)
+    assert !s.inspection.callers && s.inspection.callees && scene.rect_of(list.index(0)).is_none()
+    assert inspector_location("dir\\src\\Data.java",21) == "Data.java:21"
+}
+
+priv fn inspection_parallel(index:u32,provenance:str) -> ccn_desktop.InspectorEdge {
+    let invocation = ccn_desktop.BoundarySite { file:"/src/request",line:3,column:.Some(7),
+        span:.Some(ccn_desktop.BoundarySpan { start:42,end:57 }) }
+    let evidence = ccn_desktop.BoundaryEvidence { rule:"http",version:2,invocation,semantics:"Possible request",
+        supporting_symbols:["server"],registration:.Some(ccn_desktop.BoundarySite { file:"/app/main",line:22 }),
+        channel:.Some("/cart") }
+    evidence.qualifiers.insert("verb","POST")
+    let edge = ccn_desktop.BoundaryEdge { from:"root",to:"handle",kind:"request",count:2,
+        classification:ccn_desktop.BoundaryClass { kind:"http_navigation",resolution:"possible" },
+        certainty:"possible",provenance:provenance.clone(),evidence:[evidence] }
+    let item = ccn_desktop.InspectorEdge { index,source:"dispatch",target:"handle",edge,
+        source_signature:"Service.dispatch(Message<T>)",target_signature:"Cart.handle(Post)",build:"cart" }
+    item.supporting.insert("server","Server.listen()")
+    item
+}
+
+test "parallel relationships use snapshot offsets and expose all selected evidence without assuming execution" {
+    let s = inspection_fixture()
+    s.inspection.data.relationships = [inspection_parallel(3,"route"),inspection_parallel(41,"handler")]
+    s.inspection.data.relationship_count = 2
+    let scene = ui.Scene.open<ShellMsg>(512,300.0,1600.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_inspection)
+    let root = ui.key("inspector").child("inspector-scroll")
+    scene.input_with(mut s,.Activate { id:root.child("relationships-section") },draw_inspection,on_shell)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_inspection)
+    scene.input_with(mut s,.Activate { id:root.child("relationship-list").index(1) },draw_inspection,on_shell)
+    assert s.inspection.edge == .Some(41)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_inspection)
+    scene.input_with(mut s,.Activate { id:root.child("copy-evidence") },draw_inspection,on_shell)
+    for expected in ["From: Service.dispatch(Message<T>)","To: Cart.handle(Post)","Possible targets",
+        "Provenance: handler","Build: cart","Analyzer: engine detail","Occurrences: 2","Rule: http · v2",
+        "Evidence site: /src/request:3:7 · bytes 42..57","Registration: /app/main:22","Channel: /cart",
+        "Supporting symbol: Server.listen()","verb: POST","invocation is not guaranteed"] {
+        assert s.clipboard.contains(expected)
+    }
+    assert !s.clipboard.contains("Provenance: route") && s.actions.is_empty()
+}

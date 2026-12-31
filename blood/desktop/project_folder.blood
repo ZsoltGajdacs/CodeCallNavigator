@@ -42,11 +42,17 @@ priv fn select_folder(mut desk:Desktop,path:str) -> bool {
         desk.compare_revision += 1
         desk.preview = .None
         reset_scene(mut desk)
-        reset_browse(mut desk)
     }
     let root = if same { active.clone() } else { folder.clone() }
     desk.settings.root = root.clone()
     desk.settings.active_folder = .Some(root.clone())
+    // Directory requests bind the logical folder immediately, even when
+    // discovery finds no saved graph and adoption never runs.
+    if !same { reset_browse(mut desk) }
+    else if desk.tree.root != project_identity(root) {
+        explorer_open(mut desk)
+        desk.panel_revision += 1
+    }
     desk.issue = .None
     desk.folder_session = true
     if !build_action(mut desk,.Scan(root.clone())) { return false }

@@ -1,0 +1,88 @@
+namespace ccn_ui
+
+priv fn inspector_pager(mut v:ui.View<ShellMsg>,p:Palette,section:ccn_desktop.InspectorSection,
+    key:str,page:u64,total:u64,size:u64) {
+    if total <= size && section != .Relationships { return }
+    let pages = if total == 0 { 1u64 } else { (total-1)/size+1 }
+    let style = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    v.row("$key-pager",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+        let spec = ActionSpec { kind:.Ghost,size:.Small }
+        action(mut v,p,"$key-prev","Previous",ActionSpec { disabled:page == 0,..spec },.Inspect(.Page(section,false)))
+        v.text("page","${page+1} / $pages",style)
+        action(mut v,p,"$key-next","Next",ActionSpec { disabled:page+1 >= pages,..spec },.Inspect(.Page(section,true)))
+    }
+}
+
+priv fn inspector_row_keys(mut v:ui.View<ShellMsg>,group:ui.Id,index:u64,count:u64) {
+    if index > 0 { v.on_key(.Up,ui.Mods {},.Inspect(.Highlight(group.index(index-1)))) }
+    if index+1 < count { v.on_key(.Down,ui.Mods {},.Inspect(.Highlight(group.index(index+1)))) }
+}
+
+priv fn inspector_neighbors(mut v:ui.View<ShellMsg>,p:Palette,data:ccn_desktop.InspectorView,
+    section:ccn_desktop.InspectorSection,open:bool) {
+    let incoming = section == .Callers
+    let title = if incoming { "Callers" } else { "Callees" }
+    let key = if incoming { "callers-section" } else { "callees-section" }
+    let count = if incoming { data.caller_count } else { data.callee_count }
+    inspector_disclosure(mut v,p,key,"$title ($count)",open,.Toggle(section))
+    if !open { return }
+    if count == 0 { inspector_detail(mut v,p,"$key-empty","None reported with the current filters."); return }
+    let page = if incoming { data.caller_page } else { data.callee_page }
+    inspector_pager(mut v,p,section,"neighbors-$incoming",page,count,data.page_size)
+    let rows = if incoming { data.incoming } else { data.outgoing }
+    let name = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_base)) })
+    let detail = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    v.col("neighbor-list-$incoming",ui.Box {}) { mut v =>
+        let group = v.scope_id()
+        for i in 0..rows.len() {
+            let item = rows[i]
+            let selected = data.symbol == .Some(item.symbol.clone())
+            let style = v.style(ui.Style { focus_for:group.index(i),clip_children:true,hover_bg:.Some(ink(p.hover)),
+                bg:if selected { .Some(ink(p.text_accent).with_alpha(0.10)) } else { .None } })
+            let row = v.open_col_ix(i,ui.Box { style,h:.Fixed { pt:48.0 },pad:ui.Insets.xy(8.0,4.0),justify:.Center,gap:2.0 })
+            v.text_box("label",item.label,.Fill,.Fixed { pt:20.0 },name)
+            v.text_box("location",inspector_location(item.file,item.line),.Fill,.Fixed { pt:16.0 },detail)
+            v.end(move row)
+            v.on_click(.Inspect(.Neighbor(section,i)))
+            v.describe_label("${item.signature} · ${item.file}:${item.line} · ${page*data.page_size+i+1} of $count")
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },"")
+            inspector_row_keys(mut v,group,i,rows.len())
+        }
+    }
+}
+
+priv fn inspector_relationships(mut v:ui.View<ShellMsg>,p:Palette,panel:InspectorPanel) {
+    let data = panel.data
+    inspector_disclosure(mut v,p,"relationships-section","Relationships · ${data.relationship_count}",
+        panel.relationships,.Toggle(.Relationships))
+    if !panel.relationships { return }
+    inspector_pager(mut v,p,.Relationships,"relationships",data.relationship_page,data.relationship_count,data.page_size)
+    if data.relationships.is_empty() {
+        inspector_detail(mut v,p,"no-relationships","No relationships reported.")
+        return
+    }
+    v.col("relationship-list",ui.Box { gap:4.0 }) { mut v =>
+        let group = v.scope_id()
+        for i in 0..data.relationships.len() {
+            let item = data.relationships[i]
+            let selected = panel.edge == .Some(item.index)
+            let label = inspector_relation_title(item,data.symbol)
+            let style = v.style(ui.Style { color:.Some(ink(p.text_base)),font:font(.SmallMedium),focus_for:group.index(i),
+                hover_bg:.Some(ink(p.hover)),bg:if selected { .Some(ink(p.pressed)) } else { .None } })
+            let row = v.open_col_ix(i,ui.Box { style,pad:ui.Insets.all(8.0) })
+            inspector_detail(mut v,p,"label",label)
+            v.end(move row)
+            v.on_click(.Inspect(.Edge(item.index)))
+            v.describe_label("$label · ${item.edge.provenance}")
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },"")
+            inspector_row_keys(mut v,group,i,data.relationships.len())
+        }
+    }
+    for item in data.relationships {
+        if panel.edge == .Some(item.index) {
+            let lines = inspector_evidence(item,data.provenance)
+            for i in 0..lines.len() { inspector_detail(mut v,p,"relationship-detail-$i",lines[i]) }
+            action(mut v,p,"copy-evidence","Copy relationship",ActionSpec { kind:.Ghost },.Inspect(.CopyEvidence))
+        }
+    }
+}

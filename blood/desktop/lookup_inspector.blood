@@ -15,8 +15,13 @@ pub struct InspectorEdge {
     edge: BoundaryEdge
     source: str
     target: str
+    source_signature: str = ""
+    target_signature: str = ""
+    build: str = ""
+    supporting: Map<str,str> = Map.new()
 }
 pub struct InspectorView {
+    page_size: u64 = LOOKUP_LIMIT
     symbol: Option<str> = .None
     label: str = ""
     signature: str = ""
@@ -40,6 +45,7 @@ pub struct InspectorView {
     roots: Vec<str> = []
     diagnostics: Vec<str> = []
     provenance: str = ""
+    versions: Vec<str> = []
     loading: bool = false
     problem: Option<ClientError> = .None
 }
@@ -77,15 +83,49 @@ priv fn inspector_page(mut view: InspectorView, graph: ccn_core.GraphIndex, fact
         let relation = relation_count(label, row.count.to_u64())
         row.classification = BoundaryClass { kind: saved_relationship(relation.kind), resolution: saved_resolution(relation.resolution) }
         let edge = graph.data.edges[index.to_u64()]
-        view.relationships.push(InspectorEdge { index, edge: move row,
-            source: graph.data.nodes[edge.source.to_u64()].label.clone(),
-            target: graph.data.nodes[edge.target.to_u64()].label.clone() })
+        let source = graph.data.nodes[edge.source.to_u64()]
+        let target = graph.data.nodes[edge.target.to_u64()]
+        let supporting = Map.new<str,str>()
+        for evidence in row.evidence {
+            for id in evidence.supporting_symbols {
+                if ccn_core.node_index(graph,id) is .Some(i) {
+                    supporting.insert(id.clone(),graph.data.nodes[i.to_u64()].signature.clone())
+                }
+            }
+        }
+        view.relationships.push(InspectorEdge { index, edge: move row, supporting:move supporting,
+            source:source.label.clone(), target:target.label.clone(), build:source.build.clone(),
+            source_signature:source.signature.clone(), target_signature:target.signature.clone() })
     }
+}
+
+priv fn analyzer_summary(raw:str) -> Vec<str> {
+    if raw.trim().is_empty() {
+        return ["Analyzer provenance is unavailable in this saved graph; refresh to collect it."]
+    }
+    let doc = client_document(raw) ?? return [raw.clone()]
+    let lines = Vec.new<str>()
+    if doc.root().get("callatlas") is .Some(atlas) && saved_value<str>(atlas,"revision") is .Some(revision) {
+        let short = ""
+        let count = 0u64
+        for ch in revision.chars() {
+            if count == 12 { break }
+            std.text.push_char(mut short,ch)
+            count += 1
+        }
+        lines.push("CallAtlas · $short")
+    }
+    if doc.root().get("java-callgraph2") is .Some(java) && saved_value<str>(java,"version") is .Some(version) {
+        let bcel = saved_value<str>(java,"bcel_version") ?? "not reported"
+        lines.push("java-callgraph2 · $version · BCEL $bcel")
+    }
+    if lines.is_empty() { lines.push("Analyzer versions are available in full provenance.") }
+    lines
 }
 
 priv fn inspector_summary(graph: ccn_core.GraphIndex, symbol: Option<str>) -> InspectorView {
     let view = InspectorView { roots: graph.data.roots.clone(), diagnostics: graph.data.diagnostics.clone(),
-        provenance: graph.data.engine_versions.clone() }
+        provenance: graph.data.engine_versions.clone(), versions:analyzer_summary(graph.data.engine_versions) }
     let id = symbol ?? return view
     let index = ccn_core.node_index(graph,id) ?? return view
     let node = graph.data.nodes[index.to_u64()]
@@ -157,5 +197,5 @@ priv fn lookup_neighbor(mut desk: Desktop, section: InspectorSection, index: u64
         },
         .Relationships => return false,
     }
-    dispatch(mut desk,.Inspect(move symbol))
+    dispatch(mut desk,.Focus(move symbol))
 }

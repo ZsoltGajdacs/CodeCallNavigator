@@ -65,6 +65,10 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
             s.now_ms = std.perf.now_ns()/1000000
             let bounds = s.drawing.bounds
             graph_host(mut s,ev,bounds,scene.vp().h)
+            if shift_search(mut s.shortcut,ev) {
+                scene.input_with(mut s,.Key { key:.Char { ch:'f' },mods:ui.Mods { cmd:true } },
+                    { state,mut v => draw_live(state,mut v,view) },on_shell)
+            }
             if !running {
                 apply_shell(mut s,mut desk)
                 save_navigation(mut s,mut desk,true)
@@ -73,11 +77,12 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
             if s.alert.is_some() { for event in ev { if event.kind == ui.EV_ALERT { cache_response(mut s,event.a,event.b) } } }
             if s.choose_folder || s.clear_cache { shell_dialogs(mut s,sh); scene.invalidate() }
             if !s.clipboard.is_empty() {
-                if !sh.clipboard_write(s.clipboard) { s.dialog_error = "Could not copy diagnostic details."; scene.invalidate() }
+                if !sh.clipboard_write(s.clipboard) { s.dialog_error = "Could not copy text to the clipboard."; scene.invalidate() }
                 s.clipboard = ""
             }
             apply_shell(mut s,mut desk)
         }
+        let _ = ccn_desktop.dispatch(mut desk,.Explorer(.Tick(s.now_ms)))
         if ccn_desktop.graph_deadline(desk) is .Some(at) && graph_tick_due(s,at) {
             if ccn_desktop.dispatch(mut desk,.GraphInput(.Tick(s.now_ms))) {
                 s.save_navigation_at = .Some(s.now_ms+400)
@@ -143,6 +148,7 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
         let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,view) })
         if kind != .Idle { view.with({ v => graph_exclusions(mut s,scene,v) }) }
         let _ = sh.present(mut scene,kind,false)
+        place_explorer(mut s,mut scene)
         if !shown { sh.set_visible(true); shown = true }
     }
     ccn_desktop.release_view(move view)

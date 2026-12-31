@@ -62,6 +62,7 @@ priv fn project_controls(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
         }
     }
     if s.selected.is_none() && nav.start.is_none() && nav.end.is_none() { return }
+    if !inspector_path(s,p,mut v) { return }
     v.col("path-tools",ui.Box { gap:6.0 }) { mut v =>
         for start in [true,false] {
             let key = if start { "path-from" } else { "path-to" }
@@ -85,6 +86,7 @@ priv fn project_controls(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
 // A hover or an animation tick alone must never start a storage operation.
 priv fn navigation_change(action:ccn_desktop.Action) -> bool {
     match action {
+        .Explorer(.Activate(_)) | .Lookup(.Activate(_)) | .Lookup(.Neighbor(_,_)) |
         .Project(_) | .Back | .Forward | .Navigate(_) | .Focus(_) | .Inspect(_) |
         .GraphInput(.Method(_)) | .GraphInput(.Press(_,_,_)) | .GraphInput(.DoublePress(_)) |
         .Canvas(.Fit) | .Canvas(.Zoom(_,_)) | .Canvas(.Wheel(_,_)) | .Canvas(.EndDrag(false)) => true,
@@ -95,7 +97,7 @@ priv fn navigation_change(action:ccn_desktop.Action) -> bool {
 priv fn save_navigation(mut s:Shell,mut desk:ccn_desktop.Desktop,closing:bool) {
     let .Some(due) = s.save_navigation_at else { return }
     if s.failed || s.restoring || !s.graph { return }
-    if !closing && (s.now_ms < due || s.gesture.down.is_some() || ccn_desktop.graph_deadline(desk).is_some()) { return }
+    if !closing && (s.search.page.revealing || s.now_ms < due || s.gesture.down.is_some() || ccn_desktop.graph_deadline(desk).is_some()) { return }
     if ccn_desktop.dispatch(mut desk,.Save) {
         s.save_navigation_at = .None
         if !closing { s.revision = desk.version() }

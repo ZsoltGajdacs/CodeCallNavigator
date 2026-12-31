@@ -1,0 +1,98 @@
+namespace ccn_ui
+
+priv fn search_example() -> Shell {
+    let s = Shell { graph:true }
+    s.search.editor.set("work")
+    s.search.page = ccn_desktop.SearchView { text:"work",more:true }
+    for i in 0u64..30u64 {
+        s.search.page.rows.push(ccn_desktop.LookupRow { name:"work",detail:"service $i",target:.Method("method-$i"),hidden:i == 1 })
+    }
+    s
+}
+
+test "search dialog retains the query and returns focus on Escape" {
+    for mods in [ui.Mods { cmd:true },ui.Mods { ctrl:true }] {
+        let s = search_example()
+        let scene = ui.Scene.open<ShellMsg>(1024,1100.0,720.0)
+        let sh = ui.Window.headless(.Light)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+        scene.input_with(mut s,.Key { key:.Char { ch:'f' },mods },draw_shell,on_shell)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+        assert s.popup == .Search && scene.focused() == search_field_id()
+        assert s.search.editor.selected() == "work"
+        assert scene.a11y.speak(search_field_id()).contains("Search classes and methods")
+        assert scene.rect_of(search_dialog_id()) is .Some(box) && box.y == 64.0 && box.w == 760.0 && box.h == 540.0
+        scene.input_with(mut s,.Key { key:.Escape },draw_shell,on_shell)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+        assert s.popup == .None && scene.focused() == popup_trigger(.Search)
+        assert s.search.editor.value == "work" && s.actions[0] is .Lookup(.Open) && s.actions[1] is .Lookup(.Close)
+    }
+}
+
+test "search keyboard steps stay on the page and scroll the selected result into view" {
+    let s = search_example()
+    let scene = ui.Scene.open<ShellMsg>(1024,1100.0,720.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    scene.input_with(mut s,.Activate { id:popup_trigger(.Search) },draw_shell,on_shell)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let list = search_scroll_id()
+    assert scene.a11y.speak(search_row_id(1)).contains("service 1")
+    assert scene.scroll_range_of(list) is .Some(range) && range.most > 0.0
+    for i in 0u64..31u64 {
+        scene.input_with(mut s,.Key { key:.Down },draw_shell,on_shell)
+        place_search(mut s,mut scene)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+        assert s.search.page.selected == std.num.min(29u64,i+1)
+    }
+    assert scene.focused() == search_field_id() && scene.scroll_of(list) > 0.0
+    let .Some(box) = scene.rect_of(list) else { assert false; return }
+    let .Some(last) = scene.rect_of(search_row_id(29)) else { assert false; return }
+    assert last.y >= box.y-1.0 && last.y+last.h <= box.y+box.h+1.0
+    scene.input_with(mut s,.Key { key:.Up },draw_shell,on_shell)
+    scene.input_with(mut s,.Key { key:.Enter },draw_shell,on_shell)
+    assert s.popup == .None && s.actions[s.actions.len()-1] is .Lookup(.Activate(28))
+}
+
+test "search committed Unicode edits reset stale results and preserve editor undo" {
+    let s = search_example()
+    let cmds = ui.Cmds.new<ShellMsg>()
+    on_search(mut s,.Open,mut cmds)
+    s.search.editor.preedit("猫",0,3)
+    assert s.search.editor.value == "work" && s.actions.len() == 1
+    let change = ui.FieldChange { operation:.Commit,text:"猫・Café",selection:s.search.editor.selection }
+    on_search(mut s,.Edit(move change),mut cmds)
+    assert s.search.page.rows.is_empty() && s.search.page.loading
+    assert s.actions[1] is .Lookup(.Query(text,.All)) && text == "猫・Café"
+    on_search(mut s,.Enter,mut cmds)
+    assert s.actions.len() == 2 && s.popup == .Search
+    let undo = ui.FieldChange { operation:.Undo,selection:s.search.editor.selection }
+    on_search(mut s,.Edit(move undo),mut cmds)
+    assert s.search.editor.value == "work" && s.search.editor.selected() == "work"
+    on_search(mut s,.Tab(.EntryPoints),mut cmds)
+    assert s.actions[3] is .Lookup(.Query(query,.EntryPoints)) && query == "work"
+}
+
+test "search page and tab changes preserve field focus and never activate old rows" {
+    let s = search_example()
+    let scene = ui.Scene.open<ShellMsg>(1024,1100.0,720.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    scene.input_with(mut s,.Activate { id:popup_trigger(.Search) },draw_shell,on_shell)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let dialog = search_dialog_id()
+    let pager = dialog.child("pager")
+    assert scene.a11y.speak(pager.child("search-prev")).contains("dimmed")
+    scene.input_with(mut s,.Activate { id:pager.child("search-next") },draw_shell,on_shell)
+    assert s.search.page.loading && s.actions[1] is .Lookup(.Step(true))
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    assert scene.focused() == search_field_id()
+    scene.input_with(mut s,.Key { key:.Enter },draw_shell,on_shell)
+    assert s.popup == .Search && s.actions.len() == 2
+    scene.input_with(mut s,.Activate { id:dialog.child("tabs").child("search-entry-points") },draw_shell,on_shell)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    assert scene.focused() == search_field_id() && s.search.page.tab == .EntryPoints
+    assert scene.a11y.speak(search_field_id()).contains("entry points or connected classes")
+    assert s.search.page.text == "work" && s.search.page.page == 0
+    assert s.actions[2] is .Lookup(.Query(query,.EntryPoints)) && query == "work"
+}

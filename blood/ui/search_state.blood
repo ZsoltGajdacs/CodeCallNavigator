@@ -1,0 +1,135 @@
+namespace ccn_ui
+
+priv struct SearchPanel {
+    editor:ui.TextField = ui.TextField {}
+    page:ccn_desktop.SearchView = ccn_desktop.SearchView {}
+    reveal:bool = false
+    epoch:u64 = 0
+}
+
+priv enum SearchMsg {
+    Open, Close, Edit(ui.FieldChange), Tab(ccn_desktop.LookupTab), Step(bool),
+    Arrow(bool), Enter, Activate(u64), Retry
+}
+
+priv fn search_dialog_id() -> ui.Id {
+    ui.key("root").child("search-layer").child("placement").child("search-dialog")
+}
+
+priv fn search_field_id() -> ui.Id { search_dialog_id().child("field").child("search") }
+priv fn search_scroll_id() -> ui.Id { search_dialog_id().child("search-results-scroll") }
+priv fn search_row_id(i:u64) -> ui.Id { search_scroll_id().child("search-results").child("search-result-$i") }
+
+priv fn search_query(mut s:Shell,tab:ccn_desktop.LookupTab) {
+    let text = s.search.editor.value.clone()
+    s.search.page = ccn_desktop.SearchView { open:true,text:text.clone(),tab,loading:s.graph && !text.trim().is_empty() }
+    s.search.reveal = true
+    s.actions.push(.Lookup(.Query(move text,tab)))
+}
+
+priv fn sync_search(mut s:Shell,v:ccn_desktop.Prepared) {
+    let changed = s.search.epoch != v.epoch
+    s.search.epoch = v.epoch
+    if !changed && v.reused.panels { return }
+    let page = v.panels.with({ panels => panels.search.clone() })
+    if changed && !page.open {
+        // The text belongs to the field, while hits belong to a graph.
+        let tab = s.search.page.tab
+        s.search.page = ccn_desktop.SearchView { tab }
+        if s.popup == .Search { search_query(mut s,tab) }
+        return
+    }
+    if page.open && page.text != s.search.editor.value { s.search.editor.set(page.text) }
+    if page.open && (s.search.page.loading || page.page != s.search.page.page ||
+        page.tab != s.search.page.tab || page.text != s.search.page.text) { s.search.reveal = true }
+    s.search.page = move page
+}
+
+priv fn search_close(mut s:Shell,mut cmds:ui.Cmds<ShellMsg>) {
+    s.search.editor.blur()
+    s.search.page.open = false
+    s.search.reveal = false
+    s.popup = .None
+    cmds.focus(popup_trigger(.Search))
+}
+
+priv fn search_activate(mut s:Shell,index:u64,mut cmds:ui.Cmds<ShellMsg>) {
+    if s.search.page.loading || index >= s.search.page.rows.len() { return }
+    s.actions.push(.Lookup(.Activate(index)))
+    search_close(mut s,mut cmds)
+}
+
+priv fn on_search(mut s:Shell,event:SearchMsg,mut cmds:ui.Cmds<ShellMsg>) {
+    if !(event is .Open) && s.popup != .Search { return }
+    match event {
+        .Open => {
+            s.popup = .Search
+            s.return_focus = popup_trigger(.Search)
+            s.search.editor.select_all()
+            s.search.reveal = true
+            if s.search.page.text != s.search.editor.value {
+                let tab = s.search.page.tab
+                search_query(mut s,tab)
+            } else {
+                s.search.page.open = true
+                s.actions.push(.Lookup(.Open))
+            }
+            cmds.focus(search_field_id())
+        }
+        .Close => {
+            s.actions.push(.Lookup(.Close))
+            search_close(mut s,mut cmds)
+        }
+        .Tab(tab) => {
+            if s.search.page.tab != tab { search_query(mut s,tab) }
+            cmds.focus(search_field_id())
+        }
+        .Edit(edit) => {
+            if s.search.editor.apply_change(edit) == .Changed {
+                let tab = s.search.page.tab
+                search_query(mut s,tab)
+            }
+        }
+        .Step(forward) => {
+            let page = s.search.page
+            if page.loading || (forward && !page.more) || (!forward && page.page == 0) { return }
+            s.search.page.loading = true
+            s.actions.push(.Lookup(.Step(forward)))
+            cmds.focus(search_field_id())
+        }
+        .Arrow(down) => {
+            let count = s.search.page.rows.len()
+            if s.search.page.loading || count == 0 { return }
+            let at = s.search.page.selected
+            let next = if down { std.num.min(count-1,at+1) } else if at > 0 { at-1 } else { 0u64 }
+            s.search.page.selected = next
+            if next != at { s.actions.push(.Lookup(.Choose(next))) }
+            s.search.reveal = true
+        }
+        .Activate(index) => search_activate(mut s,index,mut cmds)
+        .Enter => {
+            let index = s.search.page.selected
+            search_activate(mut s,index,mut cmds)
+        }
+        .Retry => {
+            if s.search.page.problem.is_none() || s.search.page.loading { return }
+            s.search.page.loading = true
+            s.actions.push(.Lookup(.Retry))
+            cmds.focus(search_field_id())
+        }
+    }
+}
+
+// Rows wrap and have different heights. shift_list only accepts fixed
+// virtual lists, so use the committed scroll range and actual row bounds.
+priv fn place_search(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
+    if !s.search.reveal || s.search.page.loading || s.search.page.rows.is_empty() { return }
+    let list = search_scroll_id()
+    let bounds = scene.rect_of(list) ?? return
+    let row = scene.rect_of(search_row_id(s.search.page.selected)) ?? return
+    let span = scene.scroll_range_of(list) ?? return
+    let dy = if row.y < bounds.y || row.h > bounds.h { row.y-bounds.y }
+        else { ui.nonneg_f32(row.y+row.h-bounds.y-bounds.h) }
+    s.search.reveal = false
+    if dy != 0.0 && scene.eph.scroll_by(list,dy,span.most,scene.now_ns) { scene.scroll_moved = true }
+}

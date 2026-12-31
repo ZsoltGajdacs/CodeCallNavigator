@@ -15,6 +15,7 @@ priv fn popup_trigger(which:Popup) -> ui.Id {
 
 priv fn place_popup(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
     if s.popup == .None { return }
+    if s.popup == .Search { place_search(mut s,mut scene); return }
     let id = if s.popup == .Within { s.within.anchor } else { popup_trigger(s.popup) }
     let .Some(anchor) = scene.rect_of(id) else { s.popup = .None; scene.invalidate(); return }
     if s.popup == .Depth || s.popup == .Mode || s.popup == .Grouping { select_reveal(mut s.menu,mut scene,ui.key("root")) }
@@ -23,6 +24,7 @@ priv fn place_popup(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
 }
 
 priv fn popup_layer(s:Shell,mut v:ui.View<ShellMsg>) {
+    if s.popup == .Search { search_dialog(s,palette(s.dark),mut v); return }
     if s.popup == .Depth || s.popup == .Mode || s.popup == .Grouping {
         select_layer(mut v,palette(s.dark),s.menu,s.anchor,{ event => ShellMsg.GraphMenu(event) })
         return
@@ -32,7 +34,7 @@ priv fn popup_layer(s:Shell,mut v:ui.View<ShellMsg>) {
     let vh = v.height()
     let picker = picker_size(s,vh)
     let w = std.f32.min(vw-24.0,match s.popup {
-        .Within => 260.0, .Activity => 480.0, .Project | .Builds => picker.w, .Search => 540.0, .Filters => 360.0, _ => 192.0
+        .Within => 260.0, .Activity => 480.0, .Project | .Builds => picker.w, .Filters => 360.0, _ => 192.0
     })
     let h = std.f32.min(vh-24.0,match s.popup {
         .Builds | .Project => picker.h
@@ -69,8 +71,6 @@ priv fn popup_layer(s:Shell,mut v:ui.View<ShellMsg>) {
 }
 
 priv fn popup_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
-    let st = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
-    let ghost = ActionSpec { kind:.Ghost,size:.Large }
     if s.popup == .Project || s.popup == .Builds {
         picker_body(s,p,mut v)
     } else if s.popup == .Activity {
@@ -79,8 +79,5 @@ priv fn popup_body(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
         graph_filters(s,p,mut v)
     } else if s.popup == .Within {
         within_body(s.within,p,mut v)
-    } else {
-        v.text("title","Find a symbol…",st)
-        action(mut v,p,"close","Close",ghost,.Dismiss)
     }
 }

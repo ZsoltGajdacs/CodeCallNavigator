@@ -125,3 +125,18 @@ test "group reveal waits for all lazy siblings and a layout update preserves man
     explorer_selection(mut desk)
     assert desk.tree.selected == ["/repo/manual"] && desk.tree.reveal.is_none()
 }
+
+test "selecting another file cancels the previous drill even if its worker replies late" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/repo","A")?)?
+    let root = tree_current(desk)?
+    let loaded = tree_fixture("/repo",[tree_file("/repo/c.rs","file"),tree_file("/repo/manual","file")])?
+    assert deliver_directory(mut desk,root,.Ok(move loaded))
+    assert explorer_action(mut desk,.Activate("/repo/c.rs"))
+    let prior = desk.lookup.reveal.clone() ?? fail protocol("Expected pending file reveal")
+    assert explorer_action(mut desk,.Select("/repo/manual"))
+    assert !desk.lookup.search.revealing
+    assert !deliver_lookup(mut desk,.Reveal(prior),.Err(protocol("late")))
+    assert desk.lookup.reveal_message.is_empty()
+    assert desk.tree.selected == ["/repo/manual"]
+}

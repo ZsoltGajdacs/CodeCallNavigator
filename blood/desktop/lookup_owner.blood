@@ -1,7 +1,7 @@
 namespace ccn_desktop
 
 pub enum LookupAction {
-    Query(str, LookupTab), Step(bool), Choose(u64), Activate(u64), Close, Retry, File(str)
+    Open, Query(str, LookupTab), Step(bool), Choose(u64), Activate(u64), Close, Retry, File(str)
     InspectPage(InspectorSection, bool), Neighbor(InspectorSection, u64), RetryInspector
     Source(Origin), Flow
 }
@@ -13,9 +13,11 @@ priv struct LookupState {
     inspector_id: u64 = 0
     filter: str = ""
     changing: bool = false
+    interrupted: bool = false
     search: SearchView = SearchView {}
     inspector: InspectorView = InspectorView {}
     facts: Option<Inspection> = .None
+    reveal_message: str = ""
     reveal: Option<RevealRequest> = .None
 }
 
@@ -30,6 +32,7 @@ priv fn lookup_request(desk: Desktop) -> SearchRequest {
 
 priv fn lookup_submit(mut desk: Desktop, text: str, tab: LookupTab, page: u64) {
     lookup_cancel_reveal(mut desk)
+    desk.lookup.interrupted = false
     desk.lookup.serial += 1
     desk.lookup.search_id = desk.lookup.serial
     desk.lookup.search = SearchView { open: true, text: text.clone(), tab, page }
@@ -44,10 +47,26 @@ priv fn lookup_submit(mut desk: Desktop, text: str, tab: LookupTab, page: u64) {
 
 priv fn lookup_close(mut desk: Desktop) {
     lookup_cancel_reveal(mut desk)
-    if desk.lookup.search.loading { cancel_browse(mut desk,.Search) }
+    if desk.lookup.search.loading {
+        desk.lookup.interrupted = true
+        cancel_browse(mut desk,.Search)
+    }
     desk.lookup.search.loading = false
     desk.lookup.search.open = false
     desk.lookup.search_id = 0
+}
+
+// Keep a completed page and its selection. A cancelled request has no
+// usable result, even if the user reopens the exact same query.
+priv fn lookup_open(mut desk: Desktop) {
+    lookup_cancel_reveal(mut desk)
+    close_preview(mut desk)
+    if desk.lookup.interrupted || desk.lookup.search.problem.is_some() {
+        let current = lookup_request(desk)
+        lookup_submit(mut desk,current.text,current.tab,current.page)
+    } else {
+        desk.lookup.search.open = true
+    }
 }
 
 priv fn lookup_inspect(mut desk: Desktop) {
@@ -83,7 +102,9 @@ priv fn lookup_selection(mut desk: Desktop) {
             let tab = desk.lookup.search.tab
             lookup_submit(mut desk,text,tab,0)
         } else {
-            desk.lookup.search = SearchView {}
+            let current = lookup_request(desk)
+            desk.lookup.search = SearchView { text:current.text,tab:current.tab }
+            desk.lookup.interrupted = true
         }
     }
     if changed || desk.lookup.inspector.symbol != desk.selection { lookup_inspect(mut desk) }
@@ -91,6 +112,7 @@ priv fn lookup_selection(mut desk: Desktop) {
 
 priv fn lookup_action(mut desk: Desktop, command: LookupAction) -> bool {
     match command {
+        .Open => lookup_open(mut desk),
         .Query(text,tab) => {
             if !desk.lookup.search.open { let _ = dispatch(mut desk,.Source(.Close)) }
             lookup_submit(mut desk,text,tab,0)
@@ -169,7 +191,7 @@ priv fn deliver_lookup(mut desk: Desktop, request: BrowseWork, move output: Resu
             desk.lookup.search.revealing = false
             match output {
                 .Ok(.Reveal(result)) => return lookup_apply(mut desk,result),
-                .Err(reason) => desk.lookup.search.problem = .Some(move reason),
+                .Err(reason) => desk.lookup.reveal_message = reason.message.clone(),
                 _ => return false,
             }
         },

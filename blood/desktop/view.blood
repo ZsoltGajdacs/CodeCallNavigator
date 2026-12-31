@@ -17,6 +17,7 @@ pub struct WorldView {
     animation: MotionFrame
 }
 pub struct BrowseView {
+    reveal_message:str = ""
     explorer: ExplorerView
     search: SearchView
     inspector: InspectorView
@@ -140,7 +141,7 @@ priv fn world_view(state: CanvasState) -> WorldView {
 }
 
 priv fn browse_view(desk: Desktop) -> BrowseView {
-    BrowseView { explorer:explorer_view(desk.tree), search:lookup_search(desk.lookup),
+    BrowseView { reveal_message:desk.lookup.reveal_message.clone(),explorer:explorer_view(desk.tree), search:lookup_search(desk.lookup),
         inspector:lookup_inspector(desk.lookup), source:desk.source.clone() }
 }
 

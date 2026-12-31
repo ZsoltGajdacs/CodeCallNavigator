@@ -1,10 +1,11 @@
 ---
 id: TASK-202
 title: Match Files, complete search and relationship inspection
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - codex
 created_date: '2026-12-27T19:06:22Z'
-updated_date: '2026-12-30T12:39:31Z'
+updated_date: '2026-12-31T10:55:43Z'
 labels:
   - blood
   - 05-ui
@@ -28,15 +29,23 @@ Replace prototype dialog and truncated inspection with the full graph and keyboa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Verify hidden files, lazy directories, symlink leaves, retry, file reveal across builds and reciprocal highlight without stealing focus. Match sidebar expansion and scrolling.
+- [x] #1 Verify hidden files, lazy directories, symlink leaves, retry, file reveal across builds and reciprocal highlight without stealing focus. Match sidebar expansion and scrolling.
 - [ ] #2 Match double Shift within 400 ms, Cmd or Ctrl-F, query retention, categories, complete search, paging, arrows, Enter, Escape, filtered hits and returning from flows.
 - [ ] #3 Inspect exact signatures, source locations, counts, certainty, evidence, parallel calls and disabled actions. Verify all rows remain reachable without the prototype cap.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
+- [x] #1 Link the reference case and verification result to the parity inventory. Record unresolved differences and any custom implementation that needs a replacement test.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Use the verified headless TASK-201 checkpoint. Keep native controls and physical input deferred. Reuse prepared panels and desktop commands for Files, search and inspection.
+2. Connect lazy tree selection, reveal, retry and scrolling. Implement retained search, four categories, paging, keyboard travel, double Shift and focus restoration. Expose all inspector sections and evidence with disabled action semantics.
+3. Exercise headless scenes, host event sequences and real CLI fixture journeys. Record native keyboard, IME and accessibility gaps in docs 37 and 38 and run both selectors.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
@@ -48,4 +57,6 @@ Evaluate Scene.scroll_range_of and shift_list for long virtualized result lists.
 Blood 0.0.28 substitution review (TASK-223)
 
 Compare ui.doc word boundaries, selection, grapheme limits and undo/redo with Rust search behavior. Verify Unicode punctuation, keyboard selection, Escape, IME and list scrolling. Recheck upstream fixes for field selection after the next stable release.
+
+Headless implementation from fdc98fd tested as a9416abe. Docs 37 and 38 record headless journeys and SDK replacement conditions. The 224 desktop and 68 UI tests passed, including Shift timing and scene keyboard and mouse tests. Mac changes-afb1m58x passed 20 stages, incomplete only for deferred controls (setup 15.43s, compilation 363.57s, tests 194.82s, cleanup 4.72s, other 0.04s). Linux cloud-unit changes-rvi0tj2k and cloud changes-szy59szr passed with 185 integration cases (setup 28.09s, compilation 313.04s, tests 649.00s, cleanup 1.29s). Physical modifier, IME, accessibility and file icon fidelity remain for native validation. Source and Flow route to desktop commands, with their UI owned by TASK-203 and TASK-206. Inspector copies complete values rather than selecting substrings. Leave AC2 and AC3 open pending those checks. Combined native base 11aed0f.
 <!-- SECTION:NOTES:END -->

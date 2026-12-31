@@ -1,0 +1,139 @@
+namespace ccn_ui
+
+priv fn search_label(row:ccn_desktop.LookupRow) -> str {
+    let kind = match row.target {
+        .Class { file_container,.. } => if file_container { "File" } else { "Class" }
+        .Method(_) => "Method"
+        .Entry(_) => return row.name.clone()
+    }
+    "$kind · ${row.name}"
+}
+
+priv fn search_status(s:Shell) -> str {
+    let page = s.search.page
+    if !s.graph { return "Analyze a project to search its graph." }
+    if page.loading { return "Searching…" }
+    if page.problem is .Some(problem) { return problem.message.clone() }
+    if !page.message.is_empty() { return page.message.clone() }
+    let entries = page.tab == .EntryPoints
+    if page.text.trim().is_empty() {
+        return if entries { "Search by entry point, route, handler, or connected class." }
+            else { "Search the complete graph, including hidden classes and methods." }
+    }
+    if !page.rows.is_empty() { return "" }
+    if !entries { return "No matching classes or methods" }
+    if page.complete { "No matching entry points." } else { "No matches found within the search limit." }
+}
+
+priv fn search_results(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let page = s.search.page
+    let label = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+    let detail = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    let status = search_status(s)
+    v.scroll("search-results-scroll",ui.Box.fill()) { mut v =>
+        if !status.is_empty() {
+            v.text_box("status",status,.Fill,.Hug,detail)
+            v.describe_live_polite()
+            if !page.loading && page.problem.is_some() {
+                action(mut v,p,"retry-search","Retry",ActionSpec {},.Lookup(.Retry))
+            }
+        } else {
+            v.col("search-results",ui.Box { gap:4.0 }) { mut v =>
+                for i in 0..page.rows.len() {
+                    let row = page.rows[i]
+                    let name = search_label(row)
+                    let selected = page.selected == i
+                    let key = "search-result-$i"
+                    let style = v.style(ui.Style { radius:4.0,hover_bg:.Some(ink(p.hover)),
+                        bg:.Some(ink(if selected { p.bg_base } else { p.layer_01 })),focus_for:v.scope_id().child(key) })
+                    v.col(key,ui.Box { style,pad:ui.Insets.all(10.0),gap:3.0 }) { mut v =>
+                        v.on_click(.Lookup(.Activate(i)))
+                        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },"")
+                        v.describe_label("$name · ${row.detail}")
+                        v.text_box("name",name,.Fill,.Hug,label)
+                        v.decorative()
+                        v.text_box("detail",row.detail,.Fill,.Hug,detail)
+                        v.decorative()
+                    }
+                }
+                if !page.complete {
+                    v.text_box("incomplete","Some paths could not be checked within the search limit.",.Fill,.Hug,detail)
+                }
+            }
+        }
+    }
+}
+
+priv fn search_tabs(page:ccn_desktop.SearchView,p:Palette,mut v:ui.View<ShellMsg>) {
+    let names = ["All","Classes","Methods","Entry Points"]
+    let keys = ["search-all","search-classes","search-methods","search-entry-points"]
+    let tabs:[ccn_desktop.LookupTab;4] = [.All,.Classes,.Methods,.EntryPoints]
+    v.row("tabs",ui.Box { gap:8.0 }) { mut v =>
+        for i in 0u64..4u64 {
+            let selected = page.tab == tabs[i]
+            let spec = ActionSpec { kind:if selected { .Outline } else { .Ghost },selected }
+            action(mut v,p,keys[i],names[i],spec,.Lookup(.Tab(tabs[i])))
+        }
+    }
+}
+
+priv fn search_field(panel:SearchPanel,p:Palette,mut v:ui.View<ShellMsg>) {
+    let name = if panel.page.tab == .EntryPoints { "Search entry points or connected classes" } else { "Search classes and methods" }
+    v.stack("field",ui.Box { h:.Fixed { pt:30.0 } }) { mut v =>
+        let st = field_style(p,search_field_id(),FieldState {})
+        let style = v.style(ui.Style { pad:ui.Insets { left:30.0,top:0.0,right:8.0,bottom:0.0 },
+            color:.Some(ink(if panel.editor.value.is_empty() { p.text_faint } else { p.text_base })),..st })
+        v.text_field("search","${name}…",panel.editor,ui.FieldSpec { h:.Fill,style },{ move edit => .Lookup(.Edit(move edit)) })
+        v.describe_label(name)
+        // Field-owned bindings precede the platform's line navigation.
+        v.on_key(.Up,ui.Mods {},.Lookup(.Arrow(false)))
+        v.on_key(.Down,ui.Mods {},.Lookup(.Arrow(true)))
+        v.on_key(.Enter,ui.Mods {},.Lookup(.Enter))
+        v.on_key(.Escape,ui.Mods {},.Lookup(.Close))
+        v.row("glass",ui.Box { h:.Fill,align:.Center,pad:ui.Insets.xy(8.0,0.0) }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon","magnifyingglass",16.0,13.0,ui.FACE_REGULAR,.Color { color:ink(p.text_muted) })
+        }
+    }
+}
+
+priv fn search_dialog(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let width = std.f32.min(760.0,ui.nonneg_f32(v.width()-48.0))
+    let height = std.f32.clamp(v.height()-120.0,240.0,540.0)
+    let overlay = v.style(ui.Style { overlay:true,blocks_input:true })
+    let panel = v.style(ui.Style { overlay:true,blocks_input:true,bg:.Some(ink(p.layer_01)),radius:8.0,clip_children:true })
+    let label = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+    let note = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    let page = s.search.page
+    v.stack("search-layer",ui.Box { style:overlay,h:.Fill }) { mut v =>
+        let scrim = v.style(ui.Style { bg:.Some(ink(p.scrim)) })
+        v.rect("search-scrim",ui.Box { style:scrim,h:.Fill })
+        v.on_click(.Lookup(.Close))
+        v.decorative()
+        let pad = ui.Insets { left:24.0,right:24.0,top:64.0,bottom:0.0 }
+        v.col("placement",ui.Box { h:.Fill,pad,align:.Center }) { mut v =>
+            v.col("search-dialog",ui.Box { style:panel,w:ui.Sizing.fixed(width),h:ui.Sizing.fixed(height),pad:ui.Insets.all(16.0),gap:10.0 }) { mut v =>
+                v.describe_dialog()
+                v.describe_label("Search graph")
+                v.key(.Escape,ui.Mods {},.Lookup(.Close))
+                v.key(.Char { ch:'f' },ui.Mods { cmd:true },.Search)
+                v.key(.Char { ch:'f' },ui.Mods { ctrl:true },.Search)
+                v.row("header",ui.Box { align:.Center,gap:12.0 }) { mut v =>
+                    v.text_box("title","Search",.Fill,.Hug,label)
+                    v.text("shortcut","Double Shift",note)
+                    action(mut v,p,"close-search","×",ActionSpec { kind:.Ghost },.Lookup(.Close))
+                    v.describe_label("Close search")
+                }
+                search_tabs(page,p,mut v)
+                search_field(s.search,p,mut v)
+                search_results(s,p,mut v)
+                v.row("pager",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+                    action(mut v,p,"search-prev","Previous",ActionSpec { disabled:page.loading || page.page == 0 },.Lookup(.Step(false)))
+                    v.text("page","${page.page+1}",note)
+                    action(mut v,p,"search-next","Next",ActionSpec { disabled:page.loading || !page.more },.Lookup(.Step(true)))
+                    v.text("keys","↑ ↓ select · Enter open · Esc close",note)
+                }
+            }
+        }
+    }
+}

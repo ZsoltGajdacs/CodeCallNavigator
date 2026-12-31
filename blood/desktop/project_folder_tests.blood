@@ -9,12 +9,15 @@ test "switching folders retires the old graph but rescanning the same folder pre
     assert !dispatch(mut desk,.SelectFolder("relative"))
     assert dispatch(mut desk,.SelectFolder("/app/"))
     assert desk.loaded.is_some() && desk.epoch == previous
+    let stale = tree_current(desk)?
     assert !dispatch(mut desk,.SelectFolder("/other"))
     assert dispatch(mut desk,.Build(.Cancel))
     assert dispatch(mut desk,.SelectFolder("/other"))
     assert desk.loaded.is_none() && desk.saved.is_none() && desk.epoch > previous
     assert desk.settings.active_folder == .Some("/other") && desk.settings.selected_targets.is_none()
     assert desk.picker.targets.is_empty() && desk.store.save
+    assert !deliver_directory(mut desk,stale,.Err(protocol("Old folder")))
+    assert tree_current(desk)?.root == "/other" && desk.tree.rows[0].kind == .Loading
 }
 
 test "opening a new folder tries its saved graph after discovery and accepts a missing cache" {
@@ -29,6 +32,11 @@ test "opening a new folder tries its saved graph after discovery and accepts a m
     assert deliver(mut desk,Completion { job:lookup,result:.Err(missing) })
     assert desk.loaded.is_none() && desk.progress.is_none() && desk.issue.is_none()
     assert desk.picker.failure.is_none() && desk.settings.recent_projects == ["/code/示例"]
+    let directory = tree_current(desk)?
+    assert directory.root == "/code/示例"
+    let files = tree_fixture(directory.root,[tree_file("/code/示例/.hidden","file")])?
+    assert deliver_directory(mut desk,directory,.Ok(move files))
+    assert desk.tree.rows[0].label == ".hidden"
 }
 
 test "discovery failure does not hide a usable saved graph or lose the diagnosis" {

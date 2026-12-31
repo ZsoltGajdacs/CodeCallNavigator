@@ -1,0 +1,79 @@
+namespace ccn_ui
+
+priv fn explorer_frame(mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut sh:ui.Window) {
+    scene.invalidate()
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    place_explorer(mut s,mut scene)
+}
+
+test "Files keeps graph focus on single press and activates a symlink leaf only on double press" {
+    let s = Shell { graph:true,files:280.0,now_ms:1000 }
+    let scene = ui.Scene.open<ShellMsg>(512,1050.0,680.0)
+    let sh = ui.Window.headless(.Light)
+    s.explorer.tree = ccn_desktop.ExplorerView { root:"/repo",serial:2,rows:[
+        ccn_desktop.ExplorerRow { path:"/repo/.hidden",label:".hidden",kind:.File,selected:true },
+        ccn_desktop.ExplorerRow { path:"/repo/src",label:"src",kind:.Directory,expanded:true },
+        ccn_desktop.ExplorerRow { path:"/repo/src",label:"Unavailable · Retry",kind:.Error,depth:1 },
+        ccn_desktop.ExplorerRow { path:"/repo/link",label:"link",kind:.Symlink }
+    ] }
+    explorer_frame(mut s,mut scene,mut sh)
+    let graph = explorer_graph_id()
+    let .Some(box) = scene.rect_of(graph) else { assert false; return }
+    scene.input_with(mut s,.Down { x:box.x+100.0,y:box.y+120.0 },draw_shell,on_shell)
+    scene.input_with(mut s,.Up { x:box.x+100.0,y:box.y+120.0 },draw_shell,on_shell)
+    explorer_frame(mut s,mut scene,mut sh)
+    assert scene.focused() == graph
+    s.actions.clear()
+    let list = explorer_scroll_id()
+    let .Some(hidden) = scene.a11y.node(list.child("item-/repo/.hidden")) else { assert false; return }
+    assert (hidden.flags & ui.SELECTED) != 0
+    for key in ["item-/repo/.hidden","item-/repo/src","note-/repo/src","item-/repo/link","item-/repo/link"] {
+        let .Some(r) = scene.rect_of(list.child(key)) else { assert false; return }
+        assert r.h == 32.0
+        s.now_ms += 100
+        scene.input_with(mut s,.Down { x:r.x+32.0,y:r.y+16.0 },draw_shell,on_shell)
+        explorer_frame(mut s,mut scene,mut sh)
+        scene.input_with(mut s,.Up { x:r.x+32.0,y:r.y+16.0 },draw_shell,on_shell)
+        explorer_frame(mut s,mut scene,mut sh)
+        assert scene.focused() == graph
+    }
+    // The SDK blurs the graph on pointer down before focus is restored.
+    // Only its transient gesture and hover cleanup may accompany these presses.
+    s.actions.retain { action => !(action is .LeaveCanvas) && !(action is .GraphInput(.Cancel)) }
+    assert s.actions.len() == 5
+    assert s.actions[0] is .Explorer(.Select(a)) && a == "/repo/.hidden"
+    assert s.actions[1] is .Explorer(.Toggle(b)) && b == "/repo/src"
+    assert s.actions[2] is .Explorer(.Retry(c)) && c == "/repo/src"
+    assert s.actions[3] is .Explorer(.Select(d)) && d == "/repo/link"
+    assert s.actions[4] is .Explorer(.Activate(e)) && e == "/repo/link"
+}
+
+test "Files only realizes the viewport and overscan and reveals the requested file exactly once" {
+    let s = Shell { files:280.0 }
+    let scene = ui.Scene.open<ShellMsg>(1024,1050.0,680.0)
+    let sh = ui.Window.headless(.Light)
+    let tree = ccn_desktop.ExplorerView { root:"/repo",serial:3 }
+    for i in 0..400 {
+        tree.rows.push(ccn_desktop.ExplorerRow { path:"/repo/$i",label:"$i",kind:.File,selected:i == 398 })
+    }
+    explorer_sync_tree(mut s,tree)
+    explorer_frame(mut s,mut scene,mut sh)
+    explorer_frame(mut s,mut scene,mut sh)
+    let list = explorer_scroll_id()
+    let .Some(box) = scene.rect_of(list) else { assert false; return }
+    assert scene.rect_of(list.child("item-/repo/0")).is_some()
+    assert scene.rect_of(list.child("item-/repo/64")).is_none()
+    tree.serial += 1
+    tree.reveal = .Some("/repo/398")
+    explorer_sync_tree(mut s,tree)
+    explorer_frame(mut s,mut scene,mut sh)
+    explorer_frame(mut s,mut scene,mut sh)
+    let .Some(r) = scene.rect_of(list.child("item-/repo/398")) else { assert false; return }
+    assert r.y >= box.y && r.y+32.0 <= box.y+box.h+0.01
+    assert scene.rect_of(list.child("item-/repo/0")).is_none()
+    assert s.actions.len() == 1 && s.actions[0] is .Explorer(.Revealed)
+    let before = scene.scroll_of(list)
+    scene.input_with(mut s,.Wheel { x:box.x+48.0,y:box.y+42.0,dy:-240.0,precise:true },draw_shell,on_shell)
+    explorer_frame(mut s,mut scene,mut sh)
+    assert scene.scroll_of(list) < before && s.actions.len() == 1
+}

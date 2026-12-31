@@ -4,6 +4,7 @@ namespace ccn_ui
 priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity, Within, Grouping }
 
 priv enum ShellMsg {
+    Explorer(ExplorerMsg), Inspect(InspectorMsg), Lookup(SearchMsg),
     Grouping, ExpandGroup, Endpoint(bool), FindPath, RetryLayout,
     GraphEvent(ui.InputEvent), GraphMethod(u32), Within(WithinSummary),
     Refresh(ccn_desktop.RefreshAction), CopyFreshness, SelectDiagnostic(u64), CopyEntry,
@@ -17,6 +18,10 @@ priv enum ShellMsg {
 priv struct SplitDrag { files:bool, initial:f32, moved:bool = false }
 
 priv struct Shell {
+    explorer:ExplorerPanel = ExplorerPanel {}
+    inspection:InspectorPanel = InspectorPanel {}
+    search:SearchPanel = SearchPanel {}
+    shortcut:ShiftSequence = .Idle
     save_navigation_at:Option<u64> = .None
     project_nav:ProjectNavigation = ProjectNavigation {}
     gesture:GraphGesture = GraphGesture {}
@@ -85,6 +90,9 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.failed = v.storage_error.is_some()
     if s.epoch != v.epoch { s.save_navigation_at = .None }
     s.epoch = v.epoch
+    sync_search(mut s,v)
+    sync_explorer(mut s,v)
+    sync_inspector(mut s,v)
     sync_picker(mut s,v)
     sync_refresh(mut s,v)
     s.activity = activity_summary(v)
@@ -119,6 +127,9 @@ priv fn apply_shell(mut s:Shell,mut desk:ccn_desktop.Desktop) {
         let rev = desk.version()
         if ccn_desktop.dispatch_at(mut desk,rev,action) {
             if s.graph && navigation_change(action) { s.save_navigation_at = .Some(s.now_ms+400) }
+            if action is .EditRoot(path) {
+                let _ = ccn_desktop.dispatch(mut desk,.Explorer(.Root(path.clone(),s.now_ms)))
+            }
             if action is .Shell(_) { let _ = ccn_desktop.dispatch(mut desk,.Save) }
             if action is .SelectFolder(_) || action is .Build(_) || action is .RetryAnalysis { s.dialog_error = "" }
         }
@@ -239,11 +250,15 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
         .Activity => s.popup = .Activity
         .Mode => graph_menu(mut s,.Mode,mut cmds)
         .Depth => graph_menu(mut s,.Depth,mut cmds)
-        .Search => s.popup = .Search
+        .Search => on_search(mut s,.Open,mut cmds)
+        .Lookup(event) => on_search(mut s,event.clone(),mut cmds)
+        .Explorer(event) => on_explorer(mut s,event.clone(),mut cmds)
+        .Inspect(event) => on_inspector(mut s,event.clone(),mut cmds)
         .GraphMenu(event) => choose_graph_menu(mut s,event,mut cmds)
         .Dismiss => {
             s.dialog_error = ""
             if s.popup == .Project || s.popup == .Builds { on_picker(mut s,.Dismiss,mut cmds) }
+            else if s.popup == .Search { on_search(mut s,.Close,mut cmds) }
             else if s.popup != .None { s.popup = .None; cmds.focus(s.return_focus) }
             else { graph_overview(mut s) }
         }

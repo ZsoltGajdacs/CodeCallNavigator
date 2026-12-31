@@ -95,6 +95,7 @@ priv fn explorer_action(mut desk: Desktop, command: ExplorerAction) -> bool {
         .Root(raw,now) => {
             let path = project_identity(raw)
             if path == desk.tree.draft { return false }
+            lookup_cancel_reveal(mut desk)
             tree_reset(mut desk,path)
             if !path.is_empty() { desk.tree.deadline = .Some(now+150) }
         },
@@ -121,6 +122,7 @@ priv fn explorer_action(mut desk: Desktop, command: ExplorerAction) -> bool {
         },
         .Select(path) => {
             if !tree_has_file(desk.tree,path) { return false }
+            lookup_cancel_reveal(mut desk)
             tree_select(mut desk.tree,path)
         },
         .Activate(path) => {
