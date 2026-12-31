@@ -145,6 +145,11 @@
         "tools/verification/desktop_fuzzy_probe.blood",
         "tools/verification/desktop_projection_reference.rs",
         "tools/verification/desktop_projection_probe.blood",
+        "tools/verification/desktop_graph_fixture.blood",
+        "tools/verification/desktop_graph_boundary.blood",
+        "tools/verification/ui_graph_edges_probe.blood",
+        "tools/verification/ui_graph_swap_probe.blood",
+        "tools/verification/ui_graph_probe.blood",
         "tools/verification/desktop_probe.blood"
       ],
       "correctness": [
@@ -292,6 +297,9 @@
         "blood/ui/graph_renderer.blood",
         "blood/ui/graph_metal.blood",
         "tools/verification/desktop_graph_fixture.blood",
+        "tools/verification/desktop_graph_boundary.blood",
+        "tools/verification/ui_graph_edges_probe.blood",
+        "tools/verification/ui_graph_swap_probe.blood",
         "tools/verification/ui_graph_probe.blood"
       ],
       "performance": [

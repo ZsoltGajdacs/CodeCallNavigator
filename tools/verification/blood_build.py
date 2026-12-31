@@ -232,7 +232,11 @@ def stage_desktop(workspace: Path, *, optimize=True):
 
 def stage_graph_fixture(workspace, *, executable=False):
     shutil.copyfile(ROOT / 'tools/verification/desktop_graph_fixture.blood', workspace / 'desktop/graph_fixture.blood')
-    probe = ROOT / 'tools/verification/ui_graph_probe.blood'
+    directory = ROOT / 'tools/verification'
+    shutil.copyfile(directory / 'desktop_graph_boundary.blood', workspace / 'desktop/graph_boundary.blood')
+    for part in ('edges', 'swap'):
+        shutil.copyfile(directory / f'ui_graph_{part}_probe.blood', workspace / f'ui/graph_{part}_probe.blood')
+    probe = directory / 'ui_graph_probe.blood'
     shutil.copyfile(probe, workspace / 'ui/graph_probe.blood')
     if executable:
         (workspace / 'ui/main.blood').write_text('namespace ccn_ui\n\n'

@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-30T20:53:34Z'
+updated_date: '2026-12-30T22:01:33Z'
 ---
 ## TASK-150 reference and restore
 
@@ -708,3 +708,18 @@ The full Mac run passed 73 stages and deferred four while locked. The unchanged 
 Reference project_picker.rs, build_picker.rs, activity.rs and analysis_failure.rs. The paired Open Canvas fixture covers startup, project and build popovers, running, cancellation, warning and failure feedback, discovery completion, details and no builds at 1050 × 680 and 1420 × 900 in light and dark. Initial captures exposed vertical offsets in the popup, empty builds and activity row. The corrected controls meet the half-physical-pixel bounds check. Judge text by the TASK-195 tolerances. Compare transient overlays after opening because Rune fades them in.
 
 Focused native run changes-dp816j9f passed 16 stages. Cmd-O and the project command each opened the real folder chooser at a Unicode folder. Cancellation restored focus. Automated approval timed out, so successful folder dispatch was tested separately with the actual Unicode directory and both engines. The real workflow covers linked roots, saved reopen, compiler cancellation, a broken nested TypeScript build and retry with one target. The last published graph survives failed work on the same project. TASK-198 covers validity and refresh. TASK-200 mounts graph presentation.
+
+## TASK-215 · Renderer substitution
+
+One prepared scene per swap window, with a five-frame Standard → Metal → Mesh → Metal → Standard replay. The native check compares ordered geometry, stroke offset, triangles, text bounds and resolved clips against the same desktop state, then verifies each detach, camera, selected hit, focus and retained scene. A grouped boundary map adds direct and possible links to the dense and saved cases. All six swap windows passed with zero reported drops. Each timed backend had its own process and 42 submissions including warm-up and replacement. The 30 measured frames exclude teardown.
+
+Dense 300 cards and 6,000 edges. Cells give median / p95 GPU-complete milliseconds and peak process RSS in MiB when measured. Rune covers the workspace, Blood covers graph rendering. CPU-intensive verification was also active during the full run. Compare the two runs separately.
+
+| Run | Scale | Rune | Standard | Mesh | Metal |
+| --- | --- | --- | --- | --- | --- |
+| Focused xoxff7gy | 1× | 9.58 / 12.06 | 27.41 / 32.88 · 97.84 | 41.98 / 49.69 · 133.69 | 6.34 / 6.67 · 75.48 |
+| Focused xoxff7gy | 2× | 13.13 / 15.46 | 69.65 / 73.70 · 147.91 | 108.04 / 114.83 · 180.58 | 8.07 / 8.36 · 121.89 |
+| Full ezbzjmur | 1× | 22.87 / 46.43 | 33.93 / 41.97 · 101.89 | 58.20 / 82.18 · 133.91 | 10.90 / 16.88 · 77.97 |
+| Full ezbzjmur | 2× | 22.01 / 31.06 | 89.39 / 103.85 · 149.56 | 137.45 / 145.94 · 182.09 | 13.61 / 27.52 · 127.45 |
+
+Metal dense mean absolute channel differences from Rune were 3.23 and 2.75 at 1× and 2×. Saved differences were 1.13 and 1.12. Boundary differences were 0.02 and 0.01. In the full run at 2× all three consumers peaked between 91 and 93 MiB for saved and boundary graphs. Retain Metal for dense views. No standard path met the dense latency target. Metal also missed p95 in the loaded full run. Use TASK-209 for matched application-level memory and latency with an idle host.

@@ -18,9 +18,14 @@ priv fn open_renderer(host:u64,requested:GraphBackend) -> GraphRenderer needs { 
     GraphRenderer { backend:.Metal,handle }
 }
 
-priv fn close_renderer(mut renderer:GraphRenderer) needs { GraphMetal } {
-    if renderer.handle != 0 { let _ = GraphMetal.detach(renderer.handle) }
+priv fn close_renderer(mut renderer:GraphRenderer) -> bool needs { GraphMetal } {
+    let released = renderer.handle == 0 || GraphMetal.detach(renderer.handle) == 1
     renderer = GraphRenderer {}
+    released
+}
+
+priv fn dispose_renderer(mut renderer:GraphRenderer) needs { GraphMetal } {
+    let _ = close_renderer(mut renderer)
 }
 
 priv fn upload_edges(mut renderer:GraphRenderer,scene:ccn_desktop.VisibleScene,

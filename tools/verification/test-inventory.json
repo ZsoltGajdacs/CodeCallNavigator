@@ -13892,7 +13892,7 @@
         "cli",
         "blood"
       ],
-      "purpose": "Guard constant compositor layer count and compare GPU-complete Rune and Blood submissions on identical dense and copied saved geometry. Only native profiling can detect frame drops and glyph buffer overflow.",
+      "purpose": "Guard constant compositor layer count and compare GPU-complete Rune and Blood submissions on identical dense and copied saved geometry. Replay a desktop boundary layout too. Only native profiling can measure isolated peak RSS, detect frame drops and glyph overflow, or verify same-host renderer teardown and switching.",
       "serial_group": "profiling-machine"
     },
     {
@@ -26963,7 +26963,7 @@
       "requirements": [
         "blood"
       ],
-      "purpose": "Run the native headless BloodUnits.test_desktop_contract unit cases without a verdict cache"
+      "purpose": "Verify desktop contracts, grouped boundary routes, published camera offsets, hit targets and retained view ownership in memory."
     },
     {
       "id": "tests/test_blood_units.py::BloodUnits.test_ui_contract",
@@ -26976,7 +26976,7 @@
       "requirements": [
         "blood"
       ],
-      "purpose": "Check native presentation tokens and control states without opening a window"
+      "purpose": "Check presentation tokens, controls and ordered renderer geometry without a window. Reject omitted links, shifted labels and stale geometry."
     },
     {
       "id": "tests/test_blood_units.py::BloodUnits.test_core_incidence",

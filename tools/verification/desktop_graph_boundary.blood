@@ -1,0 +1,100 @@
+namespace ccn_desktop
+
+// Keep the projection as the fixture input. Endpoint order, grouped routes,
+// anchors and the selected endpoint all come from the desktop call map.
+priv fn boundary_geometry() -> Option<Scene> {
+    let canvas = ConnectionCanvas {
+        template: .CallMap, overview: true,
+        areas: [
+            Area { key: "checkout", label: "Checkout boundary", members: [0,1] },
+            Area { key: "inventory", label: "Inventory boundary", members: [2,3] },
+            Area { key: "payments", label: "Payments boundary", members: [4,5] },
+            Area { key: "receipts", label: "Receipts boundary", members: [6,7] },
+        ],
+        projection: Projection {
+            nodes: [
+                Card { key: "cart" }, Card { key: "order" },
+                Card { key: "stock" }, Card { key: "hold" },
+                Card { key: "charge" }, Card { key: "ledger" },
+                Card { key: "receipt" }, Card { key: "mail" },
+            ],
+            edges: [
+                Connector { source: 0, target: 1, count: 1 },
+                Connector { source: 1, target: 2, count: 1 },
+                Connector { source: 1, target: 4, count: 1 },
+                Connector { source: 3, target: 6, count: 1, resolution: .Possible },
+                Connector { source: 5, target: 6, count: 1 },
+                Connector { source: 6, target: 7, count: 1 },
+            ],
+        },
+    }
+    if (try arrange_connection(mut canvas, .Some("checkout"), 1, 1.0)).is_err() { return .None }
+    let scene = boundary_scene(canvas) ?? return .None
+    for endpoint in canvas.geometry.endpoints {
+        if endpoint.selected { scene.focus = .Some(endpoint.bounds) }
+    }
+    if scene.focus.is_none() { return .None }
+    .Some(move scene)
+}
+
+priv fn boundary_input(scene: Scene) -> Option<RenderInput> {
+    if scene.world.cards.len() != scene.keys.len() || scene.labels.len() != scene.keys.len() ||
+        scene.edges.len() != scene.world.routes.len() { return .None }
+    // Fit inside the full pan excursion so neither scale loses the selection.
+    let camera = fit_scene(Viewport { width: 1140.0, height: 720.0, inset_x: 180.0, inset_y: 90.0 },
+        scene.world.size, scene.overview)
+    let input = RenderInput { cards: [], edges: [], width: 1500.0, height: 900.0,
+        x: camera.x, y: camera.y, zoom: camera.zoom }
+    for i in 0..scene.keys.len() {
+        let r = scene.world.cards[i]
+        let selected = scene.keys[i] == "checkout"
+        input.cards.push(FixtureCard { x: r.x, y: r.y, width: r.width, height: r.height,
+            label: scene.labels[i].clone(), detail: "2 classes", selected, cyclic: false, entry: selected })
+    }
+    for i in 0..scene.edges.len() {
+        let e = scene.edges[i]
+        let points = Vec.new<FixturePoint>()
+        for p in scene.world.routes[i] { points.push(FixturePoint { x: p.x, y: p.y }) }
+        input.edges.push(FixtureEdge { source: e.source, target: e.target,
+            dashed: e.dashed, callback: false, count: 1, points: move points })
+    }
+    .Some(move input)
+}
+
+test "boundary replay uses compact endpoints and hit targets throughout the pan envelope" {
+    let scene = boundary_geometry() ?? fail protocol("Missing boundary geometry")
+    let input = boundary_input(scene) ?? fail protocol("Missing boundary input")
+    assert scene.overview && scene.compact && input.cards.len() == 4 && input.edges.len() == 4
+    let focus = scene.focus ?? fail protocol("Missing focus")
+    let selected = 0u64
+    for card in input.cards {
+        if card.selected {
+            selected += 1
+            assert card.label == "Checkout" && card.x == focus.x && card.y == focus.y
+        }
+    }
+    assert selected == 1
+    let index = index_scene(scene.world, input.zoom)
+    for scale in [1.0f64, 2.0f64] {
+        let view = Viewport { width: input.width, height: input.height, scale }
+        for sign in [-1.0f64, 1.0f64] {
+            let camera = Camera { x: input.x+sign*180.0, y: input.y-sign*90.0, zoom: input.zoom }
+            let visible = visible_scene(index, scene, scene.world, camera, view)
+            assert visible.cards.len() == 4 && visible.routes.len() == 4 && visible.arrows.len() == 4
+            for id in visible.cards {
+                let r = scene.world.cards[id]
+                let center = screen_point(camera, map_p(map_cx(r),map_cy(r)))
+                assert scene_hit(index, scene.world, camera, view, center) == .Some(.Card(id))
+            }
+            let direct = false
+            let dashed = false
+            for line in visible.strokes {
+                let mid = scene_blend(line.start, line.end, 0.5)
+                if scene_hit(index, scene.world, camera, view, mid) == .Some(.Edge(line.edge)) {
+                    if input.edges[line.edge].dashed { dashed = true } else { direct = true }
+                }
+            }
+            assert direct && dashed
+        }
+    }
+}

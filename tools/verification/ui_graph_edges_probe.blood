@@ -1,0 +1,182 @@
+namespace ccn_ui
+
+test "ordered edge check rejects a missing middle link, duplicate replacement and stale pan on each backend" {
+    let area = ui.Rect.new(35.0,12.0,120.0,90.0)
+    let offset = ccn_desktop.Point { x:-1.25,y:2.5 }
+    let scene = ccn_desktop.VisibleScene {}
+    let paints = [
+        EdgePaint { width:1.75,ink:ui.Color.from_rgb(0x734512,0.6) },
+        EdgePaint { width:2.25,ink:ui.Color.from_rgb(0x103860,0.5) },
+        EdgePaint { width:3.0,ink:ui.Color.from_rgb(0xdacced,0.8) },
+    ]
+    for id in [1u64,2,0] {
+        let start = ccn_desktop.Point { x:5.0,y:8.0+id.to_f64()*10.0 }
+        let end = ccn_desktop.Point { x:90.0,y:start.y+6.0 }
+        scene.strokes.push(ccn_desktop.SceneStroke { edge:id,start,end })
+        scene.arrows.push(ccn_desktop.SceneArrow { edge:id,tip:end,
+            left:ccn_desktop.Point { x:84.0,y:end.y-4.0 },right:ccn_desktop.Point { x:84.0,y:end.y+4.0 } })
+    }
+    for backend in [GraphBackend.Standard,GraphBackend.Mesh,GraphBackend.Metal] {
+        let renderer = GraphRenderer { backend }
+        let view = ui.View.new<u64>(32,area.w,area.h)
+        if backend == .Metal {
+            assert prepare_metal(mut renderer.batch,scene,offset,area,ink(palette(true).canvas),paints)
+        } else {
+            graph_edges(mut view,scene,offset,ui.Size.new(area.w,area.h),paints,backend == .Mesh)
+        }
+        assert check_edges(view,renderer,scene,offset,area,paints)
+        let pan = ccn_desktop.Point { x:offset.x+1.0,y:offset.y }
+        assert !check_edges(view,renderer,scene,pan,area,paints)
+        let changed = scene.clone()
+        changed.arrows[1].right.y += 0.25
+        assert !check_edges(view,renderer,changed,offset,area,paints)
+        changed = scene.clone()
+        changed.strokes[1].edge = 0
+        assert !check_edges(view,renderer,changed,offset,area,paints)
+        if backend == .Metal {
+            renderer.batch.data[0] = 0.0
+            assert !check_edges(view,renderer,scene,offset,area,paints)
+            renderer.batch.data[0] = area.x
+            for i in 0..12 { let _ = renderer.batch.data.remove(20)? }
+        } else if backend == .Mesh {
+            let _ = view.decl.tris.remove(2)?
+            let _ = view.decl.tris.remove(2)?
+        } else {
+            let _ = view.decl.strokes.remove(1)?
+        }
+        assert !check_edges(view,renderer,scene,offset,area,paints)
+        // Restoring only the count cannot hide the earlier omission.
+        if backend == .Metal {
+            for i in 0..12 { let lane = renderer.batch.data[8+i]; renderer.batch.data.push(lane) }
+        } else if backend == .Mesh {
+            let a = view.decl.tris[0]
+            let b = view.decl.tris[1]
+            view.decl.tris.push(a)
+            view.decl.tris.push(b)
+        } else {
+            let a = view.decl.strokes[0]
+            view.decl.strokes.push(a)
+        }
+        assert !check_edges(view,renderer,scene,offset,area,paints)
+    }
+}
+
+// Read the submitted SDK records directly, before viewport culling. Never
+// obtain an expected declaration by making another call to the painter.
+priv fn probe_xy(p:ccn_desktop.Point,offset:ccn_desktop.Point) -> [f32;2] {
+    [(p.x+offset.x).to_f32(),(p.y+offset.y).to_f32()]
+}
+
+priv fn probe_ink(packed:simd<f16,4>,ink:ui.Color) -> bool {
+    let c = std.simd.f16x4.to_array(packed)
+    c[0].to_f32() == (ink.r*ink.a).to_f16().to_f32() &&
+        c[1].to_f32() == (ink.g*ink.a).to_f16().to_f32() &&
+        c[2].to_f32() == (ink.b*ink.a).to_f16().to_f32() && c[3].to_f32() == ink.a.to_f16().to_f32()
+}
+
+priv fn probe_triangle(t:ui.engine.TriInst,ink:ui.Color,flags:u32) -> bool {
+    let meta = std.simd.u32x4.to_array(t.meta)
+    meta[0] == ui.engine.NO_CLIP && meta[1] == flags &&
+        probe_ink(t.ink_a,ink) && probe_ink(t.ink_b,ink) && probe_ink(t.ink_c,ink)
+}
+
+priv fn probe_line(line:ui.engine.StrokeInst,a:[f32;2],b:[f32;2],paint:EdgePaint) -> bool {
+    let meta = std.simd.u32x4.to_array(line.meta)
+    let arc = std.simd.f16x4.to_array(line.arc)
+    let start = std.simd.f32x4.to_array(line.ctrl)
+    let end = std.simd.f32x4.to_array(line.end_w)
+    meta == [ui.engine.NO_CLIP,255u32,0u32,ui.engine.STROKE_LINE] &&
+        arc[0].to_f32() == 0.0 && arc[1].to_f32() == 1.0 && arc[2].to_f32() == 0.0 && arc[3].to_f32() == 0.0 &&
+        start == [a[0],a[1],(a[0]+b[0])*0.5,(a[1]+b[1])*0.5] &&
+        end[0] == b[0] && end[1] == b[1] && end[2]*2.0 == paint.width && probe_ink(line.ink,paint.ink)
+}
+
+// Recover the center, projected width and orientation from opposing
+// vertices. The corners were rounded to f32 after offsetting each end.
+priv fn probe_end(plus:[f32;2],minus:[f32;2],center:[f32;2],dx:f64,dy:f64,width:f32) -> bool {
+    let x = plus[0].to_f64()-minus[0].to_f64()
+    let y = plus[1].to_f64()-minus[1].to_f64()
+    let length = std.f64.sqrt(dx*dx+dy*dy)
+    let magnitude = std.f64.abs(center[0].to_f64())+std.f64.abs(center[1].to_f64())+width.to_f64()+1.0
+    let epsilon = magnitude*0.00000024
+    length > 0.0 &&
+        std.f64.abs((plus[0].to_f64()+minus[0].to_f64())*0.5-center[0].to_f64()) <= epsilon &&
+        std.f64.abs((plus[1].to_f64()+minus[1].to_f64())*0.5-center[1].to_f64()) <= epsilon &&
+        std.f64.abs((dx*x+dy*y)/length) <= epsilon &&
+        std.f64.abs((dx*y-dy*x)/length-width.to_f64()) <= epsilon
+}
+
+priv fn probe_strip(first:ui.engine.TriInst,second:ui.engine.TriInst,line:ccn_desktop.SceneStroke,
+    a:[f32;2],b:[f32;2],paint:EdgePaint) -> bool {
+    let dx = line.end.x-line.start.x
+    let dy = line.end.y-line.start.y
+    let left = std.simd.f32x2.to_array(first.a)
+    let right = std.simd.f32x2.to_array(first.c)
+    probe_triangle(first,paint.ink,ui.engine.TRI_SHARP_CA) && probe_triangle(second,paint.ink,ui.engine.TRI_SHARP_AB) &&
+        left == std.simd.f32x2.to_array(second.a) && right == std.simd.f32x2.to_array(second.b) &&
+        probe_end(left,std.simd.f32x2.to_array(first.b),a,dx,dy,paint.width) &&
+        probe_end(std.simd.f32x2.to_array(second.c),right,b,dx,dy,paint.width)
+}
+
+priv fn probe_rgba(data:[f32],i:u64,color:ui.Color) -> bool {
+    data[i] == color.r && data[i+1] == color.g && data[i+2] == color.b && data[i+3] == color.a
+}
+
+priv fn probe_record(data:[f32],i:u64,a:[f32;2],b:[f32;2],c:[f32;2],width:f32,kind:f32,color:ui.Color) -> bool {
+    let j = 8+12*i
+    data[j] == a[0] && data[j+1] == a[1] && data[j+2] == b[0] && data[j+3] == b[1] &&
+        data[j+4] == c[0] && data[j+5] == c[1] && data[j+6] == width && data[j+7] == kind &&
+        probe_rgba(data,j+8,color)
+}
+
+priv fn check_edges(v:ui.View<u64>,renderer:GraphRenderer,scene:ccn_desktop.VisibleScene,
+    offset:ccn_desktop.Point,viewport:ui.Rect,styles:[EdgePaint]) -> bool {
+    let metal = renderer.backend == .Metal
+    let mesh = renderer.backend == .Mesh
+    let lines = scene.strokes.len()
+    let tips = scene.arrows.len()
+    let strokes = if renderer.backend == .Standard { lines } else { 0u64 }
+    let head = if mesh { 2*lines } else { 0u64 }
+    let triangles = if metal { 0u64 } else { head+tips }
+    if v.decl.strokes.len() != strokes || v.decl.tris.len() != triangles { return false }
+    let seen = 0u64
+    for canvas in v.decl.canvases {
+        if canvas.dropped != 0 || canvas.from.to_u64() != seen || canvas.to <= canvas.from ||
+            canvas.to.to_u64()-seen > ui.canvas.CTX_STROKES { return false }
+        seen = canvas.to.to_u64()
+    }
+    if seen != strokes { return false }
+    if metal {
+        let data = renderer.batch.data
+        if data.len() != 8+12*(lines+tips) || data[0] != viewport.x || data[1] != viewport.y ||
+            data[2] != viewport.w || data[3] != viewport.h || !probe_rgba(data,4,ink(palette(true).canvas)) { return false }
+    } else if !renderer.batch.data.is_empty() { return false }
+    for i in 0..lines {
+        let stroke = scene.strokes[i]
+        if stroke.edge >= styles.len() { return false }
+        let paint = styles[stroke.edge]
+        let a = probe_xy(stroke.start,offset)
+        let b = probe_xy(stroke.end,offset)
+        if metal {
+            if !probe_record(renderer.batch.data,i,a,b,[0.0,0.0],paint.width,0.0,paint.ink) { return false }
+        } else if mesh {
+            if !probe_strip(v.decl.tris[2*i].tri,v.decl.tris[2*i+1].tri,stroke,a,b,paint) { return false }
+        } else if !probe_line(v.decl.strokes[i],a,b,paint) { return false }
+    }
+    for i in 0..tips {
+        let arrow = scene.arrows[i]
+        if arrow.edge >= styles.len() { return false }
+        let color = styles[arrow.edge].ink
+        let a = probe_xy(arrow.tip,offset)
+        let b = probe_xy(arrow.left,offset)
+        let c = probe_xy(arrow.right,offset)
+        if metal {
+            if !probe_record(renderer.batch.data,lines+i,a,b,c,0.0,1.0,color) { return false }
+        } else {
+            let t = v.decl.tris[head+i].tri
+            if !probe_triangle(t,color,0) || std.simd.f32x2.to_array(t.a) != a ||
+                std.simd.f32x2.to_array(t.b) != b || std.simd.f32x2.to_array(t.c) != c { return false }
+        }
+    }
+    true
+}

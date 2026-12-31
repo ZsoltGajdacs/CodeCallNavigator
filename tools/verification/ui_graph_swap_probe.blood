@@ -1,0 +1,141 @@
+namespace ccn_ui
+
+// Compare resolved clips, not per-frame interner indices. The standard
+// renderer allocates different clip slots from the post-pass.
+@derive(Eq)
+priv struct LabelRecord {
+    rect:[f32;4], clip:[f32;4], radii:[f32;4], face:u8, size:u16, text:str, start:u64, end:u64
+}
+
+priv fn labels(v:ui.View<u64>,fb:ui.engine.FrameBuffers) -> Option<Vec<LabelRecord>> {
+    let result = Vec.new<LabelRecord>()
+    for run in fb.runs {
+        let clip = std.simd.f32x4.to_array(run.clip)
+        let radii = [0.0f32,0.0,0.0,0.0]
+        if (run.align & ui.engine.RUN_CLIP_INDEX) != 0 {
+            let index = clip[0].to_bits().to_u64()
+            if index >= fb.clips.len() { return .None }
+            clip = std.simd.f32x4.to_array(fb.clips[index].rect)
+            radii = std.simd.f32x4.to_array(fb.clips[index].radii)
+        }
+        let start = run.byte_off.to_u64()
+        let end = start+run.byte_len.to_u64()
+        if end > v.decl.bytes.len() || end == start || clip[2] <= 0.0 || clip[3] <= 0.0 { return .None }
+        result.push(LabelRecord { rect:std.simd.f32x4.to_array(run.rect),clip,radii,
+            start,end,face:run.face,size:run.size_milli,text:std.text.from_utf8_lossy(v.decl.bytes[start..end]) })
+    }
+    .Some(move result)
+}
+
+// Inspect the actual declarations independently of GPU clipping. Desktop
+// positions are current. Only cached strokes have a residual paint offset.
+priv fn card_anchors(v:ui.View<u64>,fixture:ccn_desktop.RenderFixture,encoded:[LabelRecord] = []) -> bool {
+    if v.decl.paints.len() != fixture.visible.cards.len() { return false }
+    let zoom = fixture.camera.zoom
+    let pad = 12.0*zoom.to_f32()
+    let n = 0u64
+    for i in 0..fixture.visible.cards.len() {
+        let c = fixture.input.cards[fixture.visible.cards[i]]
+        let point = ccn_desktop.screen_point(fixture.camera,ccn_desktop.Point { x:c.x,y:c.y })
+        let mark = v.decl.paints[i]
+        let box = mark.mark.at
+        if box != ui.Rect.new(point.x.to_f32(),point.y.to_f32(),(c.width*zoom).to_f32(),(c.height*zoom).to_f32()) ||
+            mark.mark.border_w != (if c.selected { 2.0 } else { 1.0 }) { return false }
+        let dx = std.f32.min(box.x,0.0)
+        if box.w <= 2.0*pad || box.w+dx <= 0.0 || box.y+box.h <= 0.0 { continue }
+        let z = zoom.to_f32()
+        let title_size = std.f32.max(8.0,z*if c.selected { 18.0 } else { 14.0 })
+        let detail_size = std.f32.max(7.0,z*11.0)
+        let pitch = title_size*1.2
+        let height = pitch
+        let gap = 3.0*z
+        let sub = detail_size*1.2
+        for title in [true,false] {
+            let text = if title { c.label.clone() } else { c.detail.clone() }
+            if text.is_empty() { continue }
+            if n >= v.decl.paint_texts.len() { return false }
+            let t = v.decl.paint_texts[n]
+            if title {
+                if t.h != pitch && t.h != pitch*2.0 { return false }
+                height = t.h
+            } else if t.h != sub { return false }
+            let y = std.f32.min(box.y,0.0)+pad+(60.0*z-height-gap-sub)*0.5
+            let expected = if title { y } else { y+height+gap }
+            if std.f32.abs(t.y-expected) > 0.001 || t.size_pt != (if title { title_size } else { detail_size }) { return false }
+            if !encoded.is_empty() {
+                let found = false
+                for run in encoded {
+                    if run.start != t.byte_off.to_u64() { continue }
+                    if found || run.end-run.start != t.byte_len.to_u64() { return false }
+                    found = true
+                    let clip = run.clip
+                    if clip[0] < std.f32.max(0.0,box.x)-0.01 || clip[1] < std.f32.max(0.0,box.y)-0.01 ||
+                        clip[0]+clip[2] > std.f32.min(fixture.input.width.to_f32(),box.x+box.w)+0.01 ||
+                        clip[1]+clip[3] > std.f32.min(fixture.input.height.to_f32(),box.y+box.h)+0.01 { return false }
+                }
+                if !found && box.x >= 0.0 && box.y >= 0.0 && box.x+box.w <= fixture.input.width.to_f32() &&
+                    box.y+box.h <= fixture.input.height.to_f32() { return false }
+            }
+            let begin = t.byte_off.to_u64()
+            let end = begin+t.byte_len.to_u64()
+            if t.node <= mark.node || (i+1 < v.decl.paints.len() && t.node >= v.decl.paints[i+1].node) ||
+                t.x != dx+pad || t.w != box.w-2.0*pad || t.h <= 0.0 || end > v.decl.bytes.len() ||
+                std.text.from_utf8_lossy(v.decl.bytes[begin..end]) != text { return false }
+            n += 1
+        }
+    }
+    n == v.decl.paint_texts.len()
+}
+
+priv fn switch_graph(mut drawing:Drawing,fonts:str,scale:u64) -> u8 needs { ui.WindowHost,GraphMetal } {
+    if !drawing.fixture.freeze(scale) { return 31 }
+    let mode = ui.SurfaceMode.Headless { scale:if scale == 1 { .Scale1x } else { .Retina2x } }
+    let sh = ui.Window.open(1900.0,1100.0,"Swap",.Dark,mode)
+    if !sh.is_open() { return 32 }
+    defer sh.close()
+    if !install_fonts(mut sh,fonts) { return 33 }
+    let scene = ui.Scene.new<u64>(1900.0,1100.0)
+    let viewport = ui.Rect.new(0.0,0.0,drawing.fixture.input.width.to_f32(),drawing.fixture.input.height.to_f32())
+    let baseline = Vec.new<LabelRecord>()
+    for backend in [GraphBackend.Standard,.Metal,.Mesh,.Metal,.Standard] {
+        drawing.backend = backend
+        let renderer = open_renderer(sh.host_handle(),backend)
+        defer dispose_renderer(mut renderer)
+        if renderer.backend != backend || !submit_edges(mut renderer,drawing) { return 34 }
+        scene.invalidate()
+        let kind = scene.step_host_with(drawing,mut sh,draw_fixture)
+        let _ = sh.present_offscreen(mut scene,kind,false)
+        if !check_edges(scene.slab.v,renderer,drawing.fixture.visible,drawing.fixture.offset,viewport,drawing.styles) { return 35 }
+        let current = labels(scene.slab.v,sh.core.fb) ?? return 37
+        if current.is_empty() { return 38 }
+        if !card_anchors(scene.slab.v,drawing.fixture,current) { return 36 }
+        if baseline.is_empty() { baseline = move current }
+        else if baseline != current { return 39 }
+        if !drawing.fixture.unchanged() { return 40 }
+        if backend == .Metal && GraphMetal.count(renderer.handle) != drawing.fixture.visible.strokes.len()+drawing.fixture.visible.arrows.len() { return 41 }
+        if !close_renderer(mut renderer) { return 42 }
+        if renderer.handle != 0 || !renderer.batch.data.is_empty() || renderer.backend != .Standard { return 42 }
+    }
+    if drawing.fixture.release() { 0 } else { 43 }
+}
+
+test "substitution rejects a displaced label or a changed camera on the actual view" {
+    let .Some(fixture) = ccn_desktop.boundary_fixture() else { assert false; return }
+    let drawing = Drawing { fixture:move fixture,backend:.Metal }
+    drawing.fixture.pan(0,1)
+    let v = ui.View.new<u64>(512,1900.0,1100.0)
+    draw_fixture(drawing,mut v)
+    assert card_anchors(v,drawing.fixture) && !v.decl.paint_texts.is_empty()
+    let x = v.decl.paint_texts[0].x
+    v.decl.paint_texts[0].x += 1.0
+    assert !card_anchors(v,drawing.fixture)
+    v.decl.paint_texts[0].x = x
+    assert card_anchors(v,drawing.fixture)
+    let y = v.decl.paint_texts[0].y
+    v.decl.paint_texts[0].y += 1.0
+    assert !card_anchors(v,drawing.fixture)
+    v.decl.paint_texts[0].y = y
+    assert card_anchors(v,drawing.fixture)
+    drawing.fixture.camera.y += 1.0
+    assert !card_anchors(v,drawing.fixture)
+}

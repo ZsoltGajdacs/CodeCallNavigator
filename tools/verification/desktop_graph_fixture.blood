@@ -20,8 +20,10 @@ pub struct RenderFixture {
     input:RenderInput
     camera:Camera
     visible:VisibleScene = VisibleScene {}
+    offset:Point = Point { x:0.0,y:0.0 }
     priv scene:Scene
     priv index:SceneIndex
+    priv frozen:Option<FrozenGraph> = .None
 }
 
 pub fn render_fixture(bytes:[u8]) -> Option<RenderFixture> {
@@ -29,15 +31,28 @@ pub fn render_fixture(bytes:[u8]) -> Option<RenderFixture> {
     if input.width <= 0.0 || input.height <= 0.0 || input.zoom <= 0.0 { return .None }
     let scene = Scene {}
     for c in input.cards {
+        let id = scene.keys.len()
+        scene.keys.push("card-$id")
+        scene.labels.push(c.label.clone())
         scene.world.cards.push(Rect { x:c.x,y:c.y,width:c.width,height:c.height })
     }
     for e in input.edges {
         if e.source >= input.cards.len() || e.target >= input.cards.len() { return .None }
-        scene.edges.push(SceneEdge { key:"",source:e.source,target:e.target,dashed:e.dashed })
+        let id = scene.edges.len()
+        scene.edges.push(SceneEdge { key:"edge-$id",source:e.source,target:e.target,dashed:e.dashed })
         let route = Vec.new<Point>()
         for p in e.points { route.push(Point { x:p.x,y:p.y }) }
         scene.world.routes.push(move route)
     }
+    let index = index_scene(scene.world,input.zoom)
+    let camera = Camera { x:input.x,y:input.y,zoom:input.zoom }
+    .Some(RenderFixture { input:move input,camera,scene:move scene,index:move index })
+}
+
+pub fn boundary_fixture() -> Option<RenderFixture> {
+    let scene = boundary_geometry() ?? return .None
+    let input = boundary_input(scene) ?? return .None
+    if input.cards.len() != scene.world.cards.len() || input.edges.len() != scene.edges.len() { return .None }
     let index = index_scene(scene.world,input.zoom)
     let camera = Camera { x:input.x,y:input.y,zoom:input.zoom }
     .Some(RenderFixture { input:move input,camera,scene:move scene,index:move index })
@@ -49,4 +64,161 @@ pub fn RenderFixture.pan(mut fixture:RenderFixture,frame:u64,scale:u64) {
     fixture.camera.y = fixture.input.y+std.f64.cos(angle)*90.0
     let viewport = Viewport { width:fixture.input.width,height:fixture.input.height,scale:scale.to_f64() }
     fixture.visible = visible_scene(fixture.index,fixture.scene,fixture.scene.world,fixture.camera,viewport)
+}
+
+// A renderer can borrow the paint data but never owns the input index. Keep
+// the desktop alive until the last native pass has detached from the window.
+priv struct FrozenGraph {
+    desk:Desktop
+    card:u64
+    was_selected:bool
+    cursor:Point
+    edge:u64
+    link:Point
+    revision:u64
+    geometry:u64
+    builds:u64
+}
+
+priv fn fixture_card(desk:Desktop,input:RenderInput) -> Option<u64> {
+    for selected in [true,false] {
+        for i in desk.canvas.visible.cards {
+            if input.cards[i].selected != selected { continue }
+            let r = desk.canvas.shown.cards[i]
+            let point = screen_point(desk.camera,Point { x:map_cx(r),y:map_cy(r) })
+            if canvas_hit(desk,point) == .Some(.Card(i)) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+// Use an exposed point on an actual stroke. A card, or a later stroke
+// exactly on top of it, wins hit testing according to desktop paint order.
+priv fn fixture_link(desk:Desktop,offset:Point) -> Option<(u64,Point)> {
+    for line in desk.canvas.visible.strokes {
+        let p = Point { x:(line.start.x+line.end.x)*0.5+offset.x,
+            y:(line.start.y+line.end.y)*0.5+offset.y }
+        if canvas_hit(desk,p) == .Some(.Edge(line.edge)) { return .Some((line.edge,p)) }
+    }
+    .None
+}
+
+priv fn fixture_point_equal(a:Point,b:Point) -> bool { a.x == b.x && a.y == b.y }
+
+priv fn fixture_paint_equal(a:VisibleScene,b:VisibleScene) -> bool {
+    if a.cards != b.cards || a.routes != b.routes || a.areas != b.areas ||
+        a.strokes.len() != b.strokes.len() || a.arrows.len() != b.arrows.len() { return false }
+    for i in 0..a.strokes.len() {
+        let x = a.strokes[i]
+        let y = b.strokes[i]
+        if x.edge != y.edge || !fixture_point_equal(x.start,y.start) ||
+            !fixture_point_equal(x.end,y.end) { return false }
+    }
+    for i in 0..a.arrows.len() {
+        let x = a.arrows[i]
+        let y = b.arrows[i]
+        if x.edge != y.edge || !fixture_point_equal(x.tip,y.tip) ||
+            !fixture_point_equal(x.left,y.left) || !fixture_point_equal(x.right,y.right) { return false }
+    }
+    true
+}
+
+pub fn RenderFixture.freeze(mut fixture:RenderFixture,scale:u64) -> bool {
+    if fixture.frozen.is_some() || (scale != 1 && scale != 2) { return false }
+    let desk = desktop()
+    let frame = Frame { width:fixture.input.width,height:fixture.input.height,scale:scale.to_f64(),now_ms:0 }
+    let metrics = TextMetrics { width:124.0,ascent:12.0,descent:3.0 }
+    let viewport = Viewport { width:frame.width,height:frame.height,scale:frame.scale }
+    if !dispatch(mut desk,.Canvas(.Viewport(viewport))) { return false }
+    let _ = dispatch(mut desk,.Canvas(.Reduced(true)))
+    desk.auto_fit = false
+    desk.camera = Camera { x:fixture.input.x,y:fixture.input.y,zoom:fixture.input.zoom }
+    install_scene(mut desk,fixture.scene.clone())
+    let card = fixture_card(desk,fixture.input) ?? return false
+    let key = desk.canvas.scene.keys[card]
+    desk.here = Location { mode:if fixture.scene.overview { .Boundaries } else { .Project },focus:.Some(key.clone()) }
+    desk.selection = .Some(key.clone())
+    let r = desk.canvas.shown.cards[card]
+    desk.canvas.scene.focus = .Some(r)
+    let builds = desk.canvas.index_builds
+    let contained = desk.canvas.complete
+    let first = publish(desk,frame,metrics)
+    // Keep the offset fixed in physical pixels at both backing scales. A
+    // clipped scene correctly recomputes visibility and has no residual.
+    let dx = 7.0/frame.scale
+    let dy = 3.0/frame.scale
+    let moved = pan_canvas(mut desk,dx,dy)
+    let cursor = screen_point(desk.camera,Point { x:map_cx(r),y:map_cy(r) })
+    let hovered = dispatch(mut desk,.Hover(cursor))
+    let next = republish(desk,frame,metrics,first)
+    let valid = next.with({ v =>
+        v.reused.world && v.reused.graph && v.world.strong_count() == 2 &&
+        v.hover == .Some(.Card(card)) && v.location == desk.here && v.selection == desk.selection &&
+        v.navigation.location == desk.here && v.navigation.selection == desk.selection &&
+        v.world.with({ w => w.keys == fixture.scene.keys && w.labels == fixture.scene.labels }) &&
+        (v.reused.paint == (contained && desk.canvas.complete)) &&
+        (!v.reused.paint || (v.visible.strong_count() == 2 &&
+            std.f64.abs(v.paint_offset.x-dx) < 0.00001 && std.f64.abs(v.paint_offset.y-dy) < 0.00001))
+    })
+    release_view(move first)
+    defer release_view(move next)
+    if !valid || !moved || !hovered || !next.with({ v =>
+        v.world.strong_count() == 1 && v.graph.strong_count() == 1 && v.visible.strong_count() == 1
+    }) { return false }
+    let offset = next.with({ v => v.paint_offset })
+    let (edge,link) = fixture_link(desk,offset) ?? return false
+    fixture.visible = next.with({ v => v.visible.with({ scene => scene.clone() }) })
+    fixture.offset = offset
+    fixture.camera = next.with({ v => v.camera })
+    let was_selected = fixture.input.cards[card].selected
+    fixture.input.cards[card].selected = true
+    let revision = desk.revision
+    let geometry = desk.canvas.geometry_revision
+    fixture.frozen = .Some(FrozenGraph { desk:move desk,card,was_selected,cursor,edge,link,revision,geometry,builds })
+    fixture.unchanged()
+}
+
+pub fn RenderFixture.unchanged(fixture:RenderFixture) -> bool {
+    let .Some(owner) = fixture.frozen else { return false }
+    let desk = owner.desk
+    let card = owner.card
+    let key = desk.canvas.scene.keys[card]
+    let r = desk.canvas.shown.cards[card]
+    let .Some(focus) = desk.canvas.scene.focus else { return false }
+    desk.revision == owner.revision && desk.canvas.geometry_revision == owner.geometry &&
+        desk.canvas.index_builds == owner.builds && desk.selection == .Some(key.clone()) &&
+        desk.here.focus == desk.selection && fixture.input.cards[card].selected &&
+        focus.x == r.x && focus.y == r.y && focus.width == r.width && focus.height == r.height &&
+        fixture.camera.x == desk.camera.x && fixture.camera.y == desk.camera.y && fixture.camera.zoom == desk.camera.zoom &&
+        fixture.offset.x == desk.camera.x-desk.canvas.paint_origin.x &&
+        fixture.offset.y == desk.camera.y-desk.canvas.paint_origin.y &&
+        canvas_hit(desk,owner.cursor) == .Some(.Card(card)) && canvas_hit(desk,owner.link) == .Some(.Edge(owner.edge)) &&
+        canvas_hit(desk,Point { x:-1.0,y:owner.cursor.y }).is_none() &&
+        fixture_paint_equal(fixture.visible,desk.canvas.visible)
+}
+
+pub fn RenderFixture.release(mut fixture:RenderFixture) -> bool {
+    let valid = fixture.unchanged()
+    let owner = fixture.frozen.take() ?? return false
+    fixture.input.cards[owner.card].selected = owner.was_selected
+    fixture.visible = VisibleScene {}
+    fixture.offset = Point { x:0.0,y:0.0 }
+    valid
+}
+
+test "switching readers retains the published call map and rejects lost offsets and strokes" {
+    let fixture = boundary_fixture() ?? fail protocol("Missing call map")
+    for scale in [1u64,2u64] {
+        assert fixture.freeze(scale)
+        let offset = fixture.offset
+        assert std.f64.abs(offset.x*scale.to_f64()-7.0) < 0.00001
+        assert std.f64.abs(offset.y*scale.to_f64()-3.0) < 0.00001
+        fixture.offset.x = 0.0
+        assert !fixture.unchanged()
+        fixture.offset = offset
+        let stroke = fixture.visible.strokes.pop() ?? fail protocol("Missing boundary stroke")
+        assert !fixture.unchanged()
+        fixture.visible.strokes.push(stroke)
+        assert fixture.release() && !fixture.unchanged()
+    }
 }

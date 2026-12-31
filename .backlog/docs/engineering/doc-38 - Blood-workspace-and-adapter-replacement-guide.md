@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-30T20:53:36Z'
+updated_date: '2026-12-30T22:01:36Z'
 ---
 ## TASK-151 workspace
 
@@ -138,3 +138,7 @@ Remove this path when a standard consumer passes TASK-215 for counts, ordering, 
 Blood 0.0.28 ui.desktop owns folder selection and the alert sheet for destructive cache removal. The alert is an additional confirmation step. Escape cancels and Space activates the focused confirmation button. Check both the current project request and alert identity before applying the result. Retain ordinary failure diagnostics inline for review and retry. Desktop owns project switching, build choices, progress and completed graph publication.
 
 The Mac acceptance helper observes creation of the real open panel and restores the original method before returning it. This hook is test-only. Replace it when the SDK offers direct panel automation. Recheck Unicode paths, approval, dismissal and focus return from both entry points. Keep the unautomated positive chooser handoff in TASK-208 visual review.
+
+## TASK-215 · Graph renderer lifetime and replacement evidence
+
+Run the native substitution check on every candidate. Test zero-drop traces per window, glyph emission and resolved clips, not just declaration totals. A successful Metal detach means the post-pass was unregistered under the SDK lock and its weak owner reference cleared. The host can then be reused. GPU resources retained by in-flight commands may finish later. Retained RSS alone does not demonstrate a leaked pass. Check independent per-process RSS before frames, after frames and at peak alongside the visual and latency criteria above. Keep the two standard consumers and the grouped boundary scene. Review doc-37 and repeat these comparisons on SDK upgrades.

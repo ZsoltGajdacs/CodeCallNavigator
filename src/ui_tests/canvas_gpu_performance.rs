@@ -24,6 +24,9 @@ fn canvas_gpu_frame_completion() -> anyhow::Result<()> {
         "Synchronous offscreen GPU-complete throughput; NOT displayed FPS. adapter={:?}",
         gpu.adapter.get_info()
     );
+    for scale in [1.0, 2.0] {
+        compare_blood("boundary", scale, None)?;
+    }
     for name in ["dense", "saved"] {
         for scale in [1.0, 2.0] {
             measure(&gpu, name, scale)?;
@@ -121,7 +124,7 @@ fn measure(gpu: &rune::render::Gpu, name: &str, scale: f32) -> anyhow::Result<()
             .collect(),
     };
     let crop = scene.crop(&full, scene.origin, scale, &format!("rune-{name}-{scale}x"))?;
-    compare_blood(name, scale, scene, crop)
+    compare_blood(name, scale, Some((scene, crop)))
 }
 
 struct GraphInput {
@@ -272,6 +275,14 @@ struct BloodSample {
 
 #[derive(serde::Deserialize)]
 struct BloodFrames {
+    baseline: u64,
+    warm: u64,
+    peak: u64,
+    cards: usize,
+    edges: usize,
+    zoom: f32,
+    width: f32,
+    height: f32,
     mesh: bool,
     metal: bool,
     frames: Vec<BloodSample>,
@@ -321,16 +332,50 @@ impl Backend {
     }
 }
 
-fn compare_blood(
-    name: &str,
-    scale: f32,
-    scene: GraphInput,
-    reference: Image,
-) -> anyhow::Result<()> {
+fn compare_blood(name: &str, scale: f32, rune: Option<(GraphInput, Image)>) -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
-    let reports = run_blood(name, scale, &scene, temp.path())?;
-    let standard = &reports[&Backend::Standard];
-    for (&backend, frames) in &reports {
+    let input = rune
+        .as_ref()
+        .map_or(&[][..], |(scene, _)| scene.bytes.as_slice());
+    let mut reports = std::collections::BTreeMap::new();
+    for backend in [Backend::Standard, Backend::Mesh, Backend::Metal] {
+        let report = run_blood(name, scale, input, temp.path(), backend)?;
+        reports.insert(backend, report);
+    }
+    let base = &reports[&Backend::Standard];
+    // Boundary geometry comes from the desktop's real grouped call-map
+    // layout. It has no Rune image, so compare to the SDK's analytic path.
+    let boundary = GraphInput {
+        bytes: Vec::new(),
+        origin: [0., 0.],
+        viewport: [base.width, base.height],
+        nodes: base.cards,
+        edges: base.edges,
+        zoom: base.zoom,
+    };
+    let scene = rune.as_ref().map_or(&boundary, |(scene, _)| scene);
+    let mut standard_crop = None;
+    let standard = &base.frames;
+    for (&backend, report) in &reports {
+        let frames = &report.frames;
+        anyhow::ensure!(
+            (
+                report.cards,
+                report.edges,
+                [report.width, report.height],
+                report.zoom
+            ) == (scene.nodes, scene.edges, scene.viewport, scene.zoom),
+            "Mismatched {backend:?} scene"
+        );
+        anyhow::ensure!(
+            report.peak > 0 && report.baseline > 0 && report.warm > 0,
+            "Missing RSS sample"
+        );
+        println!(
+            "{}",
+            serde_json::json!({"workload":name,"scale":scale,"renderer":backend.name(),
+            "rss_bytes":{"before_frames":report.baseline,"after_frames":report.warm,"peak":report.peak}})
+        );
         for (index, (a, b)) in standard.iter().zip(frames).enumerate() {
             anyhow::ensure!(
                 (a.strokes, a.arrows, a.cards) == (b.strokes, b.arrows, b.cards),
@@ -347,8 +392,16 @@ fn compare_blood(
             scale,
             &format!("blood-{name}-{renderer}-{scale}x"),
         )?;
-        let pixels = compare_pixels(&reference, &crop);
-        report_blood(name, scale, &scene, backend, frames, pixels)?;
+        let pixels = if let Some((_, reference)) = &rune {
+            compare_pixels(reference, &crop)
+        } else {
+            let comparison = compare_pixels(standard_crop.as_ref().unwrap_or(&crop), &crop);
+            if backend == Backend::Standard {
+                standard_crop = Some(crop);
+            }
+            comparison
+        };
+        report_blood(name, scale, scene, backend, frames, pixels)?;
     }
     Ok(())
 }
@@ -356,9 +409,10 @@ fn compare_blood(
 fn run_blood(
     name: &str,
     scale: f32,
-    scene: &GraphInput,
+    input: &[u8],
     path: &Path,
-) -> anyhow::Result<std::collections::BTreeMap<Backend, Vec<BloodSample>>> {
+    backend: Backend,
+) -> anyhow::Result<BloodFrames> {
     let binary = std::path::PathBuf::from(
         std::env::var_os("CARGO_TARGET_DIR")
             .ok_or_else(|| anyhow::anyhow!("Missing isolated benchmark target"))?,
@@ -368,6 +422,8 @@ fn run_blood(
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/rune/crates/rune/assets"))
         .arg(scale.to_string())
         .arg(path)
+        .arg(backend.name())
+        .arg(name)
         .env("BLOOD_UI_METAL_TRACE", "10")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -377,7 +433,7 @@ fn run_blood(
         .stdin
         .take()
         .expect("piped graph input")
-        .write_all(&scene.bytes);
+        .write_all(input);
     // Reap the child even if it rejected the scene before draining stdin.
     let output = child.wait_with_output()?;
     let diagnostic = String::from_utf8_lossy(&output.stderr);
@@ -387,35 +443,22 @@ fn run_blood(
         output.status
     );
     write?;
-    check_trace(name, scale, &diagnostic)?;
-    let mut reports = std::collections::BTreeMap::new();
-    for line in std::str::from_utf8(&output.stdout)?.lines() {
-        let report: BloodFrames = serde_json::from_str(line)?;
-        let backend = match (report.mesh, report.metal) {
-            (false, false) => Backend::Standard,
-            (true, false) => Backend::Mesh,
-            (false, true) => Backend::Metal,
-            (true, true) => anyhow::bail!("Conflicting Blood backend flags"),
-        };
-        anyhow::ensure!(
-            report.frames.len() == 30,
-            "Missing measured {backend:?} frames for {name} {scale}x"
-        );
-        anyhow::ensure!(
-            reports.insert(backend, report.frames).is_none(),
-            "Duplicate Blood renderer {backend:?}"
-        );
-    }
+    check_trace(name, scale, backend, &diagnostic)?;
+    let report: BloodFrames = serde_json::from_slice(&output.stdout)?;
     anyhow::ensure!(
-        reports.len() == 3,
-        "Expected all three Blood graph renderers for {name} {scale}x"
+        report.mesh == (backend == Backend::Mesh) && report.metal == (backend == Backend::Metal),
+        "Unexpected backend for {backend:?} {name} {scale}x"
     );
-    Ok(reports)
+    anyhow::ensure!(
+        report.frames.len() == 30,
+        "Missing measured {backend:?} frames for {name} {scale}x"
+    );
+    Ok(report)
 }
 
-fn check_trace(name: &str, scale: f32, diagnostic: &str) -> anyhow::Result<()> {
-    let mut traced = 0u64;
-    let mut glyphs = 0u64;
+fn check_trace(name: &str, scale: f32, backend: Backend, diagnostic: &str) -> anyhow::Result<()> {
+    let mut traced = [0u64; 2];
+    let mut glyphs = [0u64; 2];
     for line in diagnostic.lines() {
         anyhow::ensure!(
             !line.contains("glyph cache or raster limit reached")
@@ -433,7 +476,12 @@ fn check_trace(name: &str, scale: f32, diagnostic: &str) -> anyhow::Result<()> {
                     .split_whitespace()
                     .find_map(|f| f.strip_prefix("n="))
                     .ok_or_else(|| anyhow::anyhow!("Missing Metal trace frame count"))?;
-                traced += count.parse::<u64>()?;
+                let window = match line.split_whitespace().find_map(|f| f.strip_prefix("win=")) {
+                    Some("1") => 0,
+                    Some("2") => 1,
+                    _ => anyhow::bail!("Unexpected replay window: {line}"),
+                };
+                traced[window] += count.parse::<u64>()?;
                 let emitted = line
                     .split_whitespace()
                     .find_map(|f| f.strip_prefix("emitted_glyphs="))
@@ -448,14 +496,20 @@ fn check_trace(name: &str, scale: f32, diagnostic: &str) -> anyhow::Result<()> {
                     runs == 0 || emitted > 0,
                     "No glyphs from {runs} runs: {line}"
                 );
-                glyphs += emitted;
+                glyphs[window] += emitted;
             }
             println!("{line}");
         }
     }
     anyhow::ensure!(
-        traced >= 3 * (10 + 30) && glyphs > 0,
-        "Incomplete native Metal drop diagnostics for {name} at {scale}x: {traced} frames"
+        traced
+            == [
+                10 + 30 + 2,
+                if backend == Backend::Standard { 5 } else { 0 }
+            ]
+            && glyphs[0] > 0
+            && (traced[1] == 0 || glyphs[1] > 0),
+        "Incomplete native Metal drop diagnostics for {name} at {scale}x: {traced:?} frames, {glyphs:?} glyphs"
     );
     Ok(())
 }
@@ -499,7 +553,7 @@ fn report_blood(
         "{}",
         serde_json::json!({
             "workload":name,"scale":scale,"renderer":format!("blood-{renderer}"),
-            "scope":"blood-graph-only","frame_10_vs_rune_crop":pixels,
+            "scope":"blood-graph-only","frame_10_reference":if name=="boundary" {"blood-standard"} else {"rune"},"frame_10_crop":pixels,
             "mean_encoded":{"strokes":encoded[0]/30,"triangles":encoded[1]/30,"quads":encoded[2]/30,"runs":encoded[3]/30},
             "canvas_pt":scene.viewport,"nodes":scene.nodes,"edges":scene.edges,"zoom":scene.zoom,
             "warmup":10,"frames":30,"update_ms":stats(update),"gpu_complete_frame_ms":stats(complete),

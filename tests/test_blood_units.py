@@ -21,8 +21,7 @@ class BloodUnits(unittest.TestCase):
                     stage_mcp(workspace)
                 else:
                     stage_desktop(workspace, optimize=False)
-                    if member == 'ui':
-                        stage_graph_fixture(workspace)
+                    stage_graph_fixture(workspace)
             subprocess.run(['blood', 'test', package, '-k', package + '.', '--frozen'],
                            cwd=workspace, env=env, check=True)
 

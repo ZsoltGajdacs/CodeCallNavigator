@@ -214,10 +214,14 @@ uint64_t ccn_graph_count(uint64_t handle) {
 
 uint64_t ccn_graph_detach(uint64_t handle) {
     if (!handle) return 0;
-    __attribute__((objc_precise_lifetime)) CCNGraphPass *pass =
-        (__bridge_transfer CCNGraphPass *)(void *)(uintptr_t)handle;
-    // The SDK serializes this setter with graphDraw under its post-pass lock.
-    // Keep the context retained through unregistration, without our own lock.
-    blood_mac_set_post_pass(pass->host, NULL, NULL);
-    return 1;
+    __weak CCNGraphPass *retiring = nil;
+    {
+        __attribute__((objc_precise_lifetime)) CCNGraphPass *pass =
+            (__bridge_transfer CCNGraphPass *)(void *)(uintptr_t)handle;
+        // The SDK serializes this setter with graphDraw under its post-pass lock.
+        // Keep the context retained through unregistration, without our own lock.
+        blood_mac_set_post_pass(pass->host, NULL, NULL);
+        retiring = pass;
+    }
+    return retiring == nil;
 }

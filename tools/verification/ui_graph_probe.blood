@@ -6,7 +6,11 @@ priv struct Sample {
     encoded_strokes:u64,encoded_tris:u64,encoded_quads:u64,encoded_runs:u64
 }
 @derive(std.Json)
-priv struct Measurements { mesh:bool,metal:bool,frames:Vec<Sample> = [] }
+priv struct Measurements {
+    mesh:bool,metal:bool,frames:Vec<Sample> = []
+    baseline:u64, warm:u64 = 0, peak:u64 = 0
+    cards:u64,edges:u64,zoom:f64,width:f64,height:f64
+}
 
 priv struct Drawing {
     fixture:ccn_desktop.RenderFixture
@@ -18,7 +22,7 @@ priv fn draw_fixture(s:Drawing,mut v:ui.View<u64>) {
     let p = palette(true)
     let size = ui.Size { w:s.fixture.input.width.to_f32(),h:s.fixture.input.height.to_f32() }
     let camera = s.fixture.camera
-    let offset = ccn_desktop.Point { x:0.0,y:0.0 }
+    let offset = s.fixture.offset
     graph_layer(mut v,p,s.backend,s.fixture.visible,offset,size,s.styles) { mut v =>
         for i in s.fixture.visible.cards {
             let c = s.fixture.input.cards[i]
@@ -50,7 +54,7 @@ priv fn verify_encoding(v:ui.View<u64>,sh:ui.Window,width:f64,height:f64) -> boo
 
 priv fn submit_edges(mut renderer:GraphRenderer,drawing:Drawing) -> bool needs { GraphMetal } {
     let area = ui.Rect.new(0.0,0.0,drawing.fixture.input.width.to_f32(),drawing.fixture.input.height.to_f32())
-    let offset = ccn_desktop.Point { x:0.0,y:0.0 }
+    let offset = drawing.fixture.offset
     upload_edges(mut renderer,drawing.fixture.visible,offset,area,palette(true),drawing.styles)
 }
 
@@ -90,9 +94,12 @@ priv fn measure_graph(mut drawing:Drawing,fonts:str,scale:u64,path:str) -> u8 ne
     scene.reserve_paint(drawing.fixture.input.cards.len())
     scene.reserve_paint_text(2*drawing.fixture.input.cards.len())
     let renderer = open_renderer(sh.host_handle(),drawing.backend)
-    defer close_renderer(mut renderer)
+    defer dispose_renderer(mut renderer)
     if renderer.backend != drawing.backend { return 16 }
-    let result = Measurements { mesh:drawing.backend == .Mesh,metal:drawing.backend == .Metal }
+    let result = Measurements { mesh:drawing.backend == .Mesh,metal:drawing.backend == .Metal,
+        baseline:std.perf.rss_bytes() ?? return 19,
+        cards:drawing.fixture.input.cards.len(),edges:drawing.fixture.input.edges.len(),
+        zoom:drawing.fixture.input.zoom,width:drawing.fixture.input.width,height:drawing.fixture.input.height }
     for i in 0u64..40 {
         let start = std.perf.now_ns()
         drawing.fixture.pan(i,scale)
@@ -117,7 +124,12 @@ priv fn measure_graph(mut drawing:Drawing,fonts:str,scale:u64,path:str) -> u8 ne
         }
         if i == 10 && !sh.screenshot(path) { return 12 }
     }
+    // Memory snapshots exclude replacement and switching. Each backend
+    // starts in a fresh process, so the high-water mark cannot carry over.
+    result.warm = std.perf.rss_bytes() ?? return 19
+    result.peak = std.perf.peak_rss_bytes() ?? return 19
     if !verify_replacement(mut sh,mut drawing,fonts,scale,mut renderer) { return 15 }
+    if !close_renderer(mut renderer) { return 42 }
     std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(result)}\n") ?? return 13
     0
 }
@@ -127,6 +139,8 @@ priv fn graph_probe() -> u8 needs { std.sys.Stdio,std.sys.Env,ui.WindowHost,Grap
     let scale = std.num.parse_u64(std.sys.Env.arg(1) ?? "") ?? return 2
     let out = std.sys.Env.arg(2) ?? return 2
     if scale != 1 && scale != 2 { return 2 }
+    let backend = std.sys.Env.arg(3) ?? return 2
+    let name = std.sys.Env.arg(4) ?? return 2
     let bytes = Vec.new<u8>()
     loop {
         let chunk = std.bytes.Bytes.new()
@@ -135,17 +149,20 @@ priv fn graph_probe() -> u8 needs { std.sys.Stdio,std.sys.Env,ui.WindowHost,Grap
         if bytes.len()+n > 67108864 { return 4 }
         for b in chunk.view_of() { bytes.push(b) }
     }
-    let fixture = ccn_desktop.render_fixture(bytes) ?? return 5
+    let source = if name == "boundary" { ccn_desktop.boundary_fixture() } else { ccn_desktop.render_fixture(bytes) }
+    let fixture = source ?? return 5
     let drawing = Drawing { fixture:move fixture }
     let p = palette(true)
     for e in drawing.fixture.input.edges { drawing.styles.push(edge_paint(p,e.dashed,e.callback,e.count)) }
-    let code = measure_graph(mut drawing,fonts,scale,"$out/standard.png")
-    if code != 0 { return code }
-    drawing.backend = .Mesh
-    let mesh = measure_graph(mut drawing,fonts,scale,"$out/mesh.png")
-    if mesh != 0 { return mesh }
-    drawing.backend = .Metal
-    measure_graph(mut drawing,fonts,scale,"$out/metal.png")
+    drawing.backend = match backend {
+        "standard" => .Standard
+        "mesh" => .Mesh
+        "metal" => .Metal
+        _ => return 2
+    }
+    let code = measure_graph(mut drawing,fonts,scale,"$out/$backend.png")
+    if code != 0 || backend != "standard" { return code }
+    switch_graph(mut drawing,fonts,scale)
 }
 
 test "replay rejects dangling graph endpoints and submits visible cards with text at both scales" {
