@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2026-12-31T11:23:25Z'
+updated_date: '2027-01-01T09:59:37Z'
 ---
 ## TASK-151 workspace
 
@@ -31,6 +31,28 @@ For automated verification use doc-21 and ./verify-changes.sh from the repositor
 ### Product dependency policy
 
 Keep the compiler's capability set empty until an owning task needs a specific grant. The initial checker compares complete manifest tokens, including field order, and reserves product namespace names even inside comments and strings. Unknown dependency forms require review. Keep core independent, engine and desktop on core, ui on desktop and mcp independent even in tests. Use the public CLI process contract for access to engine services. The five entry points exist solely to check compilation and linkage during bring-up.
+
+### First-party migration for Blood 0.0.30
+
+Follow the root and Blood agent guides for all future upgrades. Use the standard library and Anomaly-maintained packages only. Check lockfile origins, versions and grants including tests and transitive dependencies. Existing native adapters remain until the equivalent first-party behavior is demonstrated. Do not repeat TASK-220. TASK-209 measures application responsiveness and memory separately.
+
+The local SDK is 0.0.30. The repository remains pinned to 0.0.28 until TASK-224. For the older checkout put the retained 0.0.28 SDK first on PATH. The [0.0.29 release](https://github.com/anomalyco/blood/releases/tag/v0.0.29) introduces package-scoped operations and public UI APIs. The [0.0.30 release](https://github.com/anomalyco/blood/releases/tag/v0.0.30) fixes compiler and linker behavior. Non-Windows ARM64 requires Apple Clang 17+ or upstream Clang 18+.
+
+In an isolated copy of 7cf0bb6 the 0.0.30 pin and package update refreshed 18 dependencies to c28f09053cb2fdabfd3bd6ee6aa8222ad3614309. The bundled rewrite changed yaml.parse_with to yaml.Doc.parse. Explicit core, engine, MCP and UI entry checks passed. The desktop command passed as a separate root with core. The combined check still rejected desktop/main.blood service wiring. These were compiler diagnostics only. Keep the separate command workspace and isolated stores until real builds and consumer checks demonstrate equivalent behavior.
+
+| Owner | Candidate | Evidence required before removing code |
+| --- | --- | --- |
+| TASK-224 | Ffi.links and package-scoped compiler operations | Exact grants and symbols, negative boundary tests, frozen builds and independent command roots |
+| TASK-225 | Window.titlebar_insets().left | Fullscreen and restoration, both scales, unchanged drag and double-click zoom. The current measurement function also installs the event monitor. |
+| TASK-226 | Scene.set_host_scroll, Scene.has_pointer_capture and View.cursor | Keyboard reveal, momentum, independent offsets, virtualization, cancellation and native pointer replay. Keep the variable-height index unless the SDK provides it. |
+| TASK-203, TASK-206, TASK-207 | View.editor, EditorSpec and SharedDocument | Read-only selection, highlighting, copy, large sources, independent panes and exact byte ranges. Retain project-specific source semantics. |
+
+Keep the following adapters through this migration. Reconsider them only when the corresponding first-party capability changes.
+
+- Core graph traversal requires deterministic edge order, parallel edges, provenance and witness parity. A shortest-path change alone does not establish these properties.
+- Storage requires Rust interoperability with FTS5 unicode61 prefix indexes 2, 3 and 4 and identical Zstandard frames. Process and watch adapters require cancellation, child cleanup and observation recovery.
+- MCP must preserve negotiation for 2024-11-05 and 2025-03-26. Desktop highlighting needs first-party Java and C# coverage.
+- Retain Graphviz, Metal compositing and native magnification until the existing geometry, rendering and input checks pass on a supported alternative.
 
 ### Upgrade and rollback
 

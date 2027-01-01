@@ -4,7 +4,7 @@ title: Match paired revision, class and flow comparison views
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:31Z'
-updated_date: '2026-12-30T12:39:32Z'
+updated_date: '2027-01-01T09:59:37Z'
 labels:
   - blood
   - 05-ui
@@ -43,4 +43,8 @@ Preserve the existing review workflow across Git and available or missing saved 
 Blood 0.0.28 substitution review (TASK-223)
 
 Check independent source scroll offsets and synchronized comparison cameras across precise and notched input. Verify CRLF annotations with the captured pair before adopting pkg/diff.
+
+Blood 0.0.30 first-party migration (TASK-224)
+
+Verify two independently owned source panes against the TASK-203 selection and scrolling cases. Preserve synchronized cameras, revision identity and exact annotations when evaluating Anomaly pkg/diff.
 <!-- SECTION:NOTES:END -->

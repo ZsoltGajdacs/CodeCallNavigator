@@ -4,7 +4,7 @@ title: Rebuild the function flowchart and expansion workspace
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:29Z'
-updated_date: '2026-12-30T12:39:32Z'
+updated_date: '2027-01-01T09:59:37Z'
 labels:
   - blood
   - 05-ui
@@ -43,4 +43,8 @@ Match the diagram, immutable source and details as one interactive workspace.
 Blood 0.0.28 substitution review (TASK-223)
 
 Use standard easing for source scrolling where it matches Rust. Keep flow canvas zoom independent. Check source position restoration and selected step centering after momentum, resize, collapse and Back.
+
+Blood 0.0.30 first-party migration (TASK-224)
+
+Reuse the TASK-203 read-only source component and the TASK-226 scrolling decision. Keep source selection, viewport and expansion history independent of canvas zoom.
 <!-- SECTION:NOTES:END -->

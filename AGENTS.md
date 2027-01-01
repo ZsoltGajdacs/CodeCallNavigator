@@ -271,6 +271,19 @@ Never format recursively into vendor sources. Do not run debug-profile
 `--include-ignored`: canvas benchmarks require release mode. Perform applicable
 native visual acceptance for substantial UI changes and report limitations honestly.
 
+## Blood dependencies
+
+For the Blood rebuild and prototypes, use only Blood's standard library
+and first-party extensions published and maintained by Anomaly. Check
+direct and transitive Blood packages, including test dependencies, against
+their pinned upstream sources. Do not add community packages, forks or
+vendored copies as substitutes. This rule leaves the Rust reference,
+existing native integrations and external analyzer tools in place.
+
+Prefer a supported first-party API when it meets the same behavior and
+compatibility requirements. Where a gap remains, keep the project adapter
+narrow and document its removal criteria in Backlog doc-38.
+
 ## Blood cloud development
 
 Read [blood/AGENTS.md](blood/AGENTS.md) for the five-package rebuild and

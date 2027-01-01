@@ -11,6 +11,10 @@ Keep the Rust application runnable throughout.
   decisions testable without a window. Invoke the engine as a process.
 - `ccn_ui` imports desktop only and owns presentation and native input.
 
+Use only the Blood standard library and Anomaly-maintained first-party
+extensions for external Blood dependencies, including tests and transitive
+packages. Follow the root Blood dependency policy when updating locks.
+
 Keep each temporary Blood workaround small. Record the missing upstream
 feature, removal condition and behavior test in the owning Backlog task.
 Use experiments/blood only as historical reference. Keep private project

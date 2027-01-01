@@ -4,7 +4,7 @@ title: Assemble and verify the side-by-side macOS product
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:36Z'
-updated_date: '2026-12-30T12:39:32Z'
+updated_date: '2027-01-01T09:59:37Z'
 labels:
   - blood
   - 05-ui
@@ -45,4 +45,8 @@ The complete Blood distribution must coexist with Rust and support independent r
 Blood 0.0.28 substitution review (TASK-223)
 
 Consider Ffi.archives for redistributable native libraries only after validating per-target hashes, offline packaging, framework linkage, licenses and rollback on a clean host. Keep build-time downloads outside app startup.
+
+Blood 0.0.30 first-party migration (TASK-224)
+
+Verify the 0.0.30 Ffi.links target selection, first-party lock provenance, native notices, offline packaging and rollback on a clean host.
 <!-- SECTION:NOTES:END -->

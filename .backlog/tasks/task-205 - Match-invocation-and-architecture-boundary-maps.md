@@ -4,13 +4,14 @@ title: Match invocation and architecture boundary maps
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:27Z'
-updated_date: '2026-12-30T12:39:31Z'
+updated_date: '2027-01-01T09:59:37Z'
 labels:
   - blood
   - 05-ui
 milestone: m-1
 dependencies:
   - TASK-204
+  - TASK-224
 references:
   - src/view/graph_canvas/call_map.rs
   - src/view/graph_canvas/call_map_inspector.rs
@@ -43,4 +44,8 @@ Preserve the design and interaction of every boundary template while tracking th
 Blood 0.0.28 substitution review (TASK-223)
 
 Compare Mermaid subgraph directions only as an experiment. Require dense contact clearance, stable class anchors, bundle expansion, Escape restoration and TASK-146 design approval before changing the map planner.
+
+Blood 0.0.30 first-party migration (TASK-224)
+
+Reuse the public pointer capture and cursor decisions from TASK-226 where applicable. Keep desktop geometry and Graphviz until a first-party replacement proves identical anchors, routing and hit targets.
 <!-- SECTION:NOTES:END -->
