@@ -20,6 +20,14 @@ test "shell consumes constrained desktop geometry and both panel buttons address
         let sh = ui.Window.headless(.Light)
         let desk = ccn_desktop.desktop()
         shell_step(mut s,mut scene,mut sh,mut desk)
+        let icon = application_id().child("workspace-identity-band").child("file-code")
+        for (inset,left) in [(0.0f32,20.0f32),(72.0f32,84.0f32),(0.0f32,20.0f32)] {
+            s.inset = inset
+            scene.invalidate()
+            shell_step(mut s,mut scene,mut sh,mut desk)
+            let .Some(image) = scene.rect_of(icon) else { assert false; return }
+            assert image.x == left
+        }
         let .Some(canvas) = scene.rect_of(canvas_id()) else { assert false; return }
         assert canvas.y == 90.0 && canvas.h == 590.0
         assert canvas.x == s.files && canvas.w == width-s.files-s.inspector

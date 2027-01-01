@@ -22,7 +22,7 @@ static NSWindow *workspaceWindow(void) {
     return nil;
 }
 
-uint64_t ccn_titlebar_inset(void) {
+void ccn_install_titlebar_drag(void) {
     static id monitor;
     if (!monitor) {
         monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
@@ -41,17 +41,13 @@ uint64_t ccn_titlebar_inset(void) {
                 return nil;
             }];
     }
-    NSWindow *window = workspaceWindow();
-    NSButton *zoom = [window standardWindowButton:NSWindowZoomButton];
-    if (!zoom || zoom.hiddenOrHasHiddenAncestor || (window.styleMask & NSWindowStyleMaskFullScreen)) return 0;
-    return (uint64_t)ceil(NSMaxX([zoom convertRect:zoom.bounds toView:nil]));
 }
 
 uint64_t ccn_double_click_ms(void) {
     return (uint64_t)llround(NSEvent.doubleClickInterval * 1000);
 }
 
-// Blood 0.0.28 has no magnify event. Keep only the workspace's logical
+// Blood 0.0.30 has no magnify event. Keep only the workspace's logical
 // points and incremental scale until the UI thread finishes polling.
 typedef struct { float x, y, factor; } GraphPinch;
 enum { pinchCapacity = 128 };

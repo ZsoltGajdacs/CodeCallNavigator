@@ -3,7 +3,7 @@ namespace ccn_ui
 priv extern service Appearance {
     fn dark() -> u64 = "ccn_system_dark"
     fn reduced() -> u64 = "ccn_reduced_motion"
-    fn inset() -> u64 = "ccn_titlebar_inset"
+    fn install_titlebar_drag() = "ccn_install_titlebar_drag"
     fn pinch(mut data: [f32]) -> u64 = "ccn_pinch_next"
     fn double_click_ms() -> u64 = "ccn_double_click_ms"
 }

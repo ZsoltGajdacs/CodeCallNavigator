@@ -3,7 +3,7 @@ Package {
     entry: "ccn_ui.main"
     caps: [.Stdio, .Env, .Fs, .Scheduler]
     ffi: Ffi {
-        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
+        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_install_titlebar_drag", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
         links: [
             Link {
                 target: "macos"

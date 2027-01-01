@@ -107,6 +107,8 @@ priv fn probe_shell(path:str,fonts:str,width:u64,height:u64,dark:bool,scale:u64)
     let scene = ui.Scene.new<ShellMsg>(width.to_f32(),height.to_f32())
     let kind = scene.step_host_with(state,mut sh,draw_shell)
     let _ = sh.present_offscreen(mut scene,kind,false)
+    let icon = scene.rect_of(application_id().child("workspace-identity-band").child("file-code")) ?? return 16
+    if sh.titlebar_insets().left != 0.0 || icon.x != 20.0 { return 17 }
     let saved = sh.screenshot(path)
     defer free_icons(mut sh,state.icons)
     if !saved { return 12 }
@@ -156,6 +158,9 @@ priv fn verify_window(fonts:str,journey:str) -> u8 needs { ui.WindowHost,Appeara
             let rc = Probe.shell(step,size.w.to_u64(),size.h.to_u64())
             if rc > 1 { return rc.to_u8() }
             if rc == 1 { continue }
+            let icon = scene.rect_of(application_id().child("workspace-identity-band").child("file-code")) ?? return 67
+            let header = Probe.shell(20,(icon.x*16.0).to_u64(),0)
+            if header != 0 { return header.to_u8() }
             if step == 0 {
                 let keys = verify_shell_keys(mut sh,mut scene,mut s)
                 if keys != 0 { return keys }
@@ -170,7 +175,6 @@ priv fn verify_window(fonts:str,journey:str) -> u8 needs { ui.WindowHost,Appeara
             }
             if step == 1 && (size.w != 1050.0 || size.h != 680.0) { continue }
             if step == 3 && s.inset != 0.0 { return 65 }
-            if step == 4 && s.inset <= 0.0 { return 66 }
             let r = scene.rect_of(canvas_id()) ?? return 57
             if r.w != size.w-s.files-s.inspector || r.y != 90.0 { return 58 }
             break

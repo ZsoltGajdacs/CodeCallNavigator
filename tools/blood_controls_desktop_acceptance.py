@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / 'target/verification/blood-controls'
 PROBE = CACHE / 'ui-controls'
 STAMP = CACHE / 'fingerprint'
+ASSETS = ROOT / 'vendor/rune/crates/rune/assets'
 JOURNEYS = ('project', 'lookup', 'entries')
 FIXTURES = ('desktop_native_entries.blood', 'desktop_native_project.blood')
 NATIVE_SOURCES = FIXTURES + tuple(f'ui_native_{name}.blood' for name in JOURNEYS)
@@ -39,9 +40,29 @@ def retain(binary):
         os.replace(stamp, STAMP)
 
 
+def check_header_scales():
+    # The attached display supplies one backing scale. Verify the same
+    # production header at both scales independently of the Rust application.
+    with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+        for width, height in ((1050, 680), (1420, 900)):
+            for scale in (1, 2):
+                for theme in ('light', 'dark'):
+                    image = Path(temp) / f'{theme}-{width}-{scale}.png'
+                    print(f'Blood header: {width}x{height} {scale}x {theme}', flush=True)
+                    subprocess.run([PROBE, image, str(scale), theme, ASSETS, str(width), str(height)],
+                                   check=True, timeout=45, stdout=subprocess.DEVNULL)
+                    with image.open('rb') as stream:
+                        header = stream.read(24)
+                    if (header[:8] != b'\x89PNG\r\n\x1a\n'
+                            or int.from_bytes(header[16:20], 'big') != width * scale
+                            or int.from_bytes(header[20:24], 'big') != height * scale):
+                        raise ValueError(f'Unexpected header capture dimensions for {image.name}')
+
+
 if __name__ == '__main__':
     if not PROBE.exists() or not STAMP.exists() or STAMP.read_text() != fingerprint(PROBE):
         raise SystemExit('Missing or outdated Blood controls probe. Rebuild with the original final selector.')
+    check_header_scales()
     failures = []
     for mode in ('access', 'shell', *JOURNEYS):
         status = desktop_status()
@@ -56,7 +77,7 @@ if __name__ == '__main__':
             env = dict(os.environ, CCN_PICKER_FIXTURE=str(folder.resolve()))
             print(f'Blood desktop: {mode}', flush=True)
             try:
-                result = subprocess.run([PROBE, mode, ROOT / 'vendor/rune/crates/rune/assets'],
+                result = subprocess.run([PROBE, mode, ASSETS],
                                         timeout=90 if mode == 'shell' else 45, env=env)
             except subprocess.TimeoutExpired:
                 failures.append(f'{mode} timed out')

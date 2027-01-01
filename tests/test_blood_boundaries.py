@@ -22,7 +22,7 @@ def manifest(member, dependency='', extra=''):
         }'''
     if member == 'ui':
         native = '''ffi: Ffi {
-        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
+        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_install_titlebar_drag", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
         links: [
             Link {
                 target: "macos"
@@ -72,6 +72,7 @@ class BloodBoundary(unittest.TestCase):
 
         ui = manifest('ui', 'desktop')
         for change in (ui.replace('blood_ui_live_relayout_cb', '*'), ui.replace('ccn_system_dark', '*'),
+                       ui.replace('ccn_install_titlebar_drag', 'ccn_titlebar_inset'),
                        ui.replace('target: "macos"', 'target: "linux"'),
                        ui.replace('target: "linux", ', ''),
                        ui.replace('links: [', 'links: [Link { libs: ["ccn_engine"] } '),
@@ -206,6 +207,7 @@ class BloodBoundary(unittest.TestCase):
 
     def test_ui_rejects_direct_and_interpolated_bypasses(self):
         for text in ('priv extern service Appearance { fn dark() -> u64 = "ccn_proc_spawn" }',
+                     'priv extern service Appearance { fn inset() -> u64 = "ccn_titlebar_inset" }',
                      'ccn_core.query_version()', 'ccn_engine.main()', 'ccn_mcp.main()',
                      'include("../engine/run.blood")', '"${std.sys.Process.run(cmd)}"',
                      """let ch = '}' ; std.sys.Fs.read_text(path)""",

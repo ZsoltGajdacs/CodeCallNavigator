@@ -1,8 +1,10 @@
 namespace ccn_ui
 
-priv fn open_shell(hidden:bool,dark:bool) -> ui.Window needs { ui.WindowHost } {
-    ui.Window.open(1420.0,900.0,"CodeCallNavigator",if dark { .Dark } else { .Light },
+priv fn open_shell(hidden:bool,dark:bool) -> ui.Window needs { ui.WindowHost, Appearance } {
+    let sh = ui.Window.open(1420.0,900.0,"CodeCallNavigator",if dark { .Dark } else { .Light },
         .Standard { start_hidden:hidden,min_w_pt:1050.0,min_h_pt:680.0 })
+    if sh.is_open() { Appearance.install_titlebar_drag() }
+    sh
 }
 
 priv fn shell_cursor(mut sh:ui.Window,s:Shell,w:ui.Scene<ShellMsg>) needs { ui.WindowHost } {
@@ -22,7 +24,7 @@ priv fn motion_preference(mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut desk:ccn_
 
 priv fn shell_preferences(mut sh:ui.Window,mut s:Shell,mut scene:ui.Scene<ShellMsg>,mut desk:ccn_desktop.Desktop) needs { ui.WindowHost, Appearance } {
     motion_preference(mut s,mut scene,mut desk,Appearance.reduced() != 0)
-    let inset = Appearance.inset().to_f32()
+    let inset = sh.titlebar_insets().left
     if inset != s.inset {
         s.inset = inset
         scene.invalidate()

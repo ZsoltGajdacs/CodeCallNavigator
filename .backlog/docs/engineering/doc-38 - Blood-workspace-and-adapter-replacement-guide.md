@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2027-01-01T10:17:07Z'
+updated_date: '2027-01-01T12:50:39Z'
 ---
 ## TASK-151 workspace
 
@@ -194,3 +194,7 @@ Use the SDK text field for editing and undo. The current host reports aggregate 
 The desktop query worker retains one completed entry catalog keyed by pinned descriptor and filter. Only the requested range gets preview geometry. Offset changes inside the mounted range must preserve in-flight work. The overview camera and listing scale and offsets remain independent. Listing zoom defaults to 1 for Rust imports. Search return uses a temporary symbol anchor until the first visible range is reported.
 
 Keep a cumulative row-height index and native vertical scroll container until the SDK supports variable-height virtualization and horizontal scroll with momentum in one control. The replacement must pass the 78-row headless test, witness return, zoom, filter and native trackpad tests. Listing previews use the existing graph paint functions and the desktop stroke clipper. Verify omission text, possible-call dashes and clipping before a renderer change.
+
+## TASK-225 titlebar clearance
+
+Window.titlebar_insets().left replaces the AppKit measurement. The remaining ccn_install_titlebar_drag monitor handles dragging the 42 pt band, excludes system buttons and fullscreen, and handles double-click zoom. Remove it only when the SDK provides those behaviors on the same hit regions. Retest the shell probe and include the window controls in TASK-208.

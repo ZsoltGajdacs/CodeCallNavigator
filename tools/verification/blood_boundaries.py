@@ -60,7 +60,7 @@ def _package_spec(member):
         }'''
     if member == 'ui':
         fields += ''' ffi: Ffi {
-        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
+        symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_install_titlebar_drag", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
         links: [
             Link {
                 target: "macos"
@@ -106,7 +106,7 @@ def check_source(member, text):
         text = text.replace('''priv extern service Appearance {
     fn dark() -> u64 = "ccn_system_dark"
     fn reduced() -> u64 = "ccn_reduced_motion"
-    fn inset() -> u64 = "ccn_titlebar_inset"
+    fn install_titlebar_drag() = "ccn_install_titlebar_drag"
     fn pinch(mut data: [f32]) -> u64 = "ccn_pinch_next"
     fn double_click_ms() -> u64 = "ccn_double_click_ms"
 }''', '', 1)

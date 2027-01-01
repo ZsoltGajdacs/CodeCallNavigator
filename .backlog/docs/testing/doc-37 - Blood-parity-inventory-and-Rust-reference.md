@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2027-01-01T11:17:29Z'
+updated_date: '2027-01-01T12:50:36Z'
 ---
 ## TASK-150 reference and restore
 
@@ -779,3 +779,7 @@ The probes use explicit presentation fixtures and window-local input. They do no
 ## Blood 0.0.30 qualification
 
 TASK-224 from 635feba on macOS arm64 verified all three release archive hashes, 18 product dependencies and ten per UI prototype. Updated Ffi.links, YAML, lock checks, notice provenance and Clang floors. The new toolchain test failed before the helper was implemented. Development changes-ufma3i02 passed 7/7. A nested Linux clone triggered the ownership guard in changes-o0ciob1d. Moved the finished clone outside the scan without weakening cleanup. Offline Linux arm64 snapshot b41dfcb passed cloud-unit changes-jrk9pf_0 and cloud changes-azu8ysce (16 stages, 186 integration cases, setup 23.14 s, compile 266.13 s, tests 632.64 s, cleanup 1.08 s). Mac changes-pl__70os passed 71 stages, including independent builds, package consumers and 468 Python integrations (setup 19.00 s, compile 668.60 s, tests 1909.97 s, cleanup 50.07 s, other 179.72 s). Four desktop gates deferred on lock. Retain the desktop command root and the existing prototype smoke work in TASK-218.
+
+## Blood titlebar and native retry
+
+TASK-225 from 0518ad0. Development changes-8ytrqiw5 passed. Mac changes-f_vbegkx reached the Python stage timeout during simultaneous Linux verification. Linux snapshots nmy5geuf and o6u5m1gs reported Rust descendant ownership changes in different tests. The same 51d72e1 snapshot passed offline in isolation, changes-1ykvhp1v, 186 integrations (setup 15.79 s, compilation 289.20 s, tests 669.83 s, cleanup 1.09 s). One shell key timeout prompted an AppKit activation check. The next Blood gate passed while the Rust comparison probe timed out on hover. At user direction the mixed rerun changes-j9ms85o5 stopped after the updated Blood probe build and cleaned up. Use only Blood checks for this work. The selected Blood native stages in changes-01ktahn1 passed all eight headless header combinations and five live modes including resize and fullscreen restoration (setup 2.77 s, compilation reused, tests 8.54 s, cleanup 0.78 s). Header spacing follows the Rune formula, with live clearance checked on the attached display. Both scales used headless zero clearance. No physical button or drag automation.

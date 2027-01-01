@@ -86,6 +86,19 @@ uint64_t ccn_probe_shell(uint64_t step, uint64_t width, uint64_t height) {
     static BOOL issued, transitioned;
     static id observer;
     @autoreleasepool {
+        // Compare the rendered icon with Rune's max(20, clearance + 12)
+        // independently of Blood's titlebar API. Width carries x in sixteenths.
+        if (step == 20) {
+            if (![NSThread isMainThread] || !target.isVisible) return 40;
+            CGFloat clearance = 0;
+            if (!(target.styleMask & NSWindowStyleMaskFullScreen)) {
+                NSButton *zoom = [target standardWindowButton:NSWindowZoomButton];
+                if (!zoom || zoom.hiddenOrHasHiddenAncestor) return 47;
+                NSRect button = [zoom convertRect:zoom.bounds toView:nil];
+                if (NSMidX(button) < NSWidth(target.frame) / 2) clearance = NSMaxX(button);
+            }
+            return fabs(width / 16.0 - MAX(20.0, clearance + 12.0)) <= 0.5 ? 0 : 48;
+        }
         // Lookup uses the same visible window, without advancing the resize
         // and full-screen sequence. Wait for the presented AX tree to arrive.
         if (step == 10 || step == 11) {
@@ -109,7 +122,8 @@ uint64_t ccn_probe_shell(uint64_t step, uint64_t width, uint64_t height) {
                 if (found) return 41;
                 found = candidate;
             }
-            if (!found.isVisible) return 1;
+            // Wait for AppKit to finish activation before delivering Tab.
+            if (!found.isVisible || !found.isKeyWindow) return 1;
             if (!shellMenus()) return 42;
             NSMutableSet *names = [NSMutableSet set];
             visitViews(found.contentView, names, YES);
