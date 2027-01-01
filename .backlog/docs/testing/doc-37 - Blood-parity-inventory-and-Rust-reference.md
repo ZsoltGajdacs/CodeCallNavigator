@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2027-01-01T12:50:36Z'
+updated_date: '2027-01-01T13:00:57Z'
 ---
 ## TASK-150 reference and restore
 
@@ -783,3 +783,7 @@ TASK-224 from 635feba on macOS arm64 verified all three release archive hashes, 
 ## Blood titlebar and native retry
 
 TASK-225 from 0518ad0. Development changes-8ytrqiw5 passed. Mac changes-f_vbegkx reached the Python stage timeout during simultaneous Linux verification. Linux snapshots nmy5geuf and o6u5m1gs reported Rust descendant ownership changes in different tests. The same 51d72e1 snapshot passed offline in isolation, changes-1ykvhp1v, 186 integrations (setup 15.79 s, compilation 289.20 s, tests 669.83 s, cleanup 1.09 s). One shell key timeout prompted an AppKit activation check. The next Blood gate passed while the Rust comparison probe timed out on hover. At user direction the mixed rerun changes-j9ms85o5 stopped after the updated Blood probe build and cleaned up. Use only Blood checks for this work. The selected Blood native stages in changes-01ktahn1 passed all eight headless header combinations and five live modes including resize and fullscreen restoration (setup 2.77 s, compilation reused, tests 8.54 s, cleanup 0.78 s). Header spacing follows the Rune formula, with live clearance checked on the attached display. Both scales used headless zero clearance. No physical button or drag automation.
+
+## Blood scrolling and capture
+
+TASK-226 from 0692e8b on macOS arm64. The Files cursor regression failed before migration. Blood treats a press without prior hover as touch, so the Inspector mouse test now moves onto the divider before pressing. An initial native run (changes-93bcvom9) timed out at the shell folder shortcut, exit 90. After adding Search wheel and keyboard coverage, development changes-m4wbm53x passed. Final changes-cujaxrrp passed all 12 Blood-only stages selected from the UI plan at user direction. The 14 unit harness cases included 74 Blood UI cases. Seven integration cases, eight headless header configurations and five live modes (access, shell including the folder dialog, Project, lookup and Entry Points) passed. Setup 8.29 s, compilation 46.81 s, tests 62.96 s, cleanup 2.60 s. Rust application verification excluded.

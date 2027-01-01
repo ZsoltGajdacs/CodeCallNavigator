@@ -54,14 +54,19 @@ test "Files divider captures through collapse and reverses then double click res
     let grip = split_id().child("files-grip").child("divider")
     let .Some(box) = scene.rect_of(grip) else { assert false; return }
     assert box.w == 6.0 && box.x == 277.0 && box.h == 810.0
+    scene.input_with(mut s,.Move { x:280.0,y:300.0 },draw_shell,on_shell)
+    assert scene.cursor() == .ResizeEW && !scene.has_pointer_capture()
     scene.input_with(mut s,.Down { x:280.0,y:300.0 },draw_shell,on_shell)
     scene.input_with(mut s,.Move { x:100.0,y:300.0 },draw_shell,on_shell)
+    assert scene.has_pointer_capture() && scene.cursor() == .ResizeEW
     shell_step(mut s,mut scene,mut sh,mut desk)
     assert s.drag.is_some() && s.files == 0.0
     scene.input_with(mut s,.Move { x:350.0,y:300.0 },draw_shell,on_shell)
     scene.input_with(mut s,.Up { x:350.0,y:300.0 },draw_shell,on_shell)
     shell_step(mut s,mut scene,mut sh,mut desk)
     assert s.drag.is_none() && s.files == 350.0 && s.inspector == 300.0
+    scene.input_with(mut s,.Move { x:800.0,y:300.0 },draw_shell,on_shell)
+    assert !scene.has_pointer_capture() && scene.cursor() == .Default
     for _ in 0..2 {
         s.now_ms += 100
         scene.input_with(mut s,.Down { x:350.0,y:300.0 },draw_shell,on_shell)
@@ -117,11 +122,18 @@ test "Inspector drag uses signed travel and a cancelled drag restores its starti
     let scene = ui.Scene.open<ShellMsg>(512,1420.0,900.0)
     let sh = ui.Window.headless(.Light)
     shell_step(mut s,mut scene,mut sh,mut desk)
+    scene.input_with(mut s,.Move { x:1120.0,y:300.0 },draw_shell,on_shell)
+    assert scene.cursor() == .ResizeEW
     scene.input_with(mut s,.Down { x:1120.0,y:300.0 },draw_shell,on_shell)
     scene.input_with(mut s,.Move { x:1030.0,y:300.0 },draw_shell,on_shell)
+    assert scene.has_pointer_capture()
+    assert scene.cursor() == .ResizeEW
     shell_step(mut s,mut scene,mut sh,mut desk)
     assert s.inspector == 390.0 && s.files == 280.0
+    assert scene.has_pointer_capture()
+    assert scene.cursor() == .ResizeEW
     scene.input_with(mut s,.Cancel,draw_shell,on_shell)
     shell_step(mut s,mut scene,mut sh,mut desk)
     assert s.inspector == 300.0 && s.drag.is_none()
+    assert !scene.has_pointer_capture()
 }

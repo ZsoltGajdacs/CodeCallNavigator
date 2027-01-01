@@ -131,5 +131,8 @@ priv fn place_search(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
     let dy = if row.y < bounds.y || row.h > bounds.h { row.y-bounds.y }
         else { ui.nonneg_f32(row.y+row.h-bounds.y-bounds.h) }
     s.search.reveal = false
-    if dy != 0.0 && scene.eph.scroll_by(list,dy,span.most,scene.now_ns) { scene.scroll_moved = true }
+    let shown = scene.eph.scroll_at(list,scene.now_ns).x
+    let target = std.f32.clamp(shown+dy,0.0,span.most)
+    // Stop a pending wheel animation even if the selected result is visible.
+    let _ = scene.set_host_scroll(list,target,.Settled,scene.now_ns)
 }

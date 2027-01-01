@@ -27,8 +27,8 @@ test "entry listing mounts only visible previews and opens the correct symbol af
     let last = list.child("open-overview-entry-77")
     assert scene.rect_of(last).is_none() && s.entries.end < 20
     let .Some(span) = scene.scroll_range_of(list) else { assert false; return }
-    assert scene.eph.scroll_by(list,span.most,span.most,scene.now_ns)
-    scene.scroll_moved = true
+    assert scene.set_host_scroll(list,span.most,.Settled,scene.now_ns)
+    assert scene.scroll_of(list) == span.most
     place_entries(mut s,mut scene)
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_example_entries)
     assert scene.rect_of(last).is_some() && s.entries.first > 60

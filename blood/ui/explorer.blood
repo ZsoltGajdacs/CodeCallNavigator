@@ -106,8 +106,8 @@ priv fn place_explorer(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
         else if top+32.0 > pos+box.h { pos = top+32.0-box.h }
         s.actions.push(.Explorer(.Revealed))
     }
-    if pos != offset && scene.eph.scroll_by(id,pos-offset,most,scene.now_ns) {
-        scene.scroll_moved = true
+    pos = std.f32.clamp(pos,0.0,most)
+    if pos != offset && scene.set_host_scroll(id,pos,.Settled,scene.now_ns) {
         scene.invalidate()
     }
     let first = (ui.nonneg_f32(pos-2.0*box.h)/32.0).to_u64()

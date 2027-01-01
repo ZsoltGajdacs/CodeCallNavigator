@@ -57,6 +57,7 @@ priv fn split_grip(s:Shell,mut v:ui.View<ShellMsg>,files:bool) {
         })
         v.rect("divider",ui.Box { style:st,w:.Fixed { pt:6.0 },h:.Fill })
         v.on_drag({ event => .Some(.Drag(files,event)) })
+        v.cursor(.ResizeEW)
         v.on_key(.Enter,ui.Mods {},.Reset(files))
         v.describe_label(if files { "Resize Files" } else { "Resize Inspector" })
     }

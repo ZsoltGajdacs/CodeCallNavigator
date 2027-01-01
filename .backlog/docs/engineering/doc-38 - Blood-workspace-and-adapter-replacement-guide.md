@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2027-01-01T12:50:39Z'
+updated_date: '2027-01-01T12:58:42Z'
 ---
 ## TASK-151 workspace
 
@@ -198,3 +198,11 @@ Keep a cumulative row-height index and native vertical scroll container until th
 ## TASK-225 titlebar clearance
 
 Window.titlebar_insets().left replaces the AppKit measurement. The remaining ccn_install_titlebar_drag monitor handles dragging the 42 pt band, excludes system buttons and fullscreen, and handles double-click zoom. Remove it only when the SDK provides those behaviors on the same hit regions. Retest the shell probe and include the window controls in TASK-208.
+
+## TASK-226 scrolling and pointer feedback
+
+Blood 0.0.30 owns scroll writes and repaint through Scene.set_host_scroll with .Settled. Files and Entry Points still invalidate when the mounted rows change. Search uses measured row bounds. A Search or menu reveal on open or key travel must settle even if the row is already visible. Otherwise the earlier wheel target can move the newly focused row out of view. Leave wheel motion alone between these actions.
+
+Keep the displayed offset read through scene.eph.scroll_at until Scene exposes the current interpolated position. In the long menu test a notched wheel changes Scene.scroll_of immediately while option 61 is still on screen. Using the target for row geometry at that point would move the viewport too soon. Retest the wheel followed by Up, variable-height Search rows, Files overscan and Entry Points restoration before removing the read.
+
+Both pane dividers declare View.cursor. The custom loop forwards Scene.cursor to Window.set_cursor, which caches the applied shape. Scene.has_pointer_capture confirms capture and release in the tests. It returns true for either a divider drag or graph input capture. That flag alone cannot determine which width to restore on cancellation or where a graph drag started after crossing the canvas edge. Retain the origin, starting width and graph gesture state until the SDK supplies owner-specific drag state with cancellation and off-canvas release. Preserve the platform magnification path.

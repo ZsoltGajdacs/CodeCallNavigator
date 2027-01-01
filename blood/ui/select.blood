@@ -78,9 +78,11 @@ priv fn select_reveal<Msg>(mut menu: SelectMenu, mut scene: ui.Scene<Msg>, root:
     let position = scene.eph.scroll_at(rows,now).x
     let top = i.to_f32() * 30.0
     let bottom = top + 28.0 + 8.0
-    let delta = if top < position { top-position }
-        else if bottom > position + height { bottom-height-position } else { 0.0f32 }
-    if scene.eph.scroll_by(rows,delta,most,now) { scene.scroll_moved = true }
+    let desired = if top < position { top }
+        else if bottom > position + height { bottom-height } else { position }
+    let target = std.f32.clamp(desired,0.0,most)
+    // A key step must stop any pending wheel motion even for a visible row.
+    let _ = scene.set_host_scroll(rows,target,.Settled,now)
 }
 
 priv fn select_control<Msg>(mut v: ui.View<Msg>, p: Palette, key: str, label: str, menu: SelectMenu,

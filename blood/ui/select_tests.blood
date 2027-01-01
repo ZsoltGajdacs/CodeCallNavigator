@@ -89,8 +89,12 @@ test "a long select reveals late and arrow-focused options while preserving poin
     let rows = ui.key("root").child("options").child("placement").child("rows")
     select_input(mut scene,mut sh,mut s,.Activate { id:trigger })
     assert scene.focused() == rows.index(61).child("item") && select_visible(scene,rows,61)
+    let opening = scene.scroll_of(rows)
+    select_input(mut scene,mut sh,mut s,.Wheel { x:48.0,y:96.0,dy:-300.0,notch:true })
+    assert scene.scroll_of(rows) < opening && select_visible(scene,rows,61)
     for n in 0u64..9u64 {
         select_input(mut scene,mut sh,mut s,.Key { key:.Up })
+        if n == 0 { assert scene.scroll_of(rows) == opening }
         assert scene.focused() == rows.index(60-n).child("item") && select_visible(scene,rows,60-n)
     }
     for n in 0u64..8u64 {

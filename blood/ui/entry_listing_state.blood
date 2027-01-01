@@ -119,12 +119,12 @@ priv fn place_entries(mut s:Shell,mut scene:ui.Scene<ShellMsg>) {
     if bounds.h <= 0.0 { return }
     let count = s.entries.tops.len()-1
     let most = ui.nonneg_f32(s.entries.tops[count]-bounds.h)
+    // Keep the mounted band around the displayed rows, not the wheel target.
     let current = scene.eph.scroll_at(id,scene.now_ns).x
     let target = if s.entries.restore { s.entries.y } else { current }
     let y = std.f32.clamp(target,0.0,most)
     s.entries.restore = false
-    if y != current && scene.eph.scroll_by(id,y-current,most,scene.now_ns) {
-        scene.scroll_moved = true
+    if y != current && scene.set_host_scroll(id,y,.Settled,scene.now_ns) {
         scene.invalidate()
     }
     // Keep an extra screen on either side. Momentum inside this band

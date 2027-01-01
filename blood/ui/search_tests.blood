@@ -49,7 +49,12 @@ test "search keyboard steps stay on the page and scroll the selected result into
     let .Some(box) = scene.rect_of(list) else { assert false; return }
     let .Some(last) = scene.rect_of(search_row_id(29)) else { assert false; return }
     assert last.y >= box.y-1.0 && last.y+last.h <= box.y+box.h+1.0
+    let before = scene.scroll_of(list)
+    scene.input_with(mut s,.Wheel { x:box.x+box.w/2.0,y:box.y+box.h/2.0,dy:-300.0,notch:true },draw_shell,on_shell)
+    assert scene.scroll_of(list) < before
     scene.input_with(mut s,.Key { key:.Up },draw_shell,on_shell)
+    place_search(mut s,mut scene)
+    assert scene.scroll_of(list) == before && scene.focused() == search_field_id()
     scene.input_with(mut s,.Key { key:.Enter },draw_shell,on_shell)
     assert s.popup == .None && s.actions[s.actions.len()-1] is .Lookup(.Activate(28))
 }
