@@ -244,7 +244,7 @@ def stage_graph_fixture(workspace, *, executable=False):
 
 
 def stage_desktop_command(source: Path, workspace: Path):
-    # Blood 0.0.28 requires a main with services to be a root. As for the
+    # Blood 0.0.30 requires a main with services to be a root. As for the
     # engine command, reuse the exact library sources and native archives.
     shutil.copytree(source, workspace, ignore=shutil.ignore_patterns('ui'))
     headless_lock(workspace)
@@ -401,6 +401,8 @@ def compile_blood(build, mode, members):
 
 
 if __name__ == '__main__':
+    if sys.argv[1] in ('graph', 'controls'):
+        check_workspace(WORKSPACE)
     if sys.argv[1] == 'graph':
         scratch = Path(os.environ['TMPDIR'])
         workspace = scratch / 'graph-workspace'

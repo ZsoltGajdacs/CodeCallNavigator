@@ -4,18 +4,25 @@ import io
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tarfile
 import tomllib
 
 from package import ROOT, adapter_notices, rust_notices
 from rust_worker import MANIFEST as WORKER_MANIFEST
 from verification import blood_native, blood_sqlite
+from verification.blood_boundaries import BLOOD_VERSION
 
 
 def sdk_notices(destination: Path):
     executable = shutil.which("blood")
     if executable is None:
         raise FileNotFoundError("Cannot locate the Blood SDK used for packaging")
+    # A launcher can dispatch to a different toolchain than its adjacent notices.
+    version = subprocess.check_output([executable, '--version'], text=True,
+                                      env=dict(os.environ, BLOOD_TOOLCHAIN='local'))
+    if not version.startswith(f'blood {BLOOD_VERSION} '):
+        raise ValueError(f'Put the Blood {BLOOD_VERSION} SDK on PATH before packaging notices')
     sdk = Path(executable).resolve().parent
     destination.mkdir()
     for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):

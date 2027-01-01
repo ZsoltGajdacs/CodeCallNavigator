@@ -3,7 +3,7 @@ id: doc-37
 title: Blood parity inventory and Rust reference
 type: other
 created_date: '2026-12-27T19:38:14Z'
-updated_date: '2026-12-31T13:16:36Z'
+updated_date: '2027-01-01T11:17:29Z'
 ---
 ## TASK-150 reference and restore
 
@@ -775,3 +775,7 @@ The controls gate now starts separate visible Blood windows for Project, lookup 
 - Entry Points uses 64 recognized entries over two catalog pages and an excluded candidate. Replay list zoom, wheel scrolling, framework activation, Back, overview magnification, pointer drag, card activation and camera restoration. The window uses the production gesture handler for a 1.2 scale sample. Route metadata, callee previews and directed exploration also have separate compiler-backed and scene checks.
 
 The probes use explicit presentation fixtures and window-local input. They do not measure physical trackpad momentum, keyboard hardware, IME composition, external VoiceOver speech or pixel fidelity. Keep the visual review in TASK-208.
+
+## Blood 0.0.30 qualification
+
+TASK-224 from 635feba on macOS arm64 verified all three release archive hashes, 18 product dependencies and ten per UI prototype. Updated Ffi.links, YAML, lock checks, notice provenance and Clang floors. The new toolchain test failed before the helper was implemented. Development changes-ufma3i02 passed 7/7. A nested Linux clone triggered the ownership guard in changes-o0ciob1d. Moved the finished clone outside the scan without weakening cleanup. Offline Linux arm64 snapshot b41dfcb passed cloud-unit changes-jrk9pf_0 and cloud changes-azu8ysce (16 stages, 186 integration cases, setup 23.14 s, compile 266.13 s, tests 632.64 s, cleanup 1.08 s). Mac changes-pl__70os passed 71 stages, including independent builds, package consumers and 468 Python integrations (setup 19.00 s, compile 668.60 s, tests 1909.97 s, cleanup 50.07 s, other 179.72 s). Four desktop gates deferred on lock. Retain the desktop command root and the existing prototype smoke work in TASK-218.

@@ -1,6 +1,6 @@
 namespace ccn_desktop
 
-// pkg/syntax 0.0.28 has no Java or C# lexer. Keep the language-specific
+// pkg/syntax 0.0.30 has no Java or C# lexer. Keep the language-specific
 // keyword sets and delimiter rules here until both pass the same fixtures.
 priv fn source_word(name: str, csharp: bool, first: std.text.Char) -> Option<SourceRole> {
     let common = " abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null record sealed permits var yield "

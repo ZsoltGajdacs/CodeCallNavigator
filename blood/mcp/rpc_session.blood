@@ -1,6 +1,6 @@
 namespace ccn_mcp
 
-// Blood 0.0.28 mcp.Session owns negotiation but its Version enum does not
+// Blood 0.0.30 mcp.Session owns negotiation but its Version enum does not
 // include the 2024-11 and 2025-03 clients used by the installed integrations.
 // Keep lifecycle handling here, using the SDK JSON-RPC parser and encoder.
 priv const RPC_MODERN: str = "2026-07-28"

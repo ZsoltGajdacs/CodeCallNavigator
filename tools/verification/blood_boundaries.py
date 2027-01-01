@@ -1,10 +1,16 @@
 """Check the direct product edges of the pinned five-package Blood workspace."""
+import hashlib
 from pathlib import Path
 import re
 
 from verification.blood_views import check_view_source, code_only
 
-BLOOD_VERSION = '0.0.28'
+BLOOD_VERSION = '0.0.30'
+SDK_COMMIT = 'c28f09053cb2fdabfd3bd6ee6aa8222ad3614309'
+# SHA-256 of reviewed UTF-8 locks including every transitive content digest,
+# FFI grant and test-only edge. Refresh only after reviewing the SDK diff.
+PRODUCT_LOCK = '59a17aa3802ff357a0481c0afea9a4cc044129641875af6bb4a44a9fe6b0e9c8'
+PROTOTYPE_LOCK = 'bbd54a74f76b2d5a66b31a041dab07837651c2102952c21da47f0ff0c72aa3ef'
 DEPENDENCY = {'core': None, 'engine': 'core', 'mcp': None, 'desktop': 'core', 'ui': 'desktop'}
 
 
@@ -19,6 +25,19 @@ def check_workspace_manifest(text):
     expected = f'Workspace {{ toolchain: "{BLOOD_VERSION}" members: [{members}] }}'
     if _tokens(text) != _tokens(expected):
         raise ValueError(f'Expected pinned Blood workspace: {expected}')
+
+
+def check_sdk_lock(text, *, prototype=False):
+    records = re.findall(r'LockedDep\s*\{([^{}]*)\}', text)
+    for record in records:
+        fields = dict(re.findall(r'(\w+):\s*"([^"]+)"', record))
+        if (fields.get('url') != 'https://github.com/anomalyco/blood.git'
+                or fields.get('commit') != SDK_COMMIT
+                or fields.get('ref', f'refs/tags/v{BLOOD_VERSION}') != f'refs/tags/v{BLOOD_VERSION}'):
+            raise ValueError(f'Expected only Anomaly Blood {BLOOD_VERSION} sources')
+    expected = PROTOTYPE_LOCK if prototype else PRODUCT_LOCK
+    if hashlib.sha256(text.encode()).hexdigest() != expected:
+        raise ValueError('Blood lock differs from the reviewed package graph, hashes or grants')
 
 
 def _package_spec(member):
@@ -37,26 +56,33 @@ def _package_spec(member):
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
                       "ccn_proc_close", "ccn_proc_pause", "ccn_sql_open", "ccn_sql_close",
             "ccn_sql_run", "ccn_sql_read", "ccn_sql_free"]
-            common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite", "m"] }
+            links: [Link { libs: ["ccn_process", "ccn_sqlite", "m"], lib_dirs: ["native"] }]
         }'''
     if member == 'ui':
         fields += ''' ffi: Ffi {
         symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
-        macos: Link { c_sources: ["appearance.m", "graph_metal.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Metal"] }
-        linux: Link { c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
+        links: [
+            Link {
+                target: "macos"
+                c_sources: ["appearance.m", "graph_metal.m"]
+                c_flags: ["-fobjc-arc"]
+                frameworks: ["AppKit", "Metal"]
+            }
+            Link { target: "linux", c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
+        ]
     }'''
         dep = 'Dep { name: "ccn_desktop", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }'
         dep += ', Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }'
         dep += ', Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }'
         dep += ', Dep { name: "svg", source: .Blood }'
     if member == 'engine':
-        fields += ' ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_source_open", "ccn_file_source_read", "ccn_file_source_stamp", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] } }'
+        fields += ' ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_source_open", "ccn_file_source_read", "ccn_file_source_stamp", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"] links: [Link { libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] lib_dirs: ["native"] }] }'
     if member == 'mcp' and not dependency:
         fields += ''' ffi: Ffi {
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
                       "ccn_proc_close", "ccn_proc_pause", "ccn_proc_output", "ccn_proc_interrupt",
                       "ccn_proc_ready", "ccn_proc_disconnected"]
-            common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+            links: [Link { libs: ["ccn_process"], lib_dirs: ["native"] }]
         }'''
         dep = 'Dep { name: "jsonrpc", source: .Blood }'
     if member == 'core' and not dependency:
@@ -162,3 +188,13 @@ def check_workspace(root: Path):
     check_workspace_manifest(_read(root / 'workspace.blood'))
     for member in DEPENDENCY:
         check_manifest(member, _read(root / member / 'package.blood'))
+    check_sdk_lock(_read(root / 'package.lock'))
+    # Staged commands have deliberately smaller lock files. Only inspect the
+    # two independent UI prototypes from a source checkout.
+    source = Path(__file__).resolve().parents[2]
+    experiments = source / 'experiments/blood'
+    if root.resolve() == source / 'blood' and experiments.is_dir():
+        for prototype in ('canvas-desktop', 'graph-client'):
+            lock = experiments / prototype / 'package.lock'
+            _require_local(lock)
+            check_sdk_lock(_read(lock), prototype=True)

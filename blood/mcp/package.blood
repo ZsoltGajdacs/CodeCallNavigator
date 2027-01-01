@@ -6,7 +6,9 @@ Package {
         symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
             "ccn_proc_close", "ccn_proc_pause", "ccn_proc_output", "ccn_proc_interrupt",
             "ccn_proc_ready", "ccn_proc_disconnected"]
-        common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+        links: [
+            Link { libs: ["ccn_process"], lib_dirs: ["native"] }
+        ]
     }
     deps: [Dep { name: "jsonrpc", source: .Blood }]
 }

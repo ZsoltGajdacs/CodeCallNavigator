@@ -23,7 +23,12 @@ Package {
             "ccn_sql_run",
             "ccn_sql_read",
             "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"]
-        common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] }
+        links: [
+            Link {
+                libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"]
+                lib_dirs: ["native"]
+            }
+        ]
     }
     deps: [Dep { name: "ccn_core" }]
 }

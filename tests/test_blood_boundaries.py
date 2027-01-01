@@ -5,12 +5,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from verification.blood_boundaries import check_manifest, check_source, check_workspace_manifest
+from verification.blood_boundaries import check_manifest, check_sdk_lock, check_source, check_workspace_manifest
 
 
 def manifest(member, dependency='', extra=''):
     dep = f'Dep {{ name: "ccn_{dependency}" }}' if dependency else ''
-    native = 'ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_source_open", "ccn_file_source_read", "ccn_file_source_stamp", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"] common: Link { lib_dirs: ["native"], libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] } }' if member == 'engine' else ''
+    native = 'ffi: Ffi { symbols: ["ccn_zstd_bound", "ccn_zstd_compress", "ccn_file_dir", "ccn_file_real", "ccn_file_status", "ccn_file_open", "ccn_file_source_open", "ccn_file_source_read", "ccn_file_source_stamp", "ccn_file_close", "ccn_file_size", "ccn_file_read", "ccn_file_write", "ccn_file_list", "ccn_file_companion", "ccn_file_ensure", "ccn_sql_open", "ccn_sql_close", "ccn_sql_run", "ccn_sql_read", "ccn_sql_free", "ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_close", "ccn_proc_cpus", "ccn_proc_pause", "ccn_proc_disconnected", "ccn_proc_interrupt", "ccn_proc_ready", "ccn_proc_output"] links: [Link { libs: ["ccn_zstd", "ccn_sqlite", "ccn_storage", "ccn_process", "m"] lib_dirs: ["native"] }] }' if member == 'engine' else ''
     if member == 'desktop':
         extra = 'test_deps: [Dep { name: "fuzzy", source: .Blood }] ' + extra
         dep += ', Dep { name: "motion", source: .Blood }, Dep { name: "syntax", source: .Blood }'
@@ -18,13 +18,20 @@ def manifest(member, dependency='', extra=''):
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
                       "ccn_proc_close", "ccn_proc_pause", "ccn_sql_open", "ccn_sql_close",
             "ccn_sql_run", "ccn_sql_read", "ccn_sql_free"]
-            common: Link { lib_dirs: ["native"], libs: ["ccn_process", "ccn_sqlite", "m"] }
+            links: [Link { libs: ["ccn_process", "ccn_sqlite", "m"], lib_dirs: ["native"] }]
         }'''
     if member == 'ui':
         native = '''ffi: Ffi {
         symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
-        macos: Link { c_sources: ["appearance.m", "graph_metal.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Metal"] }
-        linux: Link { c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
+        links: [
+            Link {
+                target: "macos"
+                c_sources: ["appearance.m", "graph_metal.m"]
+                c_flags: ["-fobjc-arc"]
+                frameworks: ["AppKit", "Metal"]
+            }
+            Link { target: "linux", c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
+        ]
     }'''
         dep = f'Dep {{ name: "ccn_{dependency}", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true }}'
         dep += ', Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }'
@@ -35,7 +42,7 @@ def manifest(member, dependency='', extra=''):
             symbols: ["ccn_proc_spawn", "ccn_proc_io", "ccn_proc_poll", "ccn_proc_capture",
                       "ccn_proc_close", "ccn_proc_pause", "ccn_proc_output", "ccn_proc_interrupt",
                       "ccn_proc_ready", "ccn_proc_disconnected"]
-            common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }
+            links: [Link { libs: ["ccn_process"], lib_dirs: ["native"] }]
         }'''
         if not dependency:
             dep = 'Dep { name: "jsonrpc", source: .Blood }'
@@ -65,13 +72,19 @@ class BloodBoundary(unittest.TestCase):
 
         ui = manifest('ui', 'desktop')
         for change in (ui.replace('blood_ui_live_relayout_cb', '*'), ui.replace('ccn_system_dark', '*'),
+                       ui.replace('target: "macos"', 'target: "linux"'),
+                       ui.replace('target: "linux", ', ''),
+                       ui.replace('links: [', 'links: [Link { libs: ["ccn_engine"] } '),
+                       ui.replace('"appearance.m"', '"../engine/storage.c"'),
+                       ui.replace('"Metal"', '"Metal", "CoreData"'),
                        ui.replace('"svg"', '"http"'), ui.replace('ccn_desktop', 'ccn_core'),
                        ui.replace('"svg", source: .Blood', '"svg", source: .Blood, allow_ffi: true')):
             with self.assertRaises(ValueError):
                 check_manifest('ui', change)
 
         engine = manifest('engine', 'core')
-        for change in (engine.replace('ccn_zstd_bound', '*'), engine.replace('ccn_zstd"', 'other"')):
+        for change in (engine.replace('ccn_zstd_bound', '*'), engine.replace('ccn_zstd"', 'other"'),
+                       engine.replace('lib_dirs: ["native"]', 'lib_dirs: ["../desktop/native"]')):
             with self.assertRaises(ValueError):
                 check_manifest('engine', change)
 
@@ -79,6 +92,8 @@ class BloodBoundary(unittest.TestCase):
         for change in (mcp.replace('ccn_proc_capture', 'ccn_file_read'),
                        mcp.replace('ccn_proc_capture', '*'),
                        mcp.replace('ccn_process', 'ccn_engine'),
+                       mcp.replace('links: [Link { libs: ["ccn_process"], lib_dirs: ["native"] }]',
+                                   'common: Link { lib_dirs: ["native"], libs: ["ccn_process"] }'),
                        mcp.replace('.Env', '.Env, .Fs')):
             with self.assertRaises(ValueError):
                 check_manifest('mcp', change)
@@ -120,7 +135,7 @@ class BloodBoundary(unittest.TestCase):
             check_manifest('ui', manifest('ui', 'desktop', 'ffi: Ffi { symbols: ["ccn_proc_io"] }'))
         with self.assertRaises(ValueError):
             check_manifest('desktop', manifest('desktop', 'engine'))
-        ffi = 'ffi: Ffi { macos: Link { libs: ["ccn_engine"] } }'
+        ffi = 'ffi: Ffi { links: [Link { target: "macos", libs: ["ccn_engine"] }] }'
         with self.assertRaises(ValueError):
             check_manifest('desktop', manifest('desktop', 'core', ffi))
 
@@ -137,13 +152,18 @@ class BloodBoundary(unittest.TestCase):
         check_source('desktop', 'namespace ccn_desktop\nfn run() { ccn_core.query() }')
 
     def test_workspace_rejects_extra_members_and_toolchain_drift(self):
-        workspace = 'Workspace { toolchain: "0.0.28" members: ["core", "engine", "mcp", "desktop", "ui"] }'
+        workspace = 'Workspace { toolchain: "0.0.30" members: ["core", "engine", "mcp", "desktop", "ui"] }'
         check_workspace_manifest(workspace)
         with self.assertRaises(ValueError):
             check_workspace_manifest(workspace.replace('"ui"', '"ui", "other"'))
-        for version in ('0.0.26', '0.0.27', '0.0.29'):
+        for version in ('0.0.28', '0.0.29', '0.0.31'):
             with self.subTest(version=version), self.assertRaises(ValueError):
-                check_workspace_manifest(workspace.replace('0.0.28', version))
+                check_workspace_manifest(workspace.replace('0.0.30', version))
+
+        # Reject unapproved sources even when the change is transitive.
+        for url in ('https://example.org/blood.git', 'file:///local/blood'):
+            with self.assertRaisesRegex(ValueError, 'Anomaly'):
+                check_sdk_lock(f'Lock {{ deps: [LockedDep {{ url: "{url}" }}] }}')
 
     def test_public_views_do_not_expose_core_types_or_handles(self):
         check_source('desktop', 'pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {}')
@@ -199,7 +219,7 @@ class BloodBoundary(unittest.TestCase):
         from verification.blood_linkage import check_libraries
         check_manifest('desktop', manifest('desktop', 'core'))
         with self.assertRaises(ValueError):
-            check_manifest('core', manifest('core', extra='ffi: Ffi { macos: Link { frameworks: ["Metal"] } }'))
+            check_manifest('core', manifest('core', extra='ffi: Ffi { links: [Link { target: "macos", frameworks: ["Metal"] }] }'))
         for dependency in ('@rpath/Bridge.dylib', 'libgtk-4.so.1', '/System/Library/Frameworks/AppKit.framework/AppKit'):
             with self.subTest(dependency=dependency), self.assertRaises(ValueError):
                 check_libraries([dependency])

@@ -4,7 +4,7 @@ pub struct LayerError { message: str }
 
 priv fn yaml_document(text: str) -> yaml.Doc fails { LayerError } {
     let opts = yaml.Options { allow_duplicate_keys: false, validate_aliases: true }
-    let parsed: Option<yaml.Doc> = try yaml.parse_with(text, opts)
+    let parsed: Option<yaml.Doc> = try yaml.Doc.parse(text, opts)
     parsed ?? fail LayerError { message: "Invalid YAML, duplicate key or unresolved alias" }
 }
 

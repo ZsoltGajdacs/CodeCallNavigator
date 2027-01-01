@@ -73,9 +73,16 @@ def dotnet_supported(output):
     return any(line.startswith("11.") for line in output.splitlines())
 
 
+def arm64_clang_supported(banner):
+    match = re.search(r'\b(Apple )?clang version (\d+)\.', banner)
+    return bool(match and int(match[2]) >= (17 if match[1] else 18))
+
+
 def version_problems(root):
     graphviz = locked_version(root)
     specifications = [
+        ([os.environ.get("BLOOD_CC", "clang"), "--version"], arm64_clang_supported,
+         "Apple Clang 17+ or upstream Clang 18+ for ARM64 Blood"),
         (["node", "--version"], lambda s: int(s.strip().lstrip("v").split(".")[0]) >= 24, "Node 24+"),
         (["dotnet", "--list-sdks"], dotnet_supported, ".NET SDK 11"),
         (["java", "-version"], lambda s: 'version "25' in s, "JDK 25"),
@@ -119,7 +126,8 @@ def full_problems(root, source):
     errors = []
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         errors.append("Full verification requires Apple Silicon macOS with native Metal/process-table access")
-    tools = ["blood", "git", "cargo", "rustfmt", "node", "dotnet", "java", "mvn", "dot", "codesign", "otool", "install_name_tool", "/usr/sbin/lsof"]
+    tools = ["blood", os.environ.get("BLOOD_CC", "clang"), "git", "cargo", "rustfmt", "node", "dotnet",
+             "java", "mvn", "dot", "codesign", "otool", "install_name_tool", "/usr/sbin/lsof"]
     errors.extend(f"Missing executable: {tool}" for tool in tools if not shutil.which(tool))
     errors.extend(checked(lambda: version_problems(root)))
     errors.extend(checked(lambda: dependencies(root, os.environ)))

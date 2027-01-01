@@ -3,7 +3,7 @@ id: doc-38
 title: Blood workspace and adapter replacement guide
 type: other
 created_date: '2026-12-27T19:42:49Z'
-updated_date: '2027-01-01T09:59:37Z'
+updated_date: '2027-01-01T10:17:07Z'
 ---
 ## TASK-151 workspace
 
@@ -11,9 +11,9 @@ Use the Rust reference in doc-37 and the planning commit on develop. Keep the tw
 
 ### Apple Silicon build
 
-Use the official arm64 Blood 0.0.28 distribution with bundled standard store b6a0044a and Clang 16 or newer. The reference compiler SHA-256 is b08e3888f5d24aa9f7974c3585361fc6866b51a3793bbb1fc89dbab342969eef and the bundled std-store/sysroot.k2 SHA-256 is 45f981a375f500ed45ed8af5016018772120a369737050a3680d7c094410c64c. The workspace pins the compiler. Core uses the first-party regex, yaml and xml packages from the v0.0.28 release with no capabilities or FFI. The lock pins the source commit and hashes. While online run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)` to populate and verify the external cache. Set BLOOD_PKG_CACHE before fetching if using a nondefault cache. The selector defaults to $HOME/.cache/blood/v1/pkgs and isolates compiler stores per run. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
+Use the official arm64 Blood 0.0.30 distribution with bundled standard store 0a10e4f8 and Apple Clang 17+ or upstream Clang 18+. The reference compiler SHA-256 is f2e9986967b3ada0822e812c0e2bb3642258170ad10f06b35ed996df7ad625c8 and the bundled std-store/sysroot.k2 SHA-256 is f6250ef9c25e46c1221606630ed0f0c5c03d533a6382a7964f4c800807f5e457. The workspace pins the compiler. Core uses the first-party regex, yaml and xml packages from the v0.0.30 release with no capabilities or FFI. The lock pins the source commit and hashes. While online run `(cd blood && blood pkg fetch && blood pkg fetch --frozen)` to populate and verify the external cache. Set BLOOD_PKG_CACHE before fetching if using a nondefault cache. The selector defaults to $HOME/.cache/blood/v1/pkgs and isolates compiler stores per run. Use the existing compiler launcher. Keep Blood out of PATH changes made by installers.
 
-For a manual development build use a new directory per run. Substitute core, desktop or ui for the member. The selector performs independent frozen builds in owned category scratch directories.
+For a manual development build use a new directory per run. For the desktop command use the separate root staged by the selector. The example uses core. The selector performs independent frozen builds in owned category scratch directories.
 
 ```sh
 cd blood
@@ -36,7 +36,7 @@ Keep the compiler's capability set empty until an owning task needs a specific g
 
 Follow the root and Blood agent guides for all future upgrades. Use the standard library and Anomaly-maintained packages only. Check lockfile origins, versions and grants including tests and transitive dependencies. Existing native adapters remain until the equivalent first-party behavior is demonstrated. Do not repeat TASK-220. TASK-209 measures application responsiveness and memory separately.
 
-The local SDK is 0.0.30. The repository remains pinned to 0.0.28 until TASK-224. For the older checkout put the retained 0.0.28 SDK first on PATH. The [0.0.29 release](https://github.com/anomalyco/blood/releases/tag/v0.0.29) introduces package-scoped operations and public UI APIs. The [0.0.30 release](https://github.com/anomalyco/blood/releases/tag/v0.0.30) fixes compiler and linker behavior. Non-Windows ARM64 requires Apple Clang 17+ or upstream Clang 18+.
+TASK-224 pins the workspace and three experiments to 0.0.30. The macOS arm64 archive SHA-256 is 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed. For rollback use revision 635feba in a separate worktree, put the retained 0.0.28 SDK first on PATH and use fresh compiler stores. Review both lock shapes including all grants before updating the integrity pins in blood_boundaries.py. The [0.0.29 release](https://github.com/anomalyco/blood/releases/tag/v0.0.29) introduces package-scoped operations and public UI APIs. The [0.0.30 release](https://github.com/anomalyco/blood/releases/tag/v0.0.30) fixes compiler and linker behavior. Non-Windows ARM64 requires Apple Clang 17+ or upstream Clang 18+.
 
 In an isolated copy of 7cf0bb6 the 0.0.30 pin and package update refreshed 18 dependencies to c28f09053cb2fdabfd3bd6ee6aa8222ad3614309. The bundled rewrite changed yaml.parse_with to yaml.Doc.parse. Explicit core, engine, MCP and UI entry checks passed. The desktop command passed as a separate root with core. The combined check still rejected desktop/main.blood service wiring. These were compiler diagnostics only. Keep the separate command workspace and isolated stores until real builds and consumer checks demonstrate equivalent behavior.
 

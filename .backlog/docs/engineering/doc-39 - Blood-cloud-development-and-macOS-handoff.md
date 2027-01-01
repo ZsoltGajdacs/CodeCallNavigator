@@ -3,7 +3,7 @@ id: doc-39
 title: Blood cloud development and macOS handoff
 type: other
 created_date: '2026-12-28T04:53:31Z'
-updated_date: '2026-12-30T14:48:45Z'
+updated_date: '2027-01-01T10:17:12Z'
 ---
 ## Start from develop
 
@@ -26,7 +26,7 @@ base=$(git rev-parse HEAD)
 ```
 
 Use --init so the container reaps orphaned compiler descendants during process cleanup checks. The headless bootstrap validates the selected compiler adapters without downloading Rune. The bind mount is writable. Use a disposable clone, without credentials or
-private data. The image includes tools, the reference dependency cache and the 17 frozen packages in blood/package.lock. Rebuild images from before TASK-195 to include the UI and SVG dependencies. For a hosted shell without Docker,
+private data. The image includes tools, the reference dependency cache and the 18 frozen packages in blood/package.lock. Rebuild images from before TASK-195 to include the UI and SVG dependencies. For a hosted shell without Docker,
 use the packages in tools/cloud/Dockerfile, Python 3.13 and a virtual environment.
 Run `python -m pip install --require-hashes -r requirements-verification.txt`,
 then `bash tools/setup-blood-environment.sh` and apply its printed PATH export.
@@ -34,8 +34,8 @@ Before going offline, run `(cd blood && blood pkg fetch && blood pkg fetch --fro
 Check any new native FFI dependencies during online setup. A read-only compiler store alone does not prevent dependency downloads. Verify offline operation with networking disabled.
 Keep BLOOD_PKG_CACHE outside the checkout and set it explicitly if using a nondefault package cache.
 Rebuild the container after SDK, manifest or lock changes. A compiler database belongs to one workspace. Keep only the package cache shared between independent workspaces.
-The installer verifies Linux arm64 or x86_64 Blood 0.0.28 and Backlog 1.55.3
-downloads. Keep the SDK and std-store together. Use a fresh BLOOD_INSTALL_DIR
+The installer verifies Linux arm64 or x86_64 Blood 0.0.30 and Backlog 1.55.3
+downloads. Linux arm64 requires Clang 18 or newer. Set BLOOD_CC to the compatible binary if clang is older. Keep the SDK and std-store together. Use a fresh BLOOD_INSTALL_DIR
 to reinstall. Network is needed for setup and Git synchronization.
 
 ## Verification scope

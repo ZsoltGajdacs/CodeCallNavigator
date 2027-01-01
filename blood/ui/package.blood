@@ -4,8 +4,15 @@ Package {
     caps: [.Stdio, .Env, .Fs, .Scheduler]
     ffi: Ffi {
         symbols: ["ccn_system_dark", "ccn_reduced_motion", "ccn_titlebar_inset", "ccn_pinch_next", "ccn_double_click_ms", "ccn_graph_attach", "ccn_graph_upload", "ccn_graph_count", "ccn_graph_detach"]
-        macos: Link { c_sources: ["appearance.m", "graph_metal.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Metal"] }
-        linux: Link { c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
+        links: [
+            Link {
+                target: "macos"
+                c_sources: ["appearance.m", "graph_metal.m"]
+                c_flags: ["-fobjc-arc"]
+                frameworks: ["AppKit", "Metal"]
+            }
+            Link { target: "linux", c_sources: ["appearance_linux.c", "graph_metal_linux.c"] }
+        ]
     }
     deps: [
         Dep { name: "ccn_desktop", caps: [.Stdio, .Env, .Fs, .Scheduler], allow_ffi: true },

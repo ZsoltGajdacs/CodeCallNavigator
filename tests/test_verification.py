@@ -311,6 +311,11 @@ class ProfilingSnapshots(unittest.TestCase):
 
 class VerificationPlans(unittest.TestCase):
     def test_current_toolchains_are_recognized_without_accepting_unreviewed_versions(self):
+        self.assertTrue(prerequisites.arm64_clang_supported("Apple clang version 17.0.0"))
+        self.assertFalse(prerequisites.arm64_clang_supported("Apple clang version 16.0.0"))
+        self.assertTrue(prerequisites.arm64_clang_supported("clang version 18.1.1"))
+        self.assertFalse(prerequisites.arm64_clang_supported("clang version 17.0.0"))
+        self.assertFalse(prerequisites.arm64_clang_supported("gcc version 19"))
         self.assertTrue(prerequisites.dotnet_supported("11.0.100 [/sdk]"))
         self.assertFalse(prerequisites.dotnet_supported("10.0.404 [/sdk]"))
         self.assertFalse(prerequisites.dotnet_supported("unrecognized"))
