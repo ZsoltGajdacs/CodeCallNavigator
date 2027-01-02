@@ -103,7 +103,7 @@ priv fn native_inspection(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Sh
     lookup_paint(mut sh,mut scene,mut s)
     let root = split_id().child("panes").child("inspector").child("inspector-scroll")
     let flow = root.child("method-actions").child("open-flowchart")
-    if !scene.a11y.speak(flow).contains("dimmed") { return 121 }
+    if scene.rect_of(flow).is_some() || scene.rect_of(root.child("method-actions").child("view-selected-source")).is_some() { return 121 }
     scene.input_with(mut s,.Activate { id:flow },draw_shell,on_shell)
     if !s.actions.is_empty() { return 122 }
     let pager = root.child("neighbors-true-pager")

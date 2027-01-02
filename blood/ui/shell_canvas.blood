@@ -119,7 +119,7 @@ priv fn shell_scope(s: Shell, p: Palette, compact:bool, mut v: ui.View<ShellMsg>
                     166.0,ChoiceState {},{ i => ShellMsg.Direction(i == 0) })
             } else {
                 segments(mut v,p,"connection-mode","Connection view presentation",["Overview","Listing"],
-                    if s.controls.listing { 1 } else { 0 },166.0,ChoiceState {},{ i => ShellMsg.Listing(i == 1) })
+                    if s.controls.listing { 1 } else { 0 },196.0,ChoiceState {},{ i => ShellMsg.Listing(i == 1) })
             }
         }
         if !listing_controls(s) {

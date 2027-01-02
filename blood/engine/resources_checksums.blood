@@ -31,13 +31,15 @@ priv fn verify_callatlas_patch(root: str, bytes: [u8]) needs { Storage } fails {
 }
 
 // tools/release_sources.py writes paths relative to the parent of Resources.
-// A signed app keeps its manifest outside the bundle to preserve the seal.
+// Standalone Blood apps seal the analyzer inventory inside Resources.
+// Older desktop bundles keep their build records next to the app.
 priv fn package_checksums(root: str) -> Map<str, str> needs { Storage } fails { StoreError } {
     let parent = std.path.parent(root) ?? fail StoreError { message: "Missing package parent" }
-    let path = if (std.path.file_name(parent) ?? "") == "Contents" {
+    let embedded = "$root/BUILD_SOURCE.json"
+    let path = if (std.path.file_name(parent) ?? "") == "Contents" && !store_exists(embedded)? {
         let app = std.path.parent(parent) ?? fail StoreError { message: "Missing app directory" }
         "$app.build.json"
-    } else { "$root/BUILD_SOURCE.json" }
+    } else { embedded }
     let fd = store_open(path)?
     defer store_close(fd)
     let text = resource_text(store_read(fd, 16777216)?)?

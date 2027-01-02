@@ -72,7 +72,6 @@ priv fn navigation_band(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
         }
         let ghost = ActionSpec { kind:.Ghost }
         action(mut v,p,"overview","Overview",ghost,.Overview)
-        action(mut v,p,"compare-flows","Compare flows",ActionSpec { kind:.Outline },.Compare)
         action(mut v,p,"collapse-all","Collapse all",ghost,.Collapse)
     }
 }
@@ -83,9 +82,9 @@ priv enum ToolbarItem { Project, Search, Filters }
 // The project title and breadcrumb can shrink. Keep the fixed command
 // labels and the pane toggles reachable at the minimum window width.
 priv fn project_limit(mut v:ui.View<ShellMsg>, changed:bool) -> f32 {
-    let remaining = v.width() - 32.0 - 5.0*8.0 - 4.0*36.0 - 5.0*4.0
-        - 3.0*24.0 - 3.0*(36.0+16.0+6.0) - 26.0 - 18.0 - (if changed { 13.0 } else { 0.0 })
-    for name in ["Overview","Compare flows","Collapse all","Find a symbol…","Filters"] {
+    let remaining = v.width() - 32.0 - 5.0*8.0 - 4.0*36.0 - 4.0*4.0
+        - 3.0*24.0 - 2.0*(36.0+16.0+6.0) - 26.0 - 18.0 - (if changed { 13.0 } else { 0.0 })
+    for name in ["Overview","Collapse all","Find a symbol…","Filters"] {
         remaining -= v.measure_text(name,font(.Medium))
     }
     remaining -= v.measure_text("⇧ ⇧",font(.Small))

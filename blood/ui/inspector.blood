@@ -13,9 +13,9 @@ priv struct InspectorPanel {
 
 priv enum InspectorMsg {
     Boundary(BoundaryPanelMsg),
-    Toggle(ccn_desktop.InspectorSection), Path, Provenance, CopySignature, CopyEvidence, CopyProvenance,
+    Toggle(ccn_desktop.InspectorSection), Path, Provenance, CopySignature, CopyLocation, CopyEvidence, CopyProvenance,
     Page(ccn_desktop.InspectorSection,bool), Neighbor(ccn_desktop.InspectorSection,u64),
-    Highlight(ui.Id), Edge(u32), Source, Flow, Retry
+    Highlight(ui.Id), Edge(u32), Retry
 }
 
 priv fn sync_inspector(mut s:Shell,v:ccn_desktop.Prepared) {
@@ -40,6 +40,7 @@ priv fn on_inspector(mut s:Shell,event:InspectorMsg,mut cmds:ui.Cmds<ShellMsg>) 
         .Path => s.inspection.path = !s.inspection.path,
         .Provenance => s.inspection.provenance = !s.inspection.provenance,
         .CopySignature => s.clipboard = data.signature.clone(),
+        .CopyLocation => s.clipboard = "${data.file}:${data.line}",
         .CopyProvenance => s.clipboard = data.provenance.clone(),
         .CopyEvidence => {
             for item in data.relationships {
@@ -59,8 +60,6 @@ priv fn on_inspector(mut s:Shell,event:InspectorMsg,mut cmds:ui.Cmds<ShellMsg>) 
             s.actions.push(.Lookup(.InspectPage(section,forward)))
         },
         .Neighbor(section,index) => s.actions.push(.Lookup(.Neighbor(section,index))),
-        .Source => { if data.can_source { s.actions.push(.Lookup(.Source(.Analyzed))) } }
-        .Flow => { if data.can_flow { s.actions.push(.Lookup(.Flow)) } }
         .Retry => { if data.problem.is_some() { s.actions.push(.Lookup(.RetryInspector)) } }
     }
 }
@@ -105,16 +104,12 @@ priv fn inspector_details(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
     v.on_click(.Inspect(.CopySignature))
     v.describe_label("Copy signature · ${data.signature}")
     let at = inspector_location(data.file,data.line)
-    let location = v.style(ui.Style { font:font(.Body),color:.Some(ink(if data.can_source { p.text_accent } else { p.text_muted })),
-        focus_for:if data.can_source { v.scope_id().child("selected-source-location") } else { ui.NO_KEY } })
+    let location = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)),
+        focus_for:v.scope_id().child("selected-source-location") })
     v.text_box("selected-source-location",at,.Fill,.Fixed { pt:22.0 },location)
-    if data.can_source { v.on_click(.Inspect(.Source)) } else { v.describe(ui.DISABLED,"") }
-    v.describe_label("View source · ${data.file}:${data.line}")
+    v.on_click(.Inspect(.CopyLocation))
+    v.describe_label("Copy location · ${data.file}:${data.line}")
     let spec = ActionSpec { kind:.Outline,size:.Small }
-    v.row("method-actions",ui.Box { gap:8.0 }) { mut v =>
-        action(mut v,p,"view-selected-source","View source",ActionSpec { disabled:!data.can_source,..spec },.Inspect(.Source))
-        action(mut v,p,"open-flowchart","Open flowchart",ActionSpec { disabled:!data.can_flow,..spec },.Inspect(.Flow))
-    }
     if data.body_unavailable {
         inspector_detail(mut v,p,"missing-body","The analyzer reports this target but no project method body is available.")
     }

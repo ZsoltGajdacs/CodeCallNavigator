@@ -9,7 +9,7 @@ priv fn inspection_fixture() -> Shell {
     let b = ccn_desktop.InspectorNeighbor { symbol:"two",label:"save",signature:"App.save()",file:"app.ts",line:29 }
     let data = ccn_desktop.InspectorView { symbol:.Some("root"),language:"typescript",kind:"method",
         label:"dispatch",signature:"Service.dispatch(Message<T>)",file:"/repo/Service.ts",line:8,
-        can_source:true,body_unavailable:true,caller_count:32,caller_page:1,incoming:[a,b],
+        can_source:true,can_flow:true,body_unavailable:true,caller_count:32,caller_page:1,incoming:[a,b],
         versions:["CallAtlas · 0123456789ab"],provenance:"engine detail",framework_entry:true }
     Shell { graph:true,inspector:300.0,selected:.Some("root"),inspection:InspectorPanel { data } }
 }
@@ -21,6 +21,9 @@ test "inspector shows unavailable bodies, pages callers independently and focuse
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_inspection)
     let root = ui.key("inspector").child("inspector-scroll")
     let actions = root.child("method-actions")
+    assert scene.rect_of(actions.child("open-flowchart")).is_none()
+    assert scene.rect_of(actions.child("view-selected-source")).is_none()
+    assert scene.rect_of(root.child("selected-source-location")).is_some()
     let pager = root.child("neighbors-true-pager")
     assert scene.rect_of(root.child("missing-body")).is_some()
     assert scene.rect_of(root.child("framework-entry")).is_some()
@@ -31,14 +34,15 @@ test "inspector shows unavailable bodies, pages callers independently and focuse
     assert s.clipboard == "Service.dispatch(Message<T>)"
     scene.input_with(mut s,.Activate { id:root.child("selected-source-location") },draw_inspection,on_shell)
     scene.input_with(mut s,.Activate { id:pager.child("neighbors-true-prev") },draw_inspection,on_shell)
-    assert s.actions.len() == 2 && s.actions[0] is .Lookup(.Source(.Analyzed))
-    assert s.actions[1] is .Lookup(.InspectPage(.Callers,false))
+    assert s.clipboard == "/repo/Service.ts:8"
+    assert s.actions.len() == 1
+    assert s.actions[0] is .Lookup(.InspectPage(.Callers,false))
     let list = root.child("neighbor-list-true")
     scene.input_with(mut s,.Focus { id:list.index(0) },draw_inspection,on_shell)
     scene.input_with(mut s,.Key { key:.Down },draw_inspection,on_shell)
     assert scene.focused() == list.index(1)
     scene.input_with(mut s,.Key { key:.Enter },draw_inspection,on_shell)
-    assert s.actions.len() == 3 && s.actions[2] is .Lookup(.Neighbor(.Callers,1))
+    assert s.actions.len() == 2 && s.actions[1] is .Lookup(.Neighbor(.Callers,1))
     scene.input_with(mut s,.Activate { id:root.child("callers-section") },draw_inspection,on_shell)
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_inspection)
     assert !s.inspection.callers && s.inspection.callees && scene.rect_of(list.index(0)).is_none()

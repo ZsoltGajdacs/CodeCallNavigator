@@ -107,7 +107,7 @@ uint64_t ccn_probe_shell(uint64_t step, uint64_t width, uint64_t height) {
             visitViews(target.contentView, names, NO);
             NSArray *expected = step == 10
                 ? @[@"Search classes and methods", @"Method · Clone · Owner 0"]
-                : @[@"Copy signature · RootEntry()", @"View source · main.rs:1", @"Callers (62)"];
+                : @[@"Copy signature · RootEntry()", @"Copy location · main.rs:1", @"Callers (62)"];
             for (NSString *name in expected) {
                 if (![names containsObject:name]) return 1;
             }

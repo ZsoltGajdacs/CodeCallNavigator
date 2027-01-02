@@ -6,6 +6,11 @@ priv fn read_navigation(text: str) -> SavedNavigation fails { ClientError } {
 }
 
 test "legacy filter switches reset once while explicit empty v2 choices survive restart" {
+    for view in ["Source","Flowchart","Comparison"] {
+        let saved = read_navigation(r#"{"view":"DEFERRED","selected":"ok","depth":3}"#.replace("DEFERRED",view))?
+        let graph = read_navigation(navigation_json(saved))?
+        assert graph.location.mode == .Project && graph.selection == .Some("ok") && graph.depth == 3
+    }
     let legacy = read_navigation(r#"{"filter":{"include_tests":true,"include_generated":false,"include_unavailable":true,"include_uncertain":false,"include_references":false,"include_virtual_calls":false},"direction":"Incoming"}"#)?
     assert legacy.direction == .Callers && legacy.filter.include_tests && legacy.filter.include_unavailable
     assert !legacy.filter.include_generated && legacy.filter.relationship_kinds.len() == 5

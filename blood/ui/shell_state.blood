@@ -10,7 +10,7 @@ priv enum ShellMsg {
     GraphEvent(ui.InputEvent), GraphMethod(u32), Within(WithinSummary),
     Refresh(ccn_desktop.RefreshAction), CopyFreshness, SelectDiagnostic(u64), CopyEntry,
     Retry, CopyDiagnostics, Picker(PickerMsg), Toggle(bool), Drag(bool,ui.DragEvent), Reset(bool), RefreshFiles,
-    Project, Back, Forward, Overview, Compare, Collapse, Search, Filters,
+    Project, Back, Forward, Overview, Collapse, Search, Filters,
     Activity, Fit, Zoom(bool), Depth, Mode, BoundaryStyle, Direction(bool), Dismiss,
     Analysis, FocusSelected, Restore, Edit(ui.FieldChange), GraphMenu(SelectAction), NextPage, Listing(bool), FilterGraph(GraphFilter)
 }
@@ -232,7 +232,6 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
             else { graph_overview(mut s) }
         }
         .Overview => graph_overview(mut s)
-        .Compare => s.actions.push(.Comparison(.Open))
         .Fit => s.actions.push(.Canvas(.Fit))
         .Zoom(plus) => s.actions.push(.Canvas(.Zoom(s.center,if plus { 1.25 } else { 0.8 })))
         .NextPage => graph_page(mut s)

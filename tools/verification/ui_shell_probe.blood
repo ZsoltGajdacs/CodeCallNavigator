@@ -40,7 +40,6 @@ priv fn shell_probe_bounds(scene:ui.Scene<ShellMsg>,mut report:ShellReport) -> u
         ("forward",navigation.child("forward")),
         ("workspace-breadcrumb",navigation.child("workspace-breadcrumb")),
         ("overview",navigation.child("overview")),
-        ("compare-flows",navigation.child("compare-flows")),
         ("collapse-all",navigation.child("collapse-all")),
         ("open-search",band.child("open-search")),
         ("graph-filters",band.child("graph-filters")),
