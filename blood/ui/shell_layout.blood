@@ -88,10 +88,11 @@ priv fn inspector_pane(s:Shell,mut v:ui.View<ShellMsg>,p:Palette) {
     v.col("inspector",ui.Box { w:ui.Sizing.fixed(s.inspector),h:.Fill,style:clip }) { mut v =>
         pane_header(s,mut v,false)
         v.scroll("inspector-scroll",ui.Box { h:.Fill,gap:12.0,pad:ui.Insets.all(16.0) }) { mut v =>
-            if s.selected.is_none() {
+            if s.mode == .Boundaries { boundary_inspector(s,p,mut v) }
+            if s.selected.is_none() && s.mode != .Boundaries {
                 let hint = v.style(ui.Style { font:ui.Font { size_pt:12.0,..font(.Compact) },color:.Some(ink(p.text_muted)) })
                 v.text_box("instruction","Click an element to center its caller/callee tree. Double-click groups to reach classes, then click a method row or double-click the class header to explore methods.",.Fill,.Hug,hint)
-            } else { inspector_details(s,p,mut v) }
+            } else if s.selected.is_some() { inspector_details(s,p,mut v) }
             if s.mode == .EntryPoints { entry_route(s.route,p,mut v) }
             if s.graph { project_controls(s,p,mut v) }
             let section = v.style(ui.Style {

@@ -1,0 +1,178 @@
+namespace ccn_ui
+
+// Keep only the visible page of links and evidence. The graph and the full
+// architecture report stay in the shared desktop frame.
+priv struct CrossingRow {
+    label:str
+    source:str = ""
+    target:str = ""
+    detail:str = ""
+}
+
+priv struct BoundaryPanel {
+    ready:bool = false
+    dirty:bool = false
+    message:str = ""
+    title:str = ""
+    summary:str = ""
+    target:Option<ccn_desktop.ConnectionTarget> = .None
+    links:Vec<CrossingRow> = []
+    facts:Vec<str> = []
+    expanded:bool = false
+    first:u64 = 0
+    count:u64 = 0
+    fact_first:u64 = 0
+    fact_count:u64 = 0
+}
+
+priv enum BoundaryPanelMsg { Evidence, Page(bool,bool), Close, Open, Method(u64,bool) }
+
+priv fn crossing_page(mut panel:BoundaryPanel,canvas:ccn_desktop.ConnectionCanvas,info:ccn_desktop.MapInspector) {
+    crossing_rows(mut panel,info,canvas.projection.edges,{ i => canvas.projection.nodes[i].label.clone() })
+    for endpoint in canvas.geometry.endpoints {
+        if !endpoint.selected { continue }
+        if endpoint.area is .Some(i) {
+            let area = canvas.areas[i]
+            if area.gateway is .Some(gateway) { panel.target = .Some(.Gateway(gateway.clone())) }
+            else { panel.target = .Some(.Architecture(area.key.clone())) }
+        } else { panel.summary = "Standalone class · ${panel.summary}" }
+    }
+}
+
+priv fn crossing_rows(mut panel:BoundaryPanel,info:ccn_desktop.MapInspector,edges:[ccn_desktop.Connector],
+    label:|u64| -> str) {
+    panel.title = info.title.clone()
+    let incoming = info.incoming.len()
+    let outgoing = info.outgoing.len()
+    panel.count = incoming+outgoing+info.pairs.len()
+    panel.summary = if info.pairs.is_empty() { "$incoming incoming · $outgoing outgoing" }
+        else if panel.count == 1 { "1 class link" } else { "${panel.count} class links" }
+    if panel.first >= panel.count { panel.first = 0 }
+    let wanted = Map.new<u32,u64>()
+    for i in panel.first..std.num.min(panel.count,panel.first+8) {
+        let pair = if i < incoming { info.incoming[i] }
+            else if i < incoming+outgoing { info.outgoing[i-incoming] }
+            else { info.pairs[i-incoming-outgoing] }
+        let from = label(pair.source)
+        let to = label(pair.target)
+        if pair.snapshot_edge is .Some(edge) { wanted.insert(edge,panel.links.len()) }
+        panel.links.push(CrossingRow { label:"$from → $to" })
+    }
+    // A structural crossing can have no corresponding method. Only resolve
+    // endpoints when the desktop supplied matching snapshot evidence.
+    if wanted.len() == 0 { return }
+    for link in edges {
+        for j in 0..std.num.min(link.snapshot_edges.len(),link.evidence.len()) {
+            let .Some(index) = wanted.lookup(link.snapshot_edges[j]) else { continue }
+            let edge = link.evidence[j]
+            panel.links[index].source = edge.from.clone()
+            panel.links[index].target = edge.to.clone()
+            let detail = "${inspection_kind(edge.classification.kind)} · ${inspection_resolution(edge.classification.resolution)} · ${edge.provenance}"
+            if !edge.evidence.is_empty() { detail.push(" · ${inspector_site(edge.evidence[0].invocation)}") }
+            panel.links[index].detail = move detail
+        }
+    }
+}
+
+priv fn boundary_panel_page(page:ccn_desktop.ConnectionPage,prior:BoundaryPanel) -> BoundaryPanel {
+    let panel = BoundaryPanel { ready:true,message:page.message.clone(),expanded:prior.expanded,
+        first:prior.first,fact_first:prior.fact_first }
+    if page.architecture is .Some(report) {
+        if !report.message.is_empty() && report.message != panel.message {
+            if !panel.message.is_empty() { panel.message.push("\n") }
+            panel.message.push(report.message)
+        }
+        panel.fact_count = report.details.len()
+        if panel.fact_first >= panel.fact_count { panel.fact_first = 0 }
+        if panel.expanded {
+            for i in panel.fact_first..std.num.min(panel.fact_first+8,panel.fact_count) {
+                panel.facts.push(report.details[i].clone())
+            }
+        }
+    }
+    if page.canvas.geometry.inspector is .Some(info) { crossing_page(mut panel,page.canvas,info) }
+    panel
+}
+
+priv fn boundary_panel_pending(s:Shell) -> bool { s.inspection.boundary.dirty }
+
+priv fn sync_boundary_panel(mut panel:BoundaryPanel,v:ccn_desktop.Prepared) {
+    if v.location.mode != .Boundaries || v.pending || v.projection_error.is_some() {
+        panel = BoundaryPanel {}
+        return
+    }
+    if panel.ready && !panel.dirty && v.reused.graph { return }
+    let next = v.graph.with({ g =>
+        if g.connection is .Some(page) { boundary_panel_page(page,panel) } else { BoundaryPanel {} }
+    })
+    panel = move next
+}
+
+priv fn on_boundary_panel(mut s:Shell,command:BoundaryPanelMsg) {
+    let panel = s.inspection.boundary
+    if s.mode != .Boundaries || !panel.ready || panel.dirty { return }
+    match command {
+        .Close => s.actions.push(.Connection(.Select(.None))),
+        .Open => { if panel.target is .Some(target) { s.actions.push(.Connection(.Open(target.clone()))) } }
+        .Method(i,source) => {
+            if i >= panel.links.len() { return }
+            let symbol = if source { panel.links[i].source.clone() } else { panel.links[i].target.clone() }
+            if !symbol.is_empty() { s.actions.push(.Focus(move symbol)) }
+        },
+        .Evidence => {
+            s.inspection.boundary.expanded = !panel.expanded
+            s.inspection.boundary.dirty = true
+        },
+        .Page(facts,next) => {
+            let first = if facts { panel.fact_first } else { panel.first }
+            let count = if facts { panel.fact_count } else { panel.count }
+            if (next && first+8 >= count) || (!next && first < 8) { return }
+            let offset = if next { first+8 } else { first-8 }
+            if facts { s.inspection.boundary.fact_first = offset } else { s.inspection.boundary.first = offset }
+            s.inspection.boundary.dirty = true
+        },
+    }
+}
+
+priv fn boundary_panel_pager(mut v:ui.View<ShellMsg>,p:Palette,facts:bool,first:u64,count:u64) {
+    if count <= 8 { return }
+    v.row("boundary-pages-$facts",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+        let spec = ActionSpec { kind:.Ghost,size:.Small }
+        action(mut v,p,"prev","Previous",ActionSpec { disabled:first == 0,..spec },.Inspect(.Boundary(.Page(facts,false))))
+        inspector_detail(mut v,p,"range","${first/8+1} / ${(count-1)/8+1}")
+        action(mut v,p,"next","Next",ActionSpec { disabled:first+8 >= count,..spec },.Inspect(.Boundary(.Page(facts,true))))
+    }
+}
+
+priv fn boundary_inspector(s:Shell,p:Palette,mut v:ui.View<ShellMsg>) {
+    let panel = s.inspection.boundary
+    let spec = ActionSpec { kind:.Outline,size:.Small }
+    if !panel.title.is_empty() {
+        let heading = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+        v.text_box("boundary-title",panel.title,.Fill,.Hug,heading)
+        v.describe_heading()
+        inspector_detail(mut v,p,"boundary-summary",panel.summary)
+        v.row("boundary-actions",ui.Box { gap:8.0 }) { mut v =>
+            action(mut v,p,"close","Close",spec,.Inspect(.Boundary(.Close)))
+            if panel.target.is_some() { action(mut v,p,"open","Open boundary",spec,.Inspect(.Boundary(.Open))) }
+        }
+        boundary_panel_pager(mut v,p,false,panel.first,panel.count)
+        for i in 0..panel.links.len() {
+            let item = panel.links[i]
+            inspector_detail(mut v,p,"crossing-$i",item.label)
+            if !item.detail.is_empty() {
+                inspector_detail(mut v,p,"facts-$i",item.detail)
+                v.row("crossing-actions-$i",ui.Box { gap:6.0 }) { mut v =>
+                    action(mut v,p,"from","From method",spec,.Inspect(.Boundary(.Method(i,true))))
+                    action(mut v,p,"to","To method",spec,.Inspect(.Boundary(.Method(i,false))))
+                }
+            }
+        }
+    }
+    if !panel.message.is_empty() { inspector_detail(mut v,p,"boundary-status",panel.message) }
+    if panel.fact_count == 0 { return }
+    inspector_disclosure(mut v,p,"architecture-evidence","Style evidence (${panel.fact_count})",panel.expanded,.Boundary(.Evidence))
+    if !panel.expanded { return }
+    boundary_panel_pager(mut v,p,true,panel.fact_first,panel.fact_count)
+    for i in 0..panel.facts.len() { inspector_detail(mut v,p,"architecture-fact-$i",panel.facts[i]) }
+}

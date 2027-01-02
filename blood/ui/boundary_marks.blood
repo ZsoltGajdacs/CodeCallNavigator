@@ -1,0 +1,116 @@
+namespace ccn_ui
+
+// All map rectangles come from desktop. In compact scenes a visible card is
+// an endpoint, which may represent an entire area or a standalone class.
+priv fn boundary_area(mut v:ui.View<ShellMsg>,p:Palette,r:ui.Rect,z:f32,name:str,selected:bool) {
+    let edge = ink(if selected { p.text_accent } else { p.boundary_outline })
+    let _ = v.paint_rect(ui.PaintRect { at:r,fill:ink(p.boundary_fill).with_alpha(0.13),
+        radius:14.0*z,border_color:edge,border_w:if selected { 2.0 } else { 1.0 } })
+    let title = ui.Rect { x:r.x+14.0*z,y:r.y+10.0*z,w:r.w-28.0*z,h:24.0*z }
+    if title.w > 0.0 && title.h >= 8.0 {
+        let _ = v.paint_text(name,ui.PaintText { at:title,font:graph_title(z,true),color:ink(p.text_base) })
+    }
+}
+
+priv fn boundary_target(area:ccn_desktop.Area) -> ccn_desktop.ConnectionTarget {
+    if area.gateway is .Some(gateway) { return .Gateway(gateway.clone()) }
+    .Architecture(area.key.clone())
+}
+
+priv fn boundary_open(mut v:ui.View<ShellMsg>,epoch:u64,i:u64,area:ccn_desktop.Area,r:ui.Rect) {
+    if r.w <= 0.0 || r.h <= 0.0 || r.x+r.w <= 0.0 || r.y+r.h <= 0.0 { return }
+    let pad = ui.Insets { left:r.x,top:r.y,right:0.0,bottom:0.0 }
+    v.stack("boundary-$i",ui.Box { pad,h:.Fill }) { mut v =>
+        let id = v.scope_id().child("open")
+        let style = v.style(ui.Style { bg:.Some(ui.Color.clear()),focus_for:id })
+        v.row("open",ui.Box { style,w:ui.Sizing.fixed(r.w),h:ui.Sizing.fixed(r.h) }) { mut v =>
+            v.on_click(.Boundary(epoch,.Open(boundary_target(area))))
+            v.describe_label("Open ${area.label} · ${area.members.len()} classes")
+        }
+    }
+}
+
+priv fn compact_endpoint(mut v:ui.View<ShellMsg>,p:Palette,f:ccn_desktop.Prepared,c:ccn_desktop.ConnectionCanvas,
+    i:u64,r:ui.Rect,hover:bool,opacity:f32) {
+    let item = c.geometry.endpoints[i]
+    let z = f.camera.zoom.to_f32()
+    let grouped = item.area.is_some()
+    let outline = if item.selected || hover { p.text_accent } else if grouped { p.boundary_outline } else { p.boundary_connector }
+    let surface = if item.selected { p.selected_card } else if grouped { p.boundary_fill } else { p.card }
+    let _ = v.paint_rect(ui.PaintRect { at:r,fill:faded(ink(surface),opacity),radius:std.f32.clamp(8.0*z,2.0,9.0),
+        border_color:faded(ink(outline),opacity),border_w:if item.selected { 2.0 } else { 1.0 } })
+    let detail = grouped && z >= 0.48
+    let size = std.f32.max(8.0,z*if grouped { 18.0 } else { 16.0 })
+    let face = ui.Font { size_pt:size,line_height:size*1.2,..font(.Heading) }
+    let title = ui.Rect { x:r.x+12.0*z,y:r.y+(r.h-face.line_height)*0.5-(if detail { 9.0*z } else { 0.0 }),
+        w:r.w-24.0*z,h:face.line_height }
+    if r.h >= 8.0 && title.w > 0.0 {
+        let _ = v.paint_text(item.name,ui.PaintText { at:title,font:face,color:faded(ink(p.text_base),opacity) })
+    }
+    if item.area is .Some(a) && a < c.areas.len() {
+        let area = c.areas[a]
+        if detail {
+            let count = area.members.len()
+            let caption = if count == 1 { "1 class" } else { "$count classes" }
+            let at = ui.Rect { y:title.y+title.h+2.0*z,h:17.0*z,..title }
+            let _ = v.paint_text(caption,ui.PaintText { at,font:graph_detail(z),color:faded(ink(p.text_muted),opacity) })
+        }
+
+    }
+}
+
+priv fn boundary_caption(mut v:ui.View<ShellMsg>,p:Palette,f:ccn_desktop.Prepared,route:ccn_desktop.MapRoute,
+    compact:bool,expanded:bool) {
+    let scale = std.f32.clamp(f.camera.zoom.to_f32(),0.6,1.3)
+    let w = (route.caption.len().to_f32()*8.0+14.0)*scale
+    let h = 21.0*scale
+    let center = ccn_desktop.screen_point(f.camera,route.label)
+    let x = center.x.to_f32()-w*0.5
+    let y = center.y.to_f32()-h*0.5
+    if x+w <= 0.0 || y+h <= f.viewport.inset_y.to_f32() ||
+        x >= f.viewport.width.to_f32() || y >= (f.viewport.inset_y+f.viewport.height).to_f32() { return }
+    let pad = ui.Insets { left:x,top:y,right:0.0,bottom:0.0 }
+    v.stack("caption-${route.key}",ui.Box { pad,h:.Fill }) { mut v =>
+        let color = if route.selected || expanded { p.text_accent } else if route.direct { p.text_base } else { p.uncertain }
+        let style = v.style(ui.Style { bg:.Some(ink(p.card)),font:graph_detail(scale),color:.Some(ink(color)),
+            border:.Some(ink(p.boundary_connector)),border_w:1.0,radius:5.0,focus_for:v.scope_id().child("count") })
+        let action:ccn_desktop.ConnectionAction = if compact { .Select(.Some(route.key.clone())) } else { .Bundle(route.key.clone()) }
+        v.button_box("count",route.caption,ui.Sizing.fixed(w),ui.Sizing.fixed(h),style,.Boundary(f.epoch,move action))
+        v.describe_label("Directed class pairs: ${route.caption}")
+    }
+}
+
+priv fn boundary_marks(mut v:ui.View<ShellMsg>,p:Palette,f:ccn_desktop.Prepared,c:ccn_desktop.ConnectionCanvas,
+    w:ccn_desktop.WorldView,scene:ccn_desktop.VisibleScene,emphasis:ccn_desktop.GraphEmphasis) {
+    let z = f.camera.zoom.to_f32()
+    if c.template == .CallMap {
+        for i in scene.cards {
+            if i >= w.geometry.cards.len() || i >= c.geometry.endpoints.len() { continue }
+            let at = graph_rect(f.camera,w.geometry.cards[i])
+            let alpha = if i < w.animation.cards.len() { w.animation.cards[i].to_f32() } else { 1.0 }
+            compact_endpoint(mut v,p,f,c,i,at,f.hover == .Some(.Card(i)),alpha*emphasis.card_opacity(i))
+        }
+        if f.pending || f.projection_error.is_some() { return }
+        for i in scene.cards {
+            if i >= w.geometry.cards.len() || i >= c.geometry.endpoints.len() { continue }
+            if c.geometry.endpoints[i].area is .Some(a) && a < c.areas.len() {
+                boundary_open(mut v,f.epoch,a,c.areas[a],graph_rect(f.camera,w.geometry.cards[i]))
+            }
+        }
+    }
+    for i in scene.areas {
+        if i >= c.areas.len() || i >= w.geometry.areas.len() { continue }
+        let area = c.areas[i]
+        let r = graph_rect(f.camera,w.geometry.areas[i])
+        boundary_area(mut v,p,r,z,area.label,f.hover == .Some(.Area(i)))
+        if !f.pending && f.projection_error.is_none() {
+            boundary_open(mut v,f.epoch,i,area,ui.Rect { h:std.f32.min(r.h,48.0*z),..r })
+        }
+    }
+    if f.pending || f.projection_error.is_some() { return }
+    let compact = c.template == .CallMap
+    for route in c.geometry.routes {
+        if !route.visible || (!compact && route.edges.len() < 2) { continue }
+        boundary_caption(mut v,p,f,route,compact,c.expanded_bundle == .Some(route.key.clone()))
+    }
+}

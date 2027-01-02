@@ -32,7 +32,10 @@ priv fn invocation_area(mut state: InvocationCards, graph: ccn_core.GraphIndex, 
     state.canvas.projection.nodes[root].detail = "Gateway"
     if openable { state.canvas.projection.nodes[root].gateway = .Some(identity.clone()) }
     let label = state.canvas.projection.nodes[root].label.clone()
-    state.canvas.areas.push(Area { key: class_key(identity), label: "$label boundary", members: move ids, gateway: .Some(identity) })
+    // A region selects all its members. Its gateway is a separate trace
+    // target. A suffix keeps the existing class order in map_owners.
+    let region_key = "${class_key(identity)}:boundary"
+    state.canvas.areas.push(Area { key: region_key, label: "$label boundary", members: move ids, gateway: .Some(identity) })
 }
 
 priv fn invocation_region_canvas(graph: ccn_core.GraphIndex, area: CallRegion, preview: bool)
@@ -90,9 +93,10 @@ priv fn invocation_overview_canvas(graph: ccn_core.GraphIndex, data: ccn_core.In
     -> ConnectionCanvas fails { ClientError } {
     let state = InvocationCards {}
     invocation_edges(mut state, graph, data.snapshot_edges)?
-    // An empty standalone section still indicates a Call Map capable engine.
+    // The additive payload controls coverage, independently of presentation.
+    // Keep full-size classes and expanded regions until TASK-146 is approved.
+    state.canvas.standalone_supported = data.standalone.is_some()
     if data.standalone is .Some(extra) {
-        state.canvas.template = .CallMap
         invocation_edges(mut state, graph, extra.snapshot_edges)?
     }
     let labels = Map.new<ccn_core.ClassIdentity,str>()
@@ -108,6 +112,6 @@ priv fn invocation_overview_canvas(graph: ccn_core.GraphIndex, data: ccn_core.In
     for i in 0..state.canvas.projection.nodes.len() {
         if state.canvas.projection.nodes[i].label.is_empty() { state.canvas.projection.nodes[i].label = "Top-level code" }
     }
-    if state.canvas.areas.is_empty() { state.canvas.projection.message = invocation_empty() }
+    if state.canvas.projection.nodes.is_empty() { state.canvas.projection.message = invocation_empty() }
     state.canvas
 }

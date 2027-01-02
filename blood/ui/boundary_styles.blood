@@ -1,0 +1,107 @@
+namespace ccn_ui
+
+// Keep the menu tied to the published capability list, including its order.
+// A saved unavailable choice is a label, never an index into a shorter menu.
+priv struct BoundaryHeader {
+    epoch:u64 = 0
+    style:ccn_desktop.SavedStyle = .Auto
+    choices:Vec<ccn_desktop.SavedStyle> = []
+    message:str = ""
+    tracing:bool = false
+    bundle:Option<str> = .None
+}
+
+priv fn boundary_style_name(style:ccn_desktop.SavedStyle) -> str {
+    match style {
+        .Auto => "Auto"
+        .Calls => "Call boundaries"
+        .Hexagonal => "Hexagonal"
+        .CleanOnion => "Clean / Onion"
+        .Layered => "Layered"
+        .VerticalSlice => "Vertical Slice"
+        .BoundedContext => "Bounded Context"
+        .ModularMonolith => "Modular Monolith"
+        .BuildModules => "Build Modules"
+        .FunctionalCoreImperativeShell => "Functional Core / Imperative Shell"
+    }
+}
+
+priv fn boundary_summary(v:ccn_desktop.Prepared) -> BoundaryHeader {
+    let header = BoundaryHeader { epoch:v.epoch,style:v.navigation.boundary_style }
+    if v.pending || v.projection_error.is_some() { return header }
+    v.graph.with({ g =>
+        if g.connection is .Some(page) && !page.canvas.entry {
+            header.tracing = page.canvas.trace.is_some()
+            header.bundle = page.canvas.expanded_bundle.clone()
+            if page.architecture is .Some(report) {
+                header.choices = report.choices.clone()
+                header.message = report.message.clone()
+                if header.style == .Auto && report.selected is .Some(style) {
+                    let chosen = boundary_style_name(style)
+                    if !header.message.contains(chosen) { header.message = "Auto · $chosen  ${header.message}" }
+                }
+            } else {
+                header.choices.push(.Calls)
+                header.message = page.message.clone()
+            }
+            if header.message.is_empty() && page.canvas.overview {
+                header.message = if page.canvas.template == .CallMap { "Select a class or connection to inspect its links" }
+                    else if page.canvas.trace.is_some() { "Esc clears the class trace" }
+                    else { "Select a class to trace its links" }
+            }
+        }
+    })
+    header
+}
+
+priv fn boundary_menu(header:BoundaryHeader) -> SelectMenu {
+    let labels = Vec.new<str>()
+    let index:Option<u32> = .None
+    for i in 0..header.choices.len() {
+        let style = header.choices[i]
+        labels.push(boundary_style_name(style))
+        if style == header.style { index = .Some(i.to_u32()) }
+    }
+    select_menu(labels,index)
+}
+
+priv fn boundary_header_id() -> ui.Id {
+    canvas_id().child("canvas-workspace").child("boundary-insets").child("architecture-status")
+}
+
+// Camera framing and the catalog reserve the same space even while loading.
+priv fn boundary_header_height(s:Shell,width:f32) -> f32 {
+    if s.mode != .Boundaries { return 0.0 }
+    if width < 500.0 { 116.0 } else { 104.0 }
+}
+
+priv fn boundary_header(s:Shell,p:Palette,width:f32,mut v:ui.View<ShellMsg>) {
+    let header = s.controls.boundary
+    let size = std.f32.min(560.0,ui.nonneg_f32(width-2.0*SPACE))
+    let height = boundary_header_height(s,width)-2.0*SPACE
+    let panel = v.style(ui.Style { clip_children:true,blocks_input:true,..floating_surface(p,s.dark) })
+    let small = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
+    let name = boundary_style_name(header.style)
+    let unavailable = !header.choices.is_empty() && !header.choices.contains(header.style)
+    if unavailable { name.push(" unavailable") }
+    let caption = if v.measure_text(name,font(.Medium))+96.0 > size {
+        if unavailable { "Unavailable" } else { "Choose style" }
+    } else { name.clone() }
+    v.col("boundary-insets",ui.Box { pad:ui.Insets.all(SPACE) }) { mut v =>
+        v.col("architecture-status",ui.Box { w:ui.Sizing.fixed(size),h:ui.Sizing.fixed(height),style:panel,
+            pad:ui.Insets.all(8.0),gap:4.0 }) { mut v =>
+            v.row("heading",ui.Box { h:.Fixed { pt:24.0 },align:.Center,gap:8.0 }) { mut v =>
+                v.text("style","Style",small)
+                select_trigger(mut v,p,"boundary-style","Boundary architecture style",caption,
+                    s.popup == .BoundaryStyle,ChoiceState { disabled:header.choices.is_empty() },.BoundaryStyle)
+            }
+            v.scroll("summary",ui.Box { h:.Fill,gap:4.0 }) { mut v =>
+                if name != caption { v.text_box("selection",name,.Fill,.Hug,small) }
+                if !header.message.is_empty() {
+                    v.text_box("message",header.message,.Fill,.Hug,small)
+                    v.describe_live_polite()
+                }
+            }
+        }
+    }
+}

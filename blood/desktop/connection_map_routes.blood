@@ -182,7 +182,7 @@ priv fn map_curve(line: [Point], compact: bool, horizontal: bool) -> Vec<Point> 
     points
 }
 
-priv fn map_caption(mut route: MapRoute, line: [Point], zoom: f64, obstacles: [Rect]) {
+priv fn map_caption(mut route: MapRoute, line: [Point]) {
     let longest = -1.0f64
     for i in 1..line.len() {
         let a = line[i-1]
@@ -193,19 +193,37 @@ priv fn map_caption(mut route: MapRoute, line: [Point], zoom: f64, obstacles: [R
             route.label = map_p((a.x+b.x)*0.5,(a.y+b.y)*0.5)
         }
     }
-    map_label_visibility(mut route, zoom, obstacles)
 }
 
-priv fn map_label_visibility(mut route: MapRoute, zoom: f64, obstacles: [Rect]) {
-    route.visible = false
-    let threshold = if route.pairs.len() == 1 { 0.95f64 } else { 0.45 }
-    if !route.selected && zoom < threshold { return }
+priv fn map_label_bounds(route: MapRoute, zoom: f64) -> Rect {
     let ratio = std.f64.clamp(zoom,0.6,1.3)/zoom
     let label = map_rect((route.caption.len().to_f64()*8.0+14.0)*ratio,21.0*ratio)
     label.x = route.label.x-label.width*0.5
     label.y = route.label.y-label.height*0.5
-    for obstacle in obstacles { if map_overlap(label,obstacle) { return } }
-    route.visible = true
+    label
+}
+
+// Reserve one caption at a time in stable route order. A selected route
+// wins ties, and hidden single links cannot crowd out expanded-map bundles.
+priv fn map_labels(mut routes:Vec<MapRoute>, zoom:f64, compact:bool, mut occupied:Vec<Rect>) -> bool {
+    let changed = false
+    for priority in [true,false] {
+        for i in 0..routes.len() {
+            if routes[i].selected != priority { continue }
+            let threshold = if routes[i].pairs.len() == 1 { 0.95f64 } else { 0.45 }
+            let show = (compact || routes[i].edges.len() > 1) && (priority || zoom >= threshold)
+            if show {
+                let label = map_label_bounds(routes[i],zoom)
+                for other in occupied {
+                    if map_overlap(label,other) { show = false; break }
+                }
+                if show { occupied.push(label) }
+            }
+            if routes[i].visible != show { changed = true }
+            routes[i].visible = show
+        }
+    }
+    changed
 }
 
 priv fn map_fraction(g: ConnectionGeometry, ids: [u64], rects: [Rect], index: u64, i: u64, j: u64, horizontal: bool) -> f64 {
@@ -239,7 +257,7 @@ priv fn map_routes(canvas: ConnectionCanvas, owners: [u64], mut g: ConnectionGeo
         let last = MapSlots { horizontal: map_fraction(g,incident[b],obstacles,i,b,a,true),
             vertical: map_fraction(g,incident[b],obstacles,i,b,a,false) }
         let line = map_wire(obstacles[a],obstacles[b],first,last,obstacles,compact)
-        map_caption(mut g.routes[i],line,zoom,obstacles)
+        map_caption(mut g.routes[i],line)
         g.routes[i].points = map_curve(line,compact,map_facing(obstacles[a],obstacles[b]) < 2)
         if compact { continue }
         for id in g.routes[i].edges {
@@ -255,6 +273,7 @@ priv fn map_routes(canvas: ConnectionCanvas, owners: [u64], mut g: ConnectionGeo
             g.links[id] = map_curve(points,false,false)
         }
     }
+    let _ = map_labels(mut g.routes,zoom,compact,mut obstacles)
     if compact { return }
     for i in 0..edges.len() {
         let edge = edges[i]

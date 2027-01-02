@@ -13,9 +13,10 @@ CACHE = ROOT / 'target/verification/blood-controls'
 PROBE = CACHE / 'ui-controls'
 STAMP = CACHE / 'fingerprint'
 ASSETS = ROOT / 'vendor/rune/crates/rune/assets'
-JOURNEYS = ('project', 'lookup', 'entries')
-FIXTURES = ('desktop_native_entries.blood', 'desktop_native_project.blood')
-NATIVE_SOURCES = FIXTURES + tuple(f'ui_native_{name}.blood' for name in JOURNEYS)
+JOURNEYS = ('project', 'lookup', 'entries', 'boundaries')
+FIXTURES = ('desktop_native_entries.blood', 'desktop_native_project.blood', 'desktop_native_boundaries.blood')
+BOUNDARY_CHECKS = ('boundary_styles', 'boundary_navigation')
+NATIVE_SOURCES = tuple(f'{layer}_{check}.blood' for check in BOUNDARY_CHECKS for layer in ('desktop','ui')) + FIXTURES + tuple(f'ui_native_{name}.blood' for name in JOURNEYS)
 
 
 def fingerprint(binary):

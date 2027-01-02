@@ -6,10 +6,12 @@ test "standalone capability is distinct from legacy and regions cannot overlap" 
     let target = ccn_core.class_identity(graph.data.nodes[2])
     let overview = ccn_core.InvocationBoundaryOverview {}
     let legacy = invocation_overview_canvas(graph, overview)?
-    assert legacy.template == .Adaptive && legacy.projection.nodes.is_empty()
+    assert !legacy.standalone_supported && legacy.template == .Adaptive && legacy.projection.nodes.is_empty()
     overview.standalone = .Some(ccn_core.InvocationBoundaryStandalone { classes: [caller.clone(),target.clone()] })
     let isolated = invocation_overview_canvas(graph, overview)?
-    assert isolated.template == .CallMap && isolated.projection.nodes.len() == 2 && isolated.projection.edges.is_empty()
+    assert isolated.standalone_supported && isolated.template == .Adaptive && isolated.projection.message.is_empty()
+    arrange_connection(mut isolated,.None,1,1.0)?
+    assert isolated.geometry.cards[0].height >= 84.0 && isolated.projection.nodes.len() == 2 && isolated.projection.edges.is_empty()
     overview.regions.push(ccn_core.InvocationBoundaryMembership { gateway: caller.clone(), members: [caller.clone()] })
     assert (try invocation_overview_canvas(graph, overview)).is_err()
     overview.standalone = .None
@@ -36,4 +38,35 @@ test "invocation keeps crossing targets outside the area and class summaries ins
     assert invocation_pages(1) == 1 && invocation_pages(13) == 1 && invocation_pages(14) == 2
     assert catalog_page_valid(50, 2, 52, false) && !catalog_page_valid(50, 0, 52, true)
     assert !catalog_page_valid(0, 50, 51, false)
+}
+
+test "expanded invocation regions select every member while gateway traces highlight only immediate neighbors" {
+    let data = ccn_core.GraphData {}
+    for name in ["Client","Worker","Access","Orders","Store"] {
+        data.nodes.push(ccn_core.Node { id:name.clone(),container:name.clone(),build:"build",project:"app" })
+    }
+    for (source,target) in [(0u32,2u32),(1u32,2u32),(2u32,3u32),(3u32,4u32)] {
+        data.edges.push(ccn_core.Edge { source,target,certainty:.Direct,count:1 })
+    }
+    let graph = ccn_core.graph_index(move data)?
+    let overview = ccn_core.invocation_overview(graph,.None,.None)?
+    let canvas = invocation_overview_canvas(graph,overview)?
+    canvas.overview = true
+    assert canvas.areas.len() == 1 && canvas.areas[0].members.len() == 3
+    let area = canvas.areas[0].key.clone()
+    let gateway = class_key(saved_class(ccn_core.class_identity(graph.data.nodes[2])))
+    let leaf = class_key(saved_class(ccn_core.class_identity(graph.data.nodes[4])))
+    let id = trace_member(canvas,leaf) ?? std.u64.MAX
+    assert id < canvas.projection.nodes.len() && trace_member(canvas,area).is_none()
+    for key in [area.clone(),gateway.clone()] {
+        for i in 0..canvas.projection.nodes.len() {
+            let selected = canvas.projection.nodes[i].key == key
+            canvas.projection.nodes[i].selected = selected
+        }
+        canvas.trace = if key == gateway { .Some(key.clone()) } else { .None }
+        arrange_connection(mut canvas,.Some(key.clone()),1,1.0)?
+        let emphasis = connection_emphasis(canvas,.None)
+        assert emphasis.active && emphasis.bright[id] == (key == area)
+        assert canvas.geometry.inspector.is_some() == (key == area)
+    }
 }

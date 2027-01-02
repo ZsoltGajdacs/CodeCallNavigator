@@ -166,7 +166,7 @@ priv fn probe_jobs_case(workers: Workers, projects: ProbeProjects, scenario: str
     }
     probe_project_page(mut desk, workers, projects.engine)?
     let .Some(boundaries) = desk.connection else { fail protocol("Expected connection page") }
-    if boundaries.canvas.template != .CallMap { fail protocol("Missing standalone capability") }
+    if !boundaries.canvas.standalone_supported || boundaries.canvas.template != .Adaptive { fail protocol("Missing standalone capability") }
     if !dispatch(mut desk, .Navigate(.EntryPoints)) { fail protocol("Entry view unavailable") }
     probe_project_page(mut desk, workers, projects.engine)?
     if desk.connection.is_none() { fail protocol("Unable to publish entry view") }

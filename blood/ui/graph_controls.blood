@@ -1,6 +1,7 @@
 namespace ccn_ui
 
 priv struct GraphControls {
+    boundary:BoundaryHeader = BoundaryHeader {}
     filter:ccn_desktop.SavedFilter = ccn_desktop.SavedFilter {}
     page:u64 = 0
     pages:u64 = 1
@@ -37,12 +38,20 @@ priv fn sync_controls(mut s:Shell,v:ccn_desktop.Prepared) {
             else { 1u64 }
         })
     }
+    if s.mode == .Boundaries {
+        controls.boundary = boundary_summary(v)
+    }
+    if s.popup == .BoundaryStyle && (s.controls.boundary.choices != controls.boundary.choices ||
+        s.controls.boundary.style != controls.boundary.style || s.epoch != s.controls.boundary.epoch) {
+        s.popup = .None
+    }
     s.depth = depth.to_u32()
     s.filters_changed = changed_filters(controls.filter)
     s.controls = move controls
 }
 
 priv fn shell_wrap(s:Shell,width:f32) -> bool {
+    if s.mode == .Boundaries && s.controls.focused && s.controls.pages > 1 { return width < 680.0 }
     if s.mode != .Project { return width < 510.0 && !s.controls.focused }
     s.controls.pages > 1 || width < (if s.controls.focused { 460.0 } else { 650.0 })
 }
@@ -68,6 +77,10 @@ priv fn graph_overview(mut s:Shell) {
     else { s.actions.push(.Connection(.Overview)) }
 }
 
+priv fn graph_popup(which:Popup) -> bool {
+    which == .Mode || which == .Depth || which == .Grouping || which == .BoundaryStyle
+}
+
 priv fn graph_menu(mut s:Shell,which:Popup,mut cmds:ui.Cmds<ShellMsg>) {
     if which == .Grouping {
         let options = ccn_desktop.project_groupings()
@@ -78,6 +91,9 @@ priv fn graph_menu(mut s:Shell,which:Popup,mut cmds:ui.Cmds<ShellMsg>) {
             if options[i] == s.project_nav.level { index = i.to_u32() }
         }
         s.menu = select_menu(labels,.Some(index))
+    } else if which == .BoundaryStyle {
+        if s.mode != .Boundaries || s.controls.boundary.choices.is_empty() { return }
+        s.menu = boundary_menu(s.controls.boundary)
     } else if which == .Depth {
         if listing_controls(s) { return }
         let labels = Vec.new<str>()
@@ -96,7 +112,7 @@ priv fn graph_menu(mut s:Shell,which:Popup,mut cmds:ui.Cmds<ShellMsg>) {
 
 priv fn choose_graph_menu(mut s:Shell,event:SelectAction,mut cmds:ui.Cmds<ShellMsg>) {
     let which = s.popup
-    if which != .Mode && which != .Depth && which != .Grouping { return }
+    if !graph_popup(which) { return }
     let pick = select_action(mut s.menu,event,ui.key("root"),mut cmds)
     if !s.menu.state.open { s.popup = .None }
     let index = pick ?? return
@@ -105,6 +121,13 @@ priv fn choose_graph_menu(mut s:Shell,event:SelectAction,mut cmds:ui.Cmds<ShellM
         if index.to_u64() < options.len() && options[index.to_u64()] != s.project_nav.level {
             s.actions.push(.Project(.GroupBy(options[index.to_u64()])))
         }
+        return
+    }
+    if which == .BoundaryStyle {
+        let header = s.controls.boundary
+        if s.mode != .Boundaries || header.epoch != s.epoch || index.to_u64() >= header.choices.len() { return }
+        let style = header.choices[index.to_u64()]
+        if style != header.style { s.actions.push(.Connection(.Style(style))) }
         return
     }
     if which == .Mode {

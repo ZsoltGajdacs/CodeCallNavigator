@@ -1,15 +1,30 @@
 namespace ccn_ui
 
-priv fn entry_message(g:ccn_desktop.GraphView) -> str {
-    if g.connection is .Some(page) && page.canvas.entry && !page.canvas.overview && !page.message.is_empty() { return page.message.clone() }
+priv fn entry_message(g:ccn_desktop.GraphView,boundary:bool) -> str {
+    if g.connection is .Some(page) && page.canvas.entry != boundary && !page.canvas.overview {
+        if !page.message.is_empty() { return page.message.clone() }
+        if boundary && page.rows.is_empty() { return "No boundaries found." }
+    }
+    if boundary { return "Loading boundaries…" }
     "Loading entry points…"
 }
 
 priv fn entry_paint(list:EntryListing,p:Palette,canvas:ccn_desktop.ConnectionCanvas,h:f32,mut v:ui.View<ShellMsg>) {
-    let zoom = entry_scale(list.width,canvas.geometry.height.to_f32(),list.zoom)
+    let height = canvas.geometry.height.to_f32()
+    let zoom = if list.boundary {
+        let fit = list.width/std.f32.max(1.0,canvas.geometry.width.to_f32())
+        std.f32.min(1.2,std.f32.min(fit,h/std.f32.max(1.0,height*list.zoom)))*list.zoom
+    } else { entry_scale(list.width,height,list.zoom) }
     let w = list.width*std.f32.max(list.zoom,1.0)
     let left = ui.nonneg_f32((w-canvas.geometry.width.to_f32()*zoom)*0.5)-list.x
-    let camera = ccn_desktop.Camera { x:left.to_f64(),y:0.0,zoom:zoom.to_f64() }
+    let camera = ccn_desktop.Camera { x:left.to_f64(),y:ui.nonneg_f32((h-height*zoom)*0.5).to_f64(),zoom:zoom.to_f64() }
+    if list.boundary {
+        for endpoint in canvas.geometry.endpoints {
+            if endpoint.area.is_some() {
+                boundary_area(mut v,p,graph_rect(camera,endpoint.bounds),zoom,endpoint.name,false)
+            }
+        }
+    }
     let edges = ccn_desktop.entry_preview_edges(canvas,camera,list.width.to_f64(),h.to_f64())
     let styles = Vec.new<EdgePaint>()
     for e in canvas.projection.edges {
@@ -20,26 +35,32 @@ priv fn entry_paint(list:EntryListing,p:Palette,canvas:ccn_desktop.ConnectionCan
         let r = graph_rect(camera,canvas.geometry.cards[i])
         if r.x+r.w <= 0.0 || r.x >= list.width { continue }
         let card = canvas.projection.nodes[i]
-        let paint = CardPaint { selected:false,cyclic:card.cyclic,entry:card.entry_root || card.application_start }
+        let paint = CardPaint { selected:false,cyclic:card.cyclic,entry:card.entry_root || card.application_start || card.gateway.is_some() || card.architecture_entry }
         let _ = paint_graph_card(mut v,p,r,zoom,card.label,ccn_desktop.card_detail(card),paint)
     }
 }
 
 priv fn entry_row(list:EntryListing,p:Palette,row:ccn_desktop.CatalogRow,i:u64,mut v:ui.View<ShellMsg>) {
-    let .Entry(symbol,_) = row.target else { return }
     let h = list.tops[i+1]-list.tops[i]-12.0
     let style = v.style(ui.Style { border:.Some(ink(p.border_muted)),border_w:1.0,radius:8.0,
         hover_bg:.Some(ink(p.text_accent).with_alpha(0.05)),clip_children:true })
     let note = v.style(ui.Style { font:font(.Small),color:.Some(ink(p.text_muted)) })
     v.col("open-${row.key}",ui.Box { style,h:ui.Sizing.fixed(h) }) { mut v =>
-        v.on_click(.Entry(.Open(list.epoch,symbol.clone())))
-        v.describe_label("Open entry point ${row.label}")
+        v.on_click(.Entry(.Open(list.epoch,row.target.clone())))
+        if list.boundary {
+            v.describe_label("Open boundary ${row.label} · ${row.detail}")
+            let title = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
+            v.text_box("name",row.label,.Fill,.Fixed { pt:32.0 },title)
+            v.text_box("members",row.detail,.Fill,.Fixed { pt:28.0 },note)
+        } else { v.describe_label("Open entry point ${row.label}") }
         if row.preview is .Some(canvas) {
-            let height = if row.omitted { h-24.0 } else { h }
+            let omitted = row.omitted || canvas.projection.omitted_nodes > 0 || canvas.projection.omitted_edges > 0
+            let body = if list.boundary { h-60.0 } else { h }
+            let height = if omitted { ui.nonneg_f32(body-24.0) } else { body }
             v.stack("preview",ui.Box { h:ui.Sizing.fixed(height) }) { mut v =>
                 entry_paint(list,p,canvas,height,mut v)
             }
-            if row.omitted {
+            if omitted {
                 let text = "Preview omits ${canvas.projection.omitted_nodes} nodes and ${canvas.projection.omitted_edges} links"
                 v.text_box("omitted",text,.Fill,.Fixed { pt:24.0 },note)
             }
@@ -67,20 +88,21 @@ priv fn entry_listing(s:Shell,p:Palette,g:ccn_desktop.GraphView,mut v:ui.View<Sh
     let width = ui.nonneg_f32(v.width()-s.files-s.inspector)
     let bottom = controls_height(width >= 1440.0,shell_wrap(s,width))+SPACE+8.0
     let style = v.style(ui.Style { bg:.Some(ink(p.canvas)),clip_children:true })
-    let pad = ui.Insets { left:0.0,right:0.0,top:0.0,bottom }
+    let pad = ui.Insets { left:0.0,right:0.0,top:boundary_header_height(s,width),bottom }
     v.col("connection-overview",ui.Box { style,h:.Fill,pad }) { mut v =>
-        if g.connection is .Some(page) && page.canvas.entry && !page.rows.is_empty() && s.entries.tops.len() == page.rows.len()+1 {
+        if g.connection is .Some(page) && page.canvas.entry != (s.mode == .Boundaries) && !page.rows.is_empty() && s.entries.tops.len() == page.rows.len()+1 {
             let title = v.style(ui.Style { font:font(.Medium),color:.Some(ink(p.text_base)) })
             let inset = ui.Insets { left:16.0,right:16.0,top:12.0,bottom:12.0 }
             v.row("title",ui.Box { pad:inset }) { mut v =>
-                v.text("count","${page.rows.len()} entry points",title)
+                let kind = if s.mode == .Boundaries { "boundaries" } else { "entry points" }
+                v.text("count","${page.rows.len()} $kind",title)
                 v.describe_heading()
             }
             entry_rows(s.entries,p,page.rows,mut v)
         } else {
             let note = v.style(ui.Style { font:font(.Body),color:.Some(ink(p.text_muted)) })
             v.col("empty",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
-                v.text_box("message",entry_message(g),.Hug,.Hug,note)
+                v.text_box("message",entry_message(g,s.mode == .Boundaries),.Hug,.Hug,note)
                 v.describe_live_polite()
             }
         }

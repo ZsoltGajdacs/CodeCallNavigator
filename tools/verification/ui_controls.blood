@@ -139,9 +139,10 @@ priv fn verify_access(fonts: str) -> u8 needs { ui.WindowHost, Appearance, Probe
 
 pub fn main() -> u8 needs { std.sys.Stdio,std.sys.Env } {
     let path = std.sys.Env.arg(0) ?? return 2
-    if path == "keys" || path == "project" || path == "lookup" || path == "entries" {
+    if path == "keys" || path == "project" || path == "lookup" || path == "entries" || path == "boundaries" ||
+        path == "boundary_styles" || path == "boundary_navigation" {
         let assets = std.sys.Env.arg(1) ?? return 3
-        return provide { ui.WindowHost } { verify_offscreen(assets,path) }
+        return provide { ui.WindowHost } { verify_offscreen(assets,path,std.sys.Env.arg(2) ?? "") }
     }
     if path == "shell" || path == "lookup-access" {
         let assets = std.sys.Env.arg(1) ?? return 3

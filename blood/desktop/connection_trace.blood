@@ -69,6 +69,47 @@ priv fn trace_adopt(mut desk:Desktop, canvas:ConnectionCanvas) {
     desk.connections.adjustment.y += delta.y
 }
 
+priv struct BundleLanes {
+    center: Point = Point { x:0.0,y:0.0 }
+    offsets: Vec<f64> = []
+}
+
+priv fn bundle_lanes(route:MapRoute,count:u64) -> BundleLanes {
+    let lanes = BundleLanes { center:route.label,offsets:Vec.filled<f64>(count,0.0) }
+    let middle = (route.edges.len().to_f64()-1.0)*0.5
+    let gap = std.f64.min(12.0,36.0/std.f64.max(1.0,middle))
+    for i in 0..route.edges.len() {
+        let id = route.edges[i]
+        if id < count { lanes.offsets[id] = (i.to_f64()-middle)*gap }
+    }
+    lanes
+}
+
+// map_caption places the label at the midpoint of the longest shared
+// segment. Separate just that span, preserving the original card ports,
+// perimeter bends and projection edge IDs for both painting and picking.
+priv fn bundle_route(controls:[Point],center:Point,offset:f64,zoom:f64) -> SceneRoute {
+    let line = Vec.new<Point>()
+    let i = 0u64
+    while i < controls.len() {
+        let a = controls[i]
+        line.push(a)
+        i += 3
+        if i >= controls.len() { break }
+        let b = controls[i]
+        if map_distance(scene_blend(a,b,0.5),center) > 0.00001 { continue }
+        let length = std.f64.hypot(b.x-a.x,b.y-a.y)
+        if length <= 0.0 { continue }
+        let scale = offset/(length*zoom)
+        for t in [0.2f64,0.8] {
+            let p = scene_blend(a,b,t)
+            line.push(map_p(p.x-(b.y-a.y)*scale,p.y+(b.x-a.x)*scale))
+        }
+    }
+    if line.len() < 2 { return scene_route(controls,zoom) }
+    scene_route(map_curve(line,false,false),zoom)
+}
+
 priv fn trace_bundle(mut desk:Desktop,key:str) -> bool {
     if desk.here.mode != .Boundaries || desk.pane != .Graph || desk.canvas.pending { return false }
     let page = desk.connection.take() ?? return false
@@ -78,6 +119,10 @@ priv fn trace_bundle(mut desk:Desktop,key:str) -> bool {
             if route.key == key {
                 let active = page.canvas.expanded_bundle == .Some(key.clone())
                 page.canvas.expanded_bundle = if active { .None } else { .Some(key.clone()) }
+                desk.canvas.bundle = if active { BundleLanes {} } else { bundle_lanes(route,desk.canvas.shown.routes.len()) }
+                // Rebuild only the screen index. The world layout and camera stay put.
+                desk.canvas.index = SceneIndex {}
+                update_visibility(mut desk.canvas,desk.camera,false)
                 found = true
                 break
             }

@@ -13,6 +13,7 @@ priv struct CanvasState {
     scene: Scene = Scene {}
     shown: WorldGeometry = WorldGeometry {}
     index: SceneIndex = SceneIndex {}
+    bundle: BundleLanes = BundleLanes {}
     visible: VisibleScene = VisibleScene {}
     paint_origin: Point = Point { x:0.0, y:0.0 }
     complete: bool = false
@@ -54,7 +55,7 @@ priv fn update_visibility(mut state: CanvasState, camera: Camera, changed: bool)
     if changed { state.geometry_revision += 1 }
     let rebuilt = changed || state.index.zoom != camera.zoom
     if rebuilt {
-        state.index = index_scene(state.shown, camera.zoom)
+        state.index = index_lanes(state.shown, camera.zoom, state.bundle)
         state.index_builds += 1
     }
     // A fully contained scene has no clipped segments. Its screen-space
@@ -97,14 +98,12 @@ priv fn reject_scene(mut desk: Desktop, move reason: ClientError) {
 }
 
 priv fn refresh_labels(mut desk: Desktop) {
-    if !desk.canvas.scene.compact { return }
+    let compact = desk.canvas.scene.compact
+    if !compact && !desk.canvas.scene.overview { return }
     let page = desk.connection.take() ?? return
-    let changed = false
-    for i in 0..page.canvas.geometry.routes.len() {
-        let visible = page.canvas.geometry.routes[i].visible
-        map_label_visibility(mut page.canvas.geometry.routes[i], desk.camera.zoom, desk.canvas.shown.cards)
-        if visible != page.canvas.geometry.routes[i].visible { changed = true }
-    }
+    let occupied = Vec.new<Rect>()
+    for endpoint in page.canvas.geometry.endpoints { occupied.push(endpoint.bounds) }
+    let changed = map_labels(mut page.canvas.geometry.routes,desk.camera.zoom,compact,mut occupied)
     if changed { desk.canvas.graph_revision += 1 }
     desk.connection = .Some(move page)
 }
@@ -135,6 +134,7 @@ priv fn install_scene(mut desk: Desktop, move next: Scene) {
     desk.layout = .Some(next.world.size)
     desk.canvas.previous = .None
     desk.canvas.previous_connection = .None
+    desk.canvas.bundle = BundleLanes {}
     desk.canvas.scene = move next
     desk.canvas.pending = false
     if motion_active(desk.canvas.motion) {

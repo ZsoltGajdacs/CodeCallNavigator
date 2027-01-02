@@ -55,13 +55,13 @@ test "entry listing scale fits both extents and horizontal wheel movement is bou
     entry_index(mut s.entries,example_catalog(4),684.0,1.0)
     assert s.entries.x == 0.0
     s.controls.focused = true
-    on_entry(mut s,.Open(0,"late"),mut cmds)
+    on_entry(mut s,.Open(0,.Entry("late",[])),mut cmds)
     assert s.actions.is_empty()
 }
 
 test "empty catalog distinguishes a missing annotation inventory from loading" {
-    assert entry_message(example_catalog(0)) == "Refresh the graph to collect entry-point metadata."
-    assert entry_message(ccn_desktop.GraphView { projection:.None,connection:.None }) == "Loading entry points…"
+    assert entry_message(example_catalog(0),false) == "Refresh the graph to collect entry-point metadata."
+    assert entry_message(ccn_desktop.GraphView { projection:.None,connection:.None },false) == "Loading entry points…"
 }
 
 test "entry listing restores a search witness row by symbol and scrolls both axes" {
@@ -83,4 +83,51 @@ test "entry listing restores a search witness row by symbol and scrolls both axe
     let before = scene.scroll_of(list)
     scene.input_with(mut s,.Wheel { x:box.x+100.0,y:box.y+55.0,dy:100.0,precise:true },draw_example_entries,on_shell)
     assert scene.scroll_of(list) > before
+}
+
+priv fn example_boundaries() -> ccn_desktop.GraphView {
+    let page = ccn_desktop.ConnectionPage {}
+    let gateway = ccn_desktop.SavedClass { build:"root",project:":orders",container:"Orders" }
+    let preview = ccn_desktop.ConnectionCanvas { preview:true,projection:ccn_desktop.Projection { omitted_nodes:3 } }
+    page.rows.push(ccn_desktop.CatalogRow { key:"gateway",label:"Orders",detail:"8 members",
+        target:.Gateway(move gateway),preview:.Some(move preview) })
+    for i in 1..40 {
+        page.rows.push(ccn_desktop.CatalogRow { key:"layer-$i",label:"Orders",detail:"4 members",
+            target:.Architecture("group-$i") })
+    }
+    ccn_desktop.GraphView { projection:.None,connection:.Some(move page) }
+}
+
+priv fn draw_example_boundaries(s:Shell,mut v:ui.View<ShellMsg>) {
+    let g = example_boundaries()
+    draw_workspace(s,mut v,{ mut canvas => entry_listing(s,palette(s.dark),g,mut canvas) })
+}
+
+test "boundary listing virtualizes fixed preview frames and opens typed targets despite duplicate labels" {
+    let s = Shell { graph:true,mode:.Boundaries,controls:GraphControls { listing:true },entries:EntryListing { boundary:true } }
+    let scene = ui.Scene.open<ShellMsg>(1024,1100.0,720.0)
+    let sh = ui.Window.headless(.Light)
+    entry_index(mut s.entries,example_boundaries(),1100.0,1.5)
+    assert s.entries.tops[1] == 402.0 && s.entries.tops[2] == 804.0
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_example_boundaries)
+    place_entries(mut s,mut scene)
+    let list = entry_scroll_id()
+    let gateway = list.child("open-gateway")
+    let last = list.child("open-layer-39")
+    assert scene.rect_of(last).is_none() && scene.rect_of(gateway.child("omitted")).is_some()
+    assert scene.a11y.speak(gateway).contains("Open boundary Orders · 8 members")
+    scene.input_with(mut s,.Activate { id:gateway },draw_example_boundaries,on_shell)
+    assert s.actions[s.actions.len()-1] is .Connection(.Open(.Gateway(id))) && id.project == ":orders"
+    let .Some(span) = scene.scroll_range_of(list) else { assert false; return }
+    assert scene.set_host_scroll(list,span.most,.Settled,scene.now_ns)
+    place_entries(mut s,mut scene)
+    assert s.actions[s.actions.len()-1] is .Connection(.Visible(first,count,point)) && first > 30 && first+count == 40 && point.y > 0.0
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_example_boundaries)
+    scene.input_with(mut s,.Activate { id:last },draw_example_boundaries,on_shell)
+    assert s.actions[s.actions.len()-1] is .Connection(.Open(.Architecture(key))) && key == "group-39"
+    let n = s.actions.len()
+    let cmds = ui.Cmds.new<ShellMsg>()
+    on_entry(mut s,.Open(0,.Entry("stale",[])),mut cmds)
+    on_entry(mut s,.Open(1,.Architecture("stale")),mut cmds)
+    assert s.actions.len() == n
 }

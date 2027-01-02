@@ -127,7 +127,7 @@ priv fn probe_shell(path:str,fonts:str,width:u64,height:u64,dark:bool,scale:u64)
 
 // Drive the production host inbox and mounted hit targets without an NSWindow.
 // Each journey owns its event queue, focus and camera.
-priv fn verify_offscreen(fonts:str,journey:str) -> u8 needs { ui.WindowHost } {
+priv fn verify_offscreen(fonts:str,journey:str,output:str) -> u8 needs { ui.WindowHost } {
     let size = ui.Size { w:1420.0,h:900.0 }
     let sh = ui.Window.open(size.w,size.h,"CodeCallNavigator",.Light,.Headless { scale:.Retina2x })
     if !sh.is_open() { return 50 }
@@ -138,6 +138,9 @@ priv fn verify_offscreen(fonts:str,journey:str) -> u8 needs { ui.WindowHost } {
     defer free_icons(mut sh,s.icons)
     if journey == "project" { return verify_project(mut sh,size,s.icons) }
     if journey == "lookup" { return verify_native_lookup(mut sh,size,s.icons) }
+    if journey == "boundary_styles" { return verify_boundary_styles(mut sh,size,s.icons) }
+    if journey == "boundary_navigation" { return verify_boundary_navigation(mut sh,size,s.icons) }
+    if journey == "boundaries" { return verify_boundaries(mut sh,size,s.icons,output) }
     if journey == "entries" { return verify_native_entries(mut sh,size.w,size.h) }
     let desk = ccn_desktop.desktop()
     let metrics = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 52

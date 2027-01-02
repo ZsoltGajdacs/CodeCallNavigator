@@ -1,17 +1,17 @@
 namespace ccn_ui
 
 @derive(Copy, Eq)
-priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, Activity, Within, Grouping }
+priv enum Popup { None, Project, Builds, Search, Filters, Mode, Depth, BoundaryStyle, Activity, Within, Grouping }
 
 priv enum ShellMsg {
-    Entry(EntryMsg), OpenEntry(u64,str),
+    Entry(EntryMsg), OpenEntry(u64,str), Boundary(u64,ccn_desktop.ConnectionAction),
     Explorer(ExplorerMsg), Inspect(InspectorMsg), Lookup(SearchMsg),
     Grouping, ExpandGroup, Endpoint(bool), FindPath, RetryLayout,
     GraphEvent(ui.InputEvent), GraphMethod(u32), Within(WithinSummary),
     Refresh(ccn_desktop.RefreshAction), CopyFreshness, SelectDiagnostic(u64), CopyEntry,
     Retry, CopyDiagnostics, Picker(PickerMsg), Toggle(bool), Drag(bool,ui.DragEvent), Reset(bool), RefreshFiles,
     Project, Back, Forward, Overview, Compare, Collapse, Search, Filters,
-    Activity, Fit, Zoom(bool), Depth, Mode, Direction(bool), Dismiss,
+    Activity, Fit, Zoom(bool), Depth, Mode, BoundaryStyle, Direction(bool), Dismiss,
     Analysis, FocusSelected, Restore, Edit(ui.FieldChange), GraphMenu(SelectAction), NextPage, Listing(bool), FilterGraph(GraphFilter)
 }
 
@@ -109,7 +109,7 @@ priv fn sync_shell(mut s:Shell, v:ccn_desktop.Prepared) {
     s.project_nav = project_navigation(v)
     sync_entries(mut s,v)
     sync_route(mut s,v)
-    let zoom = if entry_active(s) { v.navigation.entries.zoom } else { v.camera.zoom }
+    let zoom = if entry_active(s) { listing_navigation(s,v).zoom } else { v.camera.zoom }
     s.zoom = (zoom*100.0+0.5).to_u32()
     s.phase = if v.progress is .Some(progress) { progress.message.clone() } else { "" }
     if v.freshness.manual_pending { s.phase = s.activity.detail.clone() }
@@ -181,6 +181,12 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
     if !(msg is .GraphEvent(_)) { graph_interrupt(mut s,true) }
     match msg {
         .Entry(event) => on_entry(mut s,event.clone(),mut cmds)
+        .Boundary(epoch,command) => {
+            if s.mode == .Boundaries && s.epoch == epoch && !listing_controls(s) {
+                s.actions.push(.Connection(command.clone()))
+                cmds.focus(explorer_graph_id())
+            }
+        }
         .OpenEntry(epoch,symbol) => {
             if epoch == s.epoch && s.mode == .EntryPoints && !s.controls.focused && !s.controls.listing {
                 s.actions.push(.Connection(.Open(.Entry(symbol.clone(),[]))))
@@ -261,6 +267,7 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
         .Filters => s.popup = .Filters
         .Activity => s.popup = .Activity
         .Mode => graph_menu(mut s,.Mode,mut cmds)
+        .BoundaryStyle => graph_menu(mut s,.BoundaryStyle,mut cmds)
         .Depth => graph_menu(mut s,.Depth,mut cmds)
         .Search => on_search(mut s,.Open,mut cmds)
         .Lookup(event) => on_search(mut s,event.clone(),mut cmds)
@@ -272,7 +279,11 @@ priv fn on_shell(mut s:Shell,move msg:ShellMsg,move cmds:ui.Cmds<ShellMsg>) -> u
             if s.popup == .Project || s.popup == .Builds { on_picker(mut s,.Dismiss,mut cmds) }
             else if s.popup == .Search { on_search(mut s,.Close,mut cmds) }
             else if s.popup != .None { s.popup = .None; cmds.focus(s.return_focus) }
-            else { graph_overview(mut s) }
+            else if s.mode == .Boundaries && !listing_controls(s) && s.controls.boundary.tracing {
+                s.actions.push(.Connection(.Trace(.None)))
+            } else if s.mode == .Boundaries && !listing_controls(s) && s.controls.boundary.bundle is .Some(key) {
+                s.actions.push(.Connection(.Bundle(key.clone())))
+            } else { graph_overview(mut s) }
         }
     }
     cmds

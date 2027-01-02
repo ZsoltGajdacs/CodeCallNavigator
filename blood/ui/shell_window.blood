@@ -94,7 +94,7 @@ priv fn run_shell(fonts:str,pump:(mut ccn_desktop.Desktop) -> ()) -> u8 needs { 
         let old_inspector = s.inspector
         let was_restoring = s.restoring
         pump(mut desk)
-        if desk.version() != s.revision || frame.width != size.w.to_f64() || frame.height != size.h.to_f64() || ratio != scale {
+        if desk.version() != s.revision || boundary_panel_pending(s) || frame.width != size.w.to_f64() || frame.height != size.h.to_f64() || ratio != scale {
             frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:ratio.to_f64(),now_ms:s.now_ms }
             let next = ccn_desktop.republish(desk,frame,text,view)
             next.with({ v => sync_shell(mut s,v) })

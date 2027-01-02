@@ -65,3 +65,179 @@ test "entry preview anchors and shell and slice placements preserve ownership" {
         assert canvas.geometry.links.len() == 4 && canvas.geometry.routes.len() == 2
     }
 }
+
+// Hold endpoint positions constant to isolate routing from placement. Each
+// trunk represents one direct and one possible relationship for the pair.
+priv fn crossing_grid() -> ConnectionGeometry fails { ClientError } {
+    let canvas = ConnectionCanvas { overview:true }
+    let g = ConnectionGeometry {}
+    let owners = Vec.new<u64>()
+    for vertical in [false,true] {
+        for lane in [200.0f64,400.0,600.0] {
+            let source = owners.len()
+            for end in [0.0f64,800.0] {
+                let id = owners.len()
+                let bounds = Rect { x:if vertical { lane } else { end },y:if vertical { end } else { lane },
+                    width:100.0,height:100.0 }
+                owners.push(id)
+                g.cards.push(bounds)
+                g.endpoints.push(MapEndpoint { key:"endpoint-$id",name:"Node $id",card:.Some(id),bounds })
+            }
+            for resolution in [SavedResolution.Direct,SavedResolution.Possible] {
+                canvas.projection.edges.push(Connector { source,target:source+1,resolution,count:1 })
+            }
+        }
+    }
+    map_crossings(canvas.projection.edges,owners,mut g)?
+    map_routes(canvas,owners,mut g,1.0)
+    g
+}
+
+test "expanded crossing grid keeps six direct trunks and clears competing labels on zoom" {
+    let g = crossing_grid()?
+    assert g.routes.len() == 6 && g.links.len() == 12
+    let visible = Vec.new<Rect>()
+    let crossings = 0u64
+    for i in 0..g.routes.len() {
+        let route = g.routes[i]
+        assert route.points.len() == 4 && map_length(route.points) == 700.0
+        if route.visible {
+            let label = map_label_bounds(route,1.0)
+            for endpoint in g.endpoints { assert !map_overlap(label,endpoint.bounds) }
+            for other in visible { assert !map_overlap(label,other) }
+            visible.push(label)
+        }
+        if i >= 3 { continue }
+        for j in 3u64..6 {
+            let other = g.routes[j].points
+            let x = other[0].x
+            let y = route.points[0].y
+            if x > route.points[0].x && x < route.points[3].x && y > other[0].y && y < other[3].y {
+                crossings += 1
+            }
+        }
+    }
+    assert crossings == 9 && visible.len() == 5
+    let desk = desktop()
+    desk.canvas.scene.overview = true
+    desk.connection = .Some(ConnectionPage { canvas:ConnectionCanvas { overview:true,geometry:move g } })
+    desk.camera.zoom = 0.3
+    refresh_labels(mut desk)
+    let .Some(page) = desk.connection else { assert false; return }
+    for route in page.canvas.geometry.routes { assert !route.visible }
+    desk.camera.zoom = 1.0
+    refresh_labels(mut desk)
+    assert desk.connection is .Some(restored) && restored.canvas.geometry.routes[0].visible
+}
+
+test "expanded obstructed trunk uses the nearest clear perimeter with eight units of clearance" {
+    let a = Rect { x:0.0,y:0.0,width:100.0,height:80.0 }
+    let b = Rect { x:400.0,y:0.0,width:100.0,height:80.0 }
+    let middle = Rect { x:220.0,y:0.0,width:60.0,height:80.0 }
+    let line = map_wire(a,b,MapSlots {},MapSlots {},[a,middle,b],false)
+    assert map_length(line) == 396.0
+    for i in 1..line.len() { assert map_clear(line[i-1],line[i],[middle]) }
+}
+
+test "dense expanded regions preserve all members and isolated cards across fit and detail" {
+    let canvas = ConnectionCanvas { overview:true }
+    for i in 0u64..10 { canvas.projection.nodes.push(Card { key:"node-$i",label:"Node $i" }) }
+    for i in 0u64..4 {
+        canvas.areas.push(Area { key:"group-$i",label:"Group $i",members:[i*2,i*2+1] })
+        for j in 0u64..4 {
+            if i == j { continue }
+            for k in 0u64..2 { canvas.projection.edges.push(Connector { source:i*2+k,target:j*2,count:1 }) }
+        }
+    }
+    arrange_connection(mut canvas,.None,1,0.3)?
+    let fit = canvas.geometry.clone()
+    assert fit.routes.len() == 12 && fit.endpoints.len() == 6 && fit.links.len() == 24
+    arrange_connection(mut canvas,.None,1,1.5)?
+    for i in 0..fit.cards.len() {
+        let a = fit.cards[i]
+        let b = canvas.geometry.cards[i]
+        assert a.x == b.x && a.y == b.y
+        for j in 0..i { assert !map_overlap(a,fit.cards[j]) }
+    }
+    for i in 0..fit.routes.len() {
+        let route = fit.routes[i]
+        let detail = canvas.geometry.routes[i]
+        assert !route.visible && route.points.len() == detail.points.len()
+        for j in 0..route.points.len() { assert map_distance(route.points[j],detail.points[j]) == 0.0 }
+    }
+    canvas.areas.clear()
+    arrange_connection(mut canvas,.None,1,1.0)?
+    assert canvas.geometry.endpoints.len() == 10 && canvas.geometry.routes.len() == 24
+}
+
+// Same group ownership, edge order and resolutions as graph() in
+// src/projection/boundary_overview/tests.rs. Compare the shared contract
+// across both placement experiments without depending on the Rust binary.
+priv fn expanded_reference() -> ConnectionCanvas {
+    let canvas = ConnectionCanvas { overview:true,areas:[
+        Area { key:"desktop",label:"Desktop",members:[0,1] },
+        Area { key:"engine",label:"Engine",members:[2] },
+        Area { key:"core",label:"Core",members:[3] }] }
+    for name in ["Desktop","Workspace","Engine","Core","Mcp"] {
+        canvas.projection.nodes.push(Card { key:name.clone(),label:name.clone() })
+    }
+    for (source,target,direct) in [(0u64,1u64,true),(0u64,3u64,true),(1u64,3u64,false),
+        (2u64,3u64,true),(4u64,2u64,false),(3u64,0u64,false)] {
+        canvas.projection.edges.push(Connector { source,target,count:1,snapshot_edges:[42],
+            resolution:if direct { .Direct } else { .Possible } })
+    }
+    canvas
+}
+
+test "expanded invocation keeps the Rust reference crossings and separates a reciprocal link and an isolated class" {
+    let canvas = expanded_reference()
+    canvas.projection.nodes.push(Card { key:"Isolated",label:"Isolated" })
+    arrange_connection(mut canvas,.None,1,1.0)?
+    let g = canvas.geometry
+    assert g.cards.len() == 6 && g.endpoints.len() == 5 && g.routes.len() == 4
+    assert g.cards[5].width >= 248.0 && g.cards[5].height >= 84.0
+    assert g.cards[1].x > g.cards[0].x
+    let ids = Vec.new<u64>()
+    for route in g.routes {
+        for id in route.edges { ids.push(id) }
+        assert route.points.len() >= 4 && (route.points.len()-1)%3 == 0
+        if route.edges.contains(1) { assert route.edges == [1,2] && route.pairs.len() == 2 }
+        if route.edges.contains(5) { assert route.edges == [5] && !route.direct }
+    }
+    ids.sort_by { a,b => a.cmp(b) }
+    assert ids == [1u64,2,3,4,5]
+    for i in 0..g.links.len() {
+        assert g.links[i].len() >= 4 && (g.links[i].len()-1)%3 == 0
+        assert canvas.projection.edges[i].snapshot_edges == [42u32]
+    }
+}
+
+// Reuse the dense_regions_use_free_positions_with_bounded_crossing_clearance
+// case. This catches layout changes caused by raw call multiplicity.
+test "six hundred additional members stay disjoint when two thousand duplicate calls join a crossing" {
+    let canvas = expanded_reference()
+    for i in 0u64..600 {
+        canvas.areas[0].members.push(canvas.projection.nodes.len())
+        canvas.projection.nodes.push(Card { key:"member-$i",label:"member-$i" })
+    }
+    arrange_connection(mut canvas,.None,1,1.0)?
+    let before = std.mem.replace(mut canvas.geometry,ConnectionGeometry {})
+    for i in 0u64..2000 {
+        canvas.projection.edges.push(Connector { source:0,target:3,resolution:.Possible,count:1 })
+    }
+    arrange_connection(mut canvas,.None,1,1.0)?
+    let after = canvas.geometry
+    assert after.cards.len() == 605 && after.routes.len() == 4 && after.links.len() == 2006
+    assert before.width == after.width && before.height == after.height
+    for i in 0..after.cards.len() {
+        let r = after.cards[i]
+        assert before.cards[i].x == r.x && before.cards[i].y == r.y
+        for j in 0..i { assert !map_overlap(r,after.cards[j]) }
+    }
+    for item in after.endpoints {
+        if item.key == "desktop" {
+            let ratio = item.bounds.width/item.bounds.height
+            assert ratio > 0.8 && ratio < 2.3
+        }
+    }
+}

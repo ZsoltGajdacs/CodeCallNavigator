@@ -50,7 +50,9 @@ priv fn graph_viewport(s:Shell,bounds:ui.Rect,scale:u64) -> ccn_desktop.Viewport
     let wide = bounds.w >= 1440.0
     let height = controls_height(wide,shell_wrap(s,bounds.w))
     let bottom = SPACE+if wide { 61.0 } else { height }
-    ccn_desktop.Viewport { width:bounds.w.to_f64(),height:bounds.h.to_f64(),scale:scale.to_f64(),bottom:bottom.to_f64() }
+    let top = std.f32.min(boundary_header_height(s,bounds.w),ui.nonneg_f32(bounds.h-1.0))
+    ccn_desktop.Viewport { width:bounds.w.to_f64(),height:(bounds.h-top).to_f64(),inset_y:top.to_f64(),
+        scale:scale.to_f64(),bottom:bottom.to_f64() }
 }
 
 priv fn update_drawing(mut d:GraphDrawing,backend:GraphBackend,v:ccn_desktop.Prepared,
@@ -90,6 +92,10 @@ priv fn draw_live(s:Shell,mut v:ui.View<ShellMsg>,reader:std.sync.Shared<ccn_des
         reader.with({ frame => frame.visible.with({ scene =>
             graph_layer(mut canvas,p,d.backend,scene,frame.paint_offset,size,d.styles,{ mut layer =>
                 frame.graph.with({ g => frame.world.with({ w =>
+                    if g.connection is .Some(page) && frame.location.mode == .Boundaries && page.canvas.overview {
+                        boundary_marks(mut layer,p,frame,page.canvas,w,scene,g.emphasis)
+                        if page.canvas.template == .CallMap { return }
+                    }
                     graph_nodes(mut layer,p,frame,g,w,scene.cards)
                 }) })
             })

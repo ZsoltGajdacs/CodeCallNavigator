@@ -1,0 +1,133 @@
+namespace ccn_ui
+
+// Only a mounted scene can prove that the published area receives a real
+// activation through the clipped graph layer and routes it to the desktop.
+priv fn verify_boundaries(mut sh:ui.Window,size:ui.Size,icons:ShellIcons,output:str) -> u8 needs { ui.WindowHost } {
+    let metrics = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 180
+    let s = Shell { icons }
+    let scene = ui.Scene.new<ShellMsg>(size.w,size.h)
+    let scale = if sh.pixel_size().w.to_f32() > 1.5*size.w { 2u64 } else { 1u64 }
+    let frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:scale.to_f64(),now_ms:0 }
+    let desk = ccn_desktop.native_boundary_desktop() ?? return 181
+    let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(frame.width)))
+    let initial = ccn_desktop.publish(desk,frame,metrics)
+    initial.with({ v => sync_shell(mut s,v) })
+    ccn_desktop.release_view(move initial)
+    let bounds = graph_bounds(s,size.w,size.h)
+    let viewport = graph_viewport(s,bounds,scale)
+    for (name,variant,fit,count) in [("legacy-fit","legacy",true,6u64),("legacy-detail","legacy",false,6u64),
+        ("compact-fit","compact",true,5u64),("compact-detail","compact",false,5u64),
+        ("standalone-fit","standalone",true,7u64),("standalone-detail","standalone",false,7u64),
+        ("expanded-fit","expanded",true,7u64),("expanded-detail","expanded",false,7u64)] {
+        if !ccn_desktop.native_boundary_map(mut desk,viewport,variant,fit) { return 182 }
+        let capture = ccn_desktop.publish(desk,frame,metrics)
+        defer ccn_desktop.release_view(move capture)
+        if fit && capture.with({ v => v.visible.with({ visible => visible.cards.len() }) }) != count { return 188 }
+        capture.with({ v =>
+            sync_shell(mut s,v)
+            let _ = update_drawing(mut s.drawing,.Standard,v,bounds,false)
+        })
+        scene.invalidate()
+        let rendered = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,capture) })
+        let _ = sh.present_offscreen(mut scene,rendered,false)
+        if !sh.screenshot("$output/boundary-$name.png") { return 187 }
+    }
+    let journey = boundary_gestures(mut sh,mut scene,mut s,mut desk,frame,metrics,bounds,viewport,output)
+    if journey != 0 { return journey }
+    let reader = ccn_desktop.publish(desk,frame,metrics)
+    defer ccn_desktop.release_view(move reader)
+    reader.with({ v =>
+        sync_shell(mut s,v)
+        let _ = update_drawing(mut s.drawing,.Standard,v,bounds,false)
+    })
+    scene.invalidate()
+    let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,reader) })
+    reader.with({ v => graph_exclusions(mut s,scene,v) })
+    let _ = sh.present_offscreen(mut scene,kind,false)
+    let layer = canvas_id().child("canvas-workspace").child("graph-canvas").child("graph").child("cards")
+    let button = layer.child("boundary-0").child("open")
+    let r = scene.rect_of(button) ?? return 183
+    if r.w <= 0.0 || r.h <= 0.0 || r.y < bounds.y+boundary_header_height(s,bounds.w) ||
+        r.y+r.h > bounds.y+bounds.h || reader.with({ v => v.camera.zoom }) != 1.0 { return 184 }
+    let x = r.x+r.w*0.5
+    let y = r.y+r.h*0.5
+    if !boundary_pointer(sh,x,y,0.0,0.0) ||
+        !boundary_receive(mut sh,mut scene,mut s,reader) { return 189 }
+    apply_shell(mut s,mut desk)
+    let next = ccn_desktop.publish(desk,frame,metrics)
+    defer ccn_desktop.release_view(move next)
+    if !next.with({ v => v.navigation.boundary_gateway is .Some(gateway) && gateway.container == "Access" }) { return 185 }
+    0
+}
+
+priv fn boundary_pointer(sh:ui.Window,x:f32,y:f32,dx:f32,dy:f32) -> bool needs { ui.WindowHost } {
+    let a = (x*16.0).to_i32()
+    let b = (y*16.0).to_i32()
+    let end_x = a+(dx*16.0).to_i32()
+    let end_y = b+(dy*16.0).to_i32()
+    if !sh.post_event(ui.engine.EV_MOVE,0,a,b) || !sh.post_event(ui.engine.EV_DOWN,0,a,b) { return false }
+    if (dx != 0.0 || dy != 0.0) && !sh.post_event(ui.engine.EV_MOVE,0,end_x,end_y) { return false }
+    sh.post_event(ui.engine.EV_UP,0,end_x,end_y)
+}
+
+priv fn boundary_receive(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,
+    view:std.sync.Shared<ccn_desktop.Prepared>) -> bool needs { ui.WindowHost } {
+    let events = std.buf.filled<ui.engine.HostEvent>(32,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,32)
+    sh.poll_inputs_with(16,mut ev,mut scene,mut s,ui.OutlineText {},
+        { state,mut v => draw_live(state,mut v,view) },on_shell)
+}
+
+// Press and drag from the same class. The desktop must pan without tracing,
+// then anchor the clicked class and restore the panned camera on Escape.
+priv fn boundary_gestures(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,mut desk:ccn_desktop.Desktop,
+    frame:ccn_desktop.Frame,metrics:ccn_desktop.TextMetrics,bounds:ui.Rect,viewport:ccn_desktop.Viewport,
+    output:str) -> u8 needs { ui.WindowHost } {
+    let saved = ccn_desktop.Camera {}
+    let anchor = ui.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
+    for step in 0u64..4u64 {
+        if step >= 2 && !ccn_desktop.native_boundary_map(mut desk,viewport,"resume",false) { return 190 }
+        let view = ccn_desktop.publish(desk,frame,metrics)
+        defer ccn_desktop.release_view(move view)
+        view.with({ v =>
+            sync_shell(mut s,v)
+            let _ = update_drawing(mut s.drawing,.Standard,v,bounds,false)
+        })
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,view) })
+        view.with({ v => graph_exclusions(mut s,scene,v) })
+        let _ = sh.present_offscreen(mut scene,kind,false)
+        let cam = view.with({ v => v.camera })
+        let target:Option<ui.Rect> = .None
+        view.with({ v => v.graph.with({ g =>
+            if g.connection is .Some(page) && !page.canvas.areas.is_empty() {
+                let i = page.canvas.areas[0].members[0]
+                target = .Some(graph_rect(cam,page.canvas.geometry.cards[i]))
+            }
+        }) })
+        let at = target ?? return 191
+        if s.controls.boundary.tracing != (step == 2) { return 192+step.to_u8() }
+        if step == 0 { saved = cam }
+        if step == 1 {
+            if cam.x != saved.x+24.0 || cam.y != saved.y+12.0 || cam.zoom != saved.zoom { return 196 }
+            saved = cam
+            anchor = at
+            if !sh.screenshot("$output/boundary-drag.png") { return 197 }
+        }
+        if step == 2 {
+            if std.f32.abs(at.x-anchor.x) > 0.1 || std.f32.abs(at.y-anchor.y) > 0.1 { return 198 }
+            if !sh.screenshot("$output/boundary-trace.png") { return 199 }
+            if !sh.post_event(ui.engine.EV_KEY,0,ui.engine.HOST_KEY_ESCAPE,0) { return 200 }
+        } else if step == 3 {
+            if cam.x != saved.x || cam.y != saved.y || cam.zoom != saved.zoom { return 201 }
+            return 0
+        } else {
+            let x = bounds.x+at.x+at.w*0.5
+            let y = bounds.y+at.y+at.h*0.5
+            if !boundary_pointer(sh,x,y,if step == 0 { 24.0 } else { 0.0 },if step == 0 { 12.0 } else { 0.0 }) { return 202 }
+        }
+        if !boundary_receive(mut sh,mut scene,mut s,view) { return 203 }
+        apply_shell(mut s,mut desk)
+    }
+    204
+}

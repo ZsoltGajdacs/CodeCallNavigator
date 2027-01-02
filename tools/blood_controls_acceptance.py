@@ -3,7 +3,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from blood_controls_desktop_acceptance import ASSETS, CACHE, JOURNEYS, PROBE, require_probe
+from blood_controls_desktop_acceptance import ASSETS, BOUNDARY_CHECKS, CACHE, JOURNEYS, PROBE, require_probe
 
 
 def check_captures():
@@ -33,6 +33,23 @@ def check_image(image, width, height):
 if __name__ == '__main__':
     require_probe()
     check_captures()
-    for mode in ('keys', *JOURNEYS):
+    failures = []
+    for mode in ('keys', *JOURNEYS, *BOUNDARY_CHECKS):
         print(f'Blood headless: {mode}', flush=True)
-        subprocess.run([PROBE, mode, ASSETS], check=True, timeout=45)
+        result = subprocess.run([PROBE, mode, ASSETS, CACHE], timeout=45)
+        if result.returncode:
+            failures.append(f'{mode} exited with {result.returncode}')
+            continue
+        if mode == 'boundaries':
+            frames = set()
+            names = [f'{variant}-{zoom}' for variant in ('expanded', 'compact', 'legacy', 'standalone')
+                     for zoom in ('fit', 'detail')]
+            names.extend(('drag', 'trace'))
+            for name in names:
+                capture = CACHE / f'boundary-{name}.png'
+                check_image(capture, 2840, 1800)
+                frames.add(capture.read_bytes())
+            if len(frames) != len(names):
+                raise ValueError('Boundary template or zoom reused an earlier frame')
+    if failures:
+        raise SystemExit('\n'.join(failures))

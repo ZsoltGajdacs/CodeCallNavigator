@@ -1,6 +1,7 @@
 namespace ccn_desktop
 
 pub struct ArchitectureReport {
+    choices: Vec<SavedStyle> = [.Calls]
     auto_available: bool = false
     styles_available: bool = false
     selected: Option<SavedStyle> = .None

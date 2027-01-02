@@ -60,9 +60,7 @@ priv fn graph_nodes(mut v:ui.View<ShellMsg>,p:Palette,f:ccn_desktop.Prepared,g:c
             let opacity = alpha*g.emphasis.card_opacity(i)
             let selected = i < g.emphasis.anchors.len() && g.emphasis.anchors[i]
             let hover = f.hover == .Some(.Card(i))
-            if g.connection is .Some(page) && page.canvas.template == .CallMap {
-                let _ = paint_graph_card(mut v,p,at,z,w.labels[i],"",CardPaint { selected,cyclic:false,entry:false,hover,opacity })
-            } else if i < project.nodes.len() {
+            if i < project.nodes.len() {
                 let card = project.nodes[i]
                 let entry = card.application_start || card.entry_root || card.gateway.is_some() || card.architecture_entry
                 let detail = ccn_desktop.card_detail(card)
@@ -87,13 +85,14 @@ priv fn graph_exclusions(mut s:Shell,scene:ui.Scene<ShellMsg>,f:ccn_desktop.Prep
     s.gesture.blocked.clear()
     if !s.graph { return }
     let floating = shell_floating_id(canvas_id())
-    for id in [floating.child("footer-slot").child("floating-graph-controls"),floating.child("activity-slot").child("status-bar")] {
+    for id in [boundary_header_id(),floating.child("footer-slot").child("floating-graph-controls"),floating.child("activity-slot").child("status-bar")] {
         if scene.rect_of(id) is .Some(r) { s.gesture.blocked.push(r) }
     }
     let layer = canvas_id().child("canvas-workspace").child("graph-canvas").child("graph").child("cards")
     f.graph.with({ g => graph_projection(g,{ project =>
         f.visible.with({ visible =>
             for i in visible.cards {
+                if g.connection is .Some(page) && page.canvas.template == .CallMap { continue }
                 if i >= project.nodes.len() { continue }
                 if !project.nodes[i].within.is_empty() && scene.rect_of(within_id(layer,i)) is .Some(badge) {
                     s.gesture.blocked.push(badge)

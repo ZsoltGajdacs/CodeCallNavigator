@@ -19,26 +19,30 @@ priv fn project_navigation(f:ccn_desktop.Prepared) -> ProjectNavigation {
     let nav = f.navigation
     let state = ProjectNavigation { level:f.grouping,start:nav.path_from.clone(),end:nav.path_to.clone(),
         start_label:f.start_label.clone(),end_label:f.end_label.clone() }
-    if f.location.mode == .EntryPoints {
+    if f.location.mode != .Project {
+        let entry = f.location.mode == .EntryPoints
+        let title = if entry { "Entry Points" } else { "Boundaries" }
+        let empty = if entry { "No recognized entry points to display." } else { "No boundaries to display for these filters." }
+        let detail = if entry { nav.entry_point.is_some() || !nav.entries.listing }
+            else { nav.boundary_gateway.is_some() || nav.architecture_group.is_some() || !nav.boundaries.listing }
         if f.projection_error is .Some(error) {
             state.retry = true
-            state.title = "Entry Points unavailable"
+            state.title = "$title unavailable"
             state.message = error.message.clone()
-        } else if nav.entry_point.is_some() || !nav.entries.listing {
+        } else if detail {
             state.empty = f.world.with({ w => w.geometry.cards.is_empty() })
             if state.empty {
-                state.title = if f.pending { "Preparing entry points…" } else { "Entry Points" }
+                state.title = if f.pending { "Preparing $title…" } else { title.clone() }
                 if !f.pending {
                     state.message = f.graph.with({ g =>
                         if g.connection is .Some(page) && !page.message.is_empty() { page.message.clone() }
-                        else { "No recognized entry points to display." }
+                        else { empty.clone() }
                     })
                 }
             }
         }
         return state
     }
-    if f.location.mode != .Project { return state }
     state.empty = f.world.with({ w => w.geometry.cards.is_empty() })
     if f.pending {
         state.title = "Preparing graph view…"

@@ -1,0 +1,87 @@
+namespace ccn_ui
+
+// Mount the menu and disclosure because a valid core report alone cannot
+// prove which style a row dispatches or which evidence the inspector exposes.
+priv fn verify_boundary_styles(mut sh:ui.Window,size:ui.Size,icons:ShellIcons) -> u8 needs { ui.WindowHost } {
+    let metrics = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 190
+    let s = Shell { icons }
+    let scene = ui.Scene.new<ShellMsg>(size.w,size.h)
+    let scale = if sh.pixel_size().w.to_f32() > 1.5*size.w { 2u64 } else { 1u64 }
+    let frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:scale.to_f64(),now_ms:0 }
+    let desk = ccn_desktop.style_probe_desktop() ?? return 191
+    let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(frame.width)))
+    let initial = ccn_desktop.publish(desk,frame,metrics)
+    initial.with({ v => sync_shell(mut s,v) })
+    ccn_desktop.release_view(move initial)
+    let bounds = graph_bounds(s,size.w,size.h)
+    let viewport = graph_viewport(s,bounds,scale)
+    let inspector = split_id().child("panes").child("inspector").child("inspector-scroll")
+    let styles:Vec<ccn_desktop.SavedStyle> = [.Auto,.Calls,.Hexagonal,.CleanOnion,.Layered,.VerticalSlice,
+        .BoundedContext,.ModularMonolith,.BuildModules,.FunctionalCoreImperativeShell]
+    for step in 1u64..12u64 {
+        let style = styles[step%10]
+        if !ccn_desktop.style_probe_map(mut desk,viewport) { return 200+step.to_u8() }
+        let reader = ccn_desktop.publish(desk,frame,metrics)
+        defer ccn_desktop.release_view(move reader)
+        reader.with({ v =>
+            sync_shell(mut s,v)
+            let _ = update_drawing(mut s.drawing,.Standard,v,bounds,false)
+        })
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,reader) })
+        let _ = sh.present_offscreen(mut scene,kind,false)
+        let trigger = popup_trigger(.BoundaryStyle)
+        if scene.rect_of(trigger).is_none() || s.controls.boundary.style != style ||
+            s.controls.boundary.choices != styles { return 212 }
+        if style == .Auto {
+            let message = s.controls.boundary.message
+            if !message.contains("Multiple architecture styles") || !message.contains("Showing call boundaries") ||
+                !s.inspection.boundary.message.contains(message) { return 213 }
+            if !reader.with({ v => v.graph.with({ g =>
+                g.connection is .Some(page) && page.canvas.standalone_supported && page.canvas.projection.nodes.len() == 9
+            }) }) { return 214 }
+        } else if style != .Calls {
+            if !reader.with({ v => v.graph.with({ g =>
+                g.connection is .Some(page) && page.architecture is .Some(report) && report.selected == .Some(style)
+            }) }) || s.inspection.boundary.fact_count == 0 { return 215 }
+        }
+        if style == .FunctionalCoreImperativeShell {
+            let id = inspector.child("architecture-evidence")
+            scene.input_with(mut s,.Activate { id },{ state,mut v => draw_live(state,mut v,reader) },on_shell)
+            if !boundary_panel_pending(s) { return 216 }
+            reader.with({ v => sync_shell(mut s,v) })
+            scene.invalidate()
+            let detail = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,reader) })
+            let _ = sh.present_offscreen(mut scene,detail,false)
+            let found = false
+            for i in 0..s.inspection.boundary.facts.len() {
+                if s.inspection.boundary.facts[i].contains("Conflicts · services.OrderService → persistence.Store") &&
+                    scene.rect_of(inspector.child("architecture-fact-$i")).is_some() { found = true }
+            }
+            if !found { return 217 }
+        }
+        if step == 11 { break }
+        scene.input_with(mut s,.Activate { id:trigger },{ state,mut v => draw_live(state,mut v,reader) },on_shell)
+        place_popup(mut s,mut scene)
+        let popup = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,reader) })
+        let _ = sh.present_offscreen(mut scene,popup,false)
+        let index = (step+1)%10
+        let rows = select_rows(ui.key("root"))
+        let item = rows.index(index).child("item")
+        if s.popup != .BoundaryStyle || scene.rect_of(item).is_none() { return 218 }
+        // The menu scrolls. Move the actual highlight and reveal offscreen
+        // items before pressing Enter, including the wrap back to Auto.
+        for i in 0u64..(if index == 0 { 9u64 } else { 1u64 }) {
+            scene.input_with(mut s,.Key { key:if index == 0 { .Up } else { .Down } },{ state,mut v => draw_live(state,mut v,reader) },on_shell)
+            place_popup(mut s,mut scene)
+            scene.invalidate()
+            let moved = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,reader) })
+            let _ = sh.present_offscreen(mut scene,moved,false)
+        }
+        if scene.focused() != item { return 220+step.to_u8() }
+        scene.input_with(mut s,.Key { key:.Enter },{ state,mut v => draw_live(state,mut v,reader) },on_shell)
+        if s.popup != .None { return 219 }
+        apply_shell(mut s,mut desk)
+    }
+    0
+}

@@ -71,3 +71,30 @@ test "class trace rejects compact templates and cancelled geometry cannot replac
     assert !dispatch(mut desk,.Connection(.Trace(.Some("a"))))
     assert !dispatch(mut desk,.Connection(.Bundle("route-0")))
 }
+
+test "expanded lanes separate duplicate links at every zoom and collapse without new world geometry" {
+    let desk = desktop()
+    install_example(mut desk,job_context("/repo","lanes")?)?
+    assert dispatch(mut desk,.Navigate(.Boundaries))
+    install_trace_example(mut desk)?
+    let revision = desk.canvas.geometry_revision
+    let original = desk.canvas.index.routes[0].points.len()
+    assert connection_press(mut desk,.Edge(0))
+    assert desk.canvas.index.routes[0].points.len() == original+2
+    assert desk.canvas.index.routes[1].points.len() == original
+    assert desk.canvas.geometry_revision == revision && !desk.canvas.pending
+    let view = Viewport { width:500.0,height:500.0 }
+    let world = WorldGeometry { routes:[
+        [map_p(0.0,40.0),map_p(0.0,40.0),map_p(100.0,40.0),map_p(100.0,40.0)],
+        [map_p(0.0,40.0),map_p(0.0,40.0),map_p(100.0,40.0),map_p(100.0,40.0)]] }
+    let lanes = bundle_lanes(MapRoute { key:"pair",source:0,target:1,edges:[0,1],label:map_p(50.0,40.0) },2)
+    for zoom in [0.5f64,1.0,3.0] {
+        let camera = Camera { x:14.0,y:20.0,zoom }
+        let index = index_lanes(world,zoom,lanes)
+        let p = screen_point(camera,map_p(50.0,40.0))
+        assert scene_hit(index,world,camera,view,map_p(p.x,p.y-6.0)) == .Some(.Edge(0))
+        assert scene_hit(index,world,camera,view,map_p(p.x,p.y+6.0)) == .Some(.Edge(1))
+    }
+    assert dispatch(mut desk,.Connection(.Bundle("route-1")))
+    assert desk.canvas.index.routes[0].points.len() == original && desk.canvas.geometry_revision == revision
+}

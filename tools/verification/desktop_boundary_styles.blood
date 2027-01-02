@@ -1,0 +1,67 @@
+namespace ccn_desktop
+
+// Staged only for the mounted picker. Two controllers share one service,
+// while two unrelated features have their own handlers. Both signatures
+// are credible, so Auto must explain its fallback to the invocation map.
+pub fn style_probe_desktop() -> Option<Desktop> {
+    let data = ccn_core.GraphData {}
+    for name in ["web.AController","web.BController","services.OrderService","persistence.Store",
+        "features.place.PlaceEndpoint","features.place.PlaceHandler","features.get.GetEndpoint",
+        "features.get.GetHandler","other.Entry"] {
+        let end = name.rfind(".") ?? return .None
+        let folder = if name == "services.OrderService" { "core" } else { "shell" }
+        data.nodes.push(ccn_core.Node { id:name.clone(),label:name.clone(),container:name.clone(),language:"java",
+            file:"/sample/$folder/$name.java",build:"shop",project:"orders",r#namespace:name[..end].clone(),
+            visibility:.Some(.Public),container_visibility:.Some(.Public) })
+    }
+    for (source,target) in [(0u32,2u32),(1u32,2u32),(2u32,3u32),(4u32,5u32),(6u32,7u32)] {
+        data.edges.push(ccn_core.Edge { source,target,certainty:.Direct,count:1,provenance:"compiler" })
+    }
+    data.entry_points = .Some(ccn_core.EntryPoints { application_starts:["web.AController","web.BController","other.Entry"] })
+    let graph = ccn_core.graph_index(move data) ?? return .None
+    let descriptor = descriptor_for("/sample",[],.Some(ccn_core.graph_digest("styles"))) ?? return .None
+    let desk = desktop()
+    if !begin_open(mut desk,descriptor.project) { return .None }
+    let loaded = Loaded { descriptor,inventory:navigation_inventory(graph),graph }
+    let ticket = desk.ticket
+    if !adopt(mut desk,ticket,move loaded) || !dispatch(mut desk,.Navigate(.Boundaries)) { return .None }
+    let _ = dispatch(mut desk,.Connection(.Listing(false)))
+    let _ = dispatch(mut desk,.Connection(.Style(.Calls)))
+    let _ = dispatch(mut desk,.Canvas(.Reduced(true)))
+    .Some(move desk)
+}
+
+// Exercise the core overview and the desktop wire shape without a subprocess.
+priv fn style_probe_page(graph:ccn_core.GraphIndex,style:SavedStyle) -> ConnectionPage fails { ClientError } {
+    let mode:ccn_core.Mode = if style == .Auto { .Auto } else { .Calls }
+    if arch_explicit(style) is .Some(explicit) { mode = .Explicit { style:explicit } }
+    let saved = ccn_core.SavedAnalysis { selected_sources:.Some(1),root:"/sample",
+        functional_core:.Some(ccn_core.parse_roles("version: 1\ncore: [core]\nshell: [shell]")) }
+    let result = ccn_core.evaluate_saved(graph,mode,ccn_core.Filter {},saved)
+    let wire = ccn_core.encode_style_overview(ccn_core.architecture_overview(result))
+    let report = std.json.decode<StyleOverview>(wire) ?? fail protocol("Style overview")
+    let summary = arch_summary(report,"",.None,report.evidence)?
+    summary.choices = architecture_choices(report.auto_available,["hexagonal","clean_onion","layered",
+        "vertical_slice","bounded_context","modular_monolith","build_modules","functional_core_imperative_shell"])
+    let canvas = if summary.selected is .Some(selected) {
+        arch_canvas(graph,report.groups,report.evidence,ArchDisplay { style:selected })?
+    } else {
+        let overview = ccn_core.invocation_overview(graph,.None,.None) ?? fail protocol("Call boundaries")
+        invocation_overview_canvas(graph,overview)?
+    }
+    canvas.overview = true
+    if !canvas.projection.nodes.is_empty() { arrange_connection(mut canvas,.None,1,1.0)? }
+    ConnectionPage { canvas,message:summary.message.clone(),architecture:.Some(move summary) }
+}
+
+pub fn style_probe_map(mut desk:Desktop,view:Viewport) -> bool {
+    let _ = dispatch(mut desk,.Canvas(.Viewport(view)))
+    let .Some(snapshot) = desk.loaded else { return false }
+    let page = style_probe_page(snapshot.graph,desk.navigation.boundary_style) ?? return false
+    let scene = boundary_scene(page.canvas) ?? return false
+    adopt_connections(mut desk,move page)
+    desk.auto_fit = true
+    install_scene(mut desk,move scene)
+    desk.revision += 1
+    true
+}

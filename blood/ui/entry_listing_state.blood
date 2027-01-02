@@ -1,8 +1,9 @@
 namespace ccn_ui
 
-priv enum EntryMsg { Open(u64,str), Pan(f32) }
+priv enum EntryMsg { Open(u64,ccn_desktop.ConnectionTarget), Pan(f32) }
 
 priv struct EntryListing {
+    boundary:bool = false
     epoch:u64 = 0
     width:f32 = 0.0
     zoom:f32 = 1.0
@@ -15,7 +16,11 @@ priv struct EntryListing {
     tops:Vec<f32> = []
 }
 
-priv fn entry_active(s:Shell) -> bool { s.mode == .EntryPoints && listing_controls(s) }
+priv fn entry_active(s:Shell) -> bool { listing_controls(s) }
+
+priv fn listing_navigation(s:Shell,v:ccn_desktop.Prepared) -> ccn_desktop.ConnectionView {
+    if s.mode == .Boundaries { v.navigation.boundaries.clone() } else { v.navigation.entries.clone() }
+}
 
 priv fn entry_scroll_id() -> ui.Id {
     canvas_id().child("canvas-workspace").child("graph-canvas").child("connection-overview").child("connection-overview-scroll")
@@ -39,10 +44,16 @@ priv fn entry_index(mut list:EntryListing,g:ccn_desktop.GraphView,width:f32,zoom
     list.x = std.f32.clamp(list.x,0.0,limit)
     list.tops.clear()
     let .Some(page) = g.connection else { return }
-    if !page.canvas.entry || page.canvas.overview || !page.canvas.projection.nodes.is_empty() { return }
+    if page.canvas.entry == list.boundary || page.canvas.overview || !page.canvas.projection.nodes.is_empty() { return }
     let top = 0.0f32
     list.tops.push(top)
     for row in page.rows {
+        // Reserve both captions even while a thumbnail is loading or failed.
+        if list.boundary {
+            top += 220.0*zoom+60.0+12.0
+            list.tops.push(top)
+            continue
+        }
         let h = row.preview_height.to_f32()
         let preview = if h > 0.0 { h*entry_scale(list.width,h,zoom) } else { 150.0*zoom }
         top += preview+12.0+if row.omitted { 24.0 } else { 0.0 }
@@ -68,13 +79,14 @@ priv fn sync_entries(mut s:Shell,v:ccn_desktop.Prepared) {
         return
     }
     if v.pending && s.entries.tops.is_empty() { return }
-    let nav = v.navigation.entries
+    let nav = listing_navigation(s,v)
+    let boundary = s.mode == .Boundaries
     let width = v.viewport.width.to_f32()
     let zoom = nav.zoom.to_f32()
     let offset = nav.offset ?? ccn_desktop.Point { x:0.0,y:0.0 }
-    if s.entries.epoch != v.epoch || s.entries.tops.is_empty() ||
+    if s.entries.boundary != boundary || s.entries.epoch != v.epoch || s.entries.tops.is_empty() ||
         s.entries.y != offset.y.to_f32() || s.entries.published_x != offset.x.to_f32() {
-        s.entries = EntryListing { epoch:v.epoch,x:offset.x.to_f32(),y:offset.y.to_f32(),published_x:offset.x.to_f32() }
+        s.entries = EntryListing { boundary,epoch:v.epoch,x:offset.x.to_f32(),y:offset.y.to_f32(),published_x:offset.x.to_f32() }
     }
     if s.entries.tops.is_empty() || !v.reused.graph || s.entries.zoom != zoom ||
         s.entries.width != std.f32.max(1.0,width-32.0) {
@@ -90,9 +102,11 @@ priv fn sync_entries(mut s:Shell,v:ccn_desktop.Prepared) {
 priv fn on_entry(mut s:Shell,event:EntryMsg,mut cmds:ui.Cmds<ShellMsg>) {
     if !entry_active(s) || s.project_nav.retry { return }
     match event {
-        .Open(epoch,symbol) => {
+        .Open(epoch,target) => {
             if s.epoch != epoch { return }
-            s.actions.push(.Connection(.Open(.Entry(symbol.clone(),[]))))
+            let entry = target is .Entry(_,_)
+            if entry != (s.mode == .EntryPoints) { return }
+            s.actions.push(.Connection(.Open(target.clone())))
             cmds.focus(explorer_graph_id())
         }
         .Pan(dx) => {

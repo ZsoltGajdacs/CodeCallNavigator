@@ -83,3 +83,46 @@ test "parallel relationships use snapshot offsets and expose all selected eviden
     }
     assert !s.clipboard.contains("Provenance: route") && s.actions.is_empty()
 }
+
+test "boundary report keeps fallback and conflict findings reachable in bounded pages" {
+    let report = ccn_desktop.ArchitectureReport { message:"Fallback to Calls" }
+    for i in 0u64..9u64 { report.details.push("Conflict · rule $i") }
+    let page = ccn_desktop.ConnectionPage { message:"Ambiguous",architecture:.Some(report) }
+    let s = Shell { mode:.Boundaries }
+    s.inspection.boundary = boundary_panel_page(page,BoundaryPanel {})
+    assert s.inspection.boundary.message == "Ambiguous\nFallback to Calls"
+    assert s.inspection.boundary.fact_count == 9 && s.inspection.boundary.facts.is_empty()
+    on_boundary_panel(mut s,.Evidence)
+    assert boundary_panel_pending(s)
+    let opened = boundary_panel_page(page,s.inspection.boundary)
+    assert opened.facts.len() == 8
+    s.inspection.boundary = move opened
+    on_boundary_panel(mut s,.Page(true,true))
+    let last = boundary_panel_page(page,s.inspection.boundary)
+    assert last.facts.len() == 1 && last.facts[0] == "Conflict · rule 8"
+    s.inspection.boundary = move last
+    on_boundary_panel(mut s,.Page(true,true))
+    assert !boundary_panel_pending(s)
+}
+
+test "boundary crossing actions retain directed evidence and structural links have no method" {
+    let edges = [ccn_desktop.Connector { source:0,target:1,
+        evidence:[inspection_parallel(3,"route").edge],snapshot_edges:[3u32] }]
+    let info = ccn_desktop.MapInspector { title:"App → Cart",
+        pairs:[ccn_desktop.ClassLink { source:0,target:1,snapshot_edge:.Some(3) },
+            ccn_desktop.ClassLink { source:1,target:0 }] }
+    let s = Shell { mode:.Boundaries }
+    crossing_rows(mut s.inspection.boundary,info,edges,{ i => if i == 0 { "App" } else { "Cart" } })
+    s.inspection.boundary.ready = true
+    assert s.inspection.boundary.links[1].label == "Cart → App"
+    assert s.inspection.boundary.summary == "2 class links"
+    assert s.inspection.boundary.links[0].detail.contains("Possible targets")
+    assert s.inspection.boundary.links[0].detail.contains("/src/request:3:7")
+    on_boundary_panel(mut s,.Method(0,true))
+    on_boundary_panel(mut s,.Method(0,false))
+    on_boundary_panel(mut s,.Method(1,false))
+    on_boundary_panel(mut s,.Close)
+    assert s.actions.len() == 3 && s.actions[0] is .Focus(a) && a == "root"
+    assert s.actions[1] is .Focus(b) && b == "handle"
+    assert s.actions[2] is .Connection(.Select(.None))
+}

@@ -1,6 +1,7 @@
 namespace ccn_ui
 
 priv struct InspectorPanel {
+    boundary:BoundaryPanel = BoundaryPanel {}
     data:ccn_desktop.InspectorView = ccn_desktop.InspectorView {}
     callers:bool = true
     callees:bool = true
@@ -11,12 +12,14 @@ priv struct InspectorPanel {
 }
 
 priv enum InspectorMsg {
+    Boundary(BoundaryPanelMsg),
     Toggle(ccn_desktop.InspectorSection), Path, Provenance, CopySignature, CopyEvidence, CopyProvenance,
     Page(ccn_desktop.InspectorSection,bool), Neighbor(ccn_desktop.InspectorSection,u64),
     Highlight(ui.Id), Edge(u32), Source, Flow, Retry
 }
 
 priv fn sync_inspector(mut s:Shell,v:ccn_desktop.Prepared) {
+    sync_boundary_panel(mut s.inspection.boundary,v)
     if v.reused.panels { return }
     let next = v.panels.with({ panels => panels.inspector.clone() })
     if next.symbol != s.inspection.data.symbol || next.loading || next.problem.is_some() {
@@ -28,6 +31,7 @@ priv fn sync_inspector(mut s:Shell,v:ccn_desktop.Prepared) {
 priv fn on_inspector(mut s:Shell,event:InspectorMsg,mut cmds:ui.Cmds<ShellMsg>) {
     let data = s.inspection.data
     match event {
+        .Boundary(command) => on_boundary_panel(mut s,command)
         .Toggle(section) => match section {
             .Callers => s.inspection.callers = !s.inspection.callers,
             .Callees => s.inspection.callees = !s.inspection.callees,

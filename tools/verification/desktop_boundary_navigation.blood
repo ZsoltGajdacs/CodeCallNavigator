@@ -1,0 +1,112 @@
+namespace ccn_desktop
+
+// Staged only in the controls probe. Two independent callers, a shared
+// dependency and thirteen private leaves force a second neighborhood page.
+pub fn navigation_boundary_desktop() -> Option<Desktop> {
+    let data = ccn_core.GraphData {}
+    for name in ["Client","Worker","Access","Shared"] {
+        data.nodes.push(ccn_core.Node { id:name.clone(),container:name.clone(),label:name.clone(),
+            build:"build",project:"app",file:"main.ts",line:1 })
+    }
+    for (source,target) in [(0u32,2u32),(1u32,2u32),(2u32,3u32),(0u32,3u32)] {
+        data.edges.push(ccn_core.Edge { source,target,certainty:.Direct,count:1 })
+    }
+    for i in 0u32..13u32 {
+        data.nodes.push(ccn_core.Node { id:"Leaf$i",container:"Leaf$i",label:"Leaf$i",build:"build",project:"app" })
+        data.edges.push(ccn_core.Edge { source:2,target:i+4,certainty:.Direct,count:1 })
+    }
+    let graph = ccn_core.graph_index(move data) ?? return .None
+    let descriptor = descriptor_for("/sample",[],.Some(ccn_core.graph_digest("navigation"))) ?? return .None
+    let desk = desktop()
+    if !begin_open(mut desk,descriptor.project) { return .None }
+    let loaded = Loaded { descriptor,inventory:navigation_inventory(graph),graph }
+    let ticket = desk.ticket
+    if !adopt(mut desk,ticket,move loaded) || !dispatch(mut desk,.Navigate(.Boundaries)) { return .None }
+    let _ = dispatch(mut desk,.Connection(.Style(.Calls)))
+    let _ = dispatch(mut desk,.Connection(.Listing(false)))
+    let _ = dispatch(mut desk,.Canvas(.Reduced(true)))
+    if !desk.settings.inspector_open { let _ = dispatch(mut desk,.Shell(.Toggle(.Inspector))) }
+    .Some(move desk)
+}
+
+pub fn navigation_boundary_map(mut desk:Desktop,view:Viewport,first:bool) -> bool {
+    let _ = dispatch(mut desk,.Canvas(.Viewport(view)))
+    let .Some(snapshot) = desk.loaded else { return false }
+    let overview = ccn_core.invocation_overview(snapshot.graph,.None,.None) ?? return false
+    let canvas = invocation_overview_canvas(snapshot.graph,overview) ?? return false
+    if canvas.areas.len() != 1 || canvas.areas[0].members.len() != 14 { return false }
+    canvas.overview = true
+    if (try arrange_connection(mut canvas,desk.connections.selected,1,1.0)).is_err() { return false }
+    let scene = boundary_scene(canvas) ?? return false
+    if first {
+        let area = scene.world.areas[0]
+        let at = Rect { x:area.x+12.0,y:area.y+80.0,width:1.0,height:1.0 }
+        desk.camera = camera_center(Camera { zoom:1.0 },view,at)
+    }
+    adopt_connections(mut desk,ConnectionPage { canvas:move canvas })
+    desk.auto_fit = false
+    install_scene(mut desk,move scene)
+    desk.revision += 1
+    true
+}
+
+priv fn navigation_neighborhood(snapshot:Loaded,index:u64,limit:u64) -> Option<CallRegion> {
+    let owner = ccn_core.class_identity(snapshot.graph.data.nodes[2])
+    let answer = ccn_core.invocation_neighborhood(snapshot.graph,owner,1,index*limit,limit,.None) ?? return .None
+    let .Some(area) = answer.r#region else { return .None }
+    if invocation_pages(answer.eligible_members) != 2 || area.members.len() !=
+        (if index == 0 { limit+1 } else { 2u64 }) { return .None }
+    let detail = CallRegion { gateway:area.gateway.clone(),members:area.members.clone(),edges:[],
+        total_members:area.total_members,omitted_members:area.omitted_members,omitted_edges:area.omitted_edges,more:area.more }
+    for edge in area.edges {
+        let relation = connection_evidence(snapshot.graph,edge.relationship) ?? return .None
+        detail.edges.push(RegionEdge { from_class:edge.from_class.clone(),to_class:edge.to_class.clone(),relationship:move relation })
+    }
+    .Some(move detail)
+}
+
+pub fn navigation_boundary_members(mut desk:Desktop,index:u64) -> bool {
+    let .Some(snapshot) = desk.loaded else { return false }
+    let .Some(gateway) = desk.navigation.boundary_gateway else { return false }
+    if gateway.container != "Access" || desk.navigation.page != index { return false }
+    let detail = navigation_neighborhood(snapshot,index,12) ?? return false
+    let canvas = invocation_region_canvas(snapshot.graph,detail,false) ?? return false
+    canvas.projection.page = index
+    canvas.projection.pages = invocation_pages(14)
+    if (try arrange_connection(mut canvas,.None,1,1.0)).is_err() { return false }
+    let scene = boundary_scene(canvas) ?? return false
+    adopt_connections(mut desk,ConnectionPage { canvas:move canvas })
+    install_scene(mut desk,move scene)
+    desk.revision += 1
+    true
+}
+
+pub fn navigation_boundary_return(mut desk:Desktop,expected:Camera) -> bool {
+    if !dispatch(mut desk,.Back) || desk.navigation.page != 0 { return false }
+    if !dispatch(mut desk,.Back) || desk.navigation.boundary_gateway.is_some() { return false }
+    if desk.camera.x != expected.x || desk.camera.y != expected.y || desk.camera.zoom != expected.zoom { return false }
+    if !dispatch(mut desk,.Navigate(.Project)) || !dispatch(mut desk,.Pan(47.0,21.0)) { return false }
+    let project = desk.camera
+    if !dispatch(mut desk,.Navigate(.Boundaries)) || desk.camera.x != expected.x || desk.camera.y != expected.y { return false }
+    if !dispatch(mut desk,.Navigate(.Project)) || desk.camera.x != project.x || desk.camera.y != project.y { return false }
+    dispatch(mut desk,.Navigate(.Boundaries))
+}
+
+
+pub fn navigation_boundary_listing(mut desk:Desktop) -> bool {
+    if !connection_listing(desk.navigation) { return false }
+    let .Some(snapshot) = desk.loaded else { return false }
+    let batch = ccn_core.invocation_catalog(snapshot.graph,0,50,.None) ?? return false
+    if batch.regions.len() != 1 || batch.more || batch.regions[0].total_members != 14 { return false }
+    let gateway = saved_class(batch.regions[0].gateway)
+    let key = "overview-boundary-${class_key(gateway)}"
+    let preview = navigation_neighborhood(snapshot,0,4) ?? return false
+    let canvas = invocation_region_canvas(snapshot.graph,preview,true) ?? return false
+    if canvas.projection.omitted_nodes != 9 || (try arrange_connection(mut canvas,.None,1,1.0)).is_err() { return false }
+    let row = CatalogRow { key,label:gateway.container.clone(),detail:"14 members",
+        target:.Gateway(move gateway),preview:.Some(move canvas) }
+    adopt_connections(mut desk,ConnectionPage { rows:[move row] })
+    install_scene(mut desk,Scene {})
+    desk.revision += 1
+    true
+}

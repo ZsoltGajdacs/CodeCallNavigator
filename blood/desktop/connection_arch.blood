@@ -56,7 +56,7 @@ priv fn arch_focus(mut client: QueryClient, plan: ArchPlan, report: StyleOvervie
 priv fn arch_fallback(mut client: QueryClient, request: ConnectionRequest, move summary: ArchitectureReport,
     cancelled: () -> bool) -> ConnectionPage needs { Processes } fails { ClientError } {
     let page = invocation_page(mut client, request, cancelled)?
-    if !connection_listing(request.navigation) && !connection_detail(request.navigation) && page.canvas.template != .CallMap {
+    if !connection_listing(request.navigation) && !connection_detail(request.navigation) && !page.canvas.standalone_supported {
         if !summary.message.is_empty() { summary.message.push(" ") }
         summary.message.push("The Boundary map requires a compatible CLI.")
     }
@@ -70,20 +70,32 @@ priv fn arch_missing_group() -> ConnectionPage {
     page
 }
 
-priv fn architecture_page(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+// Calls returns snapshot eligibility without running architecture inference.
+// A restored gateway may have no prior overview to supply that information.
+priv fn gateway_report(overview:StyleOverview,message:str) -> ArchitectureReport {
+    ArchitectureReport { styles_available:true,auto_available:overview.auto_available,message:message.clone() }
+}
+
+priv fn architecture_result(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
     -> ConnectionPage needs { Processes } fails { ClientError } {
     let nav = request.navigation
-    if nav.boundary_gateway.is_some() { return invocation_page(mut client, request, cancelled)? }
     if client.capabilities.is_none() { let _ = query_cli(mut client, .Snapshot, "{}", cancelled)? }
     let .Some(caps) = client.capabilities else { fail incompatible("Missing architecture capabilities") }
     if !available(caps, .ArchitectureBoundaries) {
+        if nav.boundary_gateway.is_some() { return invocation_page(mut client, request, cancelled)? }
         if nav.architecture_group.is_some() { return arch_missing_group() }
         let summary = ArchitectureReport { message: "Architecture styles require a compatible CLI. Showing call boundaries." }
         return arch_fallback(mut client, request, move summary, cancelled)?
     }
-    let plan = arch_plan(nav.boundary_style, caps.architecture_styles)
+    let mode = if nav.boundary_gateway.is_some() { SavedStyle.Calls } else { nav.boundary_style }
+    let plan = arch_plan(mode, caps.architecture_styles)
     let answer = arch_query(mut client, plan, nav.filter, r#"{"kind":"overview"}"#, cancelled)?
     let .StyleOverview(report) = answer else { fail protocol("Missing architecture overview") }
+    if nav.boundary_gateway.is_some() {
+        let page = invocation_page(mut client, request, cancelled)?
+        page.architecture = .Some(gateway_report(report,page.message))
+        return page
+    }
     let .Some(chosen) = report.selected else {
         if nav.architecture_group.is_some() { return arch_missing_group() }
         let summary = arch_summary(report, plan.warning, .None, report.evidence)?
@@ -108,4 +120,30 @@ priv fn architecture_page(mut client: QueryClient, request: ConnectionRequest, c
     let canvas = arch_canvas(graph, report.groups, links, display)?
     canvas.projection.message = summary.message.clone()
     ConnectionPage { canvas, message: summary.message.clone(), architecture: .Some(move summary) }
+}
+
+// Present only modes negotiated with this CLI. A prior saved selection can
+// remain visible as unavailable without silently choosing a different mode.
+priv fn architecture_choices(auto_available:bool, supported:Vec<str>) -> Vec<SavedStyle> {
+    let choices = Vec.new<SavedStyle>()
+    if auto_available { choices.push(.Auto) }
+    choices.push(.Calls)
+    for style in [SavedStyle.Hexagonal,.CleanOnion,.Layered,.VerticalSlice,.BoundedContext,
+                  .ModularMonolith,.BuildModules,.FunctionalCoreImperativeShell] {
+        if arch_explicit(style) is .Some(explicit) && supported.contains(ccn_core.style_tag(explicit)) {
+            choices.push(style)
+        }
+    }
+    choices
+}
+
+priv fn architecture_page(mut client: QueryClient, request: ConnectionRequest, cancelled: () -> bool)
+    -> ConnectionPage needs { Processes } fails { ClientError } {
+    let page = architecture_result(mut client,request,cancelled)?
+    if client.capabilities is .Some(caps) && available(caps,.ArchitectureBoundaries) &&
+        page.architecture.take() is .Some(report) {
+        report.choices = architecture_choices(report.auto_available,caps.architecture_styles)
+        page.architecture = .Some(move report)
+    }
+    page
 }

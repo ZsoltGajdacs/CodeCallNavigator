@@ -1,0 +1,52 @@
+namespace ccn_ui
+
+test "boundary options map keyboard activation to the advertised style and preserve an unavailable selection" {
+    let s = Shell { graph:true,mode:.Boundaries }
+    s.controls.boundary = BoundaryHeader { style:.Auto,choices:[.Calls,.Layered,.BuildModules] }
+    let scene = ui.Scene.open<ShellMsg>(1024,1050.0,680.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    let trigger = popup_trigger(.BoundaryStyle)
+    assert scene.a11y.speak(trigger).contains("Auto unavailable")
+    scene.input_with(mut s,.Activate { id:trigger },draw_shell,on_shell)
+    place_popup(mut s,mut scene)
+    assert s.popup == .BoundaryStyle && s.menu.entries.len() == 3 && s.menu.selected.is_none()
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    scene.input_with(mut s,.Key { key:.Down },draw_shell,on_shell)
+    scene.input_with(mut s,.Key { key:.Enter },draw_shell,on_shell)
+    assert s.actions.len() == 1 && s.actions[0] is .Connection(.Style(.Layered))
+    assert s.popup == .None
+}
+
+test "boundary header stays inside the graph and outside camera framing at compact and wide sizes" {
+    for width in [1050.0f32,1420.0f32] {
+        let s = Shell { graph:true,mode:.Boundaries,files:280.0,inspector:300.0 }
+        s.controls.boundary = BoundaryHeader { style:.FunctionalCoreImperativeShell,choices:[.Calls,.FunctionalCoreImperativeShell] }
+        let scene = ui.Scene.open<ShellMsg>(1024,width,680.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+        let .Some(canvas) = scene.rect_of(canvas_id()) else { assert false; return }
+        let .Some(header) = scene.rect_of(boundary_header_id()) else { assert false; return }
+        let .Some(trigger) = scene.rect_of(popup_trigger(.BoundaryStyle)) else { assert false; return }
+        let viewport = graph_viewport(s,canvas,1)
+        assert header.x >= canvas.x && header.x+header.w <= canvas.x+canvas.w
+        assert trigger.x >= header.x && trigger.x+trigger.w <= header.x+header.w
+        assert header.y+header.h <= canvas.y+viewport.inset_y.to_f32()
+        assert viewport.inset_y+viewport.height == canvas.h.to_f64()
+    }
+}
+
+test "boundary Escape dismisses the menu before restoring trace and bundle" {
+    let s = Shell { graph:true,mode:.Boundaries,epoch:7,popup:.BoundaryStyle }
+    s.controls.boundary = BoundaryHeader { tracing:true,bundle:.Some("pair") }
+    let scene = ui.Scene.open<ShellMsg>(1024,1050.0,680.0)
+    let sh = ui.Window.headless(.Light)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},draw_shell)
+    scene.input_with(mut s,.Key { key:.Escape },draw_shell,on_shell)
+    assert s.popup == .None && s.actions.is_empty()
+    scene.input_with(mut s,.Key { key:.Escape },draw_shell,on_shell)
+    assert s.actions.len() == 1 && s.actions[0] is .Connection(.Trace(.None))
+    s.controls.boundary.tracing = false
+    scene.input_with(mut s,.Key { key:.Escape },draw_shell,on_shell)
+    assert s.actions.len() == 2 && s.actions[1] is .Connection(.Bundle("pair"))
+}

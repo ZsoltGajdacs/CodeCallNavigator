@@ -70,6 +70,10 @@ priv fn scene_pack(items: [SceneBox]) -> Vec<SceneBranch> {
 }
 
 priv fn index_scene(world: WorldGeometry, zoom: f64) -> SceneIndex {
+    index_lanes(world,zoom,BundleLanes {})
+}
+
+priv fn index_lanes(world: WorldGeometry, zoom: f64, lanes: BundleLanes) -> SceneIndex {
     let index = SceneIndex { zoom }
     if !zoom.is_finite() || zoom <= 0.0 { return index }
     let edges = world.areas.len()
@@ -77,7 +81,9 @@ priv fn index_scene(world: WorldGeometry, zoom: f64) -> SceneIndex {
     for i in 0..edges { scene_box(mut index.items,i,world.areas[i],zoom) }
     for i in 0..world.cards.len() { scene_box(mut index.items,cards+i,world.cards[i],zoom) }
     for i in 0..world.routes.len() {
-        let route = scene_route(world.routes[i],zoom)
+        let route = if i < lanes.offsets.len() && lanes.offsets[i] != 0.0 {
+            bundle_route(world.routes[i],lanes.center,lanes.offsets[i],zoom)
+        } else { scene_route(world.routes[i],zoom) }
         if !route.points.is_empty() {
             let low = route.points[0]
             let high = low

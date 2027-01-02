@@ -8,6 +8,7 @@ pub struct Area {
 }
 pub struct ConnectionCanvas {
     trace: Option<str> = .None
+    standalone_supported: bool = false
     expanded_bundle: Option<str> = .None
     projection: Projection = Projection {}
     areas: Vec<Area> = []

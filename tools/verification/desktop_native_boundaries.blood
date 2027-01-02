@@ -1,0 +1,64 @@
+namespace ccn_desktop
+
+// Staged only for the mounted controls probe. A shared dependency and
+// two callers give the real core algorithm one three-class region.
+pub fn native_boundary_desktop() -> Option<Desktop> {
+    let data = ccn_core.GraphData {}
+    for name in ["Client","Worker","Access","Orders","Mapper","Shared","Unused"] {
+        data.nodes.push(ccn_core.Node { id:name.clone(),container:name.clone(),label:name.clone(),
+            build:"build",project:"app" })
+    }
+    for (source,target) in [(0u32,2u32),(1u32,2u32),(2u32,3u32),(2u32,4u32),(3u32,5u32),(0u32,5u32)] {
+        data.edges.push(ccn_core.Edge { source,target,certainty:.Direct,count:1 })
+    }
+    data.edges[1].certainty = .Possible
+    let graph = ccn_core.graph_index(move data) ?? return .None
+    let descriptor = descriptor_for("/sample",[],.Some(ccn_core.graph_digest("boundaries"))) ?? return .None
+    let desk = desktop()
+    if !begin_open(mut desk,descriptor.project) { return .None }
+    let loaded = Loaded { descriptor,inventory:navigation_inventory(graph),graph }
+    let ticket = desk.ticket
+    if !adopt(mut desk,ticket,move loaded) || !dispatch(mut desk,.Navigate(.Boundaries)) { return .None }
+    let _ = dispatch(mut desk,.Connection(.Style(.Calls)))
+    let _ = dispatch(mut desk,.Connection(.Listing(false)))
+    let _ = dispatch(mut desk,.Canvas(.Reduced(true)))
+    .Some(move desk)
+}
+
+pub fn native_boundary_map(mut desk:Desktop,view:Viewport,variant:str,fit:bool) -> bool {
+    let _ = dispatch(mut desk,.Canvas(.Viewport(view)))
+    let .Some(snapshot) = desk.loaded else { return false }
+    let standalone = variant == "standalone"
+    let canvas = if standalone {
+        let data = ccn_core.GraphData { nodes:snapshot.graph.data.nodes.clone() }
+        let graph = ccn_core.graph_index(move data) ?? return false
+        let overview = ccn_core.invocation_overview(graph,.None,.None) ?? return false
+        invocation_overview_canvas(graph,overview) ?? return false
+    } else {
+        let overview = ccn_core.invocation_overview(snapshot.graph,.None,.None) ?? return false
+        // Older engines return only the original region and touching links.
+        if variant == "legacy" { overview.standalone = .None }
+        invocation_overview_canvas(snapshot.graph,overview) ?? return false
+    }
+    if canvas.projection.nodes.len() != (if variant == "legacy" { 6u64 } else { 7u64 }) { return false }
+    if variant == "compact" { canvas.template = .CallMap }
+    canvas.overview = true
+    if standalone {
+        if !canvas.areas.is_empty() || !canvas.projection.edges.is_empty() || !canvas.projection.message.is_empty() { return false }
+    } else if canvas.areas.len() != 1 || canvas.areas[0].members.len() != 3 { return false }
+    canvas.trace = desk.connections.trace.clone()
+    if (try arrange_connection(mut canvas,desk.connections.selected,1,1.0)).is_err() { return false }
+    let scene = boundary_scene(canvas) ?? return false
+    let area:Option<Rect> = .None
+    for item in canvas.geometry.endpoints {
+        if item.area == .Some(0u64) { area = .Some(item.bounds) }
+    }
+    let at = if standalone { canvas.geometry.cards[3] } else { area ?? return false }
+    if variant != "resume" { desk.camera = camera_center(Camera { zoom:1.0 },view,at) }
+    let report = ArchitectureReport { choices:[.Auto,.Calls],styles_available:true,auto_available:true }
+    adopt_connections(mut desk,ConnectionPage { canvas:move canvas,architecture:.Some(report) })
+    desk.auto_fit = fit
+    install_scene(mut desk,move scene)
+    desk.revision += 1
+    true
+}

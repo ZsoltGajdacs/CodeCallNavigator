@@ -1,0 +1,111 @@
+namespace ccn_ui
+
+// Mount the actual canvas, Inspector and pager in the same window. Only the
+// in-memory fixture and direct core queries replace the external CLI transport.
+priv fn verify_boundary_navigation(mut sh:ui.Window,size:ui.Size,icons:ShellIcons) -> u8 needs { ui.WindowHost } {
+    let metrics = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 190
+    let s = Shell { icons }
+    let scene = ui.Scene.new<ShellMsg>(size.w,size.h)
+    let scale = if sh.pixel_size().w.to_f32() > 1.5*size.w { 2u64 } else { 1u64 }
+    let frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:scale.to_f64(),now_ms:0 }
+    let desk = ccn_desktop.navigation_boundary_desktop() ?? return 191
+    let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(frame.width)))
+    let initial = ccn_desktop.publish(desk,frame,metrics)
+    initial.with({ v => sync_shell(mut s,v) })
+    ccn_desktop.release_view(move initial)
+    let bounds = graph_bounds(s,size.w,size.h)
+    let viewport = graph_viewport(s,bounds,scale)
+    let layer = canvas_id().child("canvas-workspace").child("graph-canvas").child("graph").child("cards")
+    let inspector = split_id().child("panes").child("inspector").child("inspector-scroll")
+    let footer = shell_floating_id(canvas_id()).child("footer-slot").child("floating-graph-controls").child("graph-footer")
+    let camera = ccn_desktop.Camera {}
+    let symbol = ""
+    for step in 0u64..4u64 {
+        if step < 3 {
+            if !ccn_desktop.navigation_boundary_map(mut desk,viewport,step == 0) { return 192 }
+        } else if !ccn_desktop.navigation_boundary_members(mut desk,0) { return 193 }
+        let reader = ccn_desktop.publish(desk,frame,metrics)
+        defer ccn_desktop.release_view(move reader)
+        reader.with({ v =>
+            sync_shell(mut s,v)
+            let _ = update_drawing(mut s.drawing,.Standard,v,bounds,false)
+        })
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,reader) })
+        let _ = sh.present_offscreen(mut scene,kind,false)
+        if step == 0 {
+            reader.with({ v => graph_exclusions(mut s,scene,v) })
+            let header = scene.rect_of(layer.child("boundary-0").child("open")) ?? return 194
+            // Select the inset below the header, outside the first card.
+            if !boundary_pointer(sh,header.x+12.0,header.y+80.0,0.0,0.0) ||
+                !boundary_receive(mut sh,mut scene,mut s,reader) { return 194 }
+            apply_shell(mut s,mut desk)
+            continue
+        }
+        let button = match step {
+            1 => inspector.child("crossing-actions-0").child("to"),
+            2 => inspector.child("boundary-actions").child("open"),
+            _ => footer.child("zoom").child("next-page"),
+        }
+        if scene.rect_of(button).is_none() { return 194+step.to_u8() }
+        if step == 1 {
+            if s.inspection.boundary.summary != "2 incoming · 1 outgoing" { return 205 }
+            if s.inspection.boundary.links.is_empty() || s.inspection.boundary.links[0].detail.is_empty() { return 198 }
+            symbol = s.inspection.boundary.links[0].target.clone()
+            camera = reader.with({ v => v.camera })
+        }
+        if step == 2 && (s.selected.is_some() || s.inspection.boundary.links.is_empty()) { return 199 }
+        if step == 3 && (!s.controls.focused || s.controls.page != 0 || s.controls.pages != 2) { return 200 }
+        if !native_entry_click(sh,scene,button) || !boundary_receive(mut sh,mut scene,mut s,reader) { return 204 }
+        apply_shell(mut s,mut desk)
+        if step == 1 {
+            let focus = ccn_desktop.publish(desk,frame,metrics)
+            let selected = focus.with({ v => v.selection == .Some(symbol.clone()) && v.location.focus == .Some(symbol.clone()) })
+            ccn_desktop.release_view(move focus)
+            if !selected || !ccn_desktop.dispatch(mut desk,.Back) { return 201 }
+        }
+    }
+    if !ccn_desktop.navigation_boundary_members(mut desk,1) { return 202 }
+    if !ccn_desktop.navigation_boundary_return(mut desk,camera) { return 203 }
+    let modes = shell_scope_id(canvas_id()).child("connection-mode")
+    for step in 0u64..5u64 {
+        if step == 0 || step == 4 {
+            if !ccn_desktop.navigation_boundary_map(mut desk,viewport,false) { return 206 }
+        } else if step == 2 {
+            if !ccn_desktop.navigation_boundary_members(mut desk,0) { return 207 }
+        } else if !ccn_desktop.navigation_boundary_listing(mut desk) { return 208 }
+        let view = ccn_desktop.publish(desk,frame,metrics)
+        defer ccn_desktop.release_view(move view)
+        view.with({ v =>
+            sync_shell(mut s,v)
+            let _ = update_drawing(mut s.drawing,.Standard,v,bounds,false)
+        })
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,view) })
+        let _ = sh.present_offscreen(mut scene,kind,false)
+        if entry_active(s) { place_entries(mut s,mut scene) }
+        let target = modes.index(1).child("action")
+        if step == 1 || step == 3 {
+            if !entry_active(s) || s.entries.tops.len() != 2 { return 209 }
+            let key = view.with({ v => v.graph.with({ g =>
+                if g.connection is .Some(page) && !page.rows.is_empty() { page.rows[0].key.clone() } else { "" }
+            }) })
+            let row = entry_scroll_id().child("open-$key")
+            if !scene.a11y.speak(row).contains("Access · 14 members") ||
+                scene.rect_of(row.child("omitted")).is_none() { return 210 }
+            target = if step == 1 { row } else { modes.index(0).child("action") }
+        }
+        if step == 2 {
+            if !s.controls.focused { return 211 }
+            target = band_id().child("graph-toolbar").child("back")
+        }
+        if step == 4 {
+            let actual = view.with({ v => v.camera })
+            if entry_active(s) || actual.x != camera.x || actual.y != camera.y || actual.zoom != camera.zoom { return 212 }
+            return 0
+        }
+        if !native_entry_click(sh,scene,target) || !boundary_receive(mut sh,mut scene,mut s,view) { return 213 }
+        apply_shell(mut s,mut desk)
+    }
+    0
+}

@@ -91,3 +91,23 @@ test "architecture summaries retain evidence provenance and distinguish conflict
         assessment: "conflicting", reason: "Reverse", provenance: ["Declaration", "Metadata"], resolutions: [] }
     assert arch_description(link)? == "Conflicts · Api → Repository · implementation · Reverse · Declaration, Metadata"
 }
+
+test "boundary choices retain call boundaries and respect the negotiated subset in menu order" {
+    assert architecture_choices(false,[]) == [SavedStyle.Calls]
+    assert architecture_choices(false,["build_modules","layered","layered","future"]) ==
+        [SavedStyle.Calls,.Layered,.BuildModules]
+    assert architecture_choices(true,["functional_core_imperative_shell","bounded_context","modular_monolith",
+        "vertical_slice","clean_onion","layered","hexagonal","build_modules"]) ==
+        [SavedStyle.Auto,.Calls,.Hexagonal,.CleanOnion,.Layered,.VerticalSlice,.BoundedContext,
+         .ModularMonolith,.BuildModules,.FunctionalCoreImperativeShell]
+}
+
+test "gateway detail preserves the snapshot Auto eligibility and invocation message" {
+    let overview = StyleOverview { ruleset_version:1,selected:.None,groups:[],gaps:[],
+        evidence:[],total_evidence:0,auto_available:false,message:"",candidates:[] }
+    let detail = gateway_report(overview,"3 members")
+    assert !detail.auto_available && detail.message == "3 members"
+    assert architecture_choices(detail.auto_available,["layered"]) == [SavedStyle.Calls,.Layered]
+    overview.auto_available = true
+    assert gateway_report(overview,"3 members").auto_available
+}
