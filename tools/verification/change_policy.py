@@ -93,5 +93,15 @@ def select_changes(paths, policy, inventory, previous_inventory=None):
     return Decision(full, tuple(sorted(pairs)), tuple(s[2] for s in selections))
 
 
+def select_blood_changes(paths, policy, inventory, previous_inventory=None):
+    """Limit both the full fallback and focused file rules to runnable Blood cases."""
+    decision = select_changes(paths, policy, inventory, previous_inventory)
+    # Windowed native-ui acceptance is an explicit --desktop-only operation.
+    blood = {(row['category'], row['component']) for row in inventory['tests'] + inventory['gates']
+             if row['component'].startswith('blood-') and not row.get('requires_desktop')}
+    pairs = tuple(pair for pair in decision.pairs if pair in blood)
+    return Decision(decision.full, pairs, decision.matches)
+
+
 def read_json(path):
     return json.loads(path.read_bytes())

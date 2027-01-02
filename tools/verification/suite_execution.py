@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlparse
 from verification.blood_consumers import (TEST_MCP, consumer_rows, mcp_consumer_rows,
                                           verify_consumer_environment, verify_mcp_environment,
                                           installed_rows, verify_installed_environment)
-from verification.inventory import environment_append, load_inventory, serial_group, validate_inventory, select_tests, verify_registered
+from verification.inventory import environment_append, load_inventory, serial_group, validate_inventory, runtime_tests, select_tests, verify_registered
 from rust_worker import MANIFEST as RUST_WORKER_MANIFEST, NAME as RUST_WORKER_NAME
 
 BOUNDARY_TEST_THREADS = 4
@@ -344,6 +344,7 @@ def arguments():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--suite', required=True)
     parser.add_argument('--component', action='append')
+    parser.add_argument('--blood-only', action='store_true')
     parser.add_argument('--cloud', action='store_true')
     parser.add_argument('--ordinary', action='store_true')
     return parser.parse_args()
@@ -359,8 +360,9 @@ def main():
     args = arguments()
     if args.operation not in ('blood-mcp-consumers', 'blood-installed-mcp'):
         os.environ.pop(TEST_MCP, None)
-    inventory = validate_inventory(args.root)
+    inventory = validate_inventory(args.root, blood_only=args.blood_only)
     rows = select_tests(args.root, args.suite, args.component, not args.ordinary)
+    rows = runtime_tests(rows, args.blood_only)
     runner = 'rust' if args.operation == 'build' else args.operation
     selected = [row for row in rows if row['runner'] == runner]
     if args.operation in ('build', 'blood-consumers', 'blood-mcp-consumers', 'blood-installed-mcp'):

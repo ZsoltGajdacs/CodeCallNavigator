@@ -195,6 +195,11 @@ pass/fail gate or permission to weaken verification.
 - Before removing an expensive test, map its assertions and defect scenario to
   retained coverage and demonstrate that the replacement detects the failure.
 
+CodeScene Code Health reviews and pre-commit safeguards are optional in this
+repository. Run them only when explicitly requested. This overrides any shared
+skill's CodeScene requirements, including those in `backlog-task-loop`.
+Verification, task completion and commits never depend on CodeScene results.
+
 Agents must use the deterministic selector for verification and test execution:
 
 ```sh
@@ -205,14 +210,14 @@ Agents must use the deterministic selector for verification and test execution:
 ./verify-changes.sh --base origin/main --run
 ```
 
-To retry windowed acceptance after unlocking the Mac, use
-`./verify-changes.sh --desktop-only --run` with the existing
-`dist/CodeCallNavigator.app` from the revision under test. This works even on a
-clean checkout. For a full or Blood UI run, pass the original `--base <ref>`
-to include the native Blood controls probe retained under
-`target/verification/blood-controls`. A Rust-only retry needs only the app.
-The retry skips builds and other checks. Pair its partial results with
-the original final run and rebuild through normal verification if the app changed.
+Development targets Blood. Use `./dev.sh` for the Blood app and
+`./rust-reference.sh` only for manual comparison with the old desktop.
+Run UI tests headlessly by default, including rendering, input and navigation.
+Use a window only when the assertion absolutely requires a live platform service.
+Document why an offscreen surface cannot prove that behavior. The final selector
+must work on a locked Mac. Run AppKit acceptance separately on an unlocked Mac
+with `./verify-changes.sh --desktop-only --run` after building the matching controls
+probe in the default UI run. Report native results separately.
 
 Reporting is the default and creates no build/evidence artifacts. The default
 comparison is HEAD plus staged, unstaged and nonignored untracked changes; use
@@ -227,17 +232,11 @@ After the last edit, run the complete computed final plan with `--run` and a bas
 that covers the whole change. If a required check fails, fix it, use the
 development phase while iterating, and rerun the complete plan. Development
 results cannot satisfy final verification. Use this same selector throughout
-the task. Existing category/component and full/light scripts serve compatibility
-and internal composition.
+the task.
 
-The versioned policy in `tools/verification/change-rules.json` unions explicit
-file rules. Production changes select affected component correctness and consumer
-checks; performance runs for explicit sensitive paths. Dependencies, bootstrap,
-packaging, release workflows, vendor/patches and unknown paths automatically
-select full verification. Verification tooling and selector/rule changes select
-tooling checks and generated-plan equivalence tests, without application builds. There is no manual full
-flag or subjective full-versus-focused decision. See the shared testing strategy
-for inventory changes, rule ownership and deterministic fallback behavior.
+The default selector runs affected Blood tests and offscreen controls checks. Broad changes and unknown paths select the Blood suite.
+Keep tests requiring the Rust reference or language analyzer, Rust suites,
+consumer replays and performance suites out of development selection. Use the same policy for reporting and execution.
 
 Unavailable prerequisites and selected checks that did not run must be reported
 truthfully. Run automatically selected full verification outside the macOS sandbox
@@ -247,7 +246,8 @@ Documentation/descriptive metadata changes require content, path, syntax and dif
 checks only. Do not run application builds or runtime suites for those changes.
 Executable/dependency/bootstrap/packaging changes require applicable runtime checks.
 
-Every category owns an isolated build workspace and cleans its Rust outputs and
+Preserve incremental Blood compiler stores and build outputs. Keep test verdict
+caching disabled. Each category owns an isolated test workspace and cleans its Rust outputs and
 temporary fixtures/profiling copies before returning, including on failure,
 timeout or catchable interruption. Stop and reap owned processes first; prove
 ownership and inactivity before deletion. Never remove another run's artifacts.
@@ -292,7 +292,7 @@ iteration run `./verify-changes.sh --phase cloud-unit --run`. Before handoff
 run `./verify-changes.sh --phase cloud --base <starting-commit> --run`.
 These phases always exercise the Blood workspace, even in a clean checkout.
 Record the starting commit, tested commit, platform and pending checks in
-Backlog. Keep native acceptance open until an accessible Mac runs the
-ordinary final selector with the same base. Cloud results cover only the
+Backlog. Use the same base for final headless verification on macOS. Run any required
+AppKit checks separately with `--desktop-only` on an unlocked Mac. Cloud results cover only the
 reported Blood checks. They cannot close outstanding Rust,
 native, performance or packaging requirements.

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import unittest
 
-from verification.blood_build import blood_environment
+from verification.blood_build import blood_environment, compiler_cache
 
 from verification.blood_parity import Observation, compare
 
@@ -66,7 +66,7 @@ class GraphParity(unittest.TestCase):
 
     def test_probe_transport(self):
         build = Path(os.environ['TMPDIR'])
-        env = blood_environment(build / 'transport-cache')
+        env = blood_environment(compiler_cache('test-transport'))
         subprocess.run(['blood', 'test', 'differential', '--frozen'],
                        cwd=build / 'probe-workspace', env=env, check=True)
 

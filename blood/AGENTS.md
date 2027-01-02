@@ -25,3 +25,10 @@ while developing and cloud before handoff as documented in AGENTS.md at
 the root. Register new checks in the inventory. Keep native tests separate
 from portable unit and integration components. Record missing coverage
 and pass the original comparison base to the macOS runner.
+
+Use Blood headless windows for all UI tests that can run offscreen. Drive
+mounted controls through posted host events and use `present_offscreen` for
+rendering. Check scene accessibility and layout directly. Open a window only
+when the assertion absolutely requires AppKit, such as a platform accessibility
+bridge, system dialog or full-screen transition. Document that dependency and
+isolate the smallest possible check behind `--desktop-only`.

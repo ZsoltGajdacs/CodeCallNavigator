@@ -45,3 +45,9 @@ computed final plan. Include the entire change with `--base REF` when needed.
 Fix failures and rerun the final plan. Run automatically selected full
 verification outside the macOS sandbox and report unavailable prerequisites
 as not run.
+
+Default verification must run headlessly on a locked Mac. Register windowed
+tests only when a specific assertion absolutely requires AppKit. Explain the
+native dependency at the check and isolate it behind `--desktop-only`. Keep
+offscreen rendering, event replay and scene assertions in the default plan.
+Verify both reported and executed selections when changing this boundary.

@@ -13,7 +13,7 @@ import sys
 
 import verify as legacy
 from verification.change_inputs import discover_changes, inventory_at
-from verification.change_policy import INVENTORY, read_json, select_changes, validate_policy
+from verification.change_policy import INVENTORY, read_json, select_blood_changes, validate_policy
 from verification.change_plan import ChangePlan, build_steps, report_plan
 from verification.graphviz import locked_bin, prepend_locked_bin
 from verification.inventory import validate_inventory
@@ -53,8 +53,8 @@ def arguments():
     parser.add_argument('--output', type=Path)
     display = parser.add_mutually_exclusive_group()
     display.add_argument('--desktop-only', action='store_true',
-                         help='Retry windowed acceptance against the existing dist/CodeCallNavigator.app without rebuilding')
-    display.add_argument('--headless', action='store_true', help='Defer window stages before launch and report incomplete')
+                         help='Run interactive desktop journeys with the retained Blood controls probe without rebuilding')
+    display.add_argument('--headless', action='store_true', help='Run the default offscreen verification without opening windows')
     parser.add_argument('--keep-artifacts', action='store_true')
     args = parser.parse_args()
     if args.desktop_only and args.phase != 'final':
@@ -80,9 +80,9 @@ def prepare(settings, output):
     inventory = read_json(ROOT / INVENTORY)
     snapshots = [inventory_at(ROOT, ref, INVENTORY) for ref in (revision, ':')]
     previous = tuple(json.loads(value) if value is not None else None for value in snapshots)
-    decision = select_changes(paths, policy, inventory, previous)
+    decision = select_blood_changes(paths, policy, inventory, previous)
     if settings.desktop_only or decision.pairs or settings.phase.startswith('cloud'):
-        validate_inventory(ROOT)
+        validate_inventory(ROOT, blood_only=True)
     context = ChangePlan(settings, revision, changes, policy, decision, inventory)
     steps = build_steps(legacy, context, output)
     report = report_plan(context, steps)
@@ -153,6 +153,9 @@ def run(settings, report, steps, output):
 def main():
     args = arguments()
     settings = options(args)
+    modules = ROOT / 'target/verification/sdks/ts60/node_modules'
+    if modules.is_dir():
+        os.environ.setdefault('CODECALLNAVIGATOR_TS_NODE_MODULES', str(modules))
     placeholder = settings.output or ROOT / 'target/verification/PLAN'
     report, steps = prepare(settings, placeholder)
     if args.preflight:

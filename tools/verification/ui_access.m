@@ -122,7 +122,7 @@ uint64_t ccn_probe_shell(uint64_t step, uint64_t width, uint64_t height) {
                 if (found) return 41;
                 found = candidate;
             }
-            // Wait for AppKit to finish activation before delivering Tab.
+            // Key-window status and menu bindings belong to the live AppKit host.
             if (!found.isVisible || !found.isKeyWindow) return 1;
             if (!shellMenus()) return 42;
             NSMutableSet *names = [NSMutableSet set];

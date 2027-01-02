@@ -4,9 +4,9 @@ import os
 from pathlib import Path
 import sys
 
-from verification.inventory import COMPONENTS, validate_inventory, select_tests, select_gates, load_gates, component_names
+from verification.inventory import COMPONENTS, validate_inventory, runtime_tests, select_tests, select_gates, load_gates, component_names
 from verification.runner import Step
-from verification.blood_build import compilation_steps
+from verification.blood_build import build_step, compilation_steps
 from verification.blood_consumers import (consumer_rows, consumer_environment, mcp_consumer_rows,
                                           mcp_environment, installed_rows, installed_environment)
 from verification.category_cleanup import temporary_path
@@ -28,6 +28,7 @@ class SuiteSelection:
     keep_artifacts: bool = False
     cloud: bool = False
     desktop_only: bool = False
+    blood_only: bool = False
 
     @classmethod
     def from_args(cls, category, args):
@@ -38,7 +39,8 @@ class SuiteSelection:
         return cls(category, component, ordinary,
                    getattr(args, 'timeout', 1800), getattr(args, 'keep_artifacts', False),
                    getattr(args, 'cloud', False) or getattr(args, 'phase', '').startswith('cloud'),
-                   getattr(args, 'desktop_only', False))
+                   getattr(args, 'desktop_only', False),
+                   getattr(args, 'blood_only', False) or getattr(args, 'mode', None) == 'changes')
 
     @property
     def profile(self):
@@ -55,6 +57,8 @@ class SuiteSelection:
             command.append('--ordinary')
         if self.desktop_only:
             command.append('--desktop-only')
+        if self.blood_only:
+            command.append('--blood-only')
         if self.cloud:
             command.append('--cloud')
         return command
@@ -88,7 +92,8 @@ class SuiteContext:
         choice = self.selection
         if choice.desktop_only:
             return []
-        return select_tests(self.root, choice.category, choice.component, not choice.ordinary)
+        rows = select_tests(self.root, choice.category, choice.component, not choice.ordinary)
+        return runtime_tests(rows, choice.blood_only)
 
     def selected_gates(self):
         choice = self.selection
@@ -155,7 +160,7 @@ def preparation_step(context):
 
 
 def execution_steps(context):
-    inventory = validate_inventory(context.root)
+    inventory = validate_inventory(context.root, blood_only=context.selection.blood_only)
     rows = context.selected_tests()
     consumers = consumer_rows(inventory, rows, context.selection.cloud)
     mcp = mcp_consumer_rows(inventory, rows, context.selection.cloud)
@@ -271,8 +276,19 @@ def gate_steps(context, gates, args):
     return steps
 
 
-def gate_setup_steps(context, gates, args):
+def controls_setup(context, gates):
     steps = []
+    # The Blood selector excludes the Rust integration test that used to
+    # build the probe as a side effect. Build it alongside its actual gate.
+    if context.selection.blood_only and any(gate['component'] == 'blood-controls' for gate in gates):
+        steps.append(Step('bootstrap-fonts', [sys.executable, str(context.root / 'tools/bootstrap.py'),
+                                             '--fonts-only'], context.selection.timeout))
+        steps.append(build_step(context, 'controls', []))
+    return steps
+
+
+def gate_setup_steps(context, gates, args):
+    steps = controls_setup(context, gates)
     if any('packaged' in gate['requirements'] for gate in gates):
         steps.extend(package_steps(context, args))
     if any(gate['file'] == 'tools/query_benchmark.py' for gate in gates):

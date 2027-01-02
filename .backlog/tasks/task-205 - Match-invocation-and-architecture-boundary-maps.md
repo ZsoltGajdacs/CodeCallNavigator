@@ -4,11 +4,11 @@ title: Match invocation and architecture boundary maps
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:27Z'
-updated_date: '2027-01-01T09:59:37Z'
+updated_date: '2027-01-02T06:31:19Z'
 labels:
   - blood
   - 05-ui
-milestone: m-1
+milestone: m-2
 dependencies:
   - TASK-204
   - TASK-224
@@ -28,9 +28,9 @@ Preserve the design and interaction of every boundary template while tracking th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Compare overview and listing, regions, standalone cards, directed bundles, gateway drill-down, member pages, crossing counts, inspector actions, source navigation and independent camera state.
-- [ ] #2 Exercise every architectural style, Auto, evidence, violations, ambiguity and fallback. Compare committed and opt-in TASK-146 scenes, including isolated classes and no-region graphs. Record the approved behavior before sign-off.
-- [ ] #3 Compare Fit and detail captures, crossings, label overlap, perimeter detours, selection emphasis, drag initiation and hit tests. Keep unresolved reference design decisions visible.
+- [ ] #1 Exercise every architectural style, Auto, evidence, violations, ambiguity and fallback. Compare committed and opt-in TASK-146 scenes, including isolated classes and no-region graphs. Record the approved behavior before sign-off.
+- [ ] #2 Compare Fit and detail captures, crossings, label overlap, perimeter detours, selection emphasis, drag initiation and hit tests. Keep unresolved reference design decisions visible.
+- [ ] #3 Compare overview and listing, regions, standalone cards, directed bundles, gateway drill-down, member pages, crossing counts, graph inspector actions and independent camera state. Preserve source locations for later navigation in TASK-203.
 <!-- AC:END -->
 
 ## Definition of Done

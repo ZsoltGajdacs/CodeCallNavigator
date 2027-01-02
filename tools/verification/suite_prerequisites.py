@@ -14,12 +14,23 @@ from verification import prerequisites as shared
 from verification.blood_consumers import consumer_rows, mcp_consumer_rows
 from verification.cleanup import lsof_path
 from verification.graphviz import locked_version
-from verification.inventory import COMPONENTS, SUITES, load_gates, selected, validate_inventory
+from verification.inventory import COMPONENTS, SUITES, runtime_tests, load_gates, selected, validate_inventory
 
 
 def requirements_for(rows, gates, *, desktop_only=False):
     requirements = {requirement for row in [*rows, *gates] for requirement in row['requirements']}
-    if desktop_only:
+    add_gate_requirements(requirements, gates, desktop_only)
+    if 'java' in requirements:
+        requirements.add('gradle')
+    if 'typescript' in requirements:
+        requirements.add('node')
+    return requirements
+
+
+def add_gate_requirements(requirements, gates, desktop_only):
+    if any(gate.get('component') == 'native-ui' for gate in gates):
+        requirements.add('existing-blood-controls' if desktop_only else 'blood')
+    if desktop_only and 'packaged' in requirements:
         # Retry an existing bundle without requiring its build toolchains.
         requirements.discard('packaged')
         requirements.add('existing-app')
@@ -27,11 +38,6 @@ def requirements_for(rows, gates, *, desktop_only=False):
         # The independently installed CLI package contains all analyzer
         # resource sets, even when its consumer is an MCP-only journey.
         requirements.update(('java', 'dotnet', 'typescript'))
-    if 'java' in requirements:
-        requirements.add('gradle')
-    if 'typescript' in requirements:
-        requirements.add('node')
-    return requirements
 
 
 def tools_for(requirements, runners):
@@ -120,17 +126,37 @@ def problems(root, rows, gates, profile_source=None, *, desktop_only=False):
     return errors
 
 
-def selected_inputs(root, args):
-    tests, gates = validate_inventory(root), load_gates(root)
+def choose_inputs(rows, args):
     if args.suite:
-        chosen, gates = (selected(rows, args.suite, args.component, not args.ordinary) for rows in (tests, gates))
-    else:
-        pairs = set(args.selection)
-        chosen, gates = ([row for row in rows if f"{row['category']}/{row['component']}" in pairs]
-                         for rows in (tests, gates))
+        return selected(rows, args.suite, args.component, not args.ordinary)
+    pairs = set(args.selection)
+    return [row for row in rows if f"{row['category']}/{row['component']}" in pairs]
+
+
+def selected_inputs(root, args):
+    tests, gates = validate_inventory(root, blood_only=getattr(args, 'blood_only', False)), load_gates(root)
+    chosen = choose_inputs(tests, args)
+    gates = choose_inputs(gates, args)
     if getattr(args, 'desktop_only', False):
         return [], [gate for gate in gates if gate.get('requires_desktop')]
+    if getattr(args, 'blood_only', False):
+        return runtime_tests(chosen, True), gates
     return chosen + consumer_rows(tests, chosen, args.cloud) + mcp_consumer_rows(tests, chosen, args.cloud), gates
+
+
+def controls_ready():
+    from blood_controls_desktop_acceptance import PROBE, STAMP, fingerprint
+    return PROBE.is_file() and STAMP.is_file() and STAMP.read_text() == fingerprint(PROBE)
+
+
+def retry_problems(root, gates):
+    errors = []
+    if any(g['component'] == 'native-ui' for g in gates) and not controls_ready():
+        errors.append('Desktop retry needs a current Blood controls probe. Rebuild with the final selector.')
+    app = root / 'dist/CodeCallNavigator.app/Contents/MacOS/CodeCallNavigator'
+    if any('packaged' in g['requirements'] for g in gates) and not app.is_file():
+        errors.append('Desktop retry needs an existing dist/CodeCallNavigator.app from the revision under test')
+    return errors
 
 
 def main():
@@ -142,6 +168,7 @@ def main():
                        choices=[f'{suite}/{component}' for suite in SUITES for component in COMPONENTS])
     parser.add_argument('--component', choices=COMPONENTS, action='append')
     parser.add_argument('--desktop-only', action='store_true')
+    parser.add_argument('--blood-only', action='store_true')
     parser.add_argument('--cloud', action='store_true')
     parser.add_argument('--ordinary', action='store_true')
     parser.add_argument('--profile-source', type=Path, default=os.environ.get('CODECALLNAVIGATOR_VERIFY_PROFILE_SOURCE'))
@@ -149,8 +176,8 @@ def main():
     try:
         rows, gates = selected_inputs(args.root, args)
         errors = problems(args.root, rows, gates, args.profile_source, desktop_only=args.desktop_only)
-        if args.desktop_only and not (args.root / 'dist/CodeCallNavigator.app/Contents/MacOS/CodeCallNavigator').is_file():
-            errors.append('Desktop retry needs an existing dist/CodeCallNavigator.app from the revision under test')
+        if args.desktop_only:
+            errors.extend(retry_problems(args.root, gates))
     except (OSError, ValueError, KeyError) as error:
         errors = [str(error)]
     if errors:

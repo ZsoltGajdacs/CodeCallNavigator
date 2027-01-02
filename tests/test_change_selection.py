@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import verify
 import verify_changes
 from verification.change_inputs import Change, discover_changes
-from verification.change_policy import read_json, select_changes
+from verification.change_policy import read_json, select_blood_changes
 from verification.change_plan import ChangePlan, build_steps, report_plan
 from verification.graphviz import prepend_locked_bin
 
@@ -62,7 +62,7 @@ class RepositoryPolicyTests(unittest.TestCase):
         cls.inventory = read_json(ROOT / 'tools/verification/test-inventory.json')
 
     def selection(self, *paths):
-        return select_changes(paths, self.policy, self.inventory, self.inventory)
+        return select_blood_changes(paths, self.policy, self.inventory, self.inventory)
 
     def test_actual_full_triggers_include_dependencies_vendor_and_unknown(self):
         for path in ('Cargo.lock', 'crates/codecallnavigator-core/Cargo.toml',
@@ -77,7 +77,7 @@ class RepositoryPolicyTests(unittest.TestCase):
             with self.subTest(path=path):
                 decision = self.selection(path)
                 self.assertFalse(decision.full)
-                self.assertEqual({c for _, c in decision.pairs}, {'tooling'})
+                self.assertEqual({c for _, c in decision.pairs}, {'blood-boundaries'})
                 context = ChangePlan(verify_changes.Options(), 'HEAD', [Change(path, 'M', 'worktree')],
                                      self.policy, decision, self.inventory)
                 steps = build_steps(verify, context, ROOT / 'target/verification/PLAN')
@@ -88,7 +88,7 @@ class RepositoryPolicyTests(unittest.TestCase):
                 self.assertTrue(names.isdisjoint(forbidden))
                 self.assertTrue({'unit-test-python', 'integration-test-python'} <= names)
 
-    def test_desktop_only_retries_existing_app_without_builds(self):
+    def test_desktop_only_retries_blood_controls_without_builds(self):
         options = verify_changes.Options(desktop_only=True)
         context = ChangePlan(options, 'HEAD', [], self.policy, self.selection(), self.inventory)
         steps = build_steps(verify, context, ROOT / 'target/verification/PLAN')
@@ -96,17 +96,20 @@ class RepositoryPolicyTests(unittest.TestCase):
         self.assertEqual(report['scope'], 'desktop-only')
         self.assertTrue(report['final_verification_required'])
         self.assertEqual(report['selected']['tests'], [])
-        gates = [g for g in self.inventory['gates'] if g.get('requires_desktop') and g['component'] != 'native-ui']
+        gates = [g for g in self.inventory['gates'] if g.get('requires_desktop') and g['component'] == 'native-ui']
         from blood_controls_desktop_acceptance import NATIVE_SOURCES
         sources = [f'tools/verification/{name}' for name in NATIVE_SOURCES]
         for path in sources:
             self.assertFalse(self.selection(path).full, path)
         for path in ('blood/ui/choices.blood', 'blood/package.lock', *sources):
-            changed = replace(context, decision=self.selection(path))
+            decision = self.selection(path)
+            self.assertIn(('acceptance', 'blood-controls'), decision.pairs)
+            self.assertNotIn(('acceptance', 'native-ui'), decision.pairs)
+            changed = replace(context, decision=decision)
             retry = build_steps(verify, changed, ROOT / 'target/verification/PLAN')
             probe = 'acceptance-gate-blood_controls_desktop_acceptance'
             self.assertIn(probe, [step.name for step in retry if step.requires_desktop])
-            self.assertNotIn(probe, [step.name for step in steps])
+            self.assertIn(probe, [step.name for step in steps])
             self.assertIn('gate::tools/blood_controls_desktop_acceptance.py',
                           report_plan(changed, retry)['selected']['gates'])
         self.assertEqual(report['selected']['gates'], sorted(g['id'] for g in gates))
@@ -114,7 +117,8 @@ class RepositoryPolicyTests(unittest.TestCase):
                          *['acceptance-gate-' + g['test_name'] for g in gates], 'acceptance-category-cleanup'])
         self.assertTrue(steps[-1].always)
         self.assertTrue(all(s.requires_desktop for s in steps[2:-1]))
-        self.assertIn('existing-app', report['requirements'])
+        self.assertIn('existing-blood-controls', report['requirements'])
+        self.assertNotIn('existing-app', report['requirements'])
         self.assertNotIn('typescript', report['requirements'])
         self.assertIn('--desktop-only', verify_changes.execution_command(options))
         for flags in (['--headless'], ['--phase', 'development'], ['--phase', 'cloud']):
@@ -125,25 +129,34 @@ class RepositoryPolicyTests(unittest.TestCase):
 
     def test_actual_component_consumers_and_performance_triggers(self):
         ui = self.selection('src/view/activity.rs')
-        self.assertEqual({c for _, c in ui.pairs}, {'ui'})
+        self.assertEqual(ui.pairs, ())
         self.assertFalse(any(s == 'performance' for s, _ in ui.pairs))
         core = self.selection('crates/codecallnavigator-core/src/model.rs')
-        self.assertEqual({c for _, c in core.pairs}, {'core', 'engine', 'ui', 'mcp', 'blood-core'})
+        self.assertEqual({c for _, c in core.pairs}, {'blood-core'})
         for path, component in (('src/view/graph_canvas/cards.rs', 'ui'),
                                 ('crates/codecallnavigator-core/src/store.rs', 'core'),
                                 ('crates/codecallnavigator-engine/src/entrypoints/query.rs', 'engine')):
             with self.subTest(path=path):
-                self.assertIn(('performance', component), self.selection(path).pairs)
+                self.assertNotIn(('performance', component), self.selection(path).pairs)
 
-    def test_auto_full_stages_equal_legacy_and_skip_vendor_formatting(self):
+    def test_auto_full_stages_cover_blood_and_skip_vendor_formatting(self):
         args = verify_changes.Options()
         paths = ['Cargo.lock', 'vendor/rune/src/lib.rs']
         context = ChangePlan(args, 'HEAD', [Change(p, 'M', 'worktree') for p in paths],
                              self.policy, self.selection(*paths), self.inventory)
         output = ROOT / 'target/verification/PLAN'
         actual = build_steps(verify, context, output)
-        expected = verify.plan(replace(args, mode='full'), paths[:1], output)
-        self.assertEqual(actual, expected)
+        report = report_plan(context, actual)
+        self.assertEqual(report['scope'], 'full')
+        self.assertEqual(report['selected']['tests'], sorted(
+            r['id'] for r in self.inventory['tests'] if r['component'].startswith('blood-')
+            and {'rust-reference', 'rust-analyzer'}.isdisjoint(r['requirements'])))
+        self.assertTrue({'rust-reference', 'rust-analyzer'}.isdisjoint(report['requirements']))
+        self.assertFalse(any(s.name.endswith('-test-rust') for s in actual))
+        self.assertFalse(any(s.requires_desktop for s in actual))
+        self.assertNotIn('native', report['requirements'])
+        self.assertEqual(report['selected']['gates'], ['gate::tools/blood_controls_acceptance.py'])
+        self.assert_graphviz_keeps_packaged_paths(actual)
         self.assertFalse(any(s.command[0] == 'rustfmt' and 'vendor/' in s.command[-1] for s in actual))
 
     def test_focused_correctness_keeps_compiler_backed_tests_and_component_union(self):
@@ -153,12 +166,11 @@ class RepositoryPolicyTests(unittest.TestCase):
         steps = build_steps(verify, context, ROOT / 'target/verification/PLAN')
         self.assertFalse(any('--ordinary' in s.command for s in steps))
         self.assert_preflight_plan(steps, context)
-        self.assertEqual(sum(s.name == 'integration-compile-rust' for s in steps), 1)
-        build = next(s for s in steps if s.name == 'integration-compile-rust')
-        self.assertEqual(build.command.count('--component'), 5)
+        self.assertNotIn('integration-compile-rust', [s.name for s in steps])
+        build = next(s for s in steps if s.name == 'integration-test-python')
+        self.assertEqual(build.command.count('--component'), 1)
+        self.assertIn('blood-core', build.command)
         self.assertEqual(len({s.name for s in steps}), len(steps))
-
-        self.assert_graphviz_keeps_packaged_paths(steps)
 
     def assert_preflight_plan(self, steps, context):
         self.assertEqual(steps[0].name, 'prerequisites')

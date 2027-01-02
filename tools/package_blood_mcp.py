@@ -10,7 +10,7 @@ import tempfile
 
 from install_blood_mcp import BINARY, inventory
 from verification.blood_boundaries import BLOOD_VERSION, check_workspace
-from verification.blood_build import ROOT, WORKSPACE, build_entry, stage_mcp
+from verification.blood_build import ROOT, WORKSPACE, build_entry, compiler_cache, stage_mcp
 from verification.blood_linkage import inspect_binary
 from verification.blood_notices import sdk_notices
 
@@ -19,9 +19,7 @@ def standalone_binary(binary, scratch):
     check_workspace(WORKSPACE)
     workspace = scratch / 'workspace'
     stage_mcp(workspace)
-    # The Blood compiler store cannot be inside a Git checkout.
-    with tempfile.TemporaryDirectory(prefix='blood-mcp-cache-') as cache:
-        build_entry(workspace, 'ccn_mcp.main', binary, Path(cache))
+    build_entry(workspace, 'ccn_mcp.main', binary, compiler_cache('package-mcp'))
     inspect_binary(binary)
 
 

@@ -2,9 +2,10 @@
   "version": 1,
   "rules": [
     {
-      "id": "verification-infrastructure-tooling",
+      "id": "verification-infrastructure-blood",
       "patterns": [
         "verify-*.sh",
+        "tests/test_change_selection.py",
         "tools/verify.py",
         "tools/verify_changes.py",
         "tools/verification/*.py",
@@ -13,7 +14,7 @@
         "requirements-verification.*"
       ],
       "correctness": [
-        "tooling"
+        "blood-boundaries"
       ]
     },
     {
@@ -44,6 +45,8 @@
         "tools/release*",
         "tools/ci/*",
         "dev.sh",
+        "tools/dev_blood.py",
+        "tools/dev_blood.py",
         "prod.sh",
         "optimized-dev.sh",
         "tools/*/package*.json",
@@ -159,7 +162,7 @@
       ]
     },
     {
-      "id": "native-control-parity",
+      "id": "blood-control-parity",
       "patterns": [
         "blood/ui/*.blood",
         "tools/verification/ui_controls.blood",
@@ -167,13 +170,14 @@
         "tools/verification/ui_native_*.blood",
         "tools/verification/desktop_native_*.blood",
         "tools/verification/ui_access.m",
+        "tools/blood_controls_acceptance.py",
         "tools/blood_controls_desktop_acceptance.py",
         "src/ui_tests/open_canvas_fidelity.rs",
         "src/theme.rs",
         "src/icons.rs"
       ],
       "correctness": [
-        "native-ui"
+        "blood-controls"
       ]
     },
     {
@@ -194,6 +198,9 @@
         "tools/verification/blood_views.py",
         "tools/verification/blood_linkage.py",
         "tools/verification/blood_build.py",
+        "tools/verification/blood_native.py",
+        "tools/verification/blood_sqlite.py",
+        "tools/verification/blood_storage.py",
         "tools/verification/blood_consumers.py",
         "tools/verification/blood_notices.py",
         "tools/verification/blood_parity.py"
@@ -240,6 +247,7 @@
         "tools/gradle-metadata.gradle"
       ],
       "correctness": [
+        "blood-engine",
         "engine",
         "mcp",
         "ui"
@@ -261,6 +269,7 @@
         "docs/*.schema.json"
       ],
       "correctness": [
+        "blood-engine",
         "core",
         "engine",
         "mcp",

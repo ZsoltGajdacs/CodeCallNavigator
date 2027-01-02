@@ -29,10 +29,16 @@ CONSUMERS = (tuple('codecallnavigator/bin:codecallnavigator::' + name for name i
 TEST_MCP = 'CODECALLNAVIGATOR_TEST_MCP'
 
 
+def mixed_rust_selection(selected, cloud):
+    # Rust replay belongs to the legacy mixed suites. A Blood-only run still
+    # builds reference binaries when its own differential cases require them.
+    return not cloud and sys.platform == 'darwin' and any(row['runner'] == 'rust' for row in selected)
+
+
 def mcp_consumer_rows(inventory, selected, cloud=False):
     # Exercise every stdio target, including ignored acceptance journeys and
     # process fault probes. The adapter is the only substitution in this run.
-    if cloud or sys.platform != 'darwin' or not any(
+    if not mixed_rust_selection(selected, cloud) or not any(
             row['category'] == 'integration' and row['component'] == 'blood-mcp' for row in selected):
         return []
     rows = [row for row in inventory if row['id'].startswith('codecallnavigator-mcp/test:stdio_')]
@@ -62,7 +68,7 @@ def verify_mcp_environment(output):
 
 
 def consumer_rows(inventory, selected, cloud=False):
-    if cloud or sys.platform != 'darwin' or not any(
+    if not mixed_rust_selection(selected, cloud) or not any(
             row['category'] == 'integration' and row['component'] == 'blood-engine' for row in selected):
         return []
     by_id = {row['id']: row for row in inventory}

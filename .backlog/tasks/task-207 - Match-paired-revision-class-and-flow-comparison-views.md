@@ -4,11 +4,11 @@ title: Match paired revision, class and flow comparison views
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:31Z'
-updated_date: '2027-01-01T09:59:37Z'
+updated_date: '2027-01-02T06:31:19Z'
 labels:
   - blood
   - 05-ui
-milestone: m-1
+milestone: m-3
 dependencies:
   - TASK-206
 references:

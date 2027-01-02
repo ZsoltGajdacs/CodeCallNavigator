@@ -33,6 +33,11 @@ def compilation_steps(context, rows):
         return native
     # Desktop integration compares the real CLI and the saved-query probe.
     # A UI-only build just links desktop, without invoking any CLI.
+    if context.selection.blood_only:
+        steps = [build_step(context, mode, members) for mode in ('cold', 'warm')]
+        if 'mcp' in members:
+            steps.append(mcp_package_step(context))
+        return steps
     if 'desktop' in members and 'engine' not in members:
         members.append('engine')
     modes = ['cold', 'warm']
@@ -49,10 +54,7 @@ def compilation_steps(context, rows):
                    '--keep-binary', str(context.build / 'packaged/engine')]
         steps.append(Step('compile-blood-package', command, context.selection.timeout, env))
     if 'mcp' in members:
-        command = [sys.executable, str(ROOT / 'tools/package_blood_mcp.py'),
-                   '--output', str(context.build / 'blood-mcp'),
-                   '--keep-binary', str(context.build / 'packaged/mcp')]
-        steps.append(Step('compile-blood-mcp-package', command, context.selection.timeout, context.environment()))
+        steps.append(mcp_package_step(context))
     # The full suite already builds the CLI. Blood-only runs must still work
     # without Rune or any other desktop dependency in the checkout.
     if ('engine' in members or 'mcp' in members) and not any('cli' in row['requirements'] for row in rows):
@@ -60,6 +62,13 @@ def compilation_steps(context, rows):
                           [sys.executable, '-m', 'verification.blood_build', 'engine-reference',
                            context.selection.profile], context.selection.timeout, context.environment()))
     return steps
+
+
+def mcp_package_step(context):
+    command = [sys.executable, str(ROOT / 'tools/package_blood_mcp.py'),
+               '--output', str(context.build / 'blood-mcp'),
+               '--keep-binary', str(context.build / 'packaged/mcp')]
+    return Step('compile-blood-mcp-package', command, context.selection.timeout, context.environment())
 
 
 def build_step(context, mode, members):
@@ -167,19 +176,53 @@ def stage_build_identity(engine, *, standalone=False):
     (engine / 'build_identity.blood').write_text('\n'.join(lines))
 
 
+def cached_archive(member, name, compile_archive, inputs, *, optimize=True):
+    """Reuse complete archives across disposable workspaces and publish atomically."""
+    digest = hashlib.sha256(subprocess.check_output(['cc', '--version']))
+    digest.update(str(optimize).encode())
+    for source in [Path(__file__), *inputs]:
+        digest.update(hashlib.sha256(source.read_bytes()).digest())
+    filename = f'libccn_{name}.a'
+    destination = member / 'native' / filename
+    destination.parent.mkdir(exist_ok=True)
+    cache = ROOT / 'target/blood/native' / digest.hexdigest()
+    archive = cache / filename
+    if archive.is_file():
+        shutil.copyfile(archive, destination)
+        return
+    compile_archive(member)
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as temporary:
+        candidate = Path(temporary) / filename
+        shutil.copyfile(destination, candidate)
+        candidate.replace(archive)
+
+
+def stage_database(member, optimize=True):
+    sources = [Path(__file__).with_name('blood_sqlite.py'), WORKSPACE / 'native/database.c']
+    cached_archive(member, 'sqlite', lambda path: stage_sqlite(path, optimize=optimize),
+                   sources, optimize=optimize)
+
+
 def stage_engine(engine, *, standalone=False):
     # The pinned arm64 Blood linker targets macOS 15, independent of host SDK.
     # This process builds only the disposable verification workspace.
     if sys.platform == "darwin":
         os.environ["MACOSX_DEPLOYMENT_TARGET"] = "15.0"
     stage_build_identity(engine, standalone=standalone)
-    stage_native(engine)
-    stage_sqlite(engine)
-    stage_storage(engine)
+    cached_archive(engine, 'zstd', stage_native, [Path(__file__).with_name('blood_native.py'), engine / 'codec.c'])
+    stage_database(engine)
+    schemas = [ROOT / 'docs' / name for name in ('graph.manifest.schema.json', 'graph.schema.json', 'graph-bundle.md')]
+    cached_archive(engine, 'storage', stage_storage,
+                   [Path(__file__).with_name('blood_storage.py'), engine / 'storage.c', *schemas])
     stage_process(engine)
 
 
 def stage_process(member: Path):
+    cached_archive(member, 'process', compile_process, [WORKSPACE / 'native/process.c'])
+
+
+def compile_process(member: Path):
     native = member.resolve() / "native"
     native.mkdir(exist_ok=True)
     env = os.environ.copy()
@@ -227,7 +270,7 @@ def stage_desktop(workspace: Path, *, optimize=True):
     (workspace / 'workspace.blood').write_text(
         f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "desktop", "ui"] }}\n')
     stage_process(workspace / 'desktop')
-    stage_sqlite(workspace / 'desktop', optimize=optimize)
+    stage_database(workspace / 'desktop', optimize=optimize)
 
 
 def stage_graph_fixture(workspace, *, executable=False):
@@ -342,8 +385,14 @@ def pinned_environment():
     return env
 
 
+def compiler_cache(key: str) -> Path:
+    # Blood rejects stores inside Git checkouts. Staging directories are temporary,
+    # so identify each logical workspace by checkout, toolchain and build purpose.
+    checkout = hashlib.sha256(os.fsencode(ROOT)).hexdigest()[:16]
+    return Path.home() / '.cache/codecallnavigator/blood' / checkout / BLOOD_VERSION / key
+
+
 def blood_environment(cache):
-    # Only cold and warm runs of the same workspace can share a compiler database.
     env = pinned_environment()
     env.update(XDG_CACHE_HOME=str(cache), BLOOD_DB=str(cache / 'store'),
                BLOOD_NO_VERDICT_CACHE='1')
@@ -351,10 +400,11 @@ def blood_environment(cache):
     return env
 
 
-def build_entry(workspace, entry, binary, cache):
-    env = blood_environment(cache)
-    subprocess.run(['blood', 'build', entry, '--frozen', '-o', binary],
-                   cwd=workspace, env=env, check=True)
+def build_entry(workspace, entry, binary, cache, *, profile=None):
+    command = ['blood', 'build', entry, '--frozen', '-o', binary]
+    if profile is not None:
+        command.append('--' + profile)
+    subprocess.run(command, cwd=workspace, env=blood_environment(cache), check=True)
 
 
 def compile_blood(build, mode, members):
@@ -375,10 +425,10 @@ def compile_blood(build, mode, members):
             stage_desktop_command(desktop, command)
             consumer = scratch / 'desktop-consumer-workspace'
             stage_consumer(desktop, consumer, 'desktop_consumer.blood')
-            build_entry(consumer, 'ccn_ui.main', output / 'desktop-consumer', scratch / 'stores/desktop-consumer')
+            build_entry(consumer, 'ccn_ui.main', output / 'desktop-consumer', compiler_cache('desktop-consumer'))
             probe_root = scratch / 'desktop-probe-workspace'
             stage_desktop_probe(desktop, probe_root)
-            build_entry(probe_root, 'ccn_desktop.main', output / 'desktop-probe', scratch / 'stores/desktop-probe')
+            build_entry(probe_root, 'ccn_desktop.main', output / 'desktop-probe', compiler_cache('desktop-probe'))
     if mode == 'cold' and 'mcp' in members:
         stage_mcp(mcp)
     probe = 'core' in members or 'engine' in members
@@ -392,12 +442,12 @@ def compile_blood(build, mode, members):
             (engine / 'workspace.blood').write_text(
                 f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
     if 'ui' in members:
-        build_entry(scratch / 'contract-workspace', 'ccn_ui.main', output / 'ui-contract', scratch / 'stores/contract')
+        build_entry(scratch / 'contract-workspace', 'ccn_ui.main', output / 'ui-contract', compiler_cache('contract'))
     staged = {'engine': engine, 'mcp': mcp, 'desktop': command, 'ui': desktop}
     for member in members:
-        build_entry(staged.get(member, WORKSPACE), f'ccn_{member}.main', output / member, scratch / 'stores' / member)
+        build_entry(staged.get(member, WORKSPACE), f'ccn_{member}.main', output / member, compiler_cache(member))
     if probe:
-        build_entry(workspace, 'differential.main', output / 'probe', scratch / 'stores/probe')
+        build_entry(workspace, 'differential.main', output / 'probe', compiler_cache('probe'))
 
 
 if __name__ == '__main__':
@@ -409,7 +459,7 @@ if __name__ == '__main__':
         stage_desktop(workspace)
         stage_graph_fixture(workspace, executable=True)
         build_entry(workspace, 'ccn_ui.main', Path(os.environ['CARGO_TARGET_DIR']) / 'ui-graph',
-                    scratch / 'stores/graph')
+                    compiler_cache('graph'))
     elif sys.argv[1] == 'controls':
         scratch = Path(os.environ['TMPDIR'])
         workspace = scratch / 'control-workspace'
@@ -426,7 +476,8 @@ if __name__ == '__main__':
             package = name.split('_', 1)[0]
             shutil.copyfile(ROOT / 'tools/verification' / name, workspace / package / name)
         probe = Path(os.environ['CARGO_TARGET_DIR']) / 'ui-controls'
-        build_entry(workspace, 'ccn_ui.main', probe, scratch / 'stores/controls')
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        build_entry(workspace, 'ccn_ui.main', probe, compiler_cache('controls'))
         retain(probe)
     elif sys.argv[1] == 'engine-reference':
         build_reference(sys.argv[2])

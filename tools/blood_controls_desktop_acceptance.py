@@ -40,31 +40,15 @@ def retain(binary):
         os.replace(stamp, STAMP)
 
 
-def check_header_scales():
-    # The attached display supplies one backing scale. Verify the same
-    # production header at both scales independently of the Rust application.
-    with tempfile.TemporaryDirectory(dir=CACHE) as temp:
-        for width, height in ((1050, 680), (1420, 900)):
-            for scale in (1, 2):
-                for theme in ('light', 'dark'):
-                    image = Path(temp) / f'{theme}-{width}-{scale}.png'
-                    print(f'Blood header: {width}x{height} {scale}x {theme}', flush=True)
-                    subprocess.run([PROBE, image, str(scale), theme, ASSETS, str(width), str(height)],
-                                   check=True, timeout=45, stdout=subprocess.DEVNULL)
-                    with image.open('rb') as stream:
-                        header = stream.read(24)
-                    if (header[:8] != b'\x89PNG\r\n\x1a\n'
-                            or int.from_bytes(header[16:20], 'big') != width * scale
-                            or int.from_bytes(header[20:24], 'big') != height * scale):
-                        raise ValueError(f'Unexpected header capture dimensions for {image.name}')
+def require_probe():
+    if not PROBE.exists() or not STAMP.exists() or STAMP.read_text() != fingerprint(PROBE):
+        raise SystemExit('Missing or outdated Blood controls probe. Rebuild with the original final selector.')
 
 
 if __name__ == '__main__':
-    if not PROBE.exists() or not STAMP.exists() or STAMP.read_text() != fingerprint(PROBE):
-        raise SystemExit('Missing or outdated Blood controls probe. Rebuild with the original final selector.')
-    check_header_scales()
+    require_probe()
     failures = []
-    for mode in ('access', 'shell', *JOURNEYS):
+    for mode in ('access', 'shell', 'lookup-access'):
         status = desktop_status()
         if status != DesktopStatus.READY:
             if failures:

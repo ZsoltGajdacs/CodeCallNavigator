@@ -10,7 +10,7 @@ from package import copy_analyzers, release_binary
 from release_sources import write_build_manifest
 from rust_worker import NAME as WORKER
 from verification.blood_boundaries import BLOOD_VERSION, check_workspace
-from verification.blood_build import ROOT, WORKSPACE, build_entry, headless_lock, stage_engine
+from verification.blood_build import ROOT, WORKSPACE, build_entry, compiler_cache, headless_lock, stage_engine
 from verification.blood_linkage import inspect_binary
 from verification.blood_notices import blood_notices
 
@@ -24,9 +24,7 @@ def standalone_binary(binary, scratch):
     (workspace / 'workspace.blood').write_text(
         f'Workspace {{ toolchain: "{BLOOD_VERSION}", members: ["core", "engine"] }}\n')
     stage_engine(workspace / 'engine', standalone=True)
-    # The compiler rejects stores inside Git checkouts, including target/.
-    with tempfile.TemporaryDirectory(prefix='blood-cli-cache-') as cache:
-        build_entry(workspace, 'ccn_engine.main', binary, Path(cache))
+    build_entry(workspace, 'ccn_engine.main', binary, compiler_cache('package-engine'))
     inspect_binary(binary)
 
 

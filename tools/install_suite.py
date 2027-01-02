@@ -498,21 +498,17 @@ def release_install(args, stage):
 
 def developer_install(args, stage):
     output = stage / "dist"
-    build = stage / "cargo"
-    temp = stage / "tmp"
-    temp.mkdir()
+    worker = args.worker.expanduser().resolve()
+    if not worker.is_file():
+        raise RuntimeError(f"Missing prebuilt Rust language analyzer at {worker}. Pass --worker PATH.")
     environment = os.environ | {
-        "CARGO_TARGET_DIR": str(build),
-        "CARGO_BUILD_BUILD_DIR": str(build),
-        "TMPDIR": str(temp),
         "MSBUILDDISABLENODEREUSE": "1",
         "GRADLE_OPTS": f"{os.environ.get('GRADLE_OPTS', '')} -Dorg.gradle.daemon=false".strip(),
     }
     engine = output / install_cli.PACKAGE
-    run_build([sys.executable, "tools/bootstrap.py"], environment)
-    run_build([sys.executable, "tools/package.py", "--engine-only", "--output", output], environment)
-    run_build([sys.executable, "tools/package_mcp.py", "--engine",
-               engine / "bin" / "ccnavigator", "--output", output], environment)
+    run_build([sys.executable, "tools/bootstrap.py", "--adapters-only"], environment)
+    run_build([sys.executable, "tools/package_blood.py", "--worker", worker, "--output", engine], environment)
+    run_build([sys.executable, "tools/package_blood_mcp.py", "--output", output / MCP_PACKAGE], environment)
     combine_runtime(engine, output / MCP_PACKAGE)
     install_runtime(engine, args.prefix.expanduser().resolve())
 
@@ -541,6 +537,8 @@ def main():
     release.add_argument("--prefix", type=Path, default=Path.home() / ".local")
     release.add_argument("--applications", type=Path, default=Path.home() / "Applications")
     developer = modes.add_parser("developer", help="Build and install the checkout runtime")
+    developer.add_argument("--worker", type=Path, default=ROOT / "target/release/codecallnavigator-rust-analyzer",
+                           help="Prebuilt Rust language analyzer for the Blood CLI distribution")
     developer.add_argument("--prefix", type=Path, default=Path.home() / ".local" / "codecallnavigator-dev")
     args = parser.parse_args()
     if platform.system() != "Darwin" or platform.machine() != "arm64":

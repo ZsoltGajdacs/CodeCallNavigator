@@ -54,7 +54,7 @@ class GitChanges(unittest.TestCase):
 
     def test_docs_classifier_is_conservative_about_executable_inputs(self):
         self.assertTrue(checks.docs_only(["README.md", "docs/reference.md", ".backlog/tasks/task-1.md", "LICENSE"]))
-        for path in ["Cargo.toml", "Cargo.lock", "tools/bootstrap.py", "verify-full.sh", "docs/runtime.py", ".github/workflows/ci.yml", "fixtures/App.csproj"]:
+        for path in ["Cargo.toml", "Cargo.lock", "tools/bootstrap.py", "verify-changes.sh", "docs/runtime.py", ".github/workflows/ci.yml", "fixtures/App.csproj"]:
             with self.subTest(path=path):
                 self.assertFalse(checks.docs_only(["README.md", path]))
 
@@ -336,12 +336,13 @@ class VerificationPlans(unittest.TestCase):
         output = Path('/evidence/integration')
         context = SuiteContext(ROOT, output, SuiteSelection('integration', ('blood-engine', 'ui')))
         with patch.object(sys, 'platform', 'darwin'):
-            consumers = consumer_rows(inventory, [blood])
+            self.assertEqual(consumer_rows(inventory, [blood]), [])
+            consumers = consumer_rows(inventory, [blood, rust])
             self.assertEqual(consumers, inventory)
-            self.assertEqual(consumer_rows(inventory, [blood], cloud=True), [])
+            self.assertEqual(consumer_rows(inventory, [blood, rust], cloud=True), [])
             self.assertEqual(consumer_rows(inventory, [rust]), [])
             with self.assertRaises(ValueError):
-                consumer_rows(inventory[1:], [blood])
+                consumer_rows(inventory[1:], [blood, rust])
         with patch.object(sys, 'platform', 'linux'):
             self.assertEqual(consumer_rows(inventory, [blood]), [])
         for rows in ([blood], [blood, rust]):
@@ -487,16 +488,19 @@ class VerificationPlans(unittest.TestCase):
 
     def test_wrappers_help_and_external_cwd_dry_run(self):
         with tempfile.TemporaryDirectory() as directory:
+            help_text = subprocess.check_output(["bash", str(ROOT / "verify-changes.sh"), "--help"],
+                                                cwd=directory, env=os.environ | {"PYTHON": sys.executable}, text=True)
+            self.assertIn("--phase", help_text)
             for mode in ["full", "light", "unit", "integration", "acceptance", "performance",
                          "ui", "core", "engine", "mcp", "tooling"]:
-                result = subprocess.run(["bash", str(ROOT / f"verify-{mode}.sh"), "--help"], cwd=directory,
+                result = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), mode, "--help"], cwd=directory,
                     env=os.environ | {"PYTHON": sys.executable}, capture_output=True, text=True, check=True)
                 self.assertIn("--dry-run", result.stdout)
                 if mode not in ("full", "light"):
                     leaf_output = Path(directory) / ("unused-" + mode)
                     selection = (["--component", "core"] if mode in ("unit", "integration", "acceptance", "performance")
                                  else ["--suite", "unit"])
-                    dry = subprocess.run(["bash", str(ROOT / f"verify-{mode}.sh"), "--dry-run",
+                    dry = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), mode, "--dry-run",
                                           "--output", str(leaf_output), *selection], cwd=directory,
                                          env=os.environ | {"PYTHON": sys.executable}, capture_output=True,
                                          text=True, check=True, timeout=60)

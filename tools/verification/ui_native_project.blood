@@ -81,7 +81,7 @@ priv fn verify_project(mut sh:ui.Window,size:ui.Size,icons:ShellIcons) -> u8 nee
         scene.invalidate()
         let kind = scene.step_host_with(s,mut sh,{ state,mut v => draw_live(state,mut v,reader) })
         reader.with({ v => graph_exclusions(mut s,scene,v) })
-        let _ = sh.present(mut scene,kind,false)
+        let _ = sh.present_offscreen(mut scene,kind,false)
         if stage == 6 { break }
         let box = reader.with({ v => traversal_button(scene,v,stage) }) ?? return 140+stage.to_u8()
         if !traversal_click(mut sh,mut scene,mut s,reader,box,stage >= 4) { return 146+stage.to_u8() }

@@ -18831,10 +18831,10 @@
       ]
     },
     {
-      "id": "tests/test_change_selection.py::RepositoryPolicyTests.test_auto_full_stages_equal_legacy_and_skip_vendor_formatting",
+      "id": "tests/test_change_selection.py::RepositoryPolicyTests.test_auto_full_stages_cover_blood_and_skip_vendor_formatting",
       "runner": "python",
       "file": "tests/test_change_selection.py",
-      "test_name": "test_change_selection.RepositoryPolicyTests.test_auto_full_stages_equal_legacy_and_skip_vendor_formatting",
+      "test_name": "test_change_selection.RepositoryPolicyTests.test_auto_full_stages_cover_blood_and_skip_vendor_formatting",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
@@ -18896,10 +18896,10 @@
       ]
     },
     {
-      "id": "tests/test_change_selection.py::RepositoryPolicyTests.test_desktop_only_retries_existing_app_without_builds",
+      "id": "tests/test_change_selection.py::RepositoryPolicyTests.test_desktop_only_retries_blood_controls_without_builds",
       "runner": "python",
       "file": "tests/test_change_selection.py",
-      "test_name": "test_change_selection.RepositoryPolicyTests.test_desktop_only_retries_existing_app_without_builds",
+      "test_name": "test_change_selection.RepositoryPolicyTests.test_desktop_only_retries_blood_controls_without_builds",
       "ignored": false,
       "component": "tooling",
       "category": "integration",
@@ -24671,12 +24671,6 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
-        "rust-analyzer",
-        "typescript",
-        "java",
-        "dotnet",
-        "git",
         "binary-inspection"
       ],
       "purpose": "Only installing the independent distribution can verify ownership checks, executable relocation, notices and safe removal."
@@ -24691,7 +24685,6 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
         "rust-analyzer",
         "typescript",
         "java",
@@ -24711,7 +24704,6 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
         "rust-analyzer",
         "typescript",
         "java",
@@ -24731,7 +24723,6 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
         "rust-analyzer",
         "typescript",
         "java",
@@ -24752,7 +24743,6 @@
       "requirements": [
         "process-table",
         "blood",
-        "rust-reference",
         "rust-analyzer",
         "typescript",
         "java",
@@ -24855,14 +24845,7 @@
       "category": "integration",
       "requirements": [
         "process-table",
-        "blood",
-        "rust-reference",
-        "rust-analyzer",
-        "typescript",
-        "java",
-        "dotnet",
-        "git",
-        "binary-inspection"
+        "blood"
       ],
       "purpose": "Real pipe fault probe for desktop cancel blocked write and process teardown."
     },
@@ -24876,14 +24859,7 @@
       "category": "integration",
       "requirements": [
         "process-table",
-        "blood",
-        "rust-reference",
-        "rust-analyzer",
-        "typescript",
-        "java",
-        "dotnet",
-        "git",
-        "binary-inspection"
+        "blood"
       ],
       "purpose": "Real pipe fault probe for desktop cancel waiting response and process teardown."
     },
@@ -24897,14 +24873,7 @@
       "category": "integration",
       "requirements": [
         "process-table",
-        "blood",
-        "rust-reference",
-        "rust-analyzer",
-        "typescript",
-        "java",
-        "dotnet",
-        "git",
-        "binary-inspection"
+        "blood"
       ],
       "purpose": "Real pipe fault probe for desktop request timeout and process teardown."
     },
@@ -24918,14 +24887,7 @@
       "category": "integration",
       "requirements": [
         "process-table",
-        "blood",
-        "rust-reference",
-        "rust-analyzer",
-        "typescript",
-        "java",
-        "dotnet",
-        "git",
-        "binary-inspection"
+        "blood"
       ],
       "purpose": "Real pipe fault probe for desktop reset after malformed stale and exit and process teardown."
     },
@@ -24939,14 +24901,7 @@
       "category": "integration",
       "requirements": [
         "process-table",
-        "blood",
-        "rust-reference",
-        "rust-analyzer",
-        "typescript",
-        "java",
-        "dotnet",
-        "git",
-        "binary-inspection"
+        "blood"
       ],
       "purpose": "Real pipe fault probe for desktop capabilities limit and process teardown."
     },
@@ -25068,7 +25023,6 @@
       "requirements": [
         "process-table",
         "blood",
-        "rust-reference",
         "rust-analyzer",
         "typescript",
         "java",
@@ -25363,15 +25317,7 @@
       "component": "blood-desktop",
       "category": "integration",
       "requirements": [
-        "process-table",
-        "blood",
-        "rust-reference",
-        "rust-analyzer",
-        "typescript",
-        "java",
-        "dotnet",
-        "git",
-        "binary-inspection"
+        "blood"
       ],
       "purpose": "Compare the real SDK matcher with indexed symbol search and project filtering on identical inputs."
     },
@@ -25497,7 +25443,6 @@
         "graphviz",
         "process-table",
         "blood",
-        "rust-reference",
         "rust-analyzer",
         "typescript",
         "java",
@@ -25977,7 +25922,7 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
+        "rust-analyzer",
         "typescript"
       ],
       "purpose": "Verify Blood analysis lock and generation precede preparation with the installed TypeScript compiler and a real graph library"
@@ -25992,7 +25937,7 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
+        "rust-analyzer",
         "typescript"
       ],
       "purpose": "Verify Blood analysis edits and cancellation during build with the installed TypeScript compiler and a real graph library"
@@ -26007,7 +25952,7 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
+        "rust-analyzer",
         "typescript"
       ],
       "purpose": "Verify Blood analysis session first attempt with the installed TypeScript compiler and a real graph library"
@@ -26023,6 +25968,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "dotnet"
       ],
       "purpose": "Compare Roslyn solution metadata, linked source, architecture and flow queries through real Blood and Rust engines"
@@ -26038,6 +25984,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "dotnet"
       ],
       "purpose": "Check independent assembly identities and entry points with colliding declarations in a real MSBuild solution"
@@ -26052,7 +25999,7 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
+        "rust-analyzer",
         "dotnet"
       ],
       "purpose": "Verify failure recovery and preservation of the saved graph during cancelled, stale or invalid C# builds"
@@ -26068,6 +26015,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "dotnet"
       ],
       "purpose": "Compare both independent C# build targets, compiler assets and dependency identity with real Rust and Blood publications"
@@ -26082,7 +26030,6 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
         "java",
         "maven"
       ],
@@ -26114,7 +26061,6 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
         "java",
         "maven"
       ],
@@ -26131,6 +26077,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "java",
         "maven"
       ],
@@ -26147,6 +26094,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "java",
         "maven"
       ],
@@ -26163,6 +26111,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "java",
         "maven"
       ],
@@ -26179,6 +26128,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "java",
         "maven"
       ],
@@ -26195,6 +26145,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "java",
         "maven"
       ],
@@ -26211,6 +26162,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "java",
         "maven"
       ],
@@ -26226,7 +26178,6 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
         "typescript"
       ],
       "purpose": "Verify real worker reuse after edits and diagnostics, toolchain replacement and recovery after killing the owned Node child"
@@ -26243,7 +26194,8 @@
         "blood",
         "node",
         "typescript",
-        "rust-reference"
+        "rust-reference",
+        "rust-analyzer"
       ],
       "purpose": "Compare actual TypeScript project-local compilation, React, Next, observers and callable graphs with Rust"
     },
@@ -26259,7 +26211,8 @@
         "blood",
         "node",
         "typescript",
-        "rust-reference"
+        "rust-reference",
+        "rust-analyzer"
       ],
       "purpose": "Compare the older supported compiler with references and shared source ownership"
     },
@@ -26275,7 +26228,8 @@
         "blood",
         "node",
         "typescript",
-        "rust-reference"
+        "rust-reference",
+        "rust-analyzer"
       ],
       "purpose": "Compare real compiler diagnostic grouping and preservation of prior generations during repair"
     },
@@ -26291,7 +26245,8 @@
         "blood",
         "node",
         "typescript",
-        "rust-reference"
+        "rust-reference",
+        "rust-analyzer"
       ],
       "purpose": "Verify JS policy and compiler package version mismatch at the real compiler boundary"
     },
@@ -26459,6 +26414,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "node",
         "typescript",
         "process-table"
@@ -26476,6 +26432,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "node",
         "typescript",
         "process-table"
@@ -26492,7 +26449,7 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
+        "rust-analyzer",
         "node",
         "typescript",
         "process-table"
@@ -26525,7 +26482,7 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference",
+        "rust-analyzer",
         "node",
         "typescript",
         "process-table"
@@ -26543,6 +26500,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "node",
         "typescript"
@@ -26560,6 +26518,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "node",
         "typescript"
@@ -26577,6 +26536,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "node",
         "typescript"
@@ -26611,6 +26571,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "typescript"
       ],
@@ -26627,6 +26588,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "typescript"
       ],
@@ -26643,6 +26605,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "typescript"
       ],
@@ -26659,6 +26622,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "typescript"
       ],
@@ -26675,6 +26639,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "typescript"
       ],
@@ -26691,6 +26656,7 @@
       "requirements": [
         "blood",
         "rust-reference",
+        "rust-analyzer",
         "git",
         "typescript"
       ],
@@ -26741,8 +26707,7 @@
       "component": "blood-engine",
       "category": "integration",
       "requirements": [
-        "blood",
-        "rust-reference"
+        "blood"
       ],
       "purpose": "Check Blood argument ownership, root and Cargo validation in the staged native engine"
     },
@@ -26770,7 +26735,8 @@
       "category": "integration",
       "requirements": [
         "blood",
-        "rust-reference"
+        "rust-reference",
+        "rust-analyzer"
       ],
       "purpose": "Compare executable aliases, supported help and advertised operation limits"
     },
@@ -26839,8 +26805,7 @@
       "component": "blood-engine",
       "category": "integration",
       "requirements": [
-        "blood",
-        "rust-reference"
+        "blood"
       ],
       "purpose": "Verify flushing before EOF, split UTF-8 input and cancellation while blocked in stdin"
     },
@@ -26853,8 +26818,7 @@
       "component": "blood-engine",
       "category": "integration",
       "requirements": [
-        "blood",
-        "rust-reference"
+        "blood"
       ],
       "purpose": "Validate executable selection and analyzer pin mismatches outside the checkout"
     },
@@ -27023,8 +26987,7 @@
       "component": "blood-core",
       "category": "integration",
       "requirements": [
-        "blood",
-        "rust-reference"
+        "blood"
       ],
       "purpose": "Compare real Rust GraphIndex and Blood ordered results and atomic rejection"
     },
@@ -27483,8 +27446,7 @@
       "component": "blood-core",
       "category": "integration",
       "requirements": [
-        "blood",
-        "rust-reference"
+        "blood"
       ],
       "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
     },
@@ -27539,8 +27501,7 @@
       "component": "blood-core",
       "category": "integration",
       "requirements": [
-        "blood",
-        "rust-reference"
+        "blood"
       ],
       "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
     },
@@ -27553,8 +27514,7 @@
       "component": "blood-core",
       "category": "integration",
       "requirements": [
-        "blood",
-        "rust-reference"
+        "blood"
       ],
       "purpose": "Cross-read temporary libraries and SQLite generations, check lazy release and crash recovery using real process locks"
     },
@@ -27713,6 +27673,19 @@
       ]
     },
     {
+      "id": "gate::tools/blood_controls_acceptance.py",
+      "runner": "harness",
+      "file": "tools/blood_controls_acceptance.py",
+      "test_name": "blood_controls_acceptance",
+      "component": "blood-controls",
+      "category": "acceptance",
+      "requirements": [
+        "blood"
+      ],
+      "purpose": "Verify Blood control sheets and both header sizes across themes and scales, keyboard input, Project navigation, lookup and Entry Points. The compiled controls probe exercises rendering and input routing offscreen.",
+      "arguments": []
+    },
+    {
       "id": "gate::tools/blood_controls_desktop_acceptance.py",
       "requires_desktop": true,
       "runner": "harness",
@@ -27723,7 +27696,7 @@
       "requirements": [
         "native"
       ],
-      "purpose": "Exercise AppKit accessibility and appearance, dialogs, Project traversal, search, Inspector and Entry Points in Blood. Offscreen tests cannot verify native window input routing or the platform accessibility tree.",
+      "purpose": "Exercise Blood AppKit accessibility, appearance, dialogs and lookup accessibility on demand. Offscreen tests cannot verify native window input routing or the platform accessibility tree.",
       "arguments": []
     },
     {

@@ -13,9 +13,10 @@ from pathlib import Path
 import re
 
 from .inventory_discovery import discover_tests
+from .inventory_python import python_tests
 
 BLOOD_PACKAGES = ('core', 'engine', 'mcp', 'desktop', 'ui')
-COMPONENTS = ('ui', 'native-ui', 'core', 'engine', 'mcp', 'tooling', 'blood-boundaries',
+COMPONENTS = ('ui', 'native-ui', 'core', 'engine', 'mcp', 'tooling', 'blood-boundaries', 'blood-controls',
               *(f'blood-{name}' for name in BLOOD_PACKAGES))
 SUITES = ('unit', 'integration', 'acceptance', 'performance')
 TOOLCHAINS = frozenset(('node', 'typescript', 'java', 'dotnet', 'native', 'profile', 'blood', 'rust-reference'))
@@ -168,10 +169,17 @@ def discover_gates(root):
     return {str(path.relative_to(root)) for path in python | rust if path.is_file()}
 
 
-def validate_inventory(root):
+def validate_inventory(root, *, blood_only=False):
     rows = load_inventory(root)
+    # Blood tests are registered through Python harnesses. Avoid parsing the
+    # entire Rust workspace in every child process of the Blood selector.
+    if blood_only:
+        rows = [row for row in rows if row['runner'] == 'python']
+        registrations = python_tests(Path(root))
+    else:
+        registrations = discover_tests(root)
     recorded = unique_rows(rows)
-    discovered = unique_rows(discover_tests(root))
+    discovered = unique_rows(list(registrations))
     missing, stale = sorted(discovered.keys() - recorded.keys()), sorted(recorded.keys() - discovered.keys())
     require(not (missing or stale), f'Test inventory drift; unclassified={missing}; stale={stale}')
     for key, row in recorded.items():
@@ -213,6 +221,16 @@ def selected(rows, suite, component, include_toolchains):
     selection = Selection(suite, component, include_toolchains)
     selection.validate()
     return [row for row in rows if selection.matches(row)]
+
+
+def independent_blood(row):
+    """Only cases that run without the reference product or Rust language worker."""
+    return (row['component'].startswith('blood-')
+            and not {'rust-reference', 'rust-analyzer'}.intersection(row['requirements']))
+
+
+def runtime_tests(rows, blood_only):
+    return [row for row in rows if independent_blood(row)] if blood_only else rows
 
 
 def select_tests(root, suite, component=None, include_toolchains=True):

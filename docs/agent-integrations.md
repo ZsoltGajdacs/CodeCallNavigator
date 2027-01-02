@@ -46,9 +46,13 @@ and the [MCP tool contract](mcp.md).
 
 ## Develop the engine and MCP
 
-Run `./scripts/install-dev.sh` from the checkout to build release-profile runtime
-binaries and install them to the developer prefix printed by the script.
-Continue to use the existing desktop launch scripts when working on the app.
+Run `./scripts/install-dev.sh` to package and install the Blood CLI and
+Blood MCP adapter under `~/.local/codecallnavigator-dev` or a custom
+`--prefix`. This requires a prebuilt Rust language analyzer at
+`target/release/codecallnavigator-rust-analyzer` or `--worker PATH`.
+Packaging also uses offline `cargo metadata` with the worker lockfile and cached
+crate sources to collect license notices. The desktop launchers use their own
+checkout builds independently.
 
 ## Remove
 

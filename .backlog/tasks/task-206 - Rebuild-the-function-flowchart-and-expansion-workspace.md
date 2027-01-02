@@ -4,11 +4,11 @@ title: Rebuild the function flowchart and expansion workspace
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:29Z'
-updated_date: '2027-01-01T09:59:37Z'
+updated_date: '2027-01-02T06:31:19Z'
 labels:
   - blood
   - 05-ui
-milestone: m-1
+milestone: m-3
 dependencies:
   - TASK-203
 references:

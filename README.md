@@ -12,8 +12,10 @@ support is available with [documented limits](docs/function-flowcharts.md).
 ## Requirements
 
 - Apple Silicon Mac; packaged builds require macOS 27.0+.
-- To build the app: Rust/Cargo, Xcode command-line tools, Python 3.12+ and
-  Graphviz 16.1.2 (`dot` on PATH).
+- For development, install Blood 0.0.30, Xcode command-line tools, Python
+  3.12+ and Graphviz 16.1.2 (`dot` on PATH). The native adapters use the
+  pinned SQLite and zstd sources from the Cargo registry cache. Rust and Cargo
+  are needed to build the legacy reference application.
 - For C#: .NET 11 plus the SDKs and reference packs your projects need.
 - For Java: JDK 25, plus a working Gradle wrapper or Maven 3.9+/4 and the
   toolchains your projects need.
@@ -32,16 +34,21 @@ shared engine and MCP, and the selected user-level plugins. See
 
 ## Build and run
 
+The development launchers use the Blood rewrite. The released Rust app remains
+available as a reference while the graph views are being ported.
+
 ```sh
-./dev.sh             # Bootstrap, build and launch
-./optimized-dev.sh   # Launch with release optimization
-./prod.sh            # Package the app, ZIP and DMG in dist/
+./dev.sh                    # Build and launch Blood
+./dev.sh --build-only       # Build the Blood CLI and desktop without opening a window
+./optimized-dev.sh          # Build and launch optimized Blood binaries
+./prod.sh                   # Build optimized Blood binaries without launching
+./rust-reference.sh         # Build and launch the Rust reference for comparison
 ```
 
-The scripts default to Python 3.13; set `PYTHON=python3.12` to use another
-installed Python 3.12+ interpreter. Each script cleans Cargo artifacts before
-building, so every run performs a full Rust rebuild. Local packages are ad hoc
-signed and are not notarized.
+Blood keeps binaries under `target/blood/{dev,release}`, archives under `target/blood/native`
+and reuses compiler stores across runs. These commands do not install a CLI
+or create a DMG. See [local setup and launch options](docs/reference.md#run-the-local-app)
+for first-run requirements and the dedicated Blood workspace.
 
 ## Use the app
 
@@ -74,9 +81,21 @@ data while keeping that graph and navigation.
 ## Validation
 
 ```sh
-./verify-light.sh   # Small changes with minimal production-code effect
-./verify-full.sh    # Complete runtime/analyzer/benchmark/package verification
+./verify-changes.sh                             # Preview affected Blood checks
+./verify-changes.sh --phase development --run   # Run affected Blood units
+./verify-changes.sh --run                       # Run the selected Blood checks headlessly
+./verify-changes.sh --desktop-only --run        # AppKit only, on an unlocked Mac
 ```
+
+Blood compiler databases persist in `~/.cache/codecallnavigator/blood/`, separated
+by checkout, SDK version and build purpose. Tests rerun even with a warm compiler.
+The selector excludes Rust suites and Blood cases requiring a Rust reference
+or analyzer. The latter remain registered for separate compatibility checks.
+Blood test binaries stay under each run’s `target/verification/` directory.
+For TypeScript worker checks set `CODECALLNAVIGATOR_TS_NODE_MODULES` to the
+fixture dependencies and `CODECALLNAVIGATOR_TS59_NODE_MODULES` to the TypeScript
+5.9 modules directory. The local fallback paths are
+`target/verification/sdks/{ts60,ts59}/node_modules`.
 
 Internal architecture, research, testing policy and maintainer runbooks live in
 [Backlog documents](<.backlog/docs/doc-33 - Internal-documentation-index-and-migration-manifest.md>).

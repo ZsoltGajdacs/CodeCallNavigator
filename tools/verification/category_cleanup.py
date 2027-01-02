@@ -11,7 +11,7 @@ import sys
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verification.cleanup import Action, Settings, backup_results, check_usage, perform, require, safe_path
+from verification.cleanup import Action, Operation, Settings, backup_results, check_usage, perform, require, safe_path
 
 
 CATEGORIES = ('unit', 'integration', 'acceptance', 'performance')
@@ -133,9 +133,25 @@ def external_action(root, output, category):
     return Action(temporary, owner=temporary)
 
 
+def blood_only(output):
+    selection = safe_path(output, output / 'selection.json')
+    if not selection.exists():
+        return False
+    components = json.loads(selection.read_text()).get('components', [])
+    return bool(components) and all(c.startswith('blood-') or c == 'native-ui' for c in components)
+
+
 def category_actions(root, output, category):
     external = external_action(root, output, category)
-    actions = [Action(output / name, owner=output) for name in ARTIFACTS]
+    actions = [Action(output / name, owner=output) for name in ARTIFACTS if name != 'build']
+    build = output / 'build'
+    if blood_only(output):
+        # Blood binaries and packages share the output root with disposable
+        # Cargo reference helpers. Only Cargo owns the two profile directories.
+        actions.extend(Action(build / profile, owner=output) for profile in ('debug', 'release'))
+        actions.append(Action(build, Operation.RETAIN, 'Blood build outputs', owner=output))
+    else:
+        actions.append(Action(build, owner=output))
     if external is not None:
         actions.append(external)
     return actions
@@ -151,7 +167,7 @@ def category_results(settings, paths, category, checker):
         retained = Settings(root, output, 'light', True)
         return native + [perform(retained, paths, action, checker) for action in actions]
     rows = [perform(settings, paths, action, checker) for action in actions]
-    if category == 'acceptance':
+    if category == 'acceptance' and not blood_only(settings.output):
         # Package retention is a category-return responsibility too, but it must
         # not make an already-cleaned category appear to have build artifacts.
         rows.extend(backup_results(settings, paths, checker))
@@ -160,6 +176,8 @@ def category_results(settings, paths, category, checker):
 
 def native_retention_results(settings, category, checker):
     if category != 'acceptance' or settings.keep_artifacts:
+        return []
+    if blood_only(settings.output):
         return []
     from native_fixture import retain_native_fixtures
     return retain_native_fixtures(settings.root, settings.output, checker)
@@ -236,7 +254,8 @@ def artifacts_absent(root, output, category):
     actions = category_actions(root, output, category)
     # Validate every owned path before declaring the workspace empty; dangling or
     # internal symlinks must never be mistaken for absent artifacts.
-    paths = [safe_path(action.owner or root, action.path) for action in actions]
+    paths = [safe_path(action.owner or root, action.path) for action in actions
+             if action.operation != Operation.RETAIN]
     return all(not path.exists() for path in paths)
 
 

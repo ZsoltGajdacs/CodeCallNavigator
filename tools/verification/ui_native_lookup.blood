@@ -6,7 +6,7 @@ priv fn lookup_paint(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell) 
     place_popup(mut s,mut scene)
     scene.invalidate()
     let kind = scene.step_host_with(s,mut sh,draw_shell)
-    let _ = sh.present(mut scene,kind,false)
+    let _ = sh.present_offscreen(mut scene,kind,false)
 }
 
 priv fn lookup_receive(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,kind:u32,count:u64)
@@ -33,30 +33,23 @@ priv fn lookup_key(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,mod
     sh.post_event(ui.engine.EV_KEY,mods,key,0) && lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_KEY,1)
 }
 
-priv fn lookup_ax(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,step:u64)
-    -> bool needs { ui.WindowHost,Probe } {
-    let start = std.perf.now_ns()
-    while Probe.shell(step,0,0) != 0 {
-        if std.perf.now_ns()-start > 2000000000 { return false }
-        if !lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_TICK,0) { return false }
-    }
-    true
-}
-
-priv fn native_search(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell)
-    -> u8 needs { ui.WindowHost,Probe } {
+priv fn lookup_search_fixture(mut s:Shell) {
     s.search.editor.set("clone")
     s.search.page = ccn_desktop.SearchView { text:"clone",more:true }
     for i in 0u64..30u64 {
         s.search.page.rows.push(ccn_desktop.LookupRow { name:"Clone",detail:"Owner $i",target:.Method("clone-$i") })
     }
+}
+
+priv fn native_search(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell)
+    -> u8 needs { ui.WindowHost } {
+    lookup_search_fixture(mut s)
     lookup_paint(mut sh,mut scene,mut s)
     for bits in [2u32,0u32,2u32,0u32] {
         if !sh.post_event(ui.engine.EV_MODS,bits,0,0) { return 100 }
     }
     if !lookup_receive(mut sh,mut scene,mut s,ui.engine.EV_MODS,4) { return 101 }
     if s.popup != .Search || scene.focused() != search_field_id() || s.search.editor.selected() != "clone" { return 102 }
-    if !lookup_ax(mut sh,mut scene,mut s,10) { return 103 }
     for mods in [ui.Mods { ctrl:true },ui.Mods { cmd:true }] {
         if !lookup_key(mut sh,mut scene,mut s,0,ui.engine.HOST_KEY_ESCAPE) { return 104 }
         if s.popup != .None || scene.focused() != popup_trigger(.Search) { return 105 }
@@ -92,8 +85,7 @@ priv fn native_relation(index:u32,alias:bool) -> ccn_desktop.InspectorEdge {
         source_signature:"RootEntry()",target_signature:"LinkedMethod()",build:"demo" }
 }
 
-priv fn native_inspection(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell)
-    -> u8 needs { ui.WindowHost,Probe } {
+priv fn lookup_inspection_fixture(mut s:Shell) {
     s.selected = .Some("a")
     s.inspector = 320.0
     s.inspection.data = ccn_desktop.InspectorView { symbol:.Some("a"),file:"main.rs",line:1,language:"rust",
@@ -103,9 +95,13 @@ priv fn native_inspection(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Sh
         s.inspection.data.incoming.push(ccn_desktop.InspectorNeighbor { symbol:"clone-$i",label:"Clone",
             signature:"Owner$i.Clone()",file:"main.rs",line:1 })
     }
+}
+
+priv fn native_inspection(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell)
+    -> u8 needs { ui.WindowHost } {
+    lookup_inspection_fixture(mut s)
     lookup_paint(mut sh,mut scene,mut s)
     let root = split_id().child("panes").child("inspector").child("inspector-scroll")
-    if !lookup_ax(mut sh,mut scene,mut s,11) { return 120 }
     let flow = root.child("method-actions").child("open-flowchart")
     if !scene.a11y.speak(flow).contains("dimmed") { return 121 }
     scene.input_with(mut s,.Activate { id:flow },draw_shell,on_shell)
@@ -149,10 +145,41 @@ priv fn native_inspection(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Sh
 }
 
 priv fn verify_native_lookup(mut sh:ui.Window,size:ui.Size,icons:ShellIcons)
-    -> u8 needs { ui.WindowHost,Probe } {
+    -> u8 needs { ui.WindowHost } {
     let s = Shell { icons,graph:true,project:"demo" }
     let scene = ui.Scene.new<ShellMsg>(size.w,size.h)
     let status = native_search(mut sh,mut scene,mut s)
     if status != 0 { return status }
     native_inspection(mut sh,mut scene,mut s)
+}
+
+// Only AppKit can expose the native labels. Present the two prepared states
+// directly here, leaving the full input sequence to the offscreen host.
+priv fn lookup_ax(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Shell,step:u64)
+    -> bool needs { ui.WindowHost,Probe } {
+    let events = std.buf.filled<ui.engine.HostEvent>(128,ui.engine.HostEvent { kind:0,mods:0,a:0,b:0,t_ns:0 })
+    let start = std.perf.now_ns()
+    loop {
+        place_popup(mut s,mut scene)
+        scene.invalidate()
+        let kind = scene.step_host_with(s,mut sh,draw_shell)
+        let _ = sh.present(mut scene,kind,false)
+        let status = Probe.shell(step,0,0)
+        if status == 0 { return true }
+        if status != 1 || std.perf.now_ns()-start > 2000000000 { return false }
+        let ev = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,128)
+        if !sh.poll_inputs_with(16,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell) { return false }
+    }
+}
+
+priv fn verify_lookup_access(mut sh:ui.Window,size:ui.Size,icons:ShellIcons)
+    -> u8 needs { ui.WindowHost,Probe } {
+    let s = Shell { icons,graph:true,project:"demo" }
+    let scene = ui.Scene.new<ShellMsg>(size.w,size.h)
+    lookup_inspection_fixture(mut s)
+    if !lookup_ax(mut sh,mut scene,mut s,11) { return 120 }
+    lookup_search_fixture(mut s)
+    scene.input_with(mut s,.Activate { id:popup_trigger(.Search) },draw_shell,on_shell)
+    if !lookup_ax(mut sh,mut scene,mut s,10) { return 103 }
+    0
 }

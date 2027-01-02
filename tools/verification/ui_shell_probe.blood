@@ -109,6 +109,8 @@ priv fn probe_shell(path:str,fonts:str,width:u64,height:u64,dark:bool,scale:u64)
     let _ = sh.present_offscreen(mut scene,kind,false)
     let icon = scene.rect_of(application_id().child("workspace-identity-band").child("file-code")) ?? return 16
     if sh.titlebar_insets().left != 0.0 || icon.x != 20.0 { return 17 }
+    let canvas = scene.rect_of(canvas_id()) ?? return 57
+    if canvas.w != width.to_f32()-state.files-state.inspector || canvas.y != 90.0 { return 58 }
     let saved = sh.screenshot(path)
     defer free_icons(mut sh,state.icons)
     if !saved { return 12 }
@@ -120,6 +122,39 @@ priv fn probe_shell(path:str,fonts:str,width:u64,height:u64,dark:bool,scale:u64)
         if workflow != 0 { return workflow }
     }
     std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(report)}\n") ?? return 3
+    0
+}
+
+// Drive the production host inbox and mounted hit targets without an NSWindow.
+// Each journey owns its event queue, focus and camera.
+priv fn verify_offscreen(fonts:str,journey:str) -> u8 needs { ui.WindowHost } {
+    let size = ui.Size { w:1420.0,h:900.0 }
+    let sh = ui.Window.open(size.w,size.h,"CodeCallNavigator",.Light,.Headless { scale:.Retina2x })
+    if !sh.is_open() { return 50 }
+    defer sh.close()
+    if !install_fonts(mut sh,fonts) { return 51 }
+    let s = Shell {}
+    if !load_icons(mut sh,mut s,2) { return 56 }
+    defer free_icons(mut sh,s.icons)
+    if journey == "project" { return verify_project(mut sh,size,s.icons) }
+    if journey == "lookup" { return verify_native_lookup(mut sh,size,s.icons) }
+    if journey == "entries" { return verify_native_entries(mut sh,size.w,size.h) }
+    let desk = ccn_desktop.desktop()
+    let metrics = measure(sh,"CodeCallNavigator",font(.Medium)) ?? return 52
+    let _ = ccn_desktop.dispatch(mut desk,.Shell(.Constrain(size.w.to_f64())))
+    let frame = ccn_desktop.Frame { width:size.w.to_f64(),height:size.h.to_f64(),scale:2.0,now_ms:0 }
+    let view = ccn_desktop.publish(desk,frame,metrics)
+    view.with({ v => sync_shell(mut s,v) })
+    ccn_desktop.release_view(move view)
+    let scene = ui.Scene.new<ShellMsg>(size.w,size.h)
+    let kind = scene.step_host_with(s,mut sh,draw_shell)
+    let _ = sh.present_offscreen(mut scene,kind,false)
+    let keys = verify_shell_keys(mut sh,mut scene,mut s)
+    if keys != 0 { return keys }
+    motion_preference(mut s,mut scene,mut desk,true)
+    if !scene.clock().is_frozen() { return 76 }
+    motion_preference(mut s,mut scene,mut desk,false)
+    if scene.clock().is_frozen() { return 77 }
     0
 }
 
@@ -161,20 +196,14 @@ priv fn verify_window(fonts:str,journey:str) -> u8 needs { ui.WindowHost,Appeara
             let icon = scene.rect_of(application_id().child("workspace-identity-band").child("file-code")) ?? return 67
             let header = Probe.shell(20,(icon.x*16.0).to_u64(),0)
             if header != 0 { return header.to_u8() }
-            if step == 0 {
-                let keys = verify_shell_keys(mut sh,mut scene,mut s)
-                if keys != 0 { return keys }
-                // Each journey starts in its own process after AppKit has published the shell.
-                if journey == "project" { return verify_project(mut sh,size,s.icons) }
-                if journey == "lookup" { return verify_native_lookup(mut sh,size,s.icons) }
-                if journey == "entries" { return verify_native_entries(mut sh,size.w,size.h) }
-                motion_preference(mut s,mut scene,mut desk,true)
-                if !scene.clock().is_frozen() { return 76 }
-                motion_preference(mut s,mut scene,mut desk,false)
-                if scene.clock().is_frozen() { return 77 }
+            if step == 0 && journey == "lookup-access" {
+                defer free_icons(mut sh,s.icons)
+                return verify_lookup_access(mut sh,size,s.icons)
             }
             if step == 1 && (size.w != 1050.0 || size.h != 680.0) { continue }
             if step == 3 && s.inset != 0.0 { return 65 }
+            // Only native transitions can expose a stale frame after AppKit
+            // completes a resize or full-screen animation.
             let r = scene.rect_of(canvas_id()) ?? return 57
             if r.w != size.w-s.files-s.inspector || r.y != 90.0 { return 58 }
             break
@@ -199,7 +228,7 @@ priv fn verify_shell_keys(mut sh:ui.Window,mut scene:ui.Scene<ShellMsg>,mut s:Sh
             if !sh.poll_inputs_with(16,mut ev,mut scene,mut s,ui.OutlineText {},draw_shell,on_shell) { return 71 }
             place_popup(mut s,mut scene)
             let kind = scene.step_host_with(s,mut sh,draw_shell)
-            let _ = sh.present(mut scene,kind,false)
+            let _ = sh.present_offscreen(mut scene,kind,false)
             if code == ui.engine.HOST_KEY_ENTER {
                 if s.popup == .Project {
                     let panel = scene.rect_of(ui.key("root").child("overlay").child("placement").child("panel")) ?? return 72

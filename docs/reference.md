@@ -39,26 +39,30 @@ current session; refresh preserves entries that still exist.
 
 ## Run the local app
 
-Run `./dev.sh` to bootstrap dependencies, build and launch directly from the
-repository without installing the app. App arguments are forwarded, for example
-`./dev.sh --scene fixture`. The `method-callees` and `method-callers` scenes show a
-branching fixture using the production Graphviz layout.
+Use Blood 0.0.30 and Python 3.12+ (default `python3.13`, configurable with
+`PYTHON`). Run `python3.13 tools/bootstrap.py` to prepare analyzer adapters
+and the pinned Inter fonts. The first launch does this automatically when
+the fonts or compiled adapters are missing. Rerun bootstrap after adapter or pin changes.
+If the pinned SQLite or zstd sources are missing from the Cargo registry
+cache, run `cargo fetch --locked` after bootstrap.
 
-Run `./optimized-dev.sh` for the same direct launch using release builds of the
-desktop app and engine, without packaging or installing the app. For example,
-`./optimized-dev.sh --scene fixture` launches the fixture with release optimization.
-All three scripts work when called from another directory.
+Run `./dev.sh` or `./optimized-dev.sh` to start the Blood desktop with the
+matching local Blood CLI. Both commands accept `--workspace DIRECTORY` to override
+the directory holding `ccn-blood-v1.sqlite3` (by default
+`~/Library/Application Support/CodeCallNavigatorBlood`), and `--build-only` to skip bootstrap and
+window startup. The binaries are `CodeCallNavigator` and `ccnavigator` under
+`target/blood/dev` or `target/blood/release`. The profiles have separate compiler stores
+and share native archives keyed by compiler and source inputs. `./prod.sh` is the optimized build-only
+shortcut. These are local checkout builds, without distribution packaging.
 
-Run `./prod.sh` to build the release app and create `dist/CodeCallNavigator.dmg`. Open the
-image and drag CodeCallNavigator to Applications. The `.app` and ZIP are also kept in `dist`.
-The scripts use Python 3.13 by default; set `PYTHON=python3.12` to use another
-installed Python 3.12+ interpreter. All three scripts clean Cargo's build directory
-before building, removing previous Rust build artifacts and dependencies. This
-forces a full Rust rebuild on each run.
+Rust project analysis in Blood requires a prebuilt language worker at
+`target/release/codecallnavigator-rust-analyzer` when building the CLI.
+The Blood launchers do not compile that worker.
 
-You can also open `dist/CodeCallNavigator.app` directly. This local build is ad hoc
-signed, not notarized. The packaged minimum macOS version is 27.0; broader OS
-certification and Intel support are deferred.
+For Rust visual verification run `./rust-reference.sh --scene fixture`.
+The `method-callees` and `method-callers` scenes show a branching fixture
+using the production Graphviz layout. Rust scene flags apply only to this
+reference launcher. All launchers can be invoked from another directory.
 
 Installed toolchains remain prerequisites: Node 24+ and project-installed TypeScript 5.9.x or 6.0.x for TypeScript analysis, .NET 11 to run CallAtlas, the SDKs and
 reference packs needed by your .NET projects, and JDK 25 to run the Java analyzer.
@@ -361,7 +365,7 @@ and [pipeline evidence](<../.backlog/docs/history/doc-4 - Analyzer-behavior-and-
 
 ## Validation
 
-Source builders can inspect available repository checks with `./verify-light.sh --help`
-and `./verify-full.sh --dry-run`. These checks are separate from application use.
+Source builders can inspect available repository checks with `./verify-changes.sh --help`
+and `./verify-changes.sh`. These checks are separate from application use.
 Maintainer prerequisites, test ownership and verification operations are documented
 in [the internal verification runbook](<../.backlog/docs/testing/doc-21 - Verification-prerequisites-and-operations.md>).

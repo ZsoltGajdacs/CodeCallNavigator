@@ -88,7 +88,11 @@ def verified_patch(spec, prefix=""):
 def apply_patch(spec, name="callatlas"):
     patch = verified_patch(spec)
     repository = ROOT / "vendor" / name
+    # Rune's recorded patch uses eight-digit object IDs. Git otherwise varies
+    # their width with repository size, breaking byte-for-byte repeat checks.
     command = ["git", "-C", str(repository)]
+    if name == "rune":
+        command.extend(["-c", "core.abbrev=8"])
     difference = checkout_patch(command)
     if difference == patch.read_bytes():
         return
@@ -248,10 +252,14 @@ def main():
     parser.add_argument("--jdt-investigation", action="store_true", help="Also fetch the rejected JDT/Lombok setup for reproducing its acceptance failure")
     parser.add_argument('--language', action='append', choices=('csharp', 'java', 'typescript'),
                         help='Prepare selected adapters only; repeat to combine (default: all)')
+    parser.add_argument('--fonts-only', action='store_true', help='Prepare the pinned Inter assets for Blood')
     parser.add_argument('--adapters-only', action='store_true', help='Prepare compiler adapters without Rune')
     args = parser.parse_args()
     lock = json.loads((ROOT / "analyzers.lock.json").read_text())
     (ROOT / "vendor").mkdir(exist_ok=True)
+    if args.fonts_only:
+        bootstrap_selected(lock, set())
+        return
     if args.jdt_investigation:
         fetch_jdt(lock["jdtls"])
         fetch_lombok(lock["lombok"])

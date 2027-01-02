@@ -4,11 +4,11 @@ title: Match source preview, pinning and text interaction
 status: To Do
 assignee: []
 created_date: '2026-12-27T19:06:24Z'
-updated_date: '2027-01-01T09:59:37Z'
+updated_date: '2027-01-02T06:31:19Z'
 labels:
   - blood
   - 05-ui
-milestone: m-1
+milestone: m-3
 dependencies:
   - TASK-202
   - TASK-224
@@ -32,6 +32,7 @@ Preserve the distinct live preview experience and source fidelity.
 - [ ] #2 Verify syntax, Unicode, tabs, CRLF, long lines, unavailable lines and files, 16 MiB limit, stale source and superseded requests. Keep live content visibly distinguishable from analyzed snapshots.
 - [ ] #3 Compare popup size, placement near each edge, z-order, persisted session geometry, view-change dismissal and focus behavior.
 - [ ] #4 Record the first-party editor comparison in doc-38 and remove redundant interaction code where the SDK passes the source fixtures.
+- [ ] #5 Enable source navigation from invocation and architecture map inspectors and verify the correct file and line open without losing graph selection or camera state.
 <!-- AC:END -->
 
 ## Definition of Done

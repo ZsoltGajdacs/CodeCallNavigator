@@ -9,8 +9,10 @@ combinations here instead of repeating them through full UI journeys.
 Use headless production Rune views and real input handlers for integration tests
 of widgets, state, background jobs and navigation. Use real temporary files,
 SQLite and CLI processes when proving those boundaries. A headless view test is
-not native-window acceptance, even when it invokes the real CLI. Native display,
-Metal, capture and packaged-window behavior require representative native journeys.
+distinct from native-window acceptance even when it invokes the real CLI.
+Run all UI tests headlessly unless a specific assertion absolutely requires a
+live system window. Use offscreen surfaces for Metal rendering and image capture.
+Document each unavoidable platform dependency and keep it behind `--desktop-only`.
 Keep performance tests separate from functional acceptance and run canvas timing
 in release mode against isolated copied profiling data.
 

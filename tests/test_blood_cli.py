@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from verification.blood_build import blood_environment
+from verification.blood_build import blood_environment, compiler_cache
 
 
 class EngineCli(unittest.TestCase):
@@ -40,7 +40,7 @@ class EngineCli(unittest.TestCase):
     def test_parse_choices(self):
         workspace = Path(os.environ["TMPDIR"]) / "engine-workspace"
         subprocess.run(["blood", "test", "ccn_engine", "--frozen"], cwd=workspace,
-                       env=blood_environment(self.root / "compiler-cache"), check=True, timeout=90)
+                       env=blood_environment(compiler_cache('test-engine')), check=True, timeout=90)
 
     def test_argument_errors(self):
         project = ('--project', self.project.name)
